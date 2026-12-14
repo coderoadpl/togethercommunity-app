@@ -1,17 +1,32 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { salesLinkInputSchema } from '#core/domain/index.js';
+import { PanelContextProvider } from '../panel-context.js';
+import { SalesLinksPanel } from './SalesLinksPanel.js';
+import { http, HttpResponse } from 'msw';
+import { server } from '../../../test/server.js';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { SalesLinkEditor } from './SalesLinkEditor.js';
 import { sampleBundleProducts, sampleSalesLink } from '../../../test/sales-link-fixtures.js';
 import { formatValidityTime, parseValidityTime } from './validity-time.js';
 
+beforeEach(() => {
+  server.use(http.get('/api/products/:productId/prices', ({ params }) => HttpResponse.json({ ok: true, data: { prices: [{ id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' }] } })));
+});
+
+const saveAfterChecks = async () => {
+  await waitFor(() => expect(screen.queryByText(en.studioEditor.checking)).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+};
+
 it('saves reordered non-duplicated lines and workspace validity instants', async () => {
   const save = vi.fn();
   renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.click(screen.getByRole('button', { name: `${en.salesLinks.moveDown}: 1` }));
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ productIds: ['product-2', 'product-1', 'product-3'], listed: false, validFrom: null, validTo: null }));
 });
 
@@ -19,7 +34,7 @@ it('does not save an empty bundle', async () => {
   const save = vi.fn();
   renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, productIds: ['product-1'] }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.click(screen.getByRole('button', { name: en.common.remove }));
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).not.toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent(en.salesLinks.invalid);
 });
@@ -30,7 +45,7 @@ it('shows the configured cancel return address and submits it', async () => {
   renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, cancelReturnUrl }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   expect(screen.getByRole('textbox', { name: en.salesLinks.cancelReturnUrl })).toHaveValue(cancelReturnUrl);
   expect(screen.getByText(en.salesLinks.cancelReturnHelp)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ cancelReturnUrl }));
 });
 
@@ -38,7 +53,7 @@ it('submits null when the cancel return address is cleared', async () => {
   const save = vi.fn();
   renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, cancelReturnUrl: 'https://sales.example.test/offer' }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.cancelReturnUrl }));
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ cancelReturnUrl: null }));
 });
 
@@ -47,7 +62,7 @@ it('submits an entered cancel return address', async () => {
   const cancelReturnUrl = 'https://sales.example.test/offer#pricing';
   renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.type(screen.getByRole('textbox', { name: en.salesLinks.cancelReturnUrl }), cancelReturnUrl);
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ cancelReturnUrl }));
 });
 
@@ -59,7 +74,7 @@ it('round-trips unchanged variant metadata and accepts a platform cover path', a
   expect(screen.getByRole('textbox', { name: en.salesLinks.variantGroup })).toHaveValue(variantGroup);
   expect(screen.getByRole('textbox', { name: en.salesLinks.variantLabel })).toHaveValue(variantLabel);
   expect(screen.getByRole('textbox', { name: en.salesLinks.coverUrl })).toHaveValue(coverUrl);
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ variantGroup, variantLabel, coverUrl }));
 });
 
@@ -67,13 +82,85 @@ it('requires a complete variant pair and clears the saved fields when emptied', 
   const save = vi.fn();
   renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.variantGroup }));
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).not.toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent(en.salesLinks.invalid);
   await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.variantLabel }));
   await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.coverUrl }));
-  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  await saveAfterChecks();
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ variantGroup: null, variantLabel: null, coverUrl: null }));
+});
+
+it('allows an inactive draft with unpublished products but blocks activation', async () => {
+  const save = vi.fn();
+  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, active: false }} products={sampleBundleProducts.map((product) => ({ ...product, published: false }))} onSave={save} onCancel={() => undefined} />);
+  expect(screen.getByText(en.studioEditor.unpublished)).toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: en.salesLinks.active })).toBeDisabled();
+  await saveAfterChecks();
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
+});
+
+it('keeps an active link unsavable while prices are unavailable, then retries the prerequisite check', async () => {
+  let unavailable = true;
+  server.use(http.get('/api/products/:productId/prices', ({ params }) => unavailable
+    ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable prices' } }, { status: 500 })
+    : HttpResponse.json({ ok: true, data: { prices: [{ id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' }] } })));
+  const save = vi.fn();
+  renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  await screen.findByText(en.studioEditor.priceUnavailable);
+  await saveAfterChecks();
+  expect(save).not.toHaveBeenCalled();
+  unavailable = false;
+  await userEvent.click(screen.getByRole('button', { name: en.common.retry }));
+  await waitFor(() => expect(screen.queryByText(en.studioEditor.priceUnavailable)).not.toBeInTheDocument());
+  await saveAfterChecks();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it('requires a single eligible price and a shared currency before activation', async () => {
+  server.use(http.get('/api/products/:productId/prices', ({ params }) => {
+    const price = { id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: params['productId'] === 'product-1' ? 'EUR' : 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' };
+    return HttpResponse.json({ ok: true, data: { prices: params['productId'] === 'product-2' ? [price, { ...price, id: 'extra-price' }] : [price] } });
+  }));
+  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, active: false }} products={sampleBundleProducts} onSave={() => undefined} onCancel={() => undefined} />);
+  await screen.findByText(en.studioEditor.singlePrice);
+  expect(screen.getByText(en.studioEditor.currencies)).toBeInTheDocument();
+  expect(screen.getByRole('switch', { name: en.salesLinks.active })).toBeDisabled();
+});
+
+it.each(['cancel', 'save'])('opens a product-prefilled sales link from the URL and clears the query on %s', async (operation) => {
+  let created: ReturnType<typeof salesLinkInputSchema.parse> | null = null;
+  server.use(
+    http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [] } })),
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: sampleBundleProducts, stock: [] } })),
+    http.get('/api/tenant/routing', () => HttpResponse.json({ ok: true, data: { routing: { tenantHost: 'example.org', storageCorsOrigins: [], canonicalOrigin: 'https://example.org', customDomains: [], customDomainTarget: 'example.org', apexDomainsSupported: false, canAddCustomDomain: false } } })),
+    http.post('/api/sales-links', async ({ request }) => {
+      created = salesLinkInputSchema.parse(await request.json());
+      return HttpResponse.json({ ok: true, data: { salesLink: { ...sampleSalesLink, ...created } } });
+    }),
+  );
+  const root = createRootRoute();
+  const route = createRoute({ getParentRoute: () => root, path: '/panel/products/sales-links', component: SalesLinksPanel });
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel/products/sales-links?new=1&product=product-2'] }) });
+  await router.load();
+  renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
+  const editor = await screen.findByTestId('sales-link-editor');
+  const product = sampleBundleProducts.find((entry) => entry.id === 'product-2');
+  if (product === undefined) throw new Error('Missing product fixture');
+  expect(within(editor).getByText(`1. ${product.title}`)).toBeInTheDocument();
+  expect(within(editor).getAllByRole('button', { name: en.common.remove })).toHaveLength(1);
+  if (operation === 'cancel') await userEvent.click(within(editor).getByRole('button', { name: en.common.cancel }));
+  else {
+    await userEvent.type(within(editor).getByRole('textbox', { name: en.salesLinks.internalTitle }), 'New bundle');
+    await userEvent.type(within(editor).getByRole('textbox', { name: en.salesLinks.publicHeading }), 'Bundle heading');
+    await userEvent.type(within(editor).getByRole('textbox', { name: en.salesLinks.slug }), 'new-bundle');
+    await saveAfterChecks();
+  }
+  await waitFor(() => expect(screen.queryByTestId('sales-link-editor')).not.toBeInTheDocument());
+  expect(router.state.location.searchStr).toBe('');
+  expect(router.state.location.pathname).toBe('/panel/products/sales-links');
+  if (operation === 'save') expect(created).toMatchObject({ productIds: ['product-2'], active: false });
+  else expect(created).toBeNull();
 });
 
 describe('workspace validity time', () => {

@@ -8,7 +8,9 @@ import {
 import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
+import { lessonUsage } from './use-shared-edit.js';
 
 import {
   courseSchema,
@@ -134,12 +136,14 @@ describe('CoursesPanel courses tab', () => {
     );
 
     await renderCoursesPanel('/panel/courses/course-1');
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.archiveCourse }));
+    await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.more }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.courses.archiveCourse }));
     expect(screen.getByText(en.courses.archiveBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(archiveCalls).toBe(0);
-    await userEvent.click(screen.getByRole('button', { name: en.courses.archiveCourse }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.more }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.courses.archiveCourse }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.courses.archiveCourse }));
     expect(await screen.findByText(en.courses.empty)).toBeInTheDocument();
     expect(screen.queryByText(current.name)).not.toBeInTheDocument();
@@ -150,7 +154,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.courses.archived })).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByRole('button', { name: en.courses.manage })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: en.courses.manage })).toBeInTheDocument();
   });
 
   it('lists courses and creates a new one', async () => {
@@ -242,7 +246,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.type(screen.getByLabelText(en.common.description), 'Updated description');
     await userEvent.type(screen.getByLabelText(en.courses.salesUrl), 'https://courses.example.org/offer');
     await userEvent.type(screen.getByLabelText(en.courses.imageUrl), 'https://cdn.test/course.jpg');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(updatedInput).toMatchObject({
@@ -274,7 +278,7 @@ describe('CoursesPanel courses tab', () => {
     expect(toggle).not.toBeChecked();
     expect(screen.getByText(en.courses.publicVisibilityHelper)).toBeInTheDocument();
     await userEvent.click(toggle);
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(updatedInput).toEqual({ id: 'course-1', publiclyVisible: true }));
   });
@@ -312,7 +316,7 @@ describe('CoursesPanel courses tab', () => {
     const title = await screen.findByLabelText(en.courses.titleLabel);
     await userEvent.clear(title);
     await userEvent.type(title, ' New ');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', name: 'New' }]));
     await userEvent.clear(title);
     await userEvent.type(title, 'New');
@@ -321,7 +325,7 @@ describe('CoursesPanel courses tab', () => {
     expect(title).toHaveValue('New');
 
     await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toHaveLength(2));
     expect(saves.inputs[1]).toEqual({ id: 'course-1', publiclyVisible: true });
@@ -334,7 +338,7 @@ describe('CoursesPanel courses tab', () => {
     const title = await screen.findByLabelText(en.courses.titleLabel);
     await userEvent.clear(title);
     await userEvent.type(title, '  Spaced  ');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(title).toHaveValue('Spaced');
@@ -348,12 +352,12 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.clear(title);
     await userEvent.type(title, 'Renamed course');
     saves.changeStored({ description: 'Written elsewhere' });
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Renamed course' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toHaveLength(2));
     expect(saves.inputs).toEqual([
@@ -367,18 +371,18 @@ describe('CoursesPanel courses tab', () => {
     await renderCoursesPanel('/panel/courses/course-1');
 
     await userEvent.clear(await screen.findByLabelText(en.courses.salesUrl));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', salesUrl: null }]));
   });
 
-  it('sends only the id when nothing changed', async () => {
+  it('does not offer a save when nothing changed', async () => {
     const saves = detailsSaves(course({ imageUrl: 'https://cdn.test/course.jpg  ', salesUrl: 'https://courses.example.org/offer' }));
     await renderCoursesPanel('/panel/courses/course-1');
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.saveDetails }));
-
-    await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1' }]));
+    await screen.findByLabelText(en.courses.titleLabel);
+    expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument();
+    expect(saves.inputs).toEqual([]);
   });
 
   it('adds a chapter and a content entry through the module editor', async () => {
@@ -401,7 +405,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     await userEvent.type(await screen.findByLabelText(en.courses.newChapterName), 'Chapter One');
     await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
@@ -414,7 +419,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.type(screen.getByLabelText(en.courses.displayName), 'Watch this');
     await userEvent.click(screen.getByRole('button', { name: en.courses.addLesson }));
 
-    expect(await screen.findByText('Watch this')).toBeInTheDocument();
+    expect(await within(screen.getByTestId('module-card')).findByText('Watch this')).toBeInTheDocument();
     await waitFor(() => {
       expect(
         within(screen.getByTestId('module-card')).getByText(
@@ -469,7 +474,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     await userEvent.click(await screen.findByRole('combobox', { name: en.courses.lessonLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'Intro lesson' }));
@@ -503,7 +509,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     const sourceLabel = en.courses.sourceLesson({ name: 'Intro lesson' });
     expect(await screen.findByTestId('lesson-content-ct1')).not.toHaveTextContent(sourceLabel);
@@ -545,6 +552,7 @@ describe('CoursesPanel courses tab', () => {
     );
 
     await renderCoursesPanel('/panel/courses/course-1');
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const content = await screen.findByTestId('lesson-content-ct1');
 
     await userEvent.click(within(content).getByRole('button', { name: en.common.remove }));
@@ -582,7 +590,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     const moveDown = await screen.findByRole('button', {
       name: en.courses.moveModuleDown({ name: 'Module One' }),
@@ -593,7 +602,7 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(sentOrder).toEqual(['module-2', 'module-1']));
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -626,8 +635,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
-    const cards = await screen.findAllByTestId('module-card');
-    const handle = screen.getByTestId('module-drag-handle-module-1');
+    const cards = await screen.findAllByTestId('programme-module');
+    const handle = screen.getByTestId('tree-module-handle-module-1');
     const target = cards[1];
     if (!target) throw new Error('module drag target missing');
 
@@ -649,7 +658,7 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(sentOrder).toEqual(['module-2', 'module-1']));
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -688,13 +697,13 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
-    const cards = await screen.findAllByTestId('module-card');
+    const cards = await screen.findAllByTestId('programme-module');
     const target = cards[1];
     if (!target) throw new Error('module drop target missing');
-    drag(screen.getByTestId('module-drag-handle-module-1'), target);
+    drag(screen.getByTestId('tree-module-handle-module-1'), target);
 
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -703,7 +712,7 @@ describe('CoursesPanel courses tab', () => {
 
     try {
       await waitFor(() => {
-        const firstCard = screen.getAllByTestId('module-card')[0];
+        const firstCard = screen.getAllByTestId('programme-module')[0];
         if (!firstCard) throw new Error('no module card rendered');
         expect(within(firstCard).getByText('Module One')).toBeInTheDocument();
       });
@@ -750,6 +759,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const handle = await screen.findByTestId('lesson-drag-handle-ct1');
     const target = screen.getByTestId('lesson-content-ct2');
     const restingBackground = getComputedStyle(target).backgroundColor;
@@ -830,6 +840,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     drag(await screen.findByTestId('lesson-drag-handle-ct1'), screen.getByTestId('lesson-content-ct2'));
 
     await waitFor(() => {
@@ -884,6 +895,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const handle = await screen.findByTestId('lesson-drag-handle-ct1');
     const target = screen.getByTestId('lesson-content-ct2');
     const dataTransfer = { dropEffect: 'none', effectAllowed: 'uninitialized', setData: () => undefined };
@@ -918,7 +930,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     await userEvent.click(await screen.findByRole('button', { name: en.courses.detachModule }));
     await userEvent.click(await screen.findByTestId('module-detach-confirm'));
 
@@ -952,7 +965,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     await userEvent.click(await screen.findByRole('button', { name: en.courses.removeChapter }));
 
     expect(await screen.findByText(en.courses.removeChapterConfirmTitle)).toBeInTheDocument();
@@ -962,4 +976,112 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(savedChapters).toEqual([]));
   });
+
+  it('keeps unsaved course changes on Stay and saves before leaving through the navigation dialog', async () => {
+    const saves = detailsSaves(course());
+    await renderCoursesPanel('/panel/courses/course-1');
+    const title = await screen.findByLabelText(en.courses.titleLabel);
+    await userEvent.type(title, ' revised');
+    await userEvent.click(screen.getByRole('link', { name: en.courses.allCourses }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: en.studioEditor.stay }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(title).toHaveValue('Launch Kit revised');
+    expect(saves.inputs).toEqual([]);
+    await userEvent.click(screen.getByRole('link', { name: en.courses.allCourses }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.saveAndLeave }));
+    expect(await screen.findByRole('link', { name: en.courses.manage })).toBeInTheDocument();
+    expect(saves.inputs).toEqual([{ id: 'course-1', name: 'Launch Kit revised' }]);
+  });
+
+  it('creates a lesson only on submit and retries attachment with the saved lesson id', async () => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let creates = 0;
+    let attachments = 0;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/lessons', () => { creates += 1; return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'saved-lesson', name: 'New library lesson' }) } }); }),
+      http.post('/api/modules/update', async ({ request }) => {
+        attachments += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        expect(input.chapters?.[0]?.contents[0]).toMatchObject({ lessonId: 'saved-lesson', name: 'New library lesson' });
+        if (attachments === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'New library lesson');
+    expect(creates).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    const retry = await screen.findByRole('button', { name: en.studioEditor.retryAttach });
+    expect(creates).toBe(1);
+    expect(attachments).toBe(1);
+    expect(screen.getByRole('button', { name: en.studioEditor.leaveLibrary })).toBeInTheDocument();
+    await userEvent.click(retry);
+    expect(await screen.findByTestId('module-card')).toBeInTheDocument();
+    expect(creates).toBe(1);
+    expect(attachments).toBe(2);
+  });
+
+  it('warns once per shared module, preserves a cancelled chapter name and guards structural edits', async () => {
+    let modules = [courseModule({ id: 'shared-warning-module', courseIds: ['course-1', 'course-2'] })];
+    let changes = 0;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course(), course({ id: 'course-2', name: 'Second course' })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/modules/update', async ({ request }) => {
+        changes += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1?module=shared-warning-module');
+    const name = await screen.findByLabelText(en.courses.newChapterName);
+    await userEvent.type(name, 'First shared chapter');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent('Second course');
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(name).toHaveValue('First shared chapter');
+    expect(changes).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(name).toHaveValue(''));
+    await userEvent.type(name, 'Second shared chapter');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    await waitFor(() => expect(changes).toBe(2));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+it('derives lesson usage from every matching chapter and unions all module course ids', () => {
+  const chapter = { id: 'chapter', name: 'Chapter', contents: [{ id: 'a', name: 'A', lessonId: 'lesson-1' }, { id: 'b', name: 'B', lessonId: 'lesson-1' }] };
+  const usage = lessonUsage('lesson-1', [
+    courseModule({ courseIds: ['a', 'b'], chapters: [chapter, { ...chapter, id: 'second' }] }),
+    courseModule({ id: 'other', courseIds: ['b', 'c'], chapters: [chapter] }),
+    courseModule({ id: 'unused', courseIds: ['unused'], chapters: [] }),
+  ]);
+  expect(usage).toEqual({ courseIds: ['a', 'b', 'c'], chapters: 3 });
+});
+
+it('lifts, previews a bounded keyboard position, drops once and cancels without a mutation', async () => {
+  const commit = vi.fn();
+  renderWithProviders(<KeyboardReorderHandle name="Chapter" index={0} count={3} pending={false} onCommit={commit} testId="keyboard-reorder" />);
+  const handle = screen.getByTestId('keyboard-reorder');
+  handle.focus();
+  await userEvent.keyboard(' {ArrowDown}{ArrowDown}{ArrowDown}');
+  expect(commit).not.toHaveBeenCalled();
+  expect(handle).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.keyboard(' ');
+  expect(commit).toHaveBeenCalledExactlyOnceWith(2);
+  expect(handle).toHaveFocus();
+  await userEvent.keyboard(' {ArrowDown}{Escape}');
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(handle).toHaveAttribute('aria-pressed', 'false');
 });

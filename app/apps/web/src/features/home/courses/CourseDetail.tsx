@@ -10,6 +10,8 @@ import {
   FormLabel,
   List,
   ListItemText,
+  IconButton,
+  Menu,
   MenuItem,
   OutlinedInput,
   Paper,
@@ -20,7 +22,12 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { EditorSaveBar } from './EditorSaveBar.js';
+import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
+import { LessonForm } from './LessonsSection.js';
+import { useSharedEdit } from './use-shared-edit.js';
+import { useEditorNavigation } from '../use-unsaved-changes.js';
 
 import type { Chapter, Course, CourseLesson, CourseModule } from '#core/domain/index.js';
 
@@ -33,7 +40,6 @@ import { ImageAssetField } from '../ImageAssetField.js';
 import {
   Eyebrow,
   ReorderCard,
-  ReorderDragHandle,
   ReorderRow,
   TreeChapterTitle,
   TreeModuleTitle,
@@ -55,6 +61,7 @@ const contentSourceLabel = (
 };
 
 const ChapterEditor = ({
+  courseId, moduleId, chapters, chapterIndex, onReorderChapter, onMoveToChapter,
   chapter,
   lessons,
   onRename,
@@ -69,11 +76,17 @@ const ChapterEditor = ({
   canMoveDown,
   pending,
 }: {
+  courseId: string;
+  moduleId: string;
+  chapters: Chapter[];
+  chapterIndex: number;
+  onReorderChapter: (index: number) => void;
+  onMoveToChapter: (contentId: string, chapterId: string) => void;
   chapter: Chapter;
   lessons: CourseLesson[];
   onRename: (name: string) => void;
   onRemove: () => void;
-  onAddContent: (lessonId: string, name: string) => void;
+  onAddContent: (lessonId: string, name: string) => Promise<boolean>;
   onRemoveContent: (contentId: string, name: string) => void;
   onMoveContent: (contentId: string, direction: -1 | 1) => void;
   onReorderContent: (contentId: string, targetContentId: string) => void;
@@ -91,7 +104,7 @@ const ChapterEditor = ({
   const [draggedContentId, setDraggedContentId] = useState<string | null>(null);
   const [contentDropTargetId, setContentDropTargetId] = useState<string | null>(null);
 
-  const startContentDrag = (event: DragEvent<HTMLSpanElement>, contentId: string) => {
+  const startContentDrag = (event: DragEvent<HTMLButtonElement>, contentId: string) => {
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', contentId);
     setDraggedContentId(contentId);
@@ -122,15 +135,18 @@ const ChapterEditor = ({
     const fallback = lessons.find((lesson) => lesson.id === lessonId)?.name ?? '';
     const finalName = contentName.trim().length > 0 ? contentName.trim() : fallback;
     if (finalName.length === 0) return;
-    onAddContent(lessonId, finalName);
-    setContentName('');
-    setLessonId('');
-    setNameTouched(false);
+    void onAddContent(lessonId, finalName).then((saved) => {
+      if (!saved) return;
+      setContentName((current) => current === contentName ? '' : current);
+      setLessonId((current) => current === lessonId ? '' : current);
+      setNameTouched(false);
+    });
   };
 
   return (
     <Paper variant="outlined" sx={{ p: '0.9rem', display: 'grid', gap: '0.75rem' }}>
       <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <KeyboardReorderHandle name={chapter.name} index={chapterIndex} count={chapters.length} pending={pending} onCommit={onReorderChapter} testId={`chapter-drag-handle-${chapter.id}`} />
         <TreeChapterTitle component="span">{t.courses.chapterLabel}</TreeChapterTitle>
         <OutlinedInput
           size="small"
@@ -206,7 +222,7 @@ const ChapterEditor = ({
               }}
             >
               <ListItemText
-                primary={content.name}
+                primary={<Link to="/panel/courses/$courseId" params={{ courseId }} search={{ lesson: content.lessonId }}>{content.name}</Link>}
                 secondary={contentSourceLabel(lessons, content, t)}
                 sx={{ minWidth: 0 }}
               />
@@ -216,19 +232,8 @@ const ChapterEditor = ({
                 spacing="0.25rem"
                 sx={{ alignSelf: { xs: 'flex-end', sm: 'auto' }, flexWrap: 'wrap', justifyContent: 'flex-end' }}
               >
-                <ReorderDragHandle
-                  aria-hidden
-                  data-testid={`lesson-drag-handle-${content.id}`}
-                  draggable={!pending}
-                  pending={pending}
-                  onDragStart={(event) => startContentDrag(event, content.id)}
-                  onDragEnd={() => {
-                    setDraggedContentId(null);
-                    setContentDropTargetId(null);
-                  }}
-                >
-                  ⠿
-                </ReorderDragHandle>
+                <KeyboardReorderHandle name={content.name} index={index} count={chapter.contents.length} pending={pending} testId={`lesson-drag-handle-${content.id}`} onCommit={(target) => { const destination = chapter.contents[target]; if (destination) onReorderContent(content.id, destination.id); }} onDragStart={(event) => startContentDrag(event, content.id)} onDragEnd={() => { setDraggedContentId(null); setContentDropTargetId(null); }} />
+                <Select size="small" displayEmpty value="" disabled={pending} inputProps={{ 'aria-label': `${t.studioEditor.moveChapter}: ${content.name}` }} onChange={(event) => onMoveToChapter(content.id, event.target.value)}><MenuItem value="" disabled>{t.studioEditor.moveChapter}</MenuItem>{chapters.filter((entry) => entry.id !== chapter.id).map((entry) => <MenuItem key={entry.id} value={entry.id}>{entry.name}</MenuItem>)}</Select>
                 <Tooltip title={t.courses.moveContentUp({ name: content.name })}>
                   <span>
                     <Button
@@ -315,6 +320,8 @@ const ChapterEditor = ({
           </Button>
         </Box>
       </Box>
+      <Link to="/panel/courses/$courseId" params={{ courseId }} search={{ newLesson: moduleId, chapter: chapter.id }}>{t.studioEditor.createLesson}</Link>
+      <Typography variant="caption">{t.studioEditor.detachNote}</Typography>
     </Paper>
   );
 };
@@ -332,6 +339,7 @@ const move = <T,>(items: T[], index: number, direction: -1 | 1): T[] =>
   moveTo(items, index, index + direction);
 
 const ModuleCard = ({
+  courseId, moduleIndex, moduleCount, onReorderTo,
   module,
   lessons,
   onMoveUp,
@@ -347,12 +355,16 @@ const ModuleCard = ({
   canMoveDown,
   reorderPending,
 }: {
+  courseId: string;
+  moduleIndex: number;
+  moduleCount: number;
+  onReorderTo: (index: number) => void;
   module: CourseModule;
   lessons: CourseLesson[];
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDetach: () => void;
-  onDragStart: (event: DragEvent<HTMLSpanElement>) => void;
+  onDragStart: (event: DragEvent<HTMLButtonElement>) => void;
   onDragEnd: () => void;
   onDragOver: (event: DragEvent<HTMLElement>) => void;
   onDragLeave: (event: DragEvent<HTMLElement>) => void;
@@ -404,13 +416,19 @@ const ModuleCard = ({
   });
 
   const pending = updateModule.isPending || reorderPending;
-  const saveChapters = (chapters: Chapter[]) => updateModule.mutate({ id: module.id, chapters });
+  const shared = useSharedEdit('module', module.id, module.courseIds);
+  const saveChapters = async (chapters: Chapter[]): Promise<boolean> => {
+    if (pending || !await shared.confirm()) return false;
+    try { await updateModule.mutateAsync({ id: module.id, chapters }); return true; }
+    catch { return false; }
+  };
 
   const addChapter = (event: FormEvent) => {
     event.preventDefault();
     if (chapterName.trim().length === 0) return;
-    saveChapters([...module.chapters, { id: newId(), name: chapterName.trim(), contents: [] }]);
-    setChapterName('');
+    void saveChapters([...module.chapters, { id: newId(), name: chapterName.trim(), contents: [] }]).then((saved) => {
+      if (saved) setChapterName((current) => current === chapterName ? '' : current);
+    });
   };
 
   const renameChapter = (chapterId: string, name: string) =>
@@ -459,7 +477,20 @@ const ModuleCard = ({
       }),
     );
 
-  const renameModule = () => updateModule.mutate({ id: module.id, title: title.trim(), prefix: prefix.trim() || null });
+  const [savedNames, setSavedNames] = useState({ title: module.title, prefix: module.prefix ?? '' });
+  const namesDirty = title !== savedNames.title || prefix !== savedNames.prefix;
+  const renameModule = async (): Promise<boolean> => {
+    if (pending || title.trim().length === 0 || !await shared.confirm()) return false;
+    try {
+      await updateModule.mutateAsync({ id: module.id, title: title.trim(), prefix: prefix.trim() || null });
+      setTitle((current) => current === title ? title.trim() : current);
+      setPrefix((current) => current === prefix ? prefix.trim() : current);
+      setSavedNames({ title: title.trim(), prefix: prefix.trim() });
+      return true;
+    } catch { return false; }
+  };
+  const discardNames = () => { setTitle(savedNames.title); setPrefix(savedNames.prefix); };
+  const navigation = useEditorNavigation({ dirty: namesDirty, pending, save: renameModule, discard: discardNames });
 
   return (
     <ReorderCard
@@ -474,16 +505,7 @@ const ModuleCard = ({
       <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <TreeModuleTitle component="h3">{module.name}</TreeModuleTitle>
         <Box sx={{ flex: 1 }} />
-        <ReorderDragHandle
-          aria-hidden
-          data-testid={`module-drag-handle-${module.id}`}
-          draggable={!pending}
-          pending={pending}
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-        >
-          ⠿
-        </ReorderDragHandle>
+        <KeyboardReorderHandle name={module.name} index={moduleIndex} count={moduleCount} pending={pending} onCommit={onReorderTo} testId={`module-drag-handle-${module.id}`} onDragStart={onDragStart} onDragEnd={onDragEnd} />
         <Tooltip title={t.courses.moveModuleUp({ name: module.name })}>
           <span>
             <Button
@@ -534,13 +556,6 @@ const ModuleCard = ({
           />
           <FormHelperText>{t.courses.prefixHint}</FormHelperText>
         </FormControl>
-        <Button
-          variant="text"
-          disabled={pending || title.trim().length === 0 || (title.trim() === module.title && (prefix.trim() || null) === module.prefix)}
-          onClick={renameModule}
-        >
-          {t.courses.saveModule}
-        </Button>
       </Stack>
 
       <Divider />
@@ -556,20 +571,23 @@ const ModuleCard = ({
             <ChapterEditor
               key={chapter.id}
               chapter={chapter}
+              courseId={courseId} moduleId={module.id} chapters={module.chapters} chapterIndex={index}
+              onReorderChapter={(target) => { void saveChapters(moveTo(module.chapters, index, target)); }}
+              onMoveToChapter={(contentId, targetId) => { const content = chapter.contents.find((entry) => entry.id === contentId); if (content) void saveChapters(module.chapters.map((entry) => entry.id === chapter.id ? { ...entry, contents: entry.contents.filter((item) => item.id !== contentId) } : entry.id === targetId ? { ...entry, contents: [...entry.contents, content] } : entry)); }}
               lessons={lessons}
               pending={pending}
               canMoveUp={index > 0}
               canMoveDown={index < module.chapters.length - 1}
-              onMoveUp={() => moveChapter(index, -1)}
-              onMoveDown={() => moveChapter(index, 1)}
-              onRename={(name) => renameChapter(chapter.id, name)}
+              onMoveUp={() => { void moveChapter(index, -1); }}
+              onMoveDown={() => { void moveChapter(index, 1); }}
+              onRename={(name) => { void renameChapter(chapter.id, name); }}
               onRemove={() => setChapterToRemove(chapter)}
               onAddContent={(lessonId, name) => addContent(chapter.id, lessonId, name)}
               onRemoveContent={(contentId, name) => setContentToRemove({ chapterId: chapter.id, contentId, name })}
-              onMoveContent={(contentId, direction) => moveContent(chapter.id, contentId, direction)}
-              onReorderContent={(contentId, targetContentId) =>
-                reorderContent(chapter.id, contentId, targetContentId)
-              }
+              onMoveContent={(contentId, direction) => { void moveContent(chapter.id, contentId, direction); }}
+              onReorderContent={(contentId, targetContentId) => {
+                void reorderContent(chapter.id, contentId, targetContentId);
+              }}
             />
           ))
         )}
@@ -591,6 +609,9 @@ const ModuleCard = ({
         </Box>
       </Stack>
 
+      <EditorSaveBar dirty={namesDirty} pending={pending} disabled={title.trim().length === 0} onSave={() => void renameModule()} onDiscard={discardNames} />
+      {navigation.dialog}
+      {shared.dialog}
       {updateModule.isError ? <MutationError error={updateModule.error} /> : null}
 
       {chapterToRemove ? (
@@ -619,7 +640,7 @@ const ModuleCard = ({
           pending={pending}
           onClose={() => setChapterToRemove(null)}
           onConfirm={() => {
-            removeChapter(chapterToRemove.id);
+            void removeChapter(chapterToRemove.id);
             setChapterToRemove(null);
           }}
           confirmTestId="chapter-delete-confirm"
@@ -635,7 +656,7 @@ const ModuleCard = ({
           pending={pending}
           onClose={() => setContentToRemove(null)}
           onConfirm={() => {
-            removeContent(contentToRemove.chapterId, contentToRemove.contentId);
+            void removeContent(contentToRemove.chapterId, contentToRemove.contentId);
             setContentToRemove(null);
           }}
           confirmTestId="chapter-content-remove-confirm"
@@ -754,8 +775,8 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
     setPubliclyVisible(unlessRetyped(draft.publiclyVisible, sent.publiclyVisible));
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const saveAll = async (): Promise<boolean> => {
+    if (save.isPending || name.trim().length === 0) return false;
     const draft: CourseDetailsDraft = { name, description, imageUrl, salesUrl, publiclyVisible };
     const sent: Partial<CourseDetailsDraft> = {
       ...(draft.name === baseline.name ? {} : { name: draft.name.trim() }),
@@ -764,23 +785,23 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
       ...(draft.publiclyVisible === baseline.publiclyVisible ? {} : { publiclyVisible: draft.publiclyVisible }),
       ...(draft.salesUrl === baseline.salesUrl ? {} : { salesUrl: draft.salesUrl.trim() }),
     };
-    save.mutate({
-      id: course.id,
-      ...sent,
-      ...(sent.imageUrl === undefined ? {} : { imageUrl: sent.imageUrl || null }),
-      ...(sent.salesUrl === undefined ? {} : { salesUrl: sent.salesUrl || null }),
-    }, { onSuccess: () => acknowledge(draft, sent) });
+    try {
+      await save.mutateAsync({
+        id: course.id,
+        ...sent,
+        ...(sent.imageUrl === undefined ? {} : { imageUrl: sent.imageUrl || null }),
+        ...(sent.salesUrl === undefined ? {} : { salesUrl: sent.salesUrl || null }),
+      });
+      acknowledge(draft, sent); return true;
+    } catch { return false; }
   };
-
-  return (
+  const dirty = JSON.stringify({ name, description, imageUrl, salesUrl, publiclyVisible }) !== JSON.stringify(baseline);
+  const discard = () => { setName(baseline.name); setDescription(baseline.description); setImageUrl(baseline.imageUrl); setSalesUrl(baseline.salesUrl); setPubliclyVisible(baseline.publiclyVisible); };
+  const navigation = useEditorNavigation({ dirty, pending: save.isPending, save: saveAll, discard });
+  return <>
     <SectionCard
       title={t.courses.detailsHeading}
-      onSubmit={submit}
-      actions={(
-        <Button type="submit" variant="contained" disabled={save.isPending || name.trim().length === 0}>
-          {save.isPending ? t.courses.savingDetails : t.courses.saveDetails}
-        </Button>
-      )}
+      onSubmit={(event) => { event.preventDefault(); void saveAll(); }}
       data-testid="course-details-section"
     >
       <FormControl fullWidth>
@@ -861,7 +882,9 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
         />
       ) : null}
     </SectionCard>
-  );
+    <EditorSaveBar dirty={dirty} pending={save.isPending} disabled={name.trim().length === 0} onSave={() => void saveAll()} onDiscard={discard} />
+    {navigation.dialog}
+  </>;
 };
 
 export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () => void }) => {
@@ -871,6 +894,16 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const modules = useQuery(actions.modules);
   const lessons = useQuery(actions.lessons);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const location = useLocation();
+  const selection = new URLSearchParams(location.searchStr);
+  const selectedModuleId = selection.get('module');
+  const selectedLessonId = selection.get('lesson');
+  const newLessonModuleId = selection.get('newLesson');
+  const targetModule = modules.data?.modules.find((module) => module.id === newLessonModuleId && module.courseIds.includes(course.id));
+  const targetChapter = targetModule?.chapters.find((chapter) => chapter.id === selection.get('chapter'));
+  const sharedTarget = useSharedEdit('module', targetModule?.id ?? '', targetModule?.courseIds ?? []);
+  const attachLesson = useMutation({ ...actions.updateModule, onSuccess: async () => { await queryClient.invalidateQueries(actions.modulesInvalidates()); } });
   const archiveCourse = useMutation({
     ...actions.archiveCourse,
     onSuccess: async () => {
@@ -960,6 +993,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
 
   return (
     <PanelPage
+      width="wide"
       title={course.name}
       backTo={<PanelBackLink
         to="/panel/courses"
@@ -980,7 +1014,8 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
         </Button>
       }
     >
-      <Button color="error" onClick={() => setArchiveOpen(true)}>{t.courses.archiveCourse}</Button>
+      <IconButton aria-label={t.studioEditor.more} sx={{ alignSelf: 'flex-end' }} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
+      <Menu anchorEl={menu} open={menu !== null} onClose={() => setMenu(null)}><MenuItem onClick={() => { setMenu(null); setArchiveOpen(true); }}>{t.courses.archiveCourse}</MenuItem></Menu>
       <ConfirmDialog
         open={archiveOpen}
         title={t.courses.archiveCourse}
@@ -991,10 +1026,40 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
         onClose={() => setArchiveOpen(false)}
         onConfirm={() => archiveCourse.mutate({ courseId: course.id })}
       />
-      <CourseDetailsSection course={course} />
-      <AttachModuleForm courseId={course.id} modules={unattached} />
-      <HistoryPanel courseId={course.id} />
-
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(280px, 360px) minmax(0, 1fr)' }, gap: 3, alignItems: 'start' }}>
+      <Paper variant="outlined" sx={{ p: 2, position: { lg: 'sticky' }, top: 16, maxHeight: { lg: 'calc(100vh - 100px)' }, overflow: 'auto' }}>
+        <Typography variant="h6">{t.studioEditor.programme}</Typography>
+        <Button component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>{t.studioEditor.courseData}</Button>
+        {attached.map((module, index) => <ReorderCard key={module.id} data-testid="programme-module" variant="outlined" dropTarget={moduleDropTargetId === module.id} sx={{ my: 1, p: 1 }} onDragOver={(event) => {
+          if (!draggedModuleId || draggedModuleId === module.id || reorderPending) return;
+          event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setModuleDropTargetId(module.id);
+        }} onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setModuleDropTargetId(null);
+        }} onDrop={(event) => dropModule(event, module.id)}>
+          <Stack direction="row" sx={{ alignItems: 'center' }}>
+            <Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ module: module.id }}>{module.name}</Link>
+            <KeyboardReorderHandle name={module.name} index={index} count={attached.length} pending={reorderPending} testId={`tree-module-handle-${module.id}`} onCommit={(target) => reorderModules.mutate({ id: course.id, moduleOrder: moveTo(attached, index, target).map((entry) => entry.id) })} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', module.id); setDraggedModuleId(module.id); }} onDragEnd={() => { setDraggedModuleId(null); setModuleDropTargetId(null); }} />
+          </Stack>
+          {module.courseIds.length > 1 ? <Typography variant="caption">{t.studioEditor.shared({ count: module.courseIds.length })}</Typography> : null}
+          {module.chapters.map((chapter) => <Box key={chapter.id} sx={{ pl: 2, py: 1 }}><Typography variant="subtitle2">{chapter.name}</Typography>
+            {chapter.contents.map((content) => <Box key={content.id} sx={{ py: 0.5 }}><Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ lesson: content.lessonId }}>{content.name}</Link></Box>)}
+            <Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ newLesson: module.id, chapter: chapter.id }}>+ {t.studioEditor.createLesson}</Link>
+          </Box>)}
+        </ReorderCard>)}
+        <AttachModuleForm courseId={course.id} modules={unattached} />
+      </Paper>
+      <Stack spacing={2} sx={{ minWidth: 0 }}>
+      {selectedModuleId === null && selectedLessonId === null && newLessonModuleId === null ? <><CourseDetailsSection key={course.id} course={course} /><HistoryPanel courseId={course.id} /></> : null}
+      {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={() => void navigate({ to: `/panel/courses/${encodeURIComponent(course.id)}` })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}
+      {targetModule === undefined || targetChapter === undefined ? null : <LessonForm key={`${targetModule.id}:${targetChapter.id}`} lesson={null} onSaved={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: targetModule.id } })} target={{ module: targetModule.name, chapter: targetChapter.name, attach: async (lessonId, name) => {
+        if (!await sharedTarget.confirm()) throw new Error(t.studioEditor.cancelled);
+        const currentModule = queryClient.getQueryData<ModulesData>(actions.modules.queryKey)?.modules.find((entry) => entry.id === targetModule.id);
+        if (!currentModule?.chapters.some((chapter) => chapter.id === targetChapter.id)) throw new Error(t.courses.noChapters);
+        if (currentModule.chapters.some((chapter) => chapter.id === targetChapter.id && chapter.contents.some((content) => content.lessonId === lessonId))) return;
+        await attachLesson.mutateAsync({ id: currentModule.id, chapters: currentModule.chapters.map((chapter) => chapter.id === targetChapter.id ? { ...chapter, contents: [...chapter.contents, { id: newId(), lessonId, name }] } : chapter) });
+      } }} />}
+      {sharedTarget.dialog}
       <Box component="section">
         <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
           {t.courses.modulesHeading}
@@ -1005,10 +1070,12 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
           <StatusView state={{ kind: 'empty', title: t.courses.noModulesInCourse }} />
         ) : (
           <Stack useFlexGap spacing="1rem">
-            {attached.map((module, index) => (
+            {attached.map((module, index) => module.id !== selectedModuleId ? null : (
               <ModuleCard
                 key={module.id}
                 module={module}
+                courseId={course.id} moduleIndex={index} moduleCount={attached.length}
+                onReorderTo={(target) => reorderModules.mutate({ id: course.id, moduleOrder: moveTo(attached, index, target).map((entry) => entry.id) })}
                 lessons={lessons.data.lessons}
                 reorderPending={reorderPending}
                 canMoveUp={index > 0}
@@ -1041,6 +1108,8 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
             ))}
           </Stack>
         )}
+      </Box>
+      </Stack>
       </Box>
 
       {moduleToDetach ? (

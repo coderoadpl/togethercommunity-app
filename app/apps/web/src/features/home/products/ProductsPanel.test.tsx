@@ -16,6 +16,7 @@ import {
   type ProductStock,
   type ProductDownloadAssetMetadata,
   type StaffSpace,
+  type ConsentDefinition,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -69,6 +70,7 @@ const renderProductsPanel = async (
   seededAssets: ProductDownloadAssetMetadata[] = [],
   seededSpaces: StaffSpace[] = [],
   seededStock: ProductStock[] = [],
+  seededConsents: ConsentDefinition[] = [],
 ) => {
   let products = [...seededProducts];
   let prices = [...seededPrices];
@@ -222,7 +224,7 @@ const renderProductsPanel = async (
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/marketing/consent-definitions', () =>
-      HttpResponse.json({ ok: true, data: { definitions: [] } }),
+      HttpResponse.json({ ok: true, data: { definitions: seededConsents } }),
     ),
     http.post('/api/products/publish', () => {
       const draft = products.find((candidate) => !candidate.published);
@@ -288,6 +290,7 @@ const renderProductsPanel = async (
 describe('ProductsPanel', () => {
   it.each(['/panel/products', '/panel/products/draft-1'])('deletes a draft after confirmation from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
+    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
     expect(screen.getByText(en.products.deleteDraftBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
@@ -301,6 +304,7 @@ describe('ProductsPanel', () => {
 
   it.each(['/panel/products', '/panel/products/draft-1'])('shows an order-reference refusal from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
+    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     server.use(http.post('/api/products/delete', () => HttpResponse.json({
       ok: false,
       error: { code: 'validation', message: 'This product has orders and cannot be deleted', details: { productDraftRefusal: 'orders' } },
@@ -311,19 +315,19 @@ describe('ProductsPanel', () => {
 
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
     expect(router.state.location.pathname).toBe(entry);
-    expect(screen.getByText('Draft Course')).toBeInTheDocument();
+    expect(screen.getAllByText('Draft Course').length).toBeGreaterThan(0);
   });
 
   it.each(['/panel/products', '/panel/products/draft-1'])('does not offer draft deletion for a published product from %s', async (entry) => {
     await renderProductsPanel([], entry, initialProducts.map((product) => ({ ...product, published: true })));
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: en.products.deleteDraft })).not.toBeInTheDocument();
   });
 
   it('lists products and publishes a draft after confirmation', async () => {
     await renderProductsPanel();
 
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
 
     const publish = screen.getByRole('button', { name: en.products.publish });
     await waitFor(() => expect(publish).toBeEnabled());
@@ -332,7 +336,7 @@ describe('ProductsPanel', () => {
     expect(screen.getByRole('group', { name: en.products.publishPublicUrl })).toHaveTextContent(
       `${window.location.origin}/checkout/draft-1`,
     );
-    expect(screen.getByText(/25\.00/u)).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByText(/25\.00/u)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.products.publishConfirm }));
 
     await waitFor(() => {
@@ -513,7 +517,7 @@ describe('ProductsPanel', () => {
     await waitFor(() => expect(rendered.directUploadCalled()).toBe(true));
     expect(await screen.findByText('workbook.pdf')).toBeInTheDocument();
     expect(screen.getByText(en.products.downloadStatusReady)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: en.access.heading, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: en.studioEditor.gives, level: 2 })).toBeInTheDocument();
   });
 
   it('confirms before deleting a digital download asset', async () => {
@@ -721,7 +725,7 @@ describe('ProductsPanel', () => {
     expect(screen.getByLabelText(en.products.slugLabel)).toHaveAccessibleDescription(
       en.products.slugImmutableHint,
     );
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updatedProduct()).toMatchObject({
@@ -742,7 +746,7 @@ describe('ProductsPanel', () => {
     expect(channel).toHaveAccessibleDescription(en.products.salesChannelHelper);
     await user.click(channel);
     await user.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updatedProduct()).toMatchObject({ visibility: 'listed', salesChannel: 'sales_links_only' });
@@ -758,9 +762,10 @@ describe('ProductsPanel', () => {
     rendered.changeEditedProductElsewhere({ ...baseProduct, salesChannel: 'sales_links_only', visibility: 'unlisted' });
     expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelSalesLinksOnly);
     expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.unlisted);
+    expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument();
     await user.clear(title);
     await user.type(title, 'Renamed course');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.objectContaining({ title: 'Renamed course' })]);
@@ -777,7 +782,8 @@ describe('ProductsPanel', () => {
 
     await screen.findByRole('combobox', { name: en.products.visibilityLabel });
     expect(screen.queryByRole('combobox', { name: en.products.salesChannelLabel })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.not.objectContaining({ salesChannel: expect.anything() })]);
@@ -804,7 +810,7 @@ describe('ProductsPanel', () => {
     await user.click(within(screen.getByTestId('product-compliance')).getByRole('button'));
     await user.click(await screen.findByLabelText(en.productSafety.manufacturerName));
     await user.paste('Example Workshop');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.productSafety.incomplete);
     expect(bodies).toEqual([]);
     await user.click(screen.getByLabelText(en.productSafety.manufacturerAddress));
@@ -815,7 +821,7 @@ describe('ProductsPanel', () => {
     await user.paste('STAND-1');
     await user.click(screen.getByLabelText(en.productSafety.safetyWarnings));
     await user.paste('Keep away from open flame.');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({
       id: 'draft-1',
@@ -858,14 +864,14 @@ describe('ProductsPanel', () => {
     await user.click(outside);
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonName));
     await user.paste('Example EU Representative');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
     expect(bodies).toEqual([]);
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonAddress));
     await user.paste('Example Street 1, Warsaw');
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonEmail));
     await user.paste('eu-rep@example.com');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({
       compliance: expect.objectContaining({
@@ -937,7 +943,7 @@ describe('ProductsPanel', () => {
         await user.click(field);
         await user.paste(text);
       }
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
       expect(alert).not.toHaveTextContent(en.productSafety.incomplete);
@@ -953,7 +959,7 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const bodies = await renderLamp({ ...manufacturer, modelIdentifier: '' });
       await user.click(await screen.findByRole('switch', { name: en.productSafety.manufacturerOutsideEu }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent(en.productSafety.incomplete);
       expect(alert).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
@@ -976,7 +982,7 @@ describe('ProductsPanel', () => {
       for (const label of [en.productSafety.manufacturerName, en.productSafety.manufacturerAddress, en.productSafety.manufacturerEmail, en.productSafety.modelIdentifier, en.productSafety.safetyWarnings]) {
         await user.clear(screen.getByLabelText(label));
       }
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(within(screen.getByTestId('product-compliance')).queryByRole('alert')).not.toBeInTheDocument();
       expect(bodies).toEqual([expect.objectContaining({ compliance: null })]);
@@ -997,7 +1003,7 @@ describe('ProductsPanel', () => {
     }));
     await userEvent.click(await screen.findByRole('combobox', { name: en.shipx.parcelTemplateLabel }));
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
-    await userEvent.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({ id: 'draft-1', deliveryMethod: 'shipping', parcelTemplate: 'large' })]);
   });
@@ -1028,7 +1034,7 @@ describe('ProductsPanel', () => {
     await user.click(await screen.findByRole('switch', { name: en.personalization.enable }));
     await user.click(screen.getByLabelText(en.personalization.label));
     await user.paste('Add an engraving');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.personalization.incomplete);
     expect(rendered.updateInputs).toEqual([]);
     await user.click(screen.getByLabelText(en.personalization.inputLabel));
@@ -1040,7 +1046,7 @@ describe('ProductsPanel', () => {
     await user.click(screen.getByRole('switch', { name: en.personalization.requireCondition }));
     await user.click(screen.getByLabelText(en.personalization.condition));
     await user.paste('I understand a personalised item is made to my order.');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.objectContaining({
       id: 'draft-1',
@@ -1060,14 +1066,16 @@ describe('ProductsPanel', () => {
     if (baseProduct === undefined) throw new Error('Expected the base product fixture');
     const personalised: Product = { ...baseProduct, personalization: { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 200, condition: null } };
     const rendered = await renderProductsPanel([], '/panel/products/draft-1', [personalised]);
-    await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+    await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.not.objectContaining({ personalization: expect.anything() })]);
     await user.click(screen.getByRole('switch', { name: en.personalization.enable }));
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
     expect(rendered.updateInputs[1]).toMatchObject({ personalization: null });
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.type(screen.getByLabelText(en.products.titleLabel), ' again');
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(rendered.updateInputs).toHaveLength(3));
     expect(rendered.updateInputs[2]).not.toHaveProperty('personalization');
   });
@@ -1081,7 +1089,8 @@ describe('ProductsPanel', () => {
       images: [{ url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000001.webp', alt: 'Front view' }],
     };
     const rendered = await renderProductsPanel([], '/panel/products/draft-1', [withGallery]);
-    await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+    await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toHaveLength(1);
     expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1137,9 +1146,9 @@ describe('ProductsPanel', () => {
 
       await waitFor(() => expect(galleryItems()).toHaveLength(1));
       expect(screen.getByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 1, max: 12 }));
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
       await user.type(screen.getByLabelText(en.productGalleryField.altFor({ position: 1 })), '  Front view  ');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(1);
@@ -1155,7 +1164,7 @@ describe('ProductsPanel', () => {
       await user.click(moveLater);
       expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 2 }))).toHaveValue('First');
       expect(screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) })).toHaveFocus();
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
 
       await user.keyboard('{Enter}');
       expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 3 }))).toHaveValue('First');
@@ -1164,12 +1173,12 @@ describe('ProductsPanel', () => {
       await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       expect(galleryItems()).toHaveLength(2);
       expect(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) })).toHaveFocus();
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
 
       const alt = screen.getByLabelText(en.productGalleryField.altFor({ position: 1 }));
       await user.clear(alt);
       await user.type(alt, 'Third, moved up');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({
@@ -1183,7 +1192,8 @@ describe('ProductsPanel', () => {
 
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1200,7 +1210,7 @@ describe('ProductsPanel', () => {
       await waitFor(() => expect(galleryItems()).toHaveLength(3));
       expect(galleryAlt(3)).toHaveValue('Added elsewhere');
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ title: 'Draft Course updated' });
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1213,13 +1223,13 @@ describe('ProductsPanel', () => {
       server.use(http.post('/api/products/update', async () => { await update.hold; }, { once: true }));
 
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
       update.release();
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(galleryAlt(1)).toHaveValue('First');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('b', 'Second'), galleryImage('a', 'First')] });
       expect(rendered.updateInputs[1]).toMatchObject({ images: [galleryImage('a', 'First'), galleryImage('b', 'Second')] });
@@ -1229,14 +1239,14 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a')]);
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Saved alt');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
 
       rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('b', 'Changed outside the editor')]));
       expect(galleryAlt(1)).toHaveValue('Changed outside the editor');
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
     });
@@ -1253,7 +1263,7 @@ describe('ProductsPanel', () => {
 
       await user.clear(alt);
       await user.type(alt, 'Saved alt');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
       expect(rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalUpdatedAt);
@@ -1261,7 +1271,7 @@ describe('ProductsPanel', () => {
       expect(galleryAlt(1)).toHaveValue('Original alt');
 
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
@@ -1277,10 +1287,11 @@ describe('ProductsPanel', () => {
       await user.type(alt, 'Unsaved alt');
 
       act(() => { rendered.router.history.push('/panel/products/queried/draft-2'); });
-
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.discard }));
       expect(await screen.findByDisplayValue('Second alt')).toBeInTheDocument();
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
       expect(screen.queryByDisplayValue('Unsaved alt')).not.toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ id: 'draft-2' });
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1294,14 +1305,14 @@ describe('ProductsPanel', () => {
       await user.type(alt, '  Saved alt  ');
       onlineManager.setOnline(false);
       try {
-        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
         expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
         expect(rendered.queryClient.getQueryState(actions.products.queryKey)?.fetchStatus).toBe('paused');
         expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
         expect(galleryAlt(1)).toHaveValue('Saved alt');
 
         await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
         expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
         expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
         expect(rendered.updateInputs[1]).not.toHaveProperty('images');
@@ -1327,8 +1338,8 @@ describe('ProductsPanel', () => {
       }));
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), ' saved');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
-      expect(await screen.findByRole('button', { name: en.products.savingDetails })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
+      expect(await screen.findByRole('button', { name: en.common.loading })).toBeDisabled();
       await user.type(galleryAlt(1), ' then edited');
       release();
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
@@ -1340,7 +1351,7 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a', 'First')]);
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), '  ');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1464,8 +1475,8 @@ describe('ProductsPanel', () => {
       await waitFor(() => expect(galleryItems()).toHaveLength(3));
       expect(galleryAlt(1)).toHaveValue('New image');
       expect(galleryAlt(2)).toHaveValue('Another image');
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 3, max: 12 }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 3, max: 12 }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [...latest, uploaded] });
     });
@@ -1487,7 +1498,8 @@ describe('ProductsPanel', () => {
         reason === 'duplicate' ? en.productGalleryField.duplicate : en.productGalleryField.full({ max: 12 }),
       );
       expect(galleryItems()).toHaveLength(latest.length);
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
     });
@@ -1529,10 +1541,11 @@ describe('ProductsPanel', () => {
       await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
 
       expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeDisabled();
+      expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeDisabled();
+      expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
       release();
       await waitFor(() => expect(galleryItems()).toHaveLength(1));
-      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeEnabled();
+      expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled();
     });
 
     it('locks add, move and remove controls until an upload finishes', async () => {
@@ -1573,7 +1586,7 @@ describe('ProductsPanel', () => {
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       expect(screen.getByTestId('product-gallery-empty')).toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(1);
@@ -1587,7 +1600,8 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([...images]);
 
-      await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+      await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
 
       expect(screen.getByTestId('product-gallery-error')).toHaveTextContent(message);
       expect(rendered.updateInputs).toHaveLength(0);
@@ -1598,7 +1612,7 @@ describe('ProductsPanel', () => {
       const rendered = await renderWithGallery([{ url: 'not a url', alt: '' }]);
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(within(screen.getByTestId('product-gallery')).getByText(en.productGalleryField.invalidUrlAt({ position: 1 }))).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(0);
@@ -1613,7 +1627,7 @@ describe('ProductsPanel', () => {
       }, { status: 400 })));
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await within(screen.getByTestId('product-gallery')).findByText(en.productGalleryField.serverInvalid)).toBeInTheDocument();
     });
@@ -1632,7 +1646,8 @@ describe('ProductsPanel', () => {
     if (product === undefined) throw new Error('Expected the base product fixture');
     await renderProductsPanel([], '/panel/products', [{ ...product, published: true }]);
 
-    await userEvent.click(await screen.findByRole('button', { name: en.products.unpublish }));
+    await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.products.unpublish }));
     expect(await screen.findByText(en.products.unpublishConfirmBody)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.products.unpublishConfirm }));
 
@@ -1652,7 +1667,7 @@ describe('ProductsPanel', () => {
       },
     ]);
 
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
     expect(await screen.findByText(en.products.accessIssuesChip)).toBeInTheDocument();
     expect(screen.getByText(`${en.products.missingCoursesLabel}: ghost-course`)).toBeInTheDocument();
     expect(screen.getByText(`${en.products.missingLessonsLabel}: ghost-lesson`)).toBeInTheDocument();
@@ -1741,4 +1756,73 @@ it('reuses the upload control with replacement details and hides earlier version
   await user.upload(screen.getByLabelText(en.products.downloadFileInput), new File(['content'], 'corrected.pdf', { type: 'application/pdf' }));
   await waitFor(() => expect(completeBody).toEqual({ replacesAssetId: 'asset-2', versionNote: 'Corrected diagram' }));
   expect(beginBody).toMatchObject({ replacesAssetId: 'asset-2', fileName: 'corrected.pdf' });
+});
+
+it('publishes selected products sequentially, stops on the first failure and retries only the remaining selection', async () => {
+  const base = initialProducts[0];
+  if (base === undefined) throw new Error('Missing fixture');
+  let products = ['first', 'second', 'third'].map((id) => ({ ...base, id, title: id, slug: id }));
+  await renderProductsPanel([], '/panel/products', products);
+  const calls: string[] = [];
+  let fail = true;
+  let activeRequests = 0;
+  let maximumRequests = 0;
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products, stock: [] } })),
+    http.post('/api/products/publish', async ({ request }) => {
+      const input = updateProductInputSchema.parse(await request.json());
+      calls.push(input.id); activeRequests += 1; maximumRequests = Math.max(maximumRequests, activeRequests);
+      await Promise.resolve();
+      activeRequests -= 1;
+      if (input.id === 'second' && fail) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Publication failed' } }, { status: 500 });
+      products = products.map((product) => product.id === input.id ? { ...product, published: true } : product);
+      return HttpResponse.json({ ok: true, data: { product: products.find((product) => product.id === input.id) } });
+    }),
+  );
+  for (const id of ['first', 'second', 'third']) await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: ${id}` }));
+  await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await screen.findByText(`second: ${en.errors.messageInternal}`);
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(calls).toEqual(['first', 'second']);
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: first` })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: second` })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: third` })).toBeChecked();
+  fail = false;
+  const retry = within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await userEvent.click(retry);
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await waitFor(() => expect(screen.queryByTestId('product-bulk-actions')).not.toBeInTheDocument());
+  expect(calls).toEqual(['first', 'second', 'second', 'third']);
+  expect(maximumRequests).toBe(1);
+});
+
+it('keeps only checkout consents dirty after a partial product save and never resends successful details', async () => {
+  const rendered = await renderProductsPanel([], '/panel/products/draft-1', initialProducts, initialPrices, [], [], [], [{
+    id: 'newsletter', tenantId: 't1', key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+    documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active', createdAt: '2026-07-12T10:00:00.000Z', updatedAt: '2026-07-12T10:00:00.000Z',
+  }]);
+  let consentSaves = 0;
+  server.use(http.post('/api/products/access-items', () => {
+    consentSaves += 1;
+    if (consentSaves === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Consent save failed' } }, { status: 500 });
+    const product = rendered.updatedProduct();
+    return HttpResponse.json({ ok: true, data: { product: { ...product, checkoutConsentDefinitionIds: ['newsletter'] } } });
+  }));
+  await userEvent.type(await screen.findByLabelText(en.products.titleLabel), ' revised');
+  const consents = await screen.findByRole('combobox', { name: en.products.checkoutConsentsLabel });
+  await waitFor(() => expect(consents).not.toHaveAttribute('aria-disabled', 'true'));
+  await userEvent.click(consents);
+  await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+  await userEvent.keyboard('{Escape}');
+  expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+  await screen.findByText(en.studioEditor.partial({ done: 1, total: 2, section: en.products.checkoutConsentsHeading }));
+  expect(rendered.updateInputs).toHaveLength(1);
+  expect(consentSaves).toBe(1);
+  await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
+  expect(rendered.updateInputs).toHaveLength(1);
+  expect(consentSaves).toBe(2);
 });

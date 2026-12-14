@@ -3795,20 +3795,6 @@ export const BreakAnywhereText = styled(Typography)<AsElement>({ overflowWrap: '
 
 export const UnbrokenSegment = styled('span')({ whiteSpace: 'nowrap' });
 
-export const ReorderDragHandle = styled('span', {
-  shouldForwardProp: (prop) => prop !== 'pending',
-})<{ pending?: boolean }>(({ theme, pending }) => ({
-  alignItems: 'center',
-  color: theme.palette.text.secondary,
-  cursor: pending === true ? 'default' : 'grab',
-  display: 'inline-flex',
-  justifyContent: 'center',
-  minHeight: '2rem',
-  minWidth: '2rem',
-  opacity: pending === true ? 0.38 : 1,
-  userSelect: 'none',
-}));
-
 export const TreeCaret = styled(SvgIcon)(({ theme }) => ({
   fontSize: '1.15rem',
   color: theme.palette.text.secondary,

@@ -52,6 +52,7 @@ beforeEach(() => {
       HttpResponse.json({ ok: true, data: { attachments: [] } }),
     ),
     http.get('/api/lessons/references', () => HttpResponse.json(referencesPayload([]))),
+    http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
   );
 });
 
@@ -342,7 +343,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await waitFor(() => expect(preview).toBeEnabled());
     expect(screen.getByText(en.lessons.previewHelper)).toBeInTheDocument();
     await userEvent.click(preview);
-    await userEvent.click(screen.getByRole('button', { name: en.lessons.saveLesson }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(submittedPreview).toBe(true));
   });
@@ -399,7 +400,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     expect(preview).toBeChecked();
     expect(preview).toBeEnabled();
     await userEvent.click(preview);
-    await userEvent.click(screen.getByRole('button', { name: en.lessons.saveLesson }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(submittedPreview).toBe(false));
   });
@@ -529,19 +530,22 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     const { container } = await renderLessonsAt('/panel/lessons/new');
 
     await userEvent.click(screen.getByRole('combobox'));
-    await userEvent.click(await screen.findByRole('option', { name: 'HTML' }));
+    await userEvent.click(await screen.findByRole('option', { name: en.lessons.typeHtml }));
     await userEvent.click(screen.getByRole('button', { name: en.lessons.addBlock }));
 
-    const editor = await screen.findByLabelText(en.lessons.htmlLabel);
-    await user.click(editor);
+    await user.click(screen.getByRole('tab', { name: en.studioEditor.source }));
+    const source = await screen.findByLabelText(en.lessons.htmlLabel);
+    await user.click(source);
     await user.paste('<p>Safe body</p><script>window.__xss=1</script>');
-
+    expect(source).toHaveValue('<p>Safe body</p><script>window.__xss=1</script>');
+    await user.click(screen.getByRole('tab', { name: en.studioEditor.edit }));
+    const editor = screen.getByRole('textbox', { name: en.lessons.htmlLabel });
+    expect(editor).toHaveTextContent('Safe body');
+    expect(editor.querySelector('script')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: en.htmlEditor.toolbarBold }));
-    expect(editor).toHaveValue(
-      `<p>Safe body</p><script>window.__xss=1</script><strong>${en.htmlEditor.placeholderBold}</strong>`,
-    );
+    expect(editor.querySelector('strong')).toHaveTextContent(en.htmlEditor.placeholderBold);
 
-    await userEvent.click(screen.getByRole('tab', { name: en.htmlEditor.previewTab }));
+    await userEvent.click(screen.getByRole('tab', { name: en.studioEditor.preview }));
 
     const preview = await screen.findByTestId('html-preview');
     expect(preview).toHaveTextContent('Safe body');
@@ -562,7 +566,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
 
     const urlField = await screen.findByLabelText(en.lessons.linkUrlLabel);
     expect(urlField).toHaveAccessibleName(en.lessons.linkUrlLabel);
-    expect(urlField).toHaveAccessibleDescription(en.lessons.technicalFieldHint({ field: 'url' }));
+    expect(urlField).not.toHaveAccessibleDescription(en.lessons.technicalFieldHint({ field: 'url' }));
 
     await user.click(urlField);
     await user.paste('javascript:alert(1)');

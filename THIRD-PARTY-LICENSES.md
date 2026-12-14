@@ -80,28 +80,24 @@ platform-specific shared libraries installed under `node_modules` alongside
 sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
-[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry in the dependency policy; the full machine-checked exception
-registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in `app/scripts/license-lint.ts`.
+[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). The dependency
+policy accepts these libvips prebuilds under the owner decision of 2026-07-21;
+the machine-checked npm exception registry — fonts, datasets, permissive MIT
+variants and these prebuilds — lives in `app/scripts/license-lint.ts`.
 
-**Backup image / system libraries (proposed).**
-[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) proposes
-an exception for the closed list of Debian system libraries under GPL and LGPL
-terms that it names, loaded as unmodified, separately packaged shared libraries.
-Only the repository owner's personal approving review on PR #640 for the exact
-proposed head commit can approve it; that same head must pass the applicable
-repository merge gates. Before a change that adds this image merges, the
-approved SHA, review link and date must be recorded in `app/CLAUDE.md`.
-Approval does not carry over to another head. Until that record exists, the
-licensing rule applies without exception and no such image may be added.
-The record holds the full scope and conditions, including copyright notices,
-licence texts, exact source versions, source availability for as long as the
-image is offered, and no library code copied into the application. Any other
-copyleft dependency, including any AGPL library, needs a new dated decision.
+**Backup image / system libraries (approved 2026-12-14).**
+[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) records
+the owner-approved exception for its closed list of Debian system libraries
+under GPL and LGPL terms, loaded as unmodified, separately packaged shared
+libraries. The extension approved in the same review covers the unmodified CA
+certificate bundle from `ca-certificates` (Mozilla certificate data, MPL-2.0),
+with its copyright notice and exact source version, and the Debian licence
+texts from `base-files`. The record holds the approved SHA, review link, date,
+full scope and conditions. Any other copyleft dependency, including any AGPL
+library, needs a new dated decision.
 
-The image recipe on this branch specifies the following runtime inventory;
-this is not an approval or an expansion of the proposed exception.
+The image recipe specifies the following runtime inventory, which does not
+expand the closed exception.
 The shared libraries come from `libc6`, `libcom-err2`, `libffi8`, `libgcc-s1`,
 `libgmp10`, `libgnutls30`, `libgssapi-krb5-2`, `libhogweed6`, `libidn2-0`,
 `libk5crypto3`, `libkeyutils1`, `libkrb5-3`, `libkrb5support0`,

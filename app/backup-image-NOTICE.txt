@@ -29,8 +29,12 @@ download it and every source file it lists from the same directory. Distributors
 must keep these exact sources obtainable for as long as the image is offered.
 
 base-files contributes only the standard licence texts, not program code.
-ca-certificates contributes only the certificate bundle (Mozilla certificate
-data, MPL-2.0), not its update scripts. libzstd is dual licensed; this image
+ca-certificates contributes only the unmodified certificate bundle (Mozilla
+certificate data, MPL-2.0), not its update scripts. Its copyright notice is in
+/usr/share/licenses/ca-certificates, and its exact source version is recorded
+alongside the other packages in /usr/share/licenses/PACKAGES.tsv. The CA bundle
+and base-files licence texts are covered by the extension approved on 2026-12-14
+in app/docs/decisions/2026-12-13-backup-jobs.md. libzstd is dual licensed; this image
 uses its BSD-3-Clause option and preserves the MIT component notices.
 
 psql loads GNU Readline (GPL-3.0-or-later) as an unmodified, separately

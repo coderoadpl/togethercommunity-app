@@ -60,13 +60,12 @@ argument. The image labels `org.opencontainers.image.version` and
 
 ## Database backup runner
 
-The alerting and library exceptions in
-[the backup jobs record](decisions/2026-12-13-backup-jobs.md) are proposed,
-not approved. The current doctrine applies without exception until the required
-approved SHA, review link and date are recorded in `app/CLAUDE.md`. This branch
-contains a runner and an image recipe, not scheduled cluster jobs. The runner's
-direct SMS path and the recipe's copyleft libraries do not authorize adding
-those jobs or this image before that record exists.
+The alerting and backup image exceptions were approved by the repository owner
+on 2026-12-14; [the backup jobs record](decisions/2026-12-13-backup-jobs.md)
+holds the approved SHA, review link, scope and conditions, including the CA
+certificate bundle and Debian licence texts extension. This branch contains a
+runner and an image recipe, not scheduled cluster jobs. The decision approves
+these exceptions, not any commit, merge or deployment.
 
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
 with `app/` as the build context. No release workflow publishes or signs it yet;
@@ -169,8 +168,8 @@ repository ships no check of backup age scheduled outside the cluster. Such a
 check must run on its own schedule with read-only object storage access and
 page only through `.github/actions/alert-gate`, like every other monitor, so it
 can still alert when a backup is missed or the cluster is unreachable. The
-proposed exception covers
-only the four cluster jobs, not an external sender. Running this runner's
+[approved exception](decisions/2026-12-13-backup-jobs.md) covers only the four
+cluster jobs, not an external sender. Running this runner's
 `monitor` mode outside the cluster sends no SMS itself and only reports failure
 through its exit code and structured logs.
 

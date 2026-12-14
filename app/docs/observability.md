@@ -53,21 +53,10 @@ The repository owner approved it on 2026-12-14 with a personal approving review
 on PR #640 for the exact head commit; the approved SHA, review link and date
 are in `app/CLAUDE.md` (Alerting). The exception covers only those four jobs:
 every other monitor still pages only through the gate, and any other sender of
-SMS outside the gate needs a new dated decision. These jobs are not in the
-repository yet.
-
-This branch contains the four runner modes, not scheduled cluster jobs. A
-handled failed run currently attempts one SMS directly through SNS; that
-behaviour is not authorized by the pending proposal. This path is reached only
-if the argument parsed to one of the four modes and the kubelet-injected
-`KUBERNETES_SERVICE_HOST` is present and non-empty. The request has no SDK retry,
-even if its response is lost. On a failure outside a cluster pod, or with an
-unknown mode, the runner sends no SMS itself, logs `alert-skipped` with cause
-`outside-cluster` or `invalid-mode`, and exits with code 1. A healthy run sends
-nothing and logs no alert skip. A check of backup age outside the cluster must
-page only through `.github/actions/alert-gate`, like every other monitor, not
-through the runner's direct SNS path. The settings are documented in
-[Database backup runner](kubernetes.md#database-backup-runner).
+SMS outside the gate needs a new dated decision. The four runner modes, their
+cluster-only direct SMS path, and their settings are documented in
+[Database backup runner](kubernetes.md#database-backup-runner); schedules are
+not included in this branch.
 
 ### How it is implemented
 

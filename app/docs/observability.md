@@ -53,8 +53,10 @@ The repository owner approved it on 2026-12-14 with a personal approving review
 on PR #640 for the exact head commit; the approved SHA, review link and date
 are in `app/CLAUDE.md` (Alerting). The exception covers only those four jobs:
 every other monitor still pages only through the gate, and any other sender of
-SMS outside the gate needs a new dated decision. These jobs are not in the
-repository yet.
+SMS outside the gate needs a new dated decision. The four runner modes, their
+cluster-only direct SMS path, and their settings are documented in
+[Database backup runner](kubernetes.md#database-backup-runner); the repository
+holds no schedules for them yet.
 
 ### How it is implemented
 

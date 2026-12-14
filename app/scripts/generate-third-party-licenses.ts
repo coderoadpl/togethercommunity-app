@@ -77,6 +77,19 @@ await Promise.all(
   }),
 );
 
+const backupLibraries = z.array(z.tuple([
+  z.string().regex(/^[a-z0-9][a-z0-9+.-]+$/u),
+  z.enum(['copyleft', 'permissive']),
+])).min(1).parse(readFileSync(join(rootDir, 'backup-image-libraries.tsv'), 'utf8').trim().split('\n').map((line) => line.split('\t')))
+  .map(([name]) => `\`${name}\``);
+const backupLibraryWords = `The shared libraries come from ${backupLibraries.slice(0, -1).join(', ')} and ${backupLibraries.at(-1) ?? ''}.`.split(' ');
+const backupLibraryLines: string[] = [];
+for (const word of backupLibraryWords) {
+  const previous = backupLibraryLines.at(-1);
+  if (previous === undefined || previous.length + word.length + 1 > 78) backupLibraryLines.push(word);
+  else backupLibraryLines[backupLibraryLines.length - 1] = `${previous} ${word}`;
+}
+
 const header = `# Third-party licenses
 
 This list covers every production and development dependency recorded in
@@ -159,10 +172,39 @@ platform-specific shared libraries installed under \`node_modules\` alongside
 sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
-[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry in the dependency policy; the full machine-checked exception
-registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in \`app/scripts/license-lint.ts\`.
+[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). The dependency
+policy accepts these libvips prebuilds under the owner decision of 2026-07-21;
+the machine-checked npm exception registry — fonts, datasets, permissive MIT
+variants and these prebuilds — lives in \`app/scripts/license-lint.ts\`.
+
+**Backup image / system libraries (approved 2026-12-14).**
+[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) records
+the owner-approved exception for its closed list of Debian system libraries
+under GPL and LGPL terms, loaded as unmodified, separately packaged shared
+libraries. The extension approved in the same review covers the unmodified CA
+certificate bundle from \`ca-certificates\` (Mozilla certificate data, MPL-2.0),
+with its copyright notice and exact source version, and the Debian licence
+texts from \`base-files\`. The record holds the approved SHA, review link, date,
+full scope and conditions. Any other copyleft dependency, including any AGPL
+library, needs a new dated decision.
+
+The image recipe specifies the following runtime inventory, which does not
+expand the closed exception.
+${backupLibraryLines.join('\n')} \`libzstd1\` is dual licensed
+(BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
+its MIT component notices. \`base-files\` contributes only licence texts;
+\`ca-certificates\` contributes only the certificate bundle (Mozilla certificate
+data, MPL-2.0). \`postgresql-client-17\` supplies \`psql\` and \`pg_dump\`. Package
+copyright notices are in \`/usr/share/licenses/<package>\` and referenced standard
+licence texts in \`/usr/share/common-licenses\`. Exact binary and source versions
+are in \`/usr/share/licenses/PACKAGES.tsv\`; exact-version source download
+directions are in \`/usr/share/licenses/SOURCES.tsv\` and
+\`/usr/share/licenses/NOTICE\`. Node.js and age notices are in
+\`/usr/share/licenses/node\` and \`/usr/share/licenses/age\`; Go standard library
+and age non-test module licence texts and copyright notices, with exact versions
+and source URLs, are in \`/usr/share/licenses/age-go-modules\`. Bundled npm licence
+texts and attribution notices are in
+\`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt\`.
 
 **\`app/adapters/invoicing/xsd/\`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are

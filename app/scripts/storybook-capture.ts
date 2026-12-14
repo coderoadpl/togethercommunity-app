@@ -5,7 +5,8 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
-import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { createVisualCapture } from './visual-browser-setup.js';
+import { prepareStorybookCapture, screenshotStorybookCapture } from './storybook-capture-runtime.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
@@ -160,18 +161,9 @@ try {
         const captureStartedAt = Date.now();
         let failure: string | undefined;
         try {
-          const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
-          await page.goto(`http://${host}:${address.port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
-          await spec.ready(page);
-          if (!serverHtmlScreenNames.has(screen) && !componentScreenNames.has(screen)) await page.waitForFunction(() => document.documentElement.dataset['fixtureReady'] === 'true');
-          await settlePage(page, spec.waitForNetworkIdle ?? true);
-          if (spec.settled) {
-            await spec.settled(page);
-            await waitForPaint(page);
-          }
-          if (spec.fullPage) await rasterizeFullDocument(page);
+          await prepareStorybookCapture(page, spec, viewport.name, address.port);
         } catch (error) { failure = String(error); }
-        await page.screenshot({ path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+        await screenshotStorybookCapture(page, spec, join(shots, `${file}.png`));
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;
         if (size <= minBytes) failure = [failure, `${file} is only ${size} bytes (expected > ${minBytes})`].filter(Boolean).join('; ');

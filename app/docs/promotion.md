@@ -77,7 +77,8 @@ when the merge request itself answers with a server error. The `ci` push run is
 then missing. `main-watchdog` reports `main-delivery` failing on its ci run part
 from 10 minutes after the commit, and on its deployment part from 30 minutes if
 production health reports another commit. It does not check Vercel build status
-or dispatch a release. The two parts form one delivery incident; see
+or dispatch a release. The two parts form one delivery incident: one FAILED SMS, and nothing more
+while the owner fixes one part after the other; see
 [Main watchdog](observability.md#main-watchdog).
 
 1. Confirm on the commit page

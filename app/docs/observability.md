@@ -411,8 +411,10 @@ checks something else.
 
 `.github/workflows/main-watchdog.yml` checks whether the head of `main` has a
 `ci` push run and whether production health reports that commit. It detects a
-missing CI push event or a production SHA mismatch, not a missing Vercel build,
-signed release or delivery-pin update. Production delivery is the
+missing CI push event and a production SHA mismatch. It does not inspect Vercel
+builds, signed releases or the delivery pin directly, so a release that was not
+published or a pin that was not updated shows up only as a SHA mismatch from 30
+minutes after the commit. Production delivery is the
 [owner-run signed release route](promotion.md#runbook); the watchdog does not
 perform it. It runs every ten minutes (at minutes 7, 17, … 57) and on
 `workflow_dispatch`, on plain Node without an install
@@ -426,7 +428,7 @@ only in the reason text:
 
 | Part | Judged from | Passes when |
 | --- | --- | --- |
-| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (success is not required), or the owner acknowledged the head commit (below). |
+| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (a red run belongs to CI; a missing one means no release tag), or the owner acknowledged the head commit (below). |
 | deployment | 30 minutes after the commit time | `/api/health` on `PROD_HEALTH_HOST` reports the head commit as its `sha`. |
 
 The health endpoint's commit is the only deployment evidence. The `Production`
@@ -605,8 +607,8 @@ wipes them again.
 
 Production scheduled work follows the
 [Kubernetes scheduled-endpoint contract](kubernetes.md#scheduled-endpoints):
-the packaged app disables in-process tickers and the shipped production overlay
-suspends CronJobs until owner activation through the private operations runbook.
+the packaged Kubernetes app configuration disables in-process tickers and the
+shipped production overlay suspends CronJobs until owner activation through the private operations runbook.
 Vercel's `app/vercel.json` is not evidence that production scheduling is active.
 Staging and Preview remain on Vercel without production cron invocations.
 `scheduler-freshness` reports `skipped` with `scheduler runs only on production`

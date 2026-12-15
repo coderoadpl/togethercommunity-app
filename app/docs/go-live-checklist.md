@@ -88,9 +88,10 @@ repository has no rotation tool.
 Production boot rejects every `PAYMENT_PROVIDER` value except `stripe`. The
 fake adapter remains available outside production for local and staging use.
 
-**OWNER ACTION:** Set `PAYMENT_PROVIDER=stripe` in the production runtime
-configuration through the owner-controlled path in the private operations runbook;
-see the [Kubernetes environment contract](kubernetes.md#environment).
+**OWNER ACTION:** Confirm that the production runtime carries
+`PAYMENT_PROVIDER=stripe`. The packaged production overlay sets it (see the
+[Kubernetes environment contract](kubernetes.md#environment)); any override goes
+through the owner-controlled path in the private operations runbook.
 
 Open **Integrations → Stripe** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
@@ -144,9 +145,9 @@ path in the private operations runbook.
 Send a transactional test message from the production deployment.
 
 Queued messages leave the outbox only when something drains it. The packaged
-production Node runtime disables in-process tickers and relies on Kubernetes
-CronJobs; the shipped production overlay suspends those jobs until owner
-activation. Verify activation through the private operations runbook and confirm
+Kubernetes app configuration sets `NODE_BACKGROUND_TICKERS_ENABLED=false`, so
+production relies on Kubernetes CronJobs; the shipped production overlay
+suspends those jobs until owner activation. Verify activation through the private operations runbook and confirm
 that a test message reaches the inbox rather than staying queued. The
 [scheduled-endpoint contract](kubernetes.md#scheduled-endpoints) describes
 `GET /api/internal/dispatch-email` and its `Authorization: Bearer $CRON_SECRET`
@@ -159,8 +160,9 @@ production scheduler is running.
 
 Production boot rejects the default `SECURE_COOKIES=false` and requires `true`.
 
-**OWNER ACTION:** Set `SECURE_COOKIES=true` in the production runtime
-configuration through the owner-controlled path in the private operations runbook.
+**OWNER ACTION:** Confirm that the production runtime carries
+`SECURE_COOKIES=true`. The packaged Kubernetes app configuration sets it; any
+override goes through the owner-controlled path in the private operations runbook.
 
 Sign in on the production origin, open the browser developer tools, and confirm
 the session cookie has `Secure`, `HttpOnly`, and `SameSite=Lax`.

@@ -28,7 +28,7 @@ export const useEditorNavigation = ({ dirty, pending, save, discard }: {
       createElement(Button, { disabled: pending, variant: 'contained', onClick: () => { void save().then((saved) => { if (saved) proceed(); }); } }, t.studioEditor.saveAndLeave),
     ),
   );
-  return { dialog, allow: () => { allowRef.current = true; } };
+  return { dialog, cancel: close, allow: () => { allowRef.current = true; } };
 };
 
 export const useUnsavedChanges = (dirty: boolean, message: string) => {

@@ -548,6 +548,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const durationInputRef = useRef<HTMLInputElement | null>(null);
   const showBunnyPrivacyNote =
     tenantSecrets.isSuccess && !tenantSecrets.data.secrets.some((secret) => secret.key === 'bunny.securityKey');
   const inPublicCourse =
@@ -588,12 +589,12 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   };
   const save = async (navigateAfter = true): Promise<boolean> => {
     if (pending || name.trim().length === 0) return false;
-    if (lesson !== null && (!modules.isSuccess || !references.isSuccess)) { setValidationError(t.studioEditor.usageUnavailable); return false; }
+    if (lesson !== null && (!modules.isSuccess || !references.isSuccess)) { setValidationError(t.studioEditor.usageUnavailable); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     setValidationError(null);
     const parsed = parseBlocks(blocks, t);
-    if (!parsed.ok) { setValidationError(parsed.message); return false; }
+    if (!parsed.ok) { setValidationError(parsed.message); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     const durationMinutes = duration === '' ? null : Number(duration);
-    if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); return false; }
+    if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); navigation.cancel(); requestAnimationFrame(() => durationInputRef.current?.focus()); return false; }
     if (!await shared.confirm()) return false;
     try {
       const saved = created ?? (lesson ? await updateLesson.mutateAsync({ id: lesson.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
@@ -628,6 +629,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
         <FormLabel htmlFor="lesson-duration">{t.lessons.durationLabel}</FormLabel>
         <OutlinedInput
           id="lesson-duration"
+          inputRef={durationInputRef}
           size="small"
           type="number"
           value={duration}

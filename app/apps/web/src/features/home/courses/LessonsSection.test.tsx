@@ -126,8 +126,9 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
       expect(requests).toEqual([]);
       expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
       if (mode === 'leave') {
-        await userEvent.click(screen.getByRole('button', { name: en.studioEditor.stay }));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(screen.getByRole('alert')).toHaveTextContent(en.lessons.durationInvalid);
+        await waitFor(() => expect(duration).toHaveFocus());
       }
     }
     fireEvent.change(duration, { target: { value: '' } });

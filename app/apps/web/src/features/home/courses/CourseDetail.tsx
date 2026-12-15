@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useState, type DragEvent, type FormEvent } from 'react';
 import {
   Alert,
   Box,
@@ -901,6 +901,9 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const [defaultModuleId, setDefaultModuleId] = useState<string | undefined>();
   const selectedLessonId = selection.get('lesson');
   const newLessonModuleId = selection.get('newLesson');
+  useEffect(() => {
+    if (selectedModuleId !== null && modules.isSuccess && !modules.data.modules.some((module) => module.id === selectedModuleId && module.courseIds.includes(course.id))) void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: {}, replace: true });
+  }, [course.id, modules.data, modules.isSuccess, navigate, selectedModuleId]);
   const targetModule = modules.data?.modules.find((module) => module.id === newLessonModuleId && module.courseIds.includes(course.id));
   const targetChapter = targetModule?.chapters.find((chapter) => chapter.id === selection.get('chapter'));
   const sharedTarget = useSharedEdit('module', targetModule?.id ?? '', targetModule?.courseIds ?? []);
@@ -1055,7 +1058,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
       </Paper>
       <Stack spacing={2} sx={{ minWidth: 0 }}>
       {selectedModuleId === null && selectedLessonId === null && newLessonModuleId === null ? <><CourseDetailsSection key={course.id} course={course} /><HistoryPanel courseId={course.id} /></> : null}
-      {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={() => void navigate({ to: `/panel/courses/${encodeURIComponent(course.id)}` })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}
+      {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={(id) => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { lesson: id } })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}
       {targetModule === undefined || targetChapter === undefined ? null : <LessonForm key={`${targetModule.id}:${targetChapter.id}`} lesson={null} onSaved={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: targetModule.id } })} target={{ module: targetModule.name, chapter: targetChapter.name, attach: async (lessonId, name) => {
         if (!await sharedTarget.confirm()) throw new Error(t.studioEditor.sharedEditCancelled);
         const currentModule = queryClient.getQueryData<ModulesData>(actions.modules.queryKey)?.modules.find((entry) => entry.id === targetModule.id);

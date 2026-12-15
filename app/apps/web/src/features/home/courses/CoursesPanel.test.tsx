@@ -186,6 +186,34 @@ describe('CoursesPanel courses tab', () => {
     expect(router.state.location.searchStr).toContain('lesson=lesson-1');
   });
 
+  it('guards lesson edits made while a save is in flight', async () => {
+    let current = lesson();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let saving = false;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'Chapter', contents: [{ id: 'ct2', name: 'Next lesson', lessonId: 'lesson-2' }] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [current, lesson({ id: 'lesson-2', name: 'Next lesson' })] } })),
+      http.get('/api/lessons/references', () => HttpResponse.json({ ok: true, data: { references: { lessonId: current.id, lessonName: current.name, chapters: [], courses: [], products: [], progressCount: 0 } } })),
+      http.post('/api/lessons/update', async () => { saving = true; await held; current = { ...current, name: 'Submitted name' }; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?lesson=lesson-1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(saving).toBe(true));
+    expect(name).toBeEnabled();
+    fireEvent.change(name, { target: { value: 'Newer unsaved name' } });
+    release();
+    await waitFor(() => expect(current.name).toBe('Submitted name'));
+    await waitFor(() => expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled());
+    await userEvent.click(screen.getByRole('link', { name: 'Next lesson' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(en.common.unsavedChanges);
+    expect(router.state.location.searchStr).toContain('lesson=lesson-1');
+    expect(name).toHaveValue('Newer unsaved name');
+  });
+
   it('shows an empty course hint without an empty Modules heading', async () => {
     server.use(
       http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),

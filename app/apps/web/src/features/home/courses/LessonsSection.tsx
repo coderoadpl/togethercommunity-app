@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import {
   Box,
   Button,
@@ -538,6 +538,8 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const errorId = 'lesson-form-error';
   const [baseline, setBaseline] = useState({ name, duration, isPreview, blocks });
   const currentSnapshot = JSON.stringify({ name, duration, isPreview, blocks });
+  const latestSnapshot = useRef(currentSnapshot);
+  useLayoutEffect(() => { latestSnapshot.current = currentSnapshot; }, [currentSnapshot]);
   const dirty = currentSnapshot !== JSON.stringify(baseline);
   const modules = useQuery(actions.modules);
   const usage = lessonUsage(lesson?.id ?? '', modules.data?.modules ?? []);
@@ -602,6 +604,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
       if (lesson === null) setCreated(saved);
       await invalidate();
       if (!await attachSaved(saved) || !mounted.current) return false;
+      if (latestSnapshot.current !== currentSnapshot) return false;
       if (navigateAfter) { navigation.allow(); onSaved(saved.id); }
       return true;
     } catch { return false; }

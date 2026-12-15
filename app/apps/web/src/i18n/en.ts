@@ -4667,7 +4667,7 @@ export const en: Messages = {
     contactUnchanged: 'This address already exists and was not modified.',
     contactArchived: 'This address is archived. It has not been restored or added to the list.',
     legalScopeHint: 'Marketing consents use versioned documents. Platform settings contain links to terms and a privacy policy shared by registration and checkout.',
-    legalSettingsLink: 'Registration and checkout terms →',
+    legalSettingsLink: 'Terms and privacy policy →',
     activeConsent: 'Consent granted',
     activeGrant: 'Current access',
     loadCounts: 'Load counts',

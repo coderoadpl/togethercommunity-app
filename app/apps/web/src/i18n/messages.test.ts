@@ -35,6 +35,9 @@ const plainStrings = (value: unknown): string[] => {
 };
 
 describe('i18n dictionaries', () => {
+  it('names both legal settings destinations', () => {
+    expect(en.directory.legalSettingsLink).toBe('Terms and privacy policy →');
+  });
   it.each([
     'team.admin_invited',
     'team.admin_activated',

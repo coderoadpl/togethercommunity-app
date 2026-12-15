@@ -4725,7 +4725,7 @@ export const pl: Messages = {
     contactUnchanged: 'Ten adres już istnieje i nie został zmieniony.',
     contactArchived: 'Ten adres jest w archiwum. Nie został przywrócony ani dodany do listy.',
     legalScopeHint: 'Zgody marketingowe korzystają z wersjonowanych dokumentów. W ustawieniach platformy są linki do regulaminu i polityki prywatności, wspólne dla rejestracji i zakupów.',
-    legalSettingsLink: 'Regulaminy rejestracji i zakupów →',
+    legalSettingsLink: 'Regulamin i polityka prywatności →',
     activeConsent: 'Zgoda udzielona',
     activeGrant: 'Aktualny dostęp',
     loadCounts: 'Pokaż liczby',

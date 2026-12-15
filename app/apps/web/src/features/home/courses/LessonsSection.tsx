@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   Box,
   Button,
@@ -545,6 +545,8 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const [created, setCreated] = useState<CourseLesson | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const showBunnyPrivacyNote =
     tenantSecrets.isSuccess && !tenantSecrets.data.secrets.some((secret) => secret.key === 'bunny.securityKey');
@@ -598,14 +600,14 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
       setBaseline({ name, duration, isPreview, blocks });
       if (lesson === null) setCreated(saved);
       await invalidate();
-      if (!await attachSaved(saved)) return false;
+      if (!await attachSaved(saved) || !mounted.current) return false;
       if (navigateAfter) { navigation.allow(); onSaved(saved.id); }
       return true;
     } catch { return false; }
   };
   const discard = () => { setName(baseline.name); setDuration(baseline.duration); setIsPreview(baseline.isPreview); setBlocks(baseline.blocks); setValidationError(null); };
   const navigation = useEditorNavigation({ dirty, pending, save: () => save(false), discard });
-  if (created !== null && attachError !== null) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography><Button disabled={attaching} onClick={() => { void attachSaved(created).then((attached) => { if (attached) { navigation.allow(); onSaved(created.id); } }); }}>{t.studioEditor.retryAttach}</Button><Button disabled={attaching} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
+  if (created !== null && attachError !== null) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography><Button disabled={attaching} onClick={() => { void attachSaved(created).then((attached) => { if (attached && mounted.current) { navigation.allow(); onSaved(created.id); } }); }}>{t.studioEditor.retryAttach}</Button><Button disabled={attaching} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
 
   return <>
     <SectionCard title={t.lessons.detailsHeading} onSubmit={(event) => { event.preventDefault(); void save(); }}>

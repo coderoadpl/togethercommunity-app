@@ -57,7 +57,7 @@ const renderCoursesPanel = async (initialEntry = '/panel/courses') => {
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
 };
 
 const course = (over: Partial<Course> = {}): Course => ({
@@ -1051,6 +1051,38 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.saveAndLeave }));
     expect(await screen.findByRole('link', { name: en.courses.manage })).toBeInTheDocument();
     expect(saves.inputs).toEqual([{ id: 'course-1', name: 'Launch Kit revised' }]);
+  });
+
+  it.each([false, true])('does not navigate on a late lesson attachment after leaving: retry=%s', async (retry) => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [{ id: 'content-1', lessonId: 'lesson-1', name: 'Intro lesson' }] }] })];
+    let attempts = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [lesson()] } })),
+      http.post('/api/lessons', () => HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'saved-lesson', name: 'New lesson' }) } })),
+      http.post('/api/modules/update', async ({ request }) => {
+        attempts += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        if (retry && attempts === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        await held;
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const rendered = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'New lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    if (retry) await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.retryAttach }));
+    await waitFor(() => expect(attempts).toBe(retry ? 2 : 1));
+    await userEvent.click(screen.getByRole('link', { name: 'Intro lesson' }));
+    await waitFor(() => expect(screen.getByLabelText(en.common.name)).toHaveValue('Intro lesson'));
+    release();
+    await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+    expect(rendered.router.state.location.searchStr).toContain('lesson=lesson-1');
+    expect(screen.getByLabelText(en.common.name)).toHaveValue('Intro lesson');
   });
 
   it('creates a lesson only on submit and retries attachment with the saved lesson id', async () => {

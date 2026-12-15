@@ -698,6 +698,18 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('shows campaign sources on a cold held-view link', async () => {
+    serve(null);
+    server.use(http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [order('held', { invoice: heldInvoice('held') })], sources: ['newsletter'], total: 1, page: 1, pageSize: 100 } })));
+    await render({ path: '/panel/sales?view=held' });
+    await screen.findAllByTestId('sales-row');
+    await userEvent.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+    const popover = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
+    await userEvent.click(within(popover).getByRole('combobox', { name: en.sales.source }));
+    expect(await screen.findByRole('option', { name: 'newsletter' })).toBeVisible();
+  });
+
+
   it('normalizes a conflicting held invoice filter and sorts scanned rows with the saved amount order', async () => {
     const user = userEvent.setup();
     const heldRows = [order('expensive', { amountCents: 9000, invoice: heldInvoice('expensive') }), order('cheap', { amountCents: 1000, invoice: heldInvoice('cheap') })];

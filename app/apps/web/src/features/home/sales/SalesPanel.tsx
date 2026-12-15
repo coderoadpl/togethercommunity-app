@@ -357,7 +357,7 @@ export const SalesPanel = () => {
       case 'productId': return (products.data?.products ?? []).map((product) => ({ value: product.id, label: product.title }));
       case 'kind': return [{ value: 'one_time', label: t.sales.oneTime }, { value: 'recurring', label: t.sales.recurring }];
       case 'couponId': return (coupons.data?.coupons ?? []).map((coupon) => ({ value: coupon.id, label: coupon.code }));
-      case 'source': return [{ value: 'none', label: t.sales.noSource }, ...(orders.data?.sources ?? []).map((value) => ({ value: `${ORDER_SOURCE_FILTER_PREFIX}${value}`, label: value }))];
+      case 'source': return [{ value: 'none', label: t.sales.noSource }, ...((heldView ? scan.data : orders.data)?.sources ?? []).map((value) => ({ value: `${ORDER_SOURCE_FILTER_PREFIX}${value}`, label: value }))];
       case 'fulfilmentStatus': return [{ value: 'to_pack', label: t.shipping.fulfilmentStatuses.to_pack }, { value: 'shipped', label: t.shipping.fulfilmentStatuses.shipped }];
       case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, ...(heldView ? [] : [{ value: 'without', label: t.sales.invoiceWithout }])];
       case 'invoiceRequested': return (['yes', 'no', 'unknown'] as const).map((value) => ({ value, label: t.sales.invoiceRequestedStates[value] }));

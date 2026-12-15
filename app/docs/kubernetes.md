@@ -448,15 +448,11 @@ provider. By default, the DNS selector is also unset and custom domains use
 
 ### OIDC signing keys
 
-The [app Deployment](../../deploy/k8s/base/together/app/deployment.yaml) reads
-`OIDC_SIGNING_KEYS` via an optional `secretKeyRef` to key `OIDC_SIGNING_KEYS`
-in Secret `together-oidc-signing`, in the app namespace (`together` in
-production). The packaged secrets overlay does not provision this Secret.
-After separate dated approval, have the environment's owner-controlled secret
-reconciler materialize it from the write-only secret store. Do not put key
-material in the ConfigMap, `together-app-env`, a committed Secret manifest, the
-image, or the migration and cron workloads. A dormant deployment does not
-need the Secret. An enabled app refuses to start without valid keys.
+The manifests in this repository do not wire `OIDC_SIGNING_KEYS`. Delivering
+the signing key to the app container only requires a separate dated change in
+the delivery configuration when the owner decides to enable the provider.
+Until then, the provider stays disabled and the app starts without the key.
+An enabled app refuses to start without valid keys.
 
 Set `OIDC_PROVIDER` and the non-secret `OIDC_HOST_ATTESTATION` and
 `OIDC_SELF_APPROVAL_CLIENT_IDS` settings in app runtime configuration, not as

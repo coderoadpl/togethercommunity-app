@@ -78,14 +78,16 @@ cannot log in to Together or authorize any other Together API.
    `OIDC_SELF_APPROVAL_CLIENT_IDS` empty unless the decision names specific
    client IDs for exemption. The production environment must boot with a
    valid RSA signing key set and `SECURE_COOKIES=true` when enabled.
-3. Set `OIDC_SIGNING_KEYS` through the environment's write-only secret
-   management path; see the [Kubernetes wiring](kubernetes.md#oidc-signing-keys).
-   Set `OIDC_PROVIDER=enabled` and complete the app rollout. Confirm that
+3. Deliver `OIDC_SIGNING_KEYS` to the app container only through the delivery
+   configuration as a separate dated change before enabling the provider.
+   This repository does not wire the key. Use the environment's write-only
+   secret management path; see the [Kubernetes wiring](kubernetes.md#oidc-signing-keys).
+4. Set `OIDC_PROVIDER=enabled` and complete the app rollout. Confirm that
    canonical discovery and JWKS return `200`, the advertised issuer is exact,
    JWKS exposes only public fields and `/api/oauth2/*` still returns `404` on
    noncanonical hosts. Verify the provisioned value by
    [fingerprint](security.md#secret-fingerprints), not by reading it back.
-4. Register and activate one client per relying-party environment through the
+5. Register and activate one client per relying-party environment through the
    [owner and operator lifecycle](sign-in-clients.md#activate-a-client).
    Confirm the full browser-to-BFF sign-in before enabling the relying party
    for users. Don't copy keys, client secrets, token bodies or callback queries

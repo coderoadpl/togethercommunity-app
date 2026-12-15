@@ -35,8 +35,6 @@ spec:
             - configMapRef:
                 name: together-site-config
           env:
-            - name: OIDC_SIGNING_KEYS
-              $patch: delete
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

@@ -17,7 +17,7 @@ import { SCREENS as inventory, VIEWPORTS, includesViewport } from './visual-scre
 export const ARMS = ['S', 'E', 'A', 'K'] as const;
 export type Arm = (typeof ARMS)[number];
 export type Mode = 'faithful' | 'amplified';
-export const SELECTED_ARMS: readonly Arm[] = ['E'];
+export const SELECTED_ARMS: readonly Arm[] = ['A'];
 export const ITERATIONS_PER_MODE = 3;
 export const CONTROL_ITERATIONS = 3;
 export const IDLE_CONTEXTS = 4;
@@ -167,16 +167,17 @@ const captureCandidate = async (page: Page, arm: Arm, geometry: PageGeometry, pa
     if (arm === 'A') {
       await page.evaluate((y) => { window.scrollTo({ left: 0, top: y, behavior: 'instant' }); }, clip.y);
       await waitForPaint(page);
-      const visible = await page.evaluate(() => ({
+      const visible = await page.evaluate((band) => ({
         y: window.scrollY,
         elements: [...document.querySelectorAll('*')].flatMap((element, index) => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
           return rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 0 && rect.height > 0
+            && rect.bottom + window.scrollY > band.y && rect.top + window.scrollY < band.y + band.height
             && style.display !== 'none' && style.visibility !== 'hidden'
             && (element.matches('input,textarea,button,select,svg,img') || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) ? [index] : [];
         }),
-      }));
+      }), { y: clip.y, height: clip.height });
       const shot = await page.screenshot({ fullPage: false, animations: 'allow', caret: 'initial', scale: 'css', mask: [] });
       png = await sharp(shot, { ignoreIcc: true }).extract({ left: 0, top: clip.y - visible.y, width: clip.width, height: clip.height }).png().toBuffer();
       for (const index of visible.elements) seen.set(index, (seen.get(index) ?? 0) + 1);

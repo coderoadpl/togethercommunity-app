@@ -18,7 +18,7 @@ describe('alternating reference and band measurement', () => {
     expect(plan.slice(0, 240).every((entry) => METHODS.some((method) => method === entry.method))).toBe(true);
     expect(plan.slice(240)).toHaveLength(SCREENS.length * VARIANTS.length);
     for (let index = 0; index < 60; index++) {
-      expect(plan[index * 4]?.method).not.toBe(planLoads(1)[index * 4]?.method);
+      expect(planLoads(0)[index * 4]?.method).not.toBe(planLoads(1)[index * 4]?.method);
     }
   });
 

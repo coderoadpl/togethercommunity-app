@@ -7,7 +7,7 @@ import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
 import { RefundStatusChip } from './OrderRefundJob.js';
 import { ChevronIcon } from './refund-icons.js';
 import { hasOrderFilters, ORDER_FILTER_KEYS, ORDER_FILTER_VALIDATORS, normalizeOrdersSearchText, orderListFilters, validateOrdersSearch, type OrderFilterKey, type OrderFilters, type OrderSort } from './order-filters.js';
-import { lazy, Suspense, useRef, useState, type MouseEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { OrderNumber } from './OrderNumber.js';
 import { useHeldInvoiceScan } from './use-held-invoice-scan.js';
 import type { OrderView } from './order-filters.js';
@@ -179,18 +179,26 @@ export const SalesPanel = () => {
     setSelected([]);
   }
 
-  const filters: OrderFilters = hasOrderFilters(urlSearch)
+  const heldView = urlSearch.view === 'held';
+  const storedFilters: OrderFilters = hasOrderFilters(urlSearch)
     ? Object.fromEntries(ORDER_FILTER_KEYS.flatMap((key) => (urlSearch[key] === undefined ? [] : [[key, urlSearch[key]]])))
     : validGridFilters(layout.filters, schema);
+  const filters: OrderFilters = heldView ? { ...storedFilters, invoice: 'with' } : storedFilters;
+  useEffect(() => {
+    if (heldView && urlSearch.invoice === 'without') void navigate({ to: '/panel/sales', search: { ...urlSearch, invoice: 'with' }, replace: true });
+  }, [heldView, urlSearch, navigate]);
   const sort = orderSort(layout);
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
   const inspectorQuery = JSON.stringify(listFilters);
   const [previousInspectorQuery, setPreviousInspectorQuery] = useState(inspectorQuery);
   if (previousInspectorQuery !== inspectorQuery) { setPreviousInspectorQuery(inspectorQuery); selectInspector(null); }
-  const heldView = urlSearch.view === 'held';
   const scan = useHeldInvoiceScan(listFilters, heldView);
+  const heldRows = [...scan.rows].sort((a, b) => {
+    const difference = sort?.field === 'amountCents' ? a.amountCents - b.amountCents : Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    return difference * (sort?.direction === 'asc' ? 1 : -1);
+  });
   const orders = useQuery({ ...actions.orders({ ...listFilters, page: page + 1, pageSize }), enabled: !heldView, placeholderData: keepPreviousData });
-  const orderPage = heldView ? { orders: scan.rows.slice(page * pageSize, (page + 1) * pageSize), total: scan.rows.length } : orders.data;
+  const orderPage = heldView ? { orders: heldRows.slice(page * pageSize, (page + 1) * pageSize), total: heldRows.length } : orders.data;
   const listPending = heldView ? scan.isPending : orders.isPending;
   const listError = heldView ? scan.isError && scan.data === undefined : orders.isError;
   const listSuccess = heldView ? scan.data !== undefined : orders.isSuccess;
@@ -257,7 +265,7 @@ export const SalesPanel = () => {
     if (inspectorIndex < 0 || nextPosition < 0 || nextPosition >= (orderPage?.total ?? 0)) return;
     const nextPage = Math.floor(nextPosition / pageSize);
     if (nextPage === page) { selectInspector(rows[inspectorIndex + direction]?.id ?? null); return; }
-    if (heldView) { setSelected([]); setPage(nextPage); selectInspector(scan.rows[nextPosition]?.id ?? null); return; }
+    if (heldView) { setSelected([]); setPage(nextPage); selectInspector(heldRows[nextPosition]?.id ?? null); return; }
     const version = ++inspectorVersion.current;
     setInspectorLoading(true);
     setInspectorError(null);
@@ -351,7 +359,7 @@ export const SalesPanel = () => {
       case 'couponId': return (coupons.data?.coupons ?? []).map((coupon) => ({ value: coupon.id, label: coupon.code }));
       case 'source': return [{ value: 'none', label: t.sales.noSource }, ...(orders.data?.sources ?? []).map((value) => ({ value: `${ORDER_SOURCE_FILTER_PREFIX}${value}`, label: value }))];
       case 'fulfilmentStatus': return [{ value: 'to_pack', label: t.shipping.fulfilmentStatuses.to_pack }, { value: 'shipped', label: t.shipping.fulfilmentStatuses.shipped }];
-      case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, { value: 'without', label: t.sales.invoiceWithout }];
+      case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, ...(heldView ? [] : [{ value: 'without', label: t.sales.invoiceWithout }])];
       case 'invoiceRequested': return (['yes', 'no', 'unknown'] as const).map((value) => ({ value, label: t.sales.invoiceRequestedStates[value] }));
       case 'billing': return [
         { value: 'requested', label: t.sales.withBillingData },

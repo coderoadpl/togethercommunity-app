@@ -698,6 +698,27 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('normalizes a conflicting held invoice filter and sorts scanned rows with the saved amount order', async () => {
+    const user = userEvent.setup();
+    const heldRows = [order('expensive', { amountCents: 9000, invoice: heldInvoice('expensive') }), order('cheap', { amountCents: 1000, invoice: heldInvoice('cheap') })];
+    const recorded = serve({ ...savedLayout, filters: { invoice: 'without' } }, heldRows);
+    const { router } = await render({ path: '/panel/sales?view=held&invoice=without' });
+    await waitFor(() => expect(screen.getAllByTestId('sales-row').map((row) => row.textContent)).toEqual([
+      expect.stringContaining('cheap@example.com'), expect.stringContaining('expensive@example.com'),
+    ]));
+    expect(screen.queryByText(en.dataGrid.filterChip({ label: en.sales.invoiceColumn, value: en.sales.invoiceWithout }))).not.toBeInTheDocument();
+    expect(recorded.list.every((params) => params.get('invoice') === 'with')).toBe(true);
+    await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+    const popover = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
+    await user.click(within(popover).getByRole('combobox', { name: en.sales.invoiceColumn }));
+    expect(screen.queryByRole('option', { name: en.sales.invoiceWithout })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}{Escape}');
+    await user.click(screen.getByRole('columnheader', { name: new RegExp(en.sales.amount, 'u') }));
+    await waitFor(() => expect(screen.getAllByTestId('sales-row')[0]).toHaveTextContent('expensive@example.com'));
+    expect(router.state.location.href).toContain('view=held');
+  });
+
+
   it('ignores a queue navigation response after closing the inspector', async () => {
     const { queryClient, router } = await renderSales();
     const row = (await screen.findAllByTestId('sales-row'))[24];

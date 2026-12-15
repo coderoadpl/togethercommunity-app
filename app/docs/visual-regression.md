@@ -132,9 +132,10 @@ positioning and stacking contexts remain unchanged: viewport-relative insets
 are offset by the scroll distance, while sticky elements inside nested
 scrollports are untouched. Their exact inline styles and the scroll position at
 band 0 are restored afterwards, including on failure. A positioned box that
-cannot be preserved, or a document wider than the viewport, fails with
-`UnsupportedCaptureLayoutError`. An unexpected band size or a page size change
-after band 0 or after the later bands also fails. Once all bands have been
+cannot be preserved, or a document whose width differs from the viewport, fails
+with `UnsupportedCaptureLayoutError`. A band 0 of unexpected size, a later
+screenshot too small to hold its band, or a page size change after band 0 or
+after the later bands also fails. Once all bands have been
 captured, visible content geometry is measured once; the content-less band check
 covers every band, including band 0. A band expected to contain controls, images
 or text that is uniformly the page background fails with

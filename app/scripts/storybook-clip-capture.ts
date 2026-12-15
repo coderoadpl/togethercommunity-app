@@ -171,8 +171,8 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
     return;
   }
   if (viewport === null) throw new Error('Clip capture requires a viewport');
-  if (size.width > viewport.width) {
-    const error = new Error(`Band capture width ${size.width} exceeds viewport width ${viewport.width}`);
+  if (size.width !== viewport.width) {
+    const error = new Error(`Band capture width ${size.width} differs from viewport width ${viewport.width}`);
     error.name = 'UnsupportedCaptureLayoutError';
     throw error;
   }

@@ -145,9 +145,9 @@ describe('capture screenshot', () => {
     expect(writeFile).not.toHaveBeenCalled();
   });
 
-  it('rejects a document wider than the real viewport without capturing', async () => {
-    const { page } = fakePage(2);
-    page.viewportSize = () => ({ width: 1, height: 1 });
+  it.each([[2, 1], [1, 2]])('rejects a document of width %i in a viewport of width %i without capturing', async (width, viewportWidth) => {
+    const { page } = fakePage(width);
+    page.viewportSize = () => ({ width: viewportWidth, height: 1 });
     await expect(captureScreenshot(page, options)).rejects.toMatchObject({ name: 'UnsupportedCaptureLayoutError' });
     expect(page.screenshot).not.toHaveBeenCalled();
   });

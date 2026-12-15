@@ -44,12 +44,14 @@ const StripeConfiguration = ({
     onSuccess: async () => {
       setRestrictedKey('');
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
   });
   const removalCallbacks = {
     onSuccess: () => setConfirmingRemove(false),
     onSettled: async () => {
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
   };
   const probe = useMutation(actions.probeStripePermissions);

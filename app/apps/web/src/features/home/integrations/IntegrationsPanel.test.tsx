@@ -14,6 +14,7 @@ import { apiKeyCreateInputSchema } from '#core/contract/index.js';
 import { checkoutAppearanceSchema, type CheckoutAppearance } from '#core/domain/index.js';
 import type { StripeMode, TenantApiKeyPublic, TenantSecretMasked } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -423,6 +424,31 @@ describe('IntegrationsPanel', () => {
     await openTab(en.integrations.tabConnections);
     expect(await screen.findByTestId('connection-storage')).toHaveTextContent(en.integrations.sessionTestFailed);
     expect(screen.getByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.testPassed);
+  });
+
+  it.each(['configure', 'remove'] as const)('refreshes warm sales readiness after Stripe %s', async (operation) => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    const { queryClient } = renderPanel(operation === 'remove' ? [
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ] : []);
+    queryClient.setQueryDefaults(actions.publicPaymentConfig.queryKey, { staleTime: Infinity, gcTime: Infinity });
+    const blocked = `${en.integrations.salesTask}: ${en.marketing.blocked}`;
+    await waitFor(() => expect(queryClient.getQueryData(actions.publicPaymentConfig.queryKey)).toEqual(expect.objectContaining({ stripeConfigured: operation === 'remove' })));
+    await openTab(en.integrations.tabStripe);
+    if (operation === 'configure') {
+      await userEvent.type(await screen.findByTestId('stripe-restricted-key'), 'rk_live_replacement2345');
+      await userEvent.click(screen.getByTestId('stripe-configure'));
+      await screen.findByTestId('stripe-configured');
+    } else {
+      await userEvent.click(await screen.findByTestId('stripe-remove'));
+      await userEvent.click(screen.getByTestId('stripe-remove-confirm'));
+      await waitFor(() => expect(screen.queryByTestId('stripe-remove')).not.toBeInTheDocument());
+    }
+    await openTab(en.integrations.tabConnections);
+    const row = await screen.findByTestId('connection-stripe-live');
+    await waitFor(() => operation === 'configure' ? expect(row).not.toHaveTextContent(blocked) : expect(row).toHaveTextContent(blocked));
+    expect(queryClient.getQueryData(actions.publicPaymentConfig.queryKey)).toEqual(expect.objectContaining({ stripeConfigured: operation === 'configure' }));
   });
 
   it('uses inherited effective payment readiness without inventing local secrets', async () => {

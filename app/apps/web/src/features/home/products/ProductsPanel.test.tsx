@@ -342,7 +342,7 @@ describe('ProductsPanel', () => {
     expect(requests[0]).toEqual({ id: base.id, accessItems: [] });
   });
 
-  it('names and locates a rejected access-only save at the access editor', async () => {
+  it.each(['discard', 'retry'])('clears a rejected access-only save from both sections on %s', async (choice) => {
     await renderProductsPanel([], '/panel/products/draft-1');
     const editor = await screen.findByTestId('access-editor-draft-1');
     await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
@@ -353,6 +353,18 @@ describe('ProductsPanel', () => {
     expect(await within(section).findByRole('alert')).toHaveTextContent(en.studioEditor.partial({ done: 0, total: 1, section: en.access.heading }));
     const consents = screen.getByRole('heading', { name: en.products.checkoutConsentsHeading }).parentElement;
     if (consents === null) throw new Error('Missing consent section');
+    expect(within(consents).queryByRole('alert')).not.toBeInTheDocument();
+    if (choice === 'discard') {
+      await userEvent.click(screen.getByRole('button', { name: en.studioEditor.discard }));
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.discard }));
+      await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+    } else {
+      fireEvent.change(screen.getByLabelText(en.products.titleLabel), { target: { value: 'Changed title' } });
+      server.use(http.post('/api/products/update', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 })));
+      await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+      await screen.findByText(en.studioEditor.partial({ done: 0, total: 2, section: en.products.detailsHeading }));
+    }
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(consents).queryByRole('alert')).not.toBeInTheDocument();
   });
 

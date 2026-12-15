@@ -167,6 +167,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     if (galleryUploading || title.trim().length === 0 || save.isPending || consentSave.isPending || accessPending) return false;
     setPartial(undefined);
     setAccessError(undefined);
+    consentSave.reset();
     const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
     setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
@@ -231,6 +232,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     setVisibilityDraft(null); setSalesChannelDraft(null);
     setGallery({ imagesDraft: null, appendFeedback: undefined }); setConsents(savedConsents); setAccessDraft(null);
     setPersonalizationInvalid(false); setComplianceFailing([]); setGalleryIssue(null); setPartial(undefined); setAccessError(undefined);
+    consentSave.reset();
   };
   const navigation = useEditorNavigation({ dirty, pending: save.isPending || consentSave.isPending || accessPending, save: saveAll, discard });
   const spaceCount = spaces.data?.spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id)).length ?? 0;

@@ -61,10 +61,10 @@ const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
   <Box sx={{ order: { xs: order, lg: 0 }, minWidth: 0 }}>{children}</Box>
 );
 
-const SecondaryDetails = ({ title, collapsed, children }: { title: string; collapsed: boolean; children: ReactNode }) => {
+const SecondaryDetails = ({ title, collapsed, children, onOpen }: { title: string; collapsed: boolean; children: ReactNode; onOpen?: () => void }) => {
   const [expanded, setExpanded] = useState(!collapsed);
   if (!collapsed) return children;
-  return <Box component="details" onToggle={(event) => { if (event.currentTarget.open) setExpanded(true); }}>
+  return <Box component="details" onToggle={(event) => { if (event.currentTarget.open) { setExpanded(true); onOpen?.(); } }}>
     <Typography component="summary" variant="subtitle2">{title}</Typography>
     {expanded ? children : null}
   </Box>;
@@ -313,7 +313,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
             {staffRefunds.length === 0 ? null : <Slot order={3}><OrderStaffRefundHistory refunds={staffRefunds} order={order} /></Slot>}
             {detail.data.refundJob === null ? null : <Slot order={4}><OrderRefundJob job={detail.data.refundJob} /></Slot>}
             {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') ?
-              <Slot order={8}><SecondaryDetails collapsed={inspector} title={t.buyerTimeline.title}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></SecondaryDetails></Slot> : null}
+              <Slot order={8}><SecondaryDetails collapsed={inspector} title={t.buyerTimeline.title} onOpen={() => void queryClient.refetchQueries(actions.initialBuyerTimeline('order', tenant.id, orderId))}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></SecondaryDetails></Slot> : null}
             <Slot order={8}><SecondaryDetails collapsed={inspector} title={t.downloadCopies.title}><DownloadCopies query={{ orderId }} /></SecondaryDetails></Slot>
           </Box>
           <Box sx={columnSx}>

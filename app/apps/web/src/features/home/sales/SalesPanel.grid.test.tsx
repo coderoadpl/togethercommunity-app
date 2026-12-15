@@ -799,7 +799,11 @@ describe('order inspector', () => {
 
   it('retains a staff note draft across timeline collapse and reopening', async () => {
     await renderSales();
-    server.use(http.get('/api/orders/order-1/timeline', () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } })));
+    let updated = false;
+    server.use(http.get('/api/orders/order-1/timeline', () => HttpResponse.json({ ok: true, data: {
+      entries: updated ? [{ id: 'new-note', channel: 'note', direction: 'internal', author: 'staff', authorEmail: 'staff@example.test', createdAt: '2026-12-01T10:00:00Z', subject: null, bodyText: 'A new timeline entry', status: null, deliveryStatus: null }] : [],
+      nextCursor: null, ownerRevision: 'a'.repeat(64),
+    } })));
     const row = (await screen.findAllByTestId('sales-row'))[0];
     if (row === undefined) throw new Error('Expected an order row');
     await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
@@ -808,7 +812,9 @@ describe('order inspector', () => {
     await userEvent.click(summary);
     await userEvent.type(await within(inspector).findByLabelText(en.buyerTimeline.noteBody), 'Call the buyer tomorrow');
     await userEvent.click(summary);
+    updated = true;
     await userEvent.click(summary);
+    expect(await within(inspector).findByText('A new timeline entry')).toBeVisible();
     expect(await within(inspector).findByLabelText(en.buyerTimeline.noteBody)).toHaveValue('Call the buyer tomorrow');
   });
 

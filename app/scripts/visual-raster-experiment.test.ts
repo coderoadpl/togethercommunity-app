@@ -1,25 +1,25 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { ARMS, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
+import { ACTIVE_ARMS, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
 
 const sample = (story: string, arm: Arm, launch: number, load: number, shot: number, sha256 = 'aaa'): Sample =>
   ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
 
 describe('visual priming measurement probe', () => {
-  it('uses the desktop telemetry story and unconditional single-prime arms', () => {
+  it('uses the desktop telemetry story and an unconditional double-viewport arm', () => {
     expect(STORY_SELECTION).toEqual([{ screen: 'telemetry-overview', viewport: 'desktop' }]);
-    expect(ARMS).toEqual(['control', 'prime-clip', 'prime-viewport', 'traced-control']);
+    expect(ACTIVE_ARMS).toEqual(['control', 'prime-double']);
   });
 
-  it('balances 152 loads per primary arm and 40 traced controls over four launches', () => {
+  it('balances 150 loads per arm over two launches without tracing', () => {
     const plan = planEntries(['telemetry-overview'], LAUNCHES, LOADS_PER_LAUNCH, 1);
-    expect(plan).toHaveLength(496);
+    expect(plan).toHaveLength(300);
     for (let launch = 1; launch <= LAUNCHES; launch += 1) {
-      for (const arm of ARMS) expect(plan.filter((entry) => entry.launch === launch && entry.arm === arm)).toHaveLength(arm === 'traced-control' ? 10 : 38);
+      for (const arm of ACTIVE_ARMS) expect(plan.filter((entry) => entry.launch === launch && entry.arm === arm)).toHaveLength(75);
     }
-    expect(plan.slice(0, 4).map(({ arm }) => arm)).toEqual(['control', 'prime-clip', 'prime-viewport', 'traced-control']);
-    expect(plan.slice(4, 7).map(({ arm }) => arm)).toEqual(['prime-clip', 'prime-viewport', 'control']);
-    expect(plan.filter((entry) => entry.launch === 2).slice(0, 3).map(({ arm }) => arm)).toEqual(['prime-clip', 'prime-viewport', 'control']);
+    expect(plan.slice(0, 2).map(({ arm }) => arm)).toEqual(['control', 'prime-double']);
+    expect(plan.slice(2, 4).map(({ arm }) => arm)).toEqual(['prime-double', 'control']);
+    expect(plan.filter((entry) => entry.launch === 2).slice(0, 2).map(({ arm }) => arm)).toEqual(['prime-double', 'control']);
     expect(new Set(plan.map((entry) => `${String(entry.launch)}/${String(entry.load)}/${entry.arm}`)).size).toBe(plan.length);
   });
 
@@ -32,7 +32,7 @@ describe('visual priming measurement probe', () => {
 
   it('accounts for every missing entry', () => {
     const plan = planEntries(['a'], 1, 1, 1);
-    expect(notRunEntries(plan, [sample('a', 'control', 1, 1, 1)])).toHaveLength(3);
+    expect(notRunEntries(plan, [sample('a', 'control', 1, 1, 1)])).toHaveLength(1);
     expect(notRunEntries(plan, plan.map((entry) => sample(entry.story, entry.arm, entry.launch, entry.load, 1)))).toEqual([]);
   });
 

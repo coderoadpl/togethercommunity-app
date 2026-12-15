@@ -17,10 +17,11 @@ import { comparePng } from './visual-png-compare.js';
 
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
-export const LAUNCHES = 4;
-export const LOADS_PER_LAUNCH = 38;
+export const LAUNCHES = 2;
+export const LOADS_PER_LAUNCH = 75;
 const CLEANUP_BUDGET_MS = 30_000;
-export const ARMS = ['control', 'prime-clip', 'prime-viewport', 'traced-control'] as const;
+export const ARMS = ['control', 'prime-clip', 'prime-viewport', 'traced-control', 'prime-double'] as const;
+export const ACTIVE_ARMS = ['control', 'prime-double'] as const;
 export type Arm = (typeof ARMS)[number];
 export const STORY_SELECTION = [{ screen: 'telemetry-overview', viewport: 'desktop' }] as const;
 
@@ -57,10 +58,9 @@ interface Launch {
 export const planEntries = (stories: readonly string[], launches: number, loads: number, shots: number): PlannedEntry[] =>
   Array.from({ length: launches }, (_, launch) =>
     Array.from({ length: loads }, (_, load) => stories.flatMap((story) => {
-      const primary = ARMS.filter((arm) => arm !== 'traced-control');
+      const primary = ACTIVE_ARMS;
       const rotation = (load + launch) % primary.length;
       const arms: Arm[] = [...primary.slice(rotation), ...primary.slice(0, rotation)];
-      if (load % 4 === 0) arms.push('traced-control');
       return arms.map((arm) => ({ story, arm, launch: launch + 1, load: load + 1, shots }));
     })).flat()).flat();
 
@@ -163,7 +163,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
   let comparisonsComplete = false;
   const pngPath = (story: string, hash: string) => join(output, `${story}--${hash}.png`);
   const summary = () => ({
-    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'single-prime', finalRepaint: false,
+    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'double-viewport-prime', finalRepaint: false,
     milliseconds: performance.now() - startedAt, rasterMode: 'gate-default',
     comparison: { threshold: 0, includeAA: false, limit: 10, goldenPlatform: 'darwin', currentPlatform: process.platform, goldenEvidenceValid: process.platform === 'darwin' },
     stories: stories.flatMap(({ story, spec, viewport, id }) => ARMS.map((arm) => ({
@@ -243,13 +243,14 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           if (!active) return;
           entry.prepared = true;
           entry.prepareMilliseconds = performance.now() - entryStartedAt;
-          let primingSha256: string | null = null;
-          let primingMilliseconds = 0;
-          if (planned.arm === 'prime-clip' || planned.arm === 'prime-viewport') {
+          const primingHashes: string[] = [];
+          const primingDurations: number[] = [];
+          const primeCount = planned.arm === 'prime-double' ? 2 : planned.arm === 'prime-clip' || planned.arm === 'prime-viewport' ? 1 : 0;
+          for (let primeIndex = 0; primeIndex < primeCount; primeIndex += 1) {
             const primeStartedAt = performance.now();
             const prime = await page.screenshot({ fullPage: planned.arm === 'prime-clip', ...(planned.arm === 'prime-clip' ? { clip: { x: 0, y: 0, width: 1440, height: 900 } } : {}), animations: 'disabled', caret: 'hide', scale: 'css' });
-            primingMilliseconds = performance.now() - primeStartedAt;
-            primingSha256 = createHash('sha256').update(prime).digest('hex');
+            primingDurations.push(performance.now() - primeStartedAt);
+            primingHashes.push(createHash('sha256').update(prime).digest('hex'));
           }
           if (planned.arm === 'traced-control') trace = await startRasterTrace(entryBrowser, join(output, `trace--${String(planned.launch)}--${String(planned.load)}.json.gz`));
           const shotStartedAt = performance.now();
@@ -261,7 +262,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           if (png.length <= (story.spec.minBytes ?? 10 * 1024)) throw new Error(`Screenshot is only ${String(png.length)} bytes`);
           const sha256 = createHash('sha256').update(png).digest('hex');
           const sample: Sample = { story: story.story, arm: planned.arm, launch: planned.launch, load: planned.load, shot: 1, sha256, bytes: png.length, milliseconds: performance.now() - shotStartedAt };
-          appendFlushed(join(output, 'samples.jsonl'), { ...sample, primingSha256, primingMilliseconds, prepareMilliseconds: entry.prepareMilliseconds, screenshotStartedMilliseconds: shotStartedAt - entryStartedAt, screenshotFinishedMilliseconds: performance.now() - entryStartedAt });
+          appendFlushed(join(output, 'samples.jsonl'), { ...sample, primingHashes, primingDurations, prepareMilliseconds: entry.prepareMilliseconds, screenshotStartedMilliseconds: shotStartedAt - entryStartedAt, screenshotFinishedMilliseconds: performance.now() - entryStartedAt });
           samples.push(sample);
           const file = pngPath(story.story, sha256);
           if (!pngs.has(file)) { writeFileSync(file, png); pngs.add(file); }

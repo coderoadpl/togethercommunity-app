@@ -55,6 +55,8 @@ const OperationalQueue = () => {
         let count = 0;
         let scanned = 0;
         let total = 0;
+        const seen = new Set<string>();
+        let unstable = false;
         for (let page = 1; page <= 5; page += 1) {
           controller.signal.throwIfAborted();
           const result = await cache.fetchQuery({
@@ -62,12 +64,17 @@ const OperationalQueue = () => {
             staleTime: 0,
             retry: false,
           });
-          count += result.orders.filter((order) => order.invoice?.ksef?.state === 'held').length;
-          scanned += result.orders.length;
+          for (const order of result.orders) {
+            if (seen.has(order.id)) { unstable = true; continue; }
+            seen.add(order.id);
+            if (order.invoice?.ksef?.state === 'held') count += 1;
+          }
+          scanned = seen.size;
+          if (page > 1 && total !== result.total) unstable = true;
           total = result.total;
           if (scanned >= total) break;
         }
-        if (!controller.signal.aborted) setHeld({ kind: 'success', count, limited: scanned < total });
+        if (!controller.signal.aborted) setHeld({ kind: 'success', count, limited: unstable || scanned < total });
       } catch {
         if (!controller.signal.aborted) setHeld({ kind: 'error' });
       }

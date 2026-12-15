@@ -99,6 +99,24 @@ describe('DashboardPanel', () => {
     expect(queue).toHaveTextContent(en.dashboard.scanLimited);
   });
 
+  it.each(['overlap', 'total-change'])('marks a changing scan as incomplete without double-counting held invoices: %s', async (scenario) => {
+    setup(true);
+    let pageCount = 0;
+    server.use(http.get('/api/orders', ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page'));
+      if (new URL(request.url).searchParams.get('invoice') !== 'with') return HttpResponse.json({ ok: true, data: { orders: [], total: 0, page: 1, pageSize: 1 } });
+      pageCount += 1;
+      const first = Array.from({ length: 100 }, (_, index) => ({ ...heldOrder(`o${index}`), invoice: index === 99 ? heldInvoice('o99') : null }));
+      const orders = page === 1 ? first : scenario === 'overlap' ? [heldOrder('o99'), { ...heldOrder('o100'), invoice: null }] : [];
+      return HttpResponse.json({ ok: true, data: { orders, total: scenario === 'total-change' && page > 1 ? 100 : 101, page, pageSize: 100 } });
+    }));
+    await renderDashboard();
+    const queue = await screen.findByTestId('dashboard-queue-ksef');
+    expect(await within(queue).findByText(en.dashboard.atLeast({ count: 1 }))).toBeInTheDocument();
+    expect(queue).toHaveTextContent(en.dashboard.scanLimited);
+    expect(pageCount).toBe(2);
+  });
+
   it('never presents a failed scan as a count', async () => {
     setup(true);
     let fail = true;

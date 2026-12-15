@@ -1,4 +1,6 @@
 {
+  "binaryExtensions": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".pdf", ".zip", ".gz", ".tgz"],
+  "registryHosts": ["registry.npmjs.org", "registry.yarnpkg.com", "npm.pkg.github.com", "static.crates.io", "files.pythonhosted.org", "pypi.org"],
   "detectors": {
     "ipv4": true,
     "shared-ipv4": true,
@@ -10,10 +12,36 @@
     "home-path": true,
     "credential": true,
     "private-term": true,
-    "forbidden-path": true
+    "forbidden-path": true,
+    "unscanned-content": true,
+    "registry-host": true
   },
   "pathRules": [],
   "allowlist": [
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Exact four-part version test value defining the scoped fixture exceptions in this policy."
+    },
+    {
+      "path": "app/core/domain/lesson-editions.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Synthetic invalid lesson edition number used to test version validation."
+    },
+    {
+      "path": "app/config-regression/release-version-lint.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Synthetic four-part version used to test strict SemVer recognition."
+    },
+    {
+      "path": "app/scripts/oss-hygiene.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Exact version regression fixture; arbitrary quoted addresses remain covered."
+    },
     {
       "path": ".github/oss-hygiene/policy.json",
       "detector": "ipv4",

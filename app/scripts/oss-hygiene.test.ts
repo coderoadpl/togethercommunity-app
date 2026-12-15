@@ -1,11 +1,11 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { describe, expect, it } from 'vitest';
 
-import { collectDiff, collectTree, globMatches, parsePolicy, scanLines } from './oss-hygiene.js';
+import { collectDiff, collectTree, globMatches, parsePolicy, publicFindings, scanLines } from './oss-hygiene.js';
 import type { Detector, Policy } from './oss-hygiene.js';
 
 const policy: Policy = { detectors: {}, pathRules: [], allowlist: [] };
@@ -68,8 +68,8 @@ describe('OSS hygiene shapes', () => {
     expect(scan(value)).toEqual([]);
   });
 
-  it('does not interpret lockfile versions, checksums or SVG paths as addresses', () => {
-    expect(scan(publicAddress, 'app/pnpm-lock.yaml')).toEqual([]);
+  it('does not exempt lockfile basenames without tree manifest evidence', () => {
+    expect(scan(publicAddress, 'app/pnpm-lock.yaml')[0]?.detector).toBe('ipv4');
     expect(scan(`sha256:abc${publicAddress}def`)).toEqual([]);
     expect(scan(`<path d="${publicAddress}"/>`, 'icon.svg')).toEqual([]);
     expect(scan(reference, 'app/pnpm-lock.yaml')[0]?.detector).toBe('secret-reference');
@@ -110,29 +110,138 @@ describe('OSS hygiene shapes', () => {
   });
 });
 
+describe('OSS hygiene regression inputs', () => {
+  it.each([
+    'import x from "../features/home/proposals/a.js"', 'GET /home/settings/profile',
+    'const route = "/home/settings/profile"',
+    ...['vscode', 'linuxbrew', 'pwuser', 'ubuntu', 'codespace', 'root', 'runner'].map((user) => `/home/${user}/work/`),
+    `path: 'M12 2c-2.72 0-3.06.01-4.12.06'`, 'Release 1.2.3.4 is available',
+    `const version = '1.2.3.4'`,
+  ])('accepts reproduced ordinary text %s', (value) => {
+    expect(scan(value)).toEqual([]);
+  });
+
+  it('scopes existing four-part version test exceptions to their fixture paths', () => {
+    const shipped = parsePolicy(JSON.parse(readFileSync(join(import.meta.dirname, '../../.github/oss-hygiene/policy.json'), 'utf8')));
+    for (const path of ['app/core/domain/lesson-editions.test.ts', 'app/config-regression/release-version-lint.test.ts']) {
+      expect(scan(`expect(valid('1.2.3.4')).toBe(false)`, path, shipped)).toEqual([]);
+    }
+    expect(scan(`const endpoint = '1.2.3.4'`, 'config.ts', shipped)[0]?.detector).toBe('ipv4');
+  });
+
+  it('does not exempt sentence-final endpoints or arbitrary version-bearing prose', () => {
+    expect(scan(`Connect to ${publicAddress}.`)[0]?.detector).toBe('ipv4');
+    expect(scan(`The version endpoint is ${publicAddress}`)[0]?.detector).toBe('ipv4');
+    expect(scan(`# version: ${ip([51, 68, 10, 20])}`)[0]?.detector).toBe('ipv4');
+    const home = ['', 'home', 'synthetic-person', 'work', ''].join('/');
+    expect(scan(`const home = '${home}'`)[0]?.detector).toBe('home-path');
+  });
+
+  it('matches private terms case-insensitively as text and exposes counts only', () => {
+    const findings = scan('prefix\0 SYNTHETIC-ALPHA\nsynthetic-alpha', 'synthetic-path.txt', policy, 'Synthetic-Alpha');
+    expect(findings).toHaveLength(2);
+    expect(publicFindings(findings)).toEqual({ findings: [], privateTermCount: 2 });
+    const serialized = JSON.stringify(publicFindings(findings));
+    expect(serialized).not.toContain('synthetic-path');
+    expect(serialized).not.toContain('line');
+    expect(serialized.toLowerCase()).not.toContain('synthetic-alpha');
+  });
+});
+
 describe('OSS hygiene Git data boundary', () => {
   it('scans only additions, full commit messages and optional PR text', () => {
     const { root, base } = repository();
     writeFileSync(join(root, 'sample.txt'), `https://example.com\n${publicAddress}\n`);
     const head = save(root, `Generic change\n\n${reference}`);
-    const change = collectDiff(root, base, head, endpoint);
+    const change = collectDiff(root, base, head, JSON.stringify({ title: endpoint, body: '' }));
     const findings = scanLines(change.lines, policy);
     expect(findings.some((finding) => finding.path === 'sample.txt' && finding.line === 2 && finding.detector === 'ipv4')).toBe(true);
     expect(findings.some((finding) => finding.path === '<commit-messages>' && finding.detector === 'secret-reference')).toBe(true);
     expect(findings.some((finding) => finding.path === '<pull-request>' && finding.detector === 'address-host')).toBe(true);
-    expect(change.context).toContain('commitMessages');
+    expect(change.messages).toContain(reference);
     expect(scanLines(collectDiff(root, head, head).lines, policy)).toEqual([]);
     expect(scanLines(collectTree(root, head).lines, policy).some((finding) => finding.detector === 'ipv4')).toBe(true);
   });
 
-  it('lists binary and AI-only lockfile omissions but still scans lockfile secrets', () => {
+  it('fails closed on undecodable content and scans lockfiles without exemptions', () => {
     const { root, base } = repository();
-    writeFileSync(join(root, 'binary.bin'), Buffer.from([0, 1, 2]));
+    writeFileSync(join(root, 'binary.bin'), Buffer.from([255, 253, 128]));
     writeFileSync(join(root, 'pnpm-lock.yaml'), reference);
     const head = save(root, 'Add synthetic fixture');
     const change = collectDiff(root, base, head);
-    expect(change.skipped).toEqual(['binary:binary.bin', 'ai-lockfile:pnpm-lock.yaml']);
-    expect(scanLines(change.lines, policy)[0]?.detector).toBe('secret-reference');
-    expect(change.context).not.toContain(reference);
+    expect(change.skipped).toEqual(['lockfile-without-manifest:pnpm-lock.yaml', 'unscanned:binary.bin']);
+    expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(expect.arrayContaining(['unscanned-content', 'secret-reference']));
+    expect(change.patches.some((patch) => patch.content.includes(reference))).toBe(true);
+  });
+
+  it('covers transient additions, deduplicates content and keeps consecutive push ranges independent', () => {
+    const { root, base } = repository();
+    writeFileSync(join(root, 'sample.txt'), `${reference}\n`);
+    const first = save(root, 'Add fixture');
+    writeFileSync(join(root, 'sample.txt'), 'https://example.com\n');
+    const second = save(root, 'Remove fixture');
+    const combined = collectDiff(root, base, second);
+    expect(scanLines(combined.lines, policy).filter((finding) => finding.detector === 'secret-reference')).toHaveLength(1);
+    expect(combined.transient.some((patch) => patch.content.includes(reference))).toBe(true);
+    expect(scanLines(collectDiff(root, base, first).lines, policy).some((finding) => finding.detector === 'secret-reference')).toBe(true);
+    expect(scanLines(collectDiff(root, first, second).lines, policy)).toEqual([]);
+  });
+
+  it.each(['utf16le', 'utf16be', 'utf16-no-bom', 'nul'])('scans %s text', (encoding) => {
+    const { root, base } = repository();
+    const value = `${reference}\n${publicAddress}\n`;
+    let data = Buffer.from(value, 'utf16le');
+    if (encoding === 'utf16le') data = Buffer.concat([Buffer.from([255, 254]), data]);
+    if (encoding === 'utf16be') { data.swap16(); data = Buffer.concat([Buffer.from([254, 255]), data]); }
+    if (encoding === 'nul') data = Buffer.from(`generic\0 ${value}`, 'utf8');
+    writeFileSync(join(root, 'encoded.txt'), data);
+    const head = save(root, 'Add encoded fixture');
+    const change = collectDiff(root, base, head);
+    expect(change.skipped).toEqual([]);
+    expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(expect.arrayContaining(['secret-reference', 'ipv4']));
+  });
+
+  it('does not rescan unchanged UTF-16 lines as additions', () => {
+    const { root } = repository();
+    const encoded = (value: string) => Buffer.concat([Buffer.from([255, 254]), Buffer.from(value, 'utf16le')]);
+    writeFileSync(join(root, 'encoded.txt'), encoded(`${publicAddress}\n`));
+    const base = save(root, 'Initial encoded fixture');
+    writeFileSync(join(root, 'encoded.txt'), encoded(`${publicAddress}\nhttps://example.com\n`));
+    const head = save(root, 'Add generic encoded text');
+    expect(scanLines(collectDiff(root, base, head).lines, policy)).toEqual([]);
+  });
+
+  it('checks binary paths before content and extracts ASCII and UTF-16LE binary strings', () => {
+    const { root, base } = repository();
+    const custom: Policy = { ...policy, binaryExtensions: ['.png'], pathRules: [{ glob: '*.png', message: 'Synthetic path rule.' }] };
+    const wide = ['host', 'synthetic-net', 'ts', 'net'].join('.');
+    writeFileSync(join(root, 'sample.png'), Buffer.concat([Buffer.from([137, 255, 128, 0]), Buffer.from(reference), Buffer.from([0, 0, 255]), Buffer.from(wide, 'utf16le')]));
+    const head = save(root, 'Add binary fixture');
+    const change = collectDiff(root, base, head, '', custom);
+    expect(change.skipped).toEqual(['binary:sample.png']);
+    expect(scanLines(change.lines, custom).map((finding) => finding.detector)).toEqual(expect.arrayContaining(['forbidden-path', 'secret-reference', 'tailnet-host']));
+    expect(scanLines(collectTree(root, head, custom).lines, custom).map((finding) => finding.detector)).toContain('forbidden-path');
+  });
+
+  it('recognizes sibling manifests and checks lockfile URLs, hosts and every other detector', () => {
+    const { root, base } = repository();
+    const custom = { ...policy, registryHosts: ['registry.npmjs.org'] };
+    writeFileSync(join(root, 'package.json'), '{}');
+    writeFileSync(join(root, 'pnpm-lock.yaml'), `version: ${publicAddress}\nresolved: https://${publicAddress}/package.tgz\nregistry: https://registry.npmjs.org/package\n${reference}\n`);
+    const head = save(root, 'Add dependency fixture');
+    const change = collectDiff(root, base, head, '', custom);
+    expect(change.skipped).toEqual([]);
+    const findings = scanLines(change.lines, custom);
+    expect(findings.filter((finding) => finding.detector === 'ipv4')).toHaveLength(1);
+    expect(findings.map((finding) => finding.detector)).toEqual(expect.arrayContaining(['registry-host', 'secret-reference']));
+    expect(change.patches.map((patch) => patch.content).join('\n')).toContain('registry.npmjs.org');
+  });
+
+  it('scans PR title and real body lines including tab boundaries', () => {
+    const { root, base } = repository();
+    const token = `ghp_${'a'.repeat(36)}`;
+    const change = collectDiff(root, base, base, JSON.stringify({ title: endpoint, body: `Notes:\n${publicAddress}\n${token}\ntoken\t${token}` }));
+    const findings = scanLines(change.lines, policy);
+    expect(findings.map((finding) => [finding.line, finding.detector])).toEqual(expect.arrayContaining([[1, 'address-host'], [3, 'ipv4'], [4, 'credential'], [5, 'credential']]));
   });
 });

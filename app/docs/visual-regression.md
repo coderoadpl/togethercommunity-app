@@ -123,9 +123,12 @@ The final viewport's overlapping rows are trimmed before the RGBA bands are
 joined and encoded into one PNG. It never requests beyond-viewport screenshot
 clips: those could occasionally return a content-less band under pressure.
 Visible sticky and fixed elements are temporarily pinned to their initial
-rendered document positions, preserving their boxes and stacking order instead
-of repeating them in each band. Their exact inline styles and the original
-scroll position are restored afterwards, including on failure. A positioned box
+rendered document positions instead of repeating them in each band. Their CSS
+positioning and stacking contexts remain unchanged: viewport-relative insets
+are offset by the scroll distance, while sticky elements inside nested
+scrollports are untouched. The first viewport needs no style change. Their exact
+inline styles and the original scroll position are restored afterwards,
+including on failure. A positioned box
 that cannot be preserved, or a document wider than the viewport, fails with
 `UnsupportedCaptureLayoutError`. An unexpected band size or a page size change
 also fails. Once all bands have been captured, visible content geometry is

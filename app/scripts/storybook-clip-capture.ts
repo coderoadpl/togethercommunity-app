@@ -10,8 +10,8 @@ interface DecodedClip {
   info: PageSize & { channels: number };
 }
 interface CapturePage extends Pick<Page, 'screenshot' | 'viewportSize' | 'evaluate'> {
-  evaluateHandle: (prepare: () => () => void) => Promise<{
-    evaluate: (run: (restore: () => void) => void) => Promise<void>;
+  evaluateHandle: (prepare: () => (restore?: boolean) => void) => Promise<{
+    evaluate: (run: (update: (restore?: boolean) => void) => void) => Promise<void>;
     dispose: () => Promise<void>;
   }>;
 }
@@ -69,11 +69,21 @@ const freezePositionedElements = (page: CapturePage) => page.evaluateHandle(() =
   const positioned = [...document.querySelectorAll<HTMLElement | SVGElement>('*')].flatMap((element) => {
     const style = getComputedStyle(element);
     const rect = element.getBoundingClientRect();
-    return (style.position === 'sticky' || style.position === 'fixed') && rect.width > 0 && rect.height > 0
-      && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-      ? [{ element, position: style.position, zIndex: style.zIndex, rect, original: element.getAttribute('style') }] : [];
+    if ((style.position !== 'sticky' && style.position !== 'fixed') || rect.width <= 0 || rect.height <= 0
+      || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return [];
+    let documentScroll = true;
+    if (style.position === 'sticky') for (let parent = element.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+      const ancestor = getComputedStyle(parent);
+      if ([ancestor.overflowX, ancestor.overflowY].some((overflow) => overflow !== 'visible' && overflow !== 'clip')) {
+        documentScroll = false;
+        break;
+      }
+    }
+    return [{ element, position: style.position, documentScroll, rect, original: element.getAttribute('style'),
+      edges: { top: style.top, bottom: style.bottom, left: style.left, right: style.right } }];
   });
   const state = {
+    shifted: { x: false, y: false },
     restore() {
       window.scrollTo({ left: scroll.x, top: scroll.y, behavior: 'instant' });
       for (const { element, original } of positioned) {
@@ -82,31 +92,30 @@ const freezePositionedElements = (page: CapturePage) => page.evaluateHandle(() =
         else element.setAttribute('style', original);
       }
     },
+    pin() {
+      const dx = window.scrollX - scroll.x;
+      const dy = window.scrollY - scroll.y;
+      for (const { element, documentScroll, edges } of positioned) {
+        if (!documentScroll) continue;
+        for (const [edge, delta] of [['top', -dy], ['bottom', dy], ['left', -dx], ['right', dx]] as const) {
+          const original = edges[edge];
+          if (original === 'auto' || (delta === 0 && !state.shifted[edge === 'top' || edge === 'bottom' ? 'y' : 'x'])) continue;
+          element.style.setProperty(edge, `${Number.parseFloat(original) + delta}px`, 'important');
+        }
+      }
+      state.shifted = { x: dx !== 0, y: dy !== 0 };
+      for (const { element, position, rect } of positioned) {
+        const frozen = element.getBoundingClientRect();
+        if (Math.abs(frozen.x + dx - rect.x) > 1 / 64 || Math.abs(frozen.y + dy - rect.y) > 1 / 64
+          || Math.abs(frozen.width - rect.width) > 1 / 64 || Math.abs(frozen.height - rect.height) > 1 / 64) {
+          const error = new Error(`Cannot preserve ${position} ${element.tagName} during band capture`);
+          error.name = 'UnsupportedCaptureLayoutError';
+          throw error;
+        }
+      }
+    },
   };
-  for (const { element, position, zIndex, rect } of positioned) {
-    const css = { set(property: string, value: string) { element.style.setProperty(property, value, 'important'); } };
-    css.set('position', position === 'sticky' ? 'relative' : 'absolute');
-    if (zIndex === 'auto') css.set('z-index', '0');
-    for (const edge of ['top', 'left', 'bottom', 'right']) css.set(edge, 'auto');
-    if (position === 'fixed') {
-      css.set('box-sizing', 'border-box');
-      css.set('width', `${rect.width}px`);
-      css.set('height', `${rect.height}px`);
-      css.set('top', '0px');
-      css.set('left', '0px');
-    }
-    const natural = element.getBoundingClientRect();
-    css.set('top', `${rect.y - natural.y}px`);
-    css.set('left', `${rect.x - natural.x}px`);
-    const frozen = element.getBoundingClientRect();
-    if ((['x', 'y', 'width', 'height'] as const).some((key) => Math.abs(frozen[key] - rect[key]) > 1 / 64)) {
-      state.restore();
-      const error = new Error(`Cannot preserve ${position} ${element.tagName} during band capture`);
-      error.name = 'UnsupportedCaptureLayoutError';
-      throw error;
-    }
-  }
-  return () => state.restore();
+  return (restore = true) => { if (restore) state.restore(); else state.pin(); };
 });
 
 const measureContent = (page: CapturePage): Promise<ContentGeometry> => page.evaluate(() => {
@@ -173,6 +182,7 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   try {
     for (const clip of bounds) {
       await page.evaluate((y) => { window.scrollTo({ left: 0, top: y, behavior: 'instant' }); }, clip.y);
+      await restore.evaluate((update) => update(false));
       await waitForPaint(page);
       const scrollY = await page.evaluate(() => window.scrollY);
       const png = await page.screenshot({ fullPage: false, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });

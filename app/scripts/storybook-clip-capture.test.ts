@@ -18,7 +18,8 @@ const fakePage = (width = 1, height = 3, viewportHeight = 1) => {
   const scrollTo = vi.fn<(options: ScrollToOptions) => void>();
   const scroll = { x: 7, y: 0 };
   const restore = vi.fn(() => scrollTo({ left: 7, top: 0, behavior: 'instant' }));
-  const handle = { evaluate: vi.fn(async (reset: (callback: () => void) => void) => reset(restore)), dispose: vi.fn(async () => undefined) };
+  const update = (reset = true) => { if (reset) restore(); };
+  const handle = { evaluate: vi.fn(async (run: (callback: (reset?: boolean) => void) => void) => run(update)), dispose: vi.fn(async () => undefined) };
   const measure = vi.fn(async () => ({ width, height }));
   const content = vi.fn(async () => geometry(width, height));
   const paint = vi.fn(async () => undefined);
@@ -201,62 +202,83 @@ describe('capture screenshot', () => {
 });
 
 describe('positioned capture layout', () => {
-  const positionedElement = (position: string, initialY: number, naturalY: number, invalidWidth = false, original: string | null = 'color: red') => {
+  const positionedPage = (position: string, edge: 'top' | 'bottom', original: string | null, nested = false, invalidWidth = false, initialScroll = 0) => {
     const properties = new Map<string, string>();
     const setAttribute = vi.fn();
     const removeAttribute = vi.fn();
+    const scroll = { scrollX: 0, scrollY: initialScroll, scrollTo: vi.fn() };
+    const parent = { parentElement: null };
     const element = {
-      tagName: 'NAV',
+      tagName: 'NAV', parentElement: nested ? parent : null,
       style: { setProperty: vi.fn((name: string, value: string) => properties.set(name, value)) },
-      getAttribute: () => properties.has('position') ? 'position: relative' : original,
-      setAttribute,
-      removeAttribute,
-      checkVisibility: () => true,
-      getBoundingClientRect: () => ({
-        x: 0, y: properties.has('position') ? naturalY + Number.parseFloat(properties.get('top') ?? '0') || naturalY : initialY,
-        width: invalidWidth && properties.has('position') ? 9 : 1, height: 1,
-      }),
+      getAttribute: () => properties.size ? 'top: 1px' : original,
+      setAttribute, removeAttribute, checkVisibility: () => true,
+      getBoundingClientRect: () => {
+        const offset = Number.parseFloat(properties.get(edge) ?? (edge === 'top' ? '5' : '4'));
+        const pinned = edge === 'top' ? offset : 9 - offset;
+        const natural = (edge === 'top' ? 5 : 20) - scroll.scrollY;
+        return { x: 0, y: nested ? 5 - scroll.scrollY : position === 'fixed' ? pinned : edge === 'top' ? Math.max(natural, pinned) : Math.min(natural, pinned),
+          width: invalidWidth && properties.size ? 9 : 1, height: 1 };
+      },
     };
-    return { element, properties, position, setAttribute, removeAttribute, original };
+    vi.stubGlobal('document', { querySelectorAll: () => [element] });
+    vi.stubGlobal('getComputedStyle', (target: unknown) => target === parent ? { overflowX: 'auto', overflowY: 'auto' } : {
+      position, top: edge === 'top' ? '5px' : 'auto', bottom: edge === 'bottom' ? '4px' : 'auto', left: 'auto', right: 'auto',
+    });
+    vi.stubGlobal('window', scroll);
+    const { page, scrollTo } = fakePage();
+    scrollTo.mockImplementation((options) => { scroll.scrollY = options.top ?? 0; scroll.scrollX = options.left ?? 0; });
+    page.evaluateHandle.mockImplementation(async (callback) => {
+      const update = callback();
+      return { evaluate: async (run) => run(update), dispose: async () => undefined };
+    });
+    return { page, element, properties, setAttribute, removeAttribute, scroll };
   };
 
   it.each([
-    { position: 'sticky', original: 'color: red' },
-    { position: 'fixed', original: 'color: red' },
-    { position: 'sticky', original: null },
-    { position: 'fixed', original: null },
-  ])('pins $position elements to their original document position and restores style=$original', async ({ position, original }) => {
-    const target = positionedElement(position, 5, 20, false, original);
-    vi.stubGlobal('document', { querySelectorAll: () => [target.element] });
-    vi.stubGlobal('getComputedStyle', () => ({ position, zIndex: 'auto' }));
-    const scrollTo = vi.fn();
-    vi.stubGlobal('window', { scrollX: 2, scrollY: 3, scrollTo });
-    const { page } = fakePage();
-    page.evaluateHandle.mockImplementation(async (callback) => {
-      const reset = callback();
-      return { evaluate: async (run) => run(reset), dispose: async () => undefined };
+    { position: 'sticky', edge: 'top', original: 'color: red' },
+    { position: 'fixed', edge: 'top', original: 'color: red' },
+    { position: 'sticky', edge: 'bottom', original: null },
+    { position: 'fixed', edge: 'bottom', original: null },
+  ] as const)('offsets $position $edge insets without changing its positioning or stacking context', async ({ position, edge, original }) => {
+    const target = positionedPage(position, edge, original);
+    target.page.screenshot.mockImplementation(async () => {
+      expect(target.properties.has('position')).toBe(false);
+      expect(target.properties.has('z-index')).toBe(false);
+      expect(target.element.getBoundingClientRect().y + target.scroll.scrollY).toBe(5);
+      if (target.scroll.scrollY === 0) expect(target.properties.size).toBe(0);
+      return pixelPng;
     });
-    await captureScreenshot(page, options);
-    expect(target.properties.get('position')).toBe(position === 'sticky' ? 'relative' : 'absolute');
-    expect(target.properties.get('top')).toBe('-15px');
-    expect(target.properties.get('z-index')).toBe('0');
+    await captureScreenshot(target.page, options);
+    expect(target.properties.get(edge)).toBe(edge === 'top' ? '3px' : '6px');
     if (original === null) expect(target.removeAttribute).toHaveBeenCalledExactlyOnceWith('style');
     else expect(target.setAttribute).toHaveBeenCalledExactlyOnceWith('style', original);
-    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ left: 2, top: 3, behavior: 'instant' });
+    expect(target.scroll.scrollTo).toHaveBeenCalledExactlyOnceWith({ left: 0, top: 0, behavior: 'instant' });
   });
 
-  it('rejects a positioned element whose original box cannot be preserved and restores before throwing', async () => {
-    const target = positionedElement('sticky', 5, 20, true);
-    vi.stubGlobal('document', { querySelectorAll: () => [target.element] });
-    vi.stubGlobal('getComputedStyle', () => ({ position: 'sticky', zIndex: 'auto' }));
-    vi.stubGlobal('window', { scrollX: 0, scrollY: 0, scrollTo: vi.fn() });
-    const { page } = fakePage();
-    page.evaluateHandle.mockImplementation(async (callback) => {
-      callback();
-      throw new Error('Expected layout guard');
+  it('resets shifted insets when a band returns to the initial nonzero scroll position', async () => {
+    const target = positionedPage('fixed', 'top', null, false, false, 1);
+    target.page.screenshot.mockImplementation(async () => {
+      expect(target.element.getBoundingClientRect().y + target.scroll.scrollY).toBe(6);
+      return pixelPng;
     });
-    await expect(captureScreenshot(page, options)).rejects.toMatchObject({ name: 'UnsupportedCaptureLayoutError' });
-    expect(target.setAttribute).toHaveBeenCalledExactlyOnceWith('style', target.original);
-    expect(page.screenshot).not.toHaveBeenCalled();
+    await captureScreenshot(target.page, options);
+    expect(target.scroll.scrollTo).toHaveBeenCalledExactlyOnceWith({ left: 0, top: 1, behavior: 'instant' });
+  });
+
+  it('leaves sticky elements inside a nested scrollport unchanged', async () => {
+    const target = positionedPage('sticky', 'top', null, true);
+    await captureScreenshot(target.page, options);
+    expect(target.element.style.setProperty).not.toHaveBeenCalled();
+    expect(target.removeAttribute).not.toHaveBeenCalled();
+    expect(target.setAttribute).not.toHaveBeenCalled();
+  });
+
+  it('rejects a positioned box that changes while scrolling and restores before throwing', async () => {
+    const target = positionedPage('sticky', 'top', 'color: red', false, true);
+    await expect(captureScreenshot(target.page, options)).rejects.toMatchObject({ name: 'UnsupportedCaptureLayoutError' });
+    expect(target.setAttribute).toHaveBeenCalledExactlyOnceWith('style', 'color: red');
+    expect(target.page.screenshot).toHaveBeenCalledTimes(1);
+    expect(writeFile).not.toHaveBeenCalled();
   });
 });

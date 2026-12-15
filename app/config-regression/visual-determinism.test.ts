@@ -118,6 +118,9 @@ describe('visual regression determinism', () => {
     expect(clipCapture).toContain('await waitForPaint(page);');
     expect(clipCapture).toContain('top: clip.y - scrollY, width: clip.width, height: clip.height');
     expect(clipCapture).toContain('await freezePositionedElements(page)');
+    expect(clipCapture).toContain('await restore.evaluate((update) => update(false));');
+    expect(clipCapture).toContain('if (!documentScroll) continue;');
+    expect(clipCapture).not.toMatch(/setProperty\('(position|z-index)'/u);
     expect(clipCapture).toContain('await restore.evaluate((reset) => reset());');
     expect(clipCapture).toContain('assertContentBands(bounds, clips, await measureContent(page));');
     expect(clipCapture).toContain("error.name = 'ContentlessCaptureBandError'");

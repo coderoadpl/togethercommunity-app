@@ -178,9 +178,22 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   }
   const bounds = clipBounds(size.width, size.height, viewport.height);
   const clips: DecodedClip[] = [];
+  const first = bounds[0];
+  if (first === undefined) throw new Error('Missing first capture band');
+  await page.evaluate(() => { window.scrollTo({ left: 0, top: 0, behavior: 'instant' }); });
+  await waitForPaint(page);
+  // The document path settles layout into the geometry used by the committed goldens.
+  const firstPng = await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: first.height }, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });
+  const firstDecoded = await sharp(firstPng, { ignoreIcc: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  validateClip(firstDecoded, { ...first, width: viewport.width });
+  clips.push(firstDecoded);
+  const afterFirst = await measurePage(page);
+  if (size.width !== afterFirst.width || size.height !== afterFirst.height) {
+    throw new Error(`Page size changed during clip capture: ${size.width}x${size.height} to ${afterFirst.width}x${afterFirst.height}`);
+  }
   const restore = await freezePositionedElements(page);
   try {
-    for (const clip of bounds) {
+    for (const clip of bounds.slice(1)) {
       await page.evaluate((y) => { window.scrollTo({ left: 0, top: y, behavior: 'instant' }); }, clip.y);
       await restore.evaluate((update) => update(false));
       await waitForPaint(page);

@@ -2688,8 +2688,8 @@ them to the release with only the catalog routes needs no data step either.
 A retreat to a release that predates migration `0169_change_proposal_images`
 needs no data step either. The migration only adds `change_proposal_images`,
 `change_proposal_image_uploads` and `change_proposal_image_publications` with
-their indexes; it changes no existing table. The release on production when
-proposed images were added, `8141fd15`, is such a release.
+their indexes; it changes no existing table. The compatibility build `8141fd15`
+is such a release.
 `scripts/change-proposal-image-rollback-8141fd15.test.ts` holds literal copies
 of its schemas and parsing steps and proves what it does with what this
 release stores and answers. It ignores the three tables, and its shop image
@@ -2754,8 +2754,7 @@ exist, but never a staged file a pending, unexpired proposal holds. A file a key
 deleted by its stored object key like any other file; that release neither
 selects nor parses the `sha256` column.
 
-The release on production when download file proposals were added,
-`8141fd15`, is such a release (it ends at `0167`; there is no `0168`).
+The compatibility build `8141fd15` is such a release (it ends at `0167`; there is no `0168`).
 It has no schema, statement or query that names the three tables of `0169`
 or `change_proposal_download_deletions`, so the nullable columns and their
 checks, and the object key check of the owed deletions, which allows both the
@@ -2802,8 +2801,8 @@ propose-mode mapping gives that scope no capability while the key keeps what
 its other scopes grant, so the key reads and proposes nothing of the
 integrations there; its creation schema refuses new such keys, and it treats a
 pending `shipx.set-sender` proposal as an unknown operation it never applies.
-This is read from that release's code. For the older release on production
-when the sender proposal was added, `883a763a`, copies of its key schema and
+This is read from that release's code. For the older compatibility build
+`883a763a`, copies of its key schema and
 propose-mode mapping in
 `scripts/change-proposal-sender-rollback-883a763a.test.ts` parse such a row
 and give that scope no capability on a propose-mode key; the copy of its
@@ -2830,16 +2829,9 @@ untouched and are visible again after rolling forward. A propose-mode key that
 is revoked or purged during the retreat leaves its proposals pending, for the
 owner to reject after rolling forward.
 
-The hourly production health monitor (`.github/workflows/prod-health.yml`)
-treats `schemaFingerprintMatch: false` as a failed `health` check: during a
-retreat to a release built with another schema every run fails, and its deep
-health probe is skipped. It pages
-through the alert gate (`.github/actions/alert-gate`), which sends an SMS only
-on a state change, so it alerts once: the first run after the retreat sends one
-SMS when the previous run was green, and every following run fails with the
-same failing set and sends none. Expect that one alert and do not treat it as a
-new incident. When this release returns and the fingerprint matches again, the
-next green run sends one `RECOVERED` SMS.
+A rollback to a build with another schema can report `schemaFingerprintMatch: false`.
+Account for that expected mismatch in your deployment monitoring; alert delivery
+and recovery policy belong to your deployment configuration.
 
 This release reads key rows, proposals and proposal images that hold a scope,
 a target kind, an operation or an image kind it does not know, and writes none
@@ -2851,8 +2843,8 @@ release before this one included, reads them this way.
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
 needs no data step. Migration `0192_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
-`schemaFingerprintMatch: false`; the health monitor reports the mismatch, and
-paging follows its existing alert policy. The migration takes an `ACCESS EXCLUSIVE` lock on
+`schemaFingerprintMatch: false`; monitoring and paging depend on your deployment
+configuration. The migration takes an `ACCESS EXCLUSIVE` lock on
 `shop_management_keys` and on `change_proposals` until the migration
 transaction commits, so key authentication and every proposal read and write
 wait for it, the validation scans included; it waits at most 5 seconds for a
@@ -2963,8 +2955,8 @@ select (select count(*) from shop_management_keys) as keys, (select count(*) fro
 ```
 
 The database keeps the widened checks after the retreat, so `a4a2e295`
-reports `schemaFingerprintMatch: false`, and the health monitor alerts once
-as the note above describes. `a4a2e295` does not know `shop:courses:write`:
+reports `schemaFingerprintMatch: false`; account for it in your deployment
+monitoring. `a4a2e295` does not know `shop:courses:write`:
 its key schema reads a key that holds it with the scope as stored, its scope
 mapping grants nothing for it, and its key creation refuses the scope. It
 knows no course operation and no `course` target kind: its stored proposal
@@ -2981,7 +2973,7 @@ proposal schema, the registry lookup, the applicability checks, the reference
 check, the choice of a group's first item it cannot apply and the owner view,
 owner list and rejection answer schemas of `a4a2e295`, taken from the earlier
 build `d5857f06`, whose files they come from are unchanged in `a4a2e295`
-(the production release `d48eaaa1` that carries `a4a2e295` also carries the
+(the comparison build `d48eaaa1` that carries `a4a2e295` also carries the
 [purchase-smoke purpose](#purchase-smoke-purpose), which among those files
 changes only `core/domain/shop-management-key.ts` and which the copies leave
 out; it adds no scope, maps no scope to other capabilities and leaves the
@@ -3011,7 +3003,7 @@ authentication waits for it; it waits at most 5 seconds for that lock and
 allows each of its statements at most 15 seconds, so a blocked or slow run
 fails the deploy and changes nothing. The database keeps the widened check
 after the retreat, so that release reports `schemaFingerprintMatch: false`,
-and the health monitor alerts once as the note above describes.
+and your deployment monitoring must account for the mismatch.
 `scripts/change-proposal-courses-c1-rollback-6befddc8.test.ts` holds literal
 copies of the key schema, capability mapping and creation schema of
 `6befddc8`. With them it tests a key issued with
@@ -3111,5 +3103,5 @@ purpose keys, expiry, revocation, audit, rate limits and bindings survive the
 operator reseed; orders do not. A result whose order was removed is unavailable,
 and a fresh run id is needed after reseeding. The runner's separate Stripe key
 must come from a sandbox dedicated to this fixture workspace. See
-[smoke fixture setup](observability.md#purchase-smoke-fixtures-and-machine-key)
+[smoke fixture setup](runtime-checks.md#purchase-smoke-fixtures-and-machine-key)
 and [the security boundary](security.md#purchase-smoke-machine-purpose).

@@ -22,7 +22,7 @@ handling, staff alerts and Studio badge as the sold-out refund. There is no seco
 - A full refund of an unshipped order returns the goods to stock and keeps the order off the
   packing list unless staff decide otherwise.
 - The buyer is told once, in their language, when the provider accepted the refund.
-- The release currently on production keeps working with every row this feature writes.
+- The supported rollback baseline keeps working with every row this feature writes.
 
 ## User stories
 
@@ -281,7 +281,7 @@ its label; it is deliberate, not destructive.
 
 ### Storage and rollback compatibility
 
-The release on production (main `8141fd15`) parses every `order_refund_jobs` row with
+The rollback compatibility build `8141fd15` parses every `order_refund_jobs` row with
 `reason: z.enum(['out_of_stock'])` and claims the oldest due row first, so a row with another
 reason would make each of its minute ticks throw on the same row and stop every sold-out refund,
 and its order detail would fail for that order. Staff refunds are therefore stored in a new table
@@ -355,15 +355,15 @@ guard against refunding more than the charge.
 
 ## Success metrics
 
-- The owner refunds the two paid, unshipped test orders on production from Studio, both end
-  `succeeded`, the orders read `refunded`, are off the packing list, stock is back and the buyer
-  e-mail arrives.
+- Refund two synthetic paid, unshipped provider-test orders from Studio: both end
+  `succeeded`, read `refunded`, leave the packing list, return stock and produce
+  the expected buyer e-mail in a controlled test transport.
 - No duplicate refund in the provider's dashboard for any test of FR-5.
 
 ## Decisions taken for the owner
 
 - D1. Storage: a new table `order_staff_refunds` driven by the existing dispatcher (alternatives:
-  A a new reason in `order_refund_jobs`, B a two-release rollout). Why: the production release
+  A a new reason in `order_refund_jobs`, B a two-release rollout). Why: the rollback baseline
   would throw on a foreign reason and stop all sold-out refunds after a rollback. Revert: "undo
   D1 → single table".
 - D2'. Every staff refund issues exactly its stored amount once; a full refund is an amount

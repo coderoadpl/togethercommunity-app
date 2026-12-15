@@ -9,9 +9,8 @@ complete.
 Every audit record must identify the commit and date reviewed, auditor, scope,
 tool evidence, manual evidence, findings, accepted exceptions, blind spots,
 owners, and due dates. Record `not run` or `unmeasured` rather than inferring a
-result. Findings go to Together's product backlog or the
-[go-live checklist](../go-live-checklist.md), according to urgency; they do not
-silently rewrite either source of truth.
+result. Findings go to Together's product backlog or release acceptance criteria,
+according to urgency; they do not silently rewrite either source of truth.
 
 The roster is repository documentation only. Together has no website mirror for
 these specifications.
@@ -53,7 +52,7 @@ The 2026-08-04 email-verification review is recorded in both the
 - Treat the linked [route table](../route-table.md),
   [permission table](../permission-table.md), [security posture](../security.md),
   [visual-regression policy](../visual-regression.md), and
-  [go-live checklist](../go-live-checklist.md) as authoritative. Audits link to
+  [runtime security requirements](../security.md#runtime-security-requirements) as authoritative. Audits link to
   them instead of copying their inventories or decisions.
 - Pin a standard by version in each record. A later version requires an explicit
   scope review before the roster changes.

@@ -61,16 +61,22 @@ Add:
 - `AI_REVIEW_MODEL_MAIN=claude-fable-5-1`
 - `AI_REVIEW_MODEL_FALLBACK=claude-opus-5`
 
-The organization secret `CLAUDE_CODE_OAUTH_TOKEN_1` is already granted to this repository. Slots `_2` to `_7` are optional organization secrets granted to this repository; an empty or absent secret means the slot is skipped. To fill one later, open **coderoadpl → Settings → Secrets and variables → Actions**, create the organization secret, choose **Selected repositories**, and add `togethercommunity-app` without changing sibling grants. Use Claude Code OAuth credentials only and rotate slots independently. Slots above `_3` run only when the trusted base branch's gate and post scripts read `AI_REVIEW_ATTEMPTS`; until then the ladder stays on slots `_1` to `_3`, whose outcomes older base scripts understand, so new secrets are safe to create right away.
+Configure review slots `CLAUDE_CODE_OAUTH_TOKEN_1` through `_7` as independent
+optional secrets. Empty or absent slots are skipped. Grant a slot only to the
+repository that needs it, use Claude Code OAuth credentials, and rotate each
+slot independently. Slots above `_3` run only when the trusted base gate and
+post scripts read `AI_REVIEW_ATTEMPTS`; older scripts use slots `_1` to `_3`.
 
 `.github/workflows/ai-review.yml` is rendered by `app/scripts/generate-ai-review-workflow.ts` and is never edited by hand; a config-regression test fails `check` when the committed file differs from the generator output. To add an eighth slot, raise `AI_REVIEW_SLOT_COUNT` in that script, run `pnpm exec tsx scripts/generate-ai-review-workflow.ts` from `app/`, commit the script and the regenerated workflow together, and create the matching `CLAUDE_CODE_OAUTH_TOKEN_8` organization secret as above. Each attempt step receives only its own slot's secret, so a new slot adds four attempt steps and one preflight entry.
 
 After recording both a normal green `PASS` and a normal red `FAIL`, configure branch rulesets:
 
 - `staging-gates`: Active, target `refs/heads/staging`, empty bypass list, pull request required with 0 approvals, resolved conversations, merge commits only, no force pushes or deletions, and required checks with branches up to date.
-- `main-protection`: Active, target `refs/heads/main`, empty bypass list, the same history and up-to-date protections, 1 code-owner approval, stale approvals dismissed, resolved conversations, and `require_last_push_approval=true` (live value read on 2026-11-12).
+- `main-protection`: Active, target `refs/heads/main`, empty bypass list, the same history and up-to-date protections, 1 code-owner approval, stale approvals dismissed, resolved conversations, and `require_last_push_approval=true`.
 
-A read-only GitHub API reading on 2026-11-12 showed that `staging-gates` (20889930) and `main-protection` (20889929) are active and require `ai-review`. The reading did not include the rulesets' bypass lists, so the empty bypass lists above are not confirmed. The configuration above remains the requirement. Two live gaps remain open: `main-protection` has `strict_required_status_checks_policy=false`, and `staging-gates` has `required_review_thread_resolution=false`. Until the owner corrects them, `main` does not require branches to be up to date before merging and `staging` does not require resolved conversations. The reading is not owner evidence: no enforced review or promotion wall is claimed, and the owner-approval wall stays procedural, until the owner records the live rules under [go-live item 16](go-live-checklist.md#16-production-branch-and-approval-wall).
+Verify the configured rulesets and bypass lists directly. Repository policy is
+a requirement, not evidence that a hosting account or live ruleset enforces it.
+Keep installation-specific probe evidence with your deployment configuration.
 
 Add the exact GitHub Actions check `ai-review` to both rulesets. It stays a separate required check next to the CI gate `dispatch-ci`, which covers every CI job; `staging` also requires `staging-freeze` and `main` requires `promotion-guard`. The full list and the transition from the per-job checks are in [promotion: required checks](promotion.md#required-checks). Verify the exact emitted names in the Checks UI before saving. Keep `.github/CODEOWNERS` with the owner rule on `main`; a promotion authored by the owner needs an independent contributor identity because authors cannot approve their own pull requests.
 

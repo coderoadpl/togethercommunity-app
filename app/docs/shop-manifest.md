@@ -17,7 +17,7 @@ permissions; changing workspace settings requires the owner role.
 For a disposable, locally seeded development environment:
 
 ```bash
-pnpm --silent run cli --api-url http://localhost:48730 login --email kontakt+smoke-creator@togethercommunity.app --password demo-password-15
+pnpm --silent run cli --api-url http://localhost:48730 login --email smoke-creator@example.com --password demo-password-15
 pnpm --silent run cli --api-url http://localhost:48730 --tenant acme whoami
 ```
 
@@ -44,7 +44,7 @@ confirmed when that list contains it, as a staff or member workspace, or when
 this same `shop apply` run has just provisioned it through the selected origin's
 operator route. An unconfirmed workspace never receives a request on a derived
 host, so a slug that happens to equal a host label of a separate instance (for
-example `preview` next to `preview.togethercommunity.app`) does not receive the
+example `preview` next to `preview.example.com`) does not receive the
 session token. `shop plan` and `shop drift` report an unconfirmed string-form
 workspace as `provisioning: "missing"`, after which plan exits with the
 validation code `2` and drift with `1`, and an unconfirmed provisioning entry as
@@ -57,7 +57,7 @@ with the workspace header, without the requests described below, so every
 request stays on that origin. For any other origin, the command first reads
 `GET /api/health` from the selected origin, without credentials or a workspace
 header. Instances of the current release answer with an `instance` object (see
-[observability.md](observability.md#get-apihealth-instance-description)): the
+[runtime checks](runtime-checks.md#get-apihealth-instance-description)): the
 configured base domain, whether the instance runs in single-tenant mode, and a
 database identity, a hash of the database host, port and database name.
 
@@ -74,11 +74,11 @@ When the selected origin reports the `instance` object:
   the base domain. Any other origin, such as a custom workspace domain or an IP
   address, is refused before the first workspace request. `--base-domain` is not
   needed; when it is given, it must equal the reported base domain. For example
-  `https://acme.staging.togethercommunity.app`,
-  `https://start.staging.togethercommunity.app` and
-  `https://staging.togethercommunity.app` lead to
-  `https://studio.staging.togethercommunity.app` for the `studio` shop when that
-  instance reports the base domain `staging.togethercommunity.app`.
+  `https://acme.staging.example.com`,
+  `https://start.staging.example.com` and
+  `https://staging.example.com` lead to
+  `https://studio.staging.example.com` for the `studio` shop when that
+  instance reports the base domain `staging.example.com`.
 - Confirmation alone does not prove that a derived host belongs to the same
   instance: a provisioned slug, or a listed one, can equal a host label that a
   separate instance serves. Before the first request that carries the session

@@ -77,7 +77,7 @@ describe('shop management key doctrine lint', () => {
       '[shop-key-doctrine] app/CLAUDE.md is not tracked markdown',
       '[shop-key-doctrine] app/docs/security.md is not tracked markdown',
       '[shop-key-doctrine] app/docs/shop-management-keys.md is not tracked markdown',
-      '[shop-key-doctrine] app/docs/observability.md is not tracked markdown',
+      '[shop-key-doctrine] app/docs/runtime-checks.md is not tracked markdown',
     ]);
   });
 });

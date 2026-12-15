@@ -479,9 +479,9 @@ which also stops the sales links that contain it.
 
 Migration 0149 makes `coupon_checkout_sessions.member_email` nullable for
 direct-checkout coupon sessions. The migration relaxes a NOT NULL constraint
-(expand); record a Neon restore point before promotion, as
-[`deployment-environments.md`](deployment-environments.md) requires for any
-constraint migration. A release older than this one parses that column as a required
+(expand); verify a database backup and restore plan before applying it, as
+[`deployment-environments.md`](deployment-environments.md) recommends for
+constraint migrations. A release older than this one parses that column as a required
 e-mail, so after a rollback the Stripe webhook would throw on rows with a NULL
 `member_email` and retry. Prefer rolling forward. If a rollback past 0149 is
 unavoidable, prepare the data first:

@@ -76,7 +76,7 @@ describe('shop manifest documentation', () => {
   });
 
   it('documents the instance description of the health answer next to the unchanged database fingerprint', async () => {
-    const document = (await readFile(new URL('../../../../docs/observability.md', import.meta.url), 'utf8')).replace(/\s+/gu, ' ');
+    const document = (await readFile(new URL('../../../../docs/runtime-checks.md', import.meta.url), 'utf8')).replace(/\s+/gu, ' ');
     expect(document).toContain('## `GET /api/health` instance description');
     for (const field of Object.keys(instanceDescriptionSchema.shape)) expect(document).toContain(`\`${field}\``);
     expect(document).toContain('`databaseFingerprint` keeps its value');

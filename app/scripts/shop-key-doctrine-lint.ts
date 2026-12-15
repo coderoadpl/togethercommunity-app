@@ -194,12 +194,12 @@ export const shopKeyDoctrineRequirements: readonly DoctrineRequirement[] = [
     reason: 'must state how a shop management key may write the carrier credentials',
   },
   {
-    file: 'app/docs/observability.md',
+    file: 'app/docs/runtime-checks.md',
     text: 'Shop management keys are a separate credential class',
     reason: 'must tell shop management keys apart from tenant API keys in the skipped settings check',
   },
   {
-    file: 'app/docs/observability.md',
+    file: 'app/docs/runtime-checks.md',
     text: '`shop:settings:read` grants `tenant:settings:read`',
     reason: 'must state that the shop settings read scope grants the settings read capability',
   },
@@ -212,7 +212,7 @@ export const shopKeyDoctrineRequirements: readonly DoctrineRequirement[] = [
 
 export const shopKeyDoctrineContradictions: readonly DoctrineRequirement[] = [
   {
-    file: 'app/docs/observability.md',
+    file: 'app/docs/runtime-checks.md',
     text: 'none of them grants `tenant:settings:read`, so a Studio settings read cannot be authenticated by a key from a workflow',
     reason: 'must not claim that no key grants the settings read capability',
   },

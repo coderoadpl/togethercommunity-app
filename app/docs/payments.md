@@ -886,7 +886,7 @@ inspection performs no provider lookup. The organization route records a test
 last-event timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. No command here writes a workspace source row.
 
-A rollback to production `d48eaaa1` leaves the additive endpoint table unused.
+A rollback to the compatibility build `d48eaaa1` leaves the additive endpoint table unused.
 The rollback test parses the organization secret and audit rows produced by
 configuration and removal with literal copies of that release's zod schemas,
 including its workspace secret key enum and the organization key subset it
@@ -899,9 +899,8 @@ webhook fulfillment.
 
 Keep the additive table when rolling back the binary. The older release's
 `/api/health` reports `schemaFingerprintMatch: false` against the new schema.
-The hourly production health workflow fails its health check and sends an SMS
-if the alert gate sees a new failing state, not on every run. Expect the
-mismatch while the older release runs.
+Expect this schema mismatch while the older release runs. Monitoring and
+alert routing depend on your deployment configuration.
 
 ## Workspaces linked to an organization
 
@@ -1082,10 +1081,9 @@ that, unlike an API-submitted message, needs no workspace mail transport. An
 older release already renders and lists that shape, so after a rollback a
 queued alert is still sent and shown in the sends list. An older release ignores the `payment_event_rejections` table; keep the
 table and migration 0172 when rolling back the binary. While the older release
-runs, its `/api/health` reports `schemaFingerprintMatch: false` because the live
-schema keeps the new table, so the hourly production health monitor fails and
-sends one alert on that change; expect it and do not treat it as a new
-incident.
+runs, its `/api/health` reports `schemaFingerprintMatch: false` because the
+schema keeps the new table. Account for that expected mismatch in your
+deployment monitoring.
 
 ## Stripe refund lookup warnings
 
@@ -1128,10 +1126,9 @@ together stripe test-mode remove
 
 Keep credentials out of shared terminal history. Test records are retained as audit history; removal disconnects the integration and does not purge records. Stripe documents the separation between sandbox and live credentials in [API keys](https://docs.stripe.com/keys).
 
-The staging run tests purchases and staff refunds. The production fixture uses
-a dedicated machine key and verifies inbound provider refund reconciliation,
-not the staff refund flow. See
-[Purchase end-to-end on a deployed host](observability.md#purchase-end-to-end-on-a-deployed-host).
+The staging runner mode tests purchases and staff refunds. The production runner
+mode uses a dedicated machine key to verify inbound provider refund reconciliation,
+not staff refunds. See [Purchase end-to-end on a deployed host](runtime-checks.md#purchase-end-to-end-on-a-deployed-host).
 
 ## Permission check
 

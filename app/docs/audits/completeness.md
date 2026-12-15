@@ -13,10 +13,9 @@ not authorize new product scope.
 - **Owner:** the product owner is accountable; feature owners supply evidence
   and the repository owner validates technical launch blockers.
 - **Output format:** a Markdown audit record using the fields required by the
-  [roster doctrine](README.md), with backlog item or launch control, promised
-  surface, evidence, status, severity, owner, and due date. New product gaps are
-  filed in Together's backlog; launch gaps update the checklist through a
-  reviewed change.
+  [roster doctrine](README.md), with backlog item or acceptance criterion, promised
+  surface, evidence, status, severity, owner, and due date. File product gaps in
+  the product backlog; operators keep deployment launch evidence separately.
 - **Standard anchor:** OWASP ASVS 5.0.0 V6 and V7 at Level 2 provide an
   ASVS-derived identity-control profile. NIST
   [SP 800-63B-4](https://doi.org/10.6028/NIST.SP.800-63b-4) supplies current
@@ -25,10 +24,9 @@ not authorize new product scope.
 
 ## Sources of truth
 
-Completeness is measured against Together's own post-convergence product
-backlog (maintained in the owner's private archive) and the
-[go-live checklist](../go-live-checklist.md). An upstream product requirements
-document is not an input and cannot create Together scope.
+Completeness is measured against Together's product backlog, public feature
+contracts and [runtime security requirements](../security.md#runtime-security-requirements).
+An upstream product requirements document cannot create Together scope.
 
 ## Tool-performed checks
 
@@ -43,9 +41,9 @@ document is not an input and cannot create Together scope.
 1. Reconcile every active, deferred, and completed backlog item with current
    code, tests, owner decisions, and user-visible behavior. Preserve deliberate
    deferrals instead of treating them as upstream gaps.
-2. Walk the go-live checklist against the target environment and separate
-   repository-complete controls from owner actions and unverified external
-   state. Link evidence; do not copy checklist content here.
+2. Compare product requirements with each deployment's own readiness checklist,
+   separating repository controls from external configuration. Operators retain
+   deployment evidence; link public findings to product acceptance criteria.
 3. For identity scope, sample registration, sign-in, recovery, password change,
    passkeys, MFA, session rotation/revocation, rate limiting, and sign-out across
    creator/platform and tenant-member account surfaces. Map observations to the
@@ -75,8 +73,8 @@ document is not an input and cannot create Together scope.
 ### Independent capability checklist
 
 This is an absence-search lens, not a new acceptance contract or feature plan.
-Keep Together's backlog and go-live references alongside it, and do not import
-an upstream PRD or demo status ledger.
+Keep Together's backlog and product acceptance criteria alongside it, and do not
+import an upstream PRD or a deployment status ledger.
 
 | Capability area | Questions to reconcile with evidence and owner decisions |
 | --- | --- |

@@ -480,8 +480,8 @@ original text; only the `senderDisplay` labels on the erased side are rewritten.
 
 Self-service data-subject export and deletion remain backlog item B1.
 Provider-side customer deletion and durable cancellation retry scheduling are
-not part of this flow. The operational retry and reconciliation procedure is in
-the [go-live checklist](go-live-checklist.md#15-provider-side-subscription-cancel-on-member-removal).
+not part of this flow. See [Provider cancellation reconciliation](#provider-cancellation-reconciliation)
+for retry behavior and known limits.
 
 ## Download copy registry
 
@@ -527,3 +527,76 @@ report zero affected rows. This repair does not call object storage. If the
 preview reports any attachment rows, arrange a private inventory of the affected
 object keys before applying the repair, then remove those objects separately. This release
 does not yet upload buyer attachments.
+
+## Provider cancellation reconciliation
+
+Member removal cancels Stripe subscriptions before pseudonymization in
+[`core/server/usecases/members.ts`](../core/server/usecases/members.ts). The
+Stripe adapter performs immediate provider cancellation and treats missing or
+already canceled subscriptions as settled
+([`adapters/payment/stripe.ts`](../adapters/payment/stripe.ts)). The retention
+and retry behavior is documented in
+[`docs/member-erasure.md`](member-erasure.md).
+
+Cancellation failures do not block erasure. The response includes
+`subscriptionCancellations`, the server logs failures with the
+`[member-removal]` prefix, and the staff panel names provider subscription IDs
+that returned `failed`. These records are not durable by themselves: the server
+uses `process.stderr.write` for a short-retention runtime log, the response is
+seen once, and the panel warning is transient component state overwritten by
+the next successful removal (`apps/server/src/composition.ts:472`,
+`apps/web/src/features/home/members/MembersPanel.tsx:56-76`). Configure a log drain and alert for `[member-removal]`, and capture failures from
+the response array or panel warning when they occur.
+
+Also alert on `[stripe-webhook] ignored ... reason=ownership conflict`
+and on `[payment-webhook-rejected]` (a paid checkout that could not be recorded),
+and follow the recovery steps in [`docs/payments.md`](payments.md).
+
+The `already_canceled` outcome is also an operational risk. The Stripe adapter
+maps `resource_missing` and every 404 to that outcome, although either can mean
+a stale subscription ID or credentials for the wrong Stripe account, and the
+staff panel warns only for `failed`
+(`adapters/payment/stripe.ts:26-33`,
+`apps/web/src/features/home/members/MembersPanel.tsx:69-76`). Surface
+`already_canceled` provider IDs in the staff panel too and check them directly
+in the intended Stripe account.
+
+Re-running the same removal is the retry. The flow ignores local subscription
+status, so tombstoned members and locally canceled rows are retried. The fake-adapter smoke does not exercise provider cancellation; verify this path with controlled provider test fixtures.
+
+Run this periodic safety-net query:
+
+```sql
+select s.id, s.provider_subscription_id, s.member_id
+from member_subscriptions s
+join members m on m.id = s.member_id and m.tenant_id = s.tenant_id
+where m.deleted_at is not null
+  and s.provider = 'stripe'
+  and s.provider_subscription_id is not null;
+```
+
+The query has no provider-cancellation completion discriminator and grows with
+every erased member, because local erasure marks every subscription canceled
+regardless of the provider result. It is not a worklist. Use the response array,
+panel warning, and `[member-removal]` alert as the primary failure signals; use
+this SQL periodically to catch missed signals. For every row, check whether the
+subscription is still active in Stripe. If it is, re-run member removal. This
+reconcile pass must complete before the next billing cycle.
+
+If provider cancellation fails and a late `invoice.paid` arrives:
+
+- the erased member continues to be charged;
+- the webhook flips the local subscription from `canceled` back to `active`,
+  undoing the erasure transaction's local cancel;
+- it creates or renews the product grant for the tombstoned member; and
+- it appends a new paid order after the erasure date with the retained company
+  name, address, postal code, city, and NIP copied from the previous order.
+
+The webhook finds the unchanged `provider_subscription_id`, sources billing
+from `previousOrder?.billing`, and calls `renewSubscriptionPeriod`
+(`core/server/usecases/stripe-webhook.ts:399-442`,
+`core/server/usecases/subscription-lifecycle.ts:140-196`,
+`core/domain/commerce.ts:83-95`). The member row remains tombstoned and its auth
+user remains severed, so nobody can log in with the restored grant. Because the
+grant is restored, `listPaidOrdersWithoutGrant` remains empty and does not
+surface the incident.

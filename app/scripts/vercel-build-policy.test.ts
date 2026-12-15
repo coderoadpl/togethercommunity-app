@@ -145,7 +145,7 @@ describe('vercel build staging seed policy', () => {
     expect(migrationJournalDecision({ tables: 24, journalRows: 0 })).toEqual({
       action: 'refused',
       message:
-        'the database has 24 tables but no migration journal; it looks like a schema-only copy. Recreate it as an empty database (see docs/staging.md).',
+        'the database has 24 tables but no migration journal; it looks like a schema-only copy. Recreate it as an empty database (see docs/deployment-environments.md#upgrade-from-the-drizzle-schema).',
     });
   });
 });

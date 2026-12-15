@@ -2,12 +2,11 @@
 
 ## 1. Introduction
 
-A real order showed the gap: an order paid with a foreign mobile number for a
-parcel-locker delivery could not be shipped. The checkout let the number through
-(the browser autofilled the buyer's second number), the order page had no way to
-fix it, and staff had to leave the product to reach the buyer: a personal mail
-client for e-mail, a private phone for an international SMS, and finally a direct
-database edit to change the delivery phone, which left no audit trail.
+A parcel-locker order can expose a support gap when checkout accepts a foreign
+mobile number and staff cannot ship the parcel or correct its phone in Studio.
+Without an integrated correction and correspondence flow, staff must use outside
+mail or phone tools and risk an unaudited database edit. The product should keep
+those corrections and buyer conversations on the order timeline.
 
 This PRD covers two things:
 
@@ -164,7 +163,7 @@ the timeline, so the whole case is in one place.
 - [ ] Removed together with the conversation's content on erasure and at the end of retention.
 - [ ] Verified in the running app.
 
-**Open question:** Can the workspace storage configuration owner confirm that the object storage bucket blocks public access? The application does not verify this today; the attachments slice starts only after that confirmation.
+**Deployment prerequisite:** the attachment bucket must block public access. The application does not verify this today; confirm the bucket policy before enabling attachments.
 
 #### US-017: Retention and erasure
 **Description:** As the shop, I want buyer correspondence kept only as long as
@@ -222,12 +221,10 @@ network must offer its users the source of that modified version. An unmodified
 deployment carries no extra duty beyond keeping the notices. Under OSL-3.0, any network
 deployment is treated as distribution. Chatwoot's MIT part has no network clause.
 
-**Cost and class of a separate service.** A helpdesk holding buyer phone numbers and mail
-is a production system for the shops' buyers: SIL-3. It needs a paid commercial host with
-no agent identity or token, tested backups and a rehearsed restore, and a promotion path
-approved by the owner. A Chatwoot-sized server (4 vCPU, 8 GB) costs from EUR 30.49/month
-excl. VAT (Hetzner CPX32, Helsinki; listed as currently unavailable on 2026-11-25),
-before backups, object storage and the operator's time.
+**Operating a separate service.** A helpdesk holds buyer personal data and needs
+commercially permitted hosting, least-privilege access, tested backups, rehearsed
+restore, release safeguards and processor agreements appropriate to each
+deployment. Include storage, backups and operator time when comparing cost.
 
 **Fit.**
 - Only Chatwoot is permissively licensed and multi-workspace. Every other candidate would need one install per shop or a single shared desk.
@@ -235,9 +232,9 @@ before backups, object storage and the operator's time.
 - Together's automatic e-mails, orders and contacts would have to be pushed into the helpdesk. Every delivery correction, erasure and retention rule would then live in two systems with two data processors.
 - Staff would leave Studio for the helpdesk, which is the problem the brief names.
 
-**Recommendation: build inside Together.** Together already has the transport, the outbox,
-SES identities and SNS handling, S3 storage, e-mail events, notifications, erasure and the
-SIL-3 release path. The new parts are a conversation store, an inbound mail endpoint and an
+**Recommendation: build inside Together.** The product already provides transport,
+outbox, SES identity and SNS adapters, S3 storage, e-mail events, notifications
+and erasure. The new parts are a conversation store, an inbound mail endpoint and an
 SMS port: a few pull requests, no new production service. Chatwoot stays the fallback if
 the scope grows towards a shared multi-channel inbox (live chat, social channels). It would
 be deployed unmodified as a community image, so its licence adds no duty.
@@ -254,10 +251,10 @@ be deployed unmodified as a community image, so its licence adds no duty.
 | Cloudflare Email Routing + Worker | Free inbound; Worker plan | In-process Worker | DMARC check, no webhook signature | 25 MiB | Not stated |
 | SendGrid Inbound Parse | Plan from $19.95/month | HTTP POST | Optional ECDSA signature | 30 MB | Not stated for inbound |
 
-**Choice: Amazon SES receiving** in the EU region the platform already uses for SES,
-delivering raw mail to a private S3 bucket and a signed SNS notification to
-Together. Together already holds SES identities, SNS topics and S3 storage, so no new
-vendor joins the data-processing chain.
+**Choice: Amazon SES receiving**, configurable in a supported EU region, with raw
+mail in a private S3 bucket and a signed SNS notification to Together. Configure
+identities, topics, storage and processor agreements for each deployment; do not
+assume an outbound-mail account already provides inbound resources.
 
 ### 8.2 SMS
 
@@ -298,9 +295,9 @@ messages.
 - Ordynacja podatkowa art. 86 § 1 with art. 70 § 1: tax records for 5 years from the end of the year; correspondence is not named, so it is not the basis here.
 - **Choice:** keep content until the end of the calendar year three years after the conversation's last entry (covers the 2-year warranty and the 3-year limitation for a business claim), then delete it and keep a minimal record.
 
-## 9. Security and the SIL class
+## 9. Security and deployment safeguards
 
-- Together is SIL-3 (commercial hosted). Buyer support built inside Together is part of that system: it ships only through the owner-approved promotion, with backups and the post-deploy smoke.
+- Buyer support processes personal data. Each deployment needs reviewed releases, tested backups, rehearsed restore and post-deployment checks.
 - The inbound mail and SMS endpoints are new unauthenticated public entry points. They accept only provider-signed requests (SNS signature, SMS provider mechanism). They are rate-limited, write the raw payload first and parse it asynchronously. A security-focused review is required before merge.
 - Provider credentials (SMS API token) are workspace secrets, write-only in Studio, never in logs.
 - Attachments are private objects, served only through short-lived signed links, with type sniffing and size limits.
@@ -317,10 +314,10 @@ numbers come from the release coordinator.
 | 2 | Conversation store + read-only timeline (automatic e-mails with delivery status) on the order page and the contact page | Each order shows what Together already sent the buyer | Migration numbers |
 | 3 | Staff notes and attachments | Internal notes and screenshots on the order timeline | — |
 | 4 | Staff e-mail from the workspace address, with a per-conversation reply address prepared | "Write to buyer" sends from the shop's own address, visible on the timeline | — |
-| 5 | Inbound e-mail via SES receiving, matching, sanitising, "Unmatched" list, staff notifications | Buyer replies appear in the conversation; staff get notified | Owner OK: production MX record on a reply sub-domain and the production SES receipt rule (security review first) |
-| 6 | SMS port, SMSAPI adapter (test mode), workspace SMS settings, composer with cost estimate | "Send SMS" on the order page, in test mode until a live account is connected | Owner OK: the shop's paid SMSAPI account and sender name |
+| 5 | Inbound e-mail via SES receiving, matching, sanitising, "Unmatched" list, staff notifications | Buyer replies appear in the conversation; staff get notified | Configured reply-domain MX and SES receipt rule after security review |
+| 6 | SMS port, SMSAPI adapter (test mode), workspace SMS settings, composer with cost estimate | "Send SMS" on the order page, in test mode until a live account is connected | Workspace SMS account and sender name |
 | 7 | Retention job and erasure for conversations | Old content disappears on schedule; erasure covers conversations | — |
-| 8 | Inbound SMS (optional) | Buyer SMS replies on the timeline | Owner OK: a paid reply number |
+| 8 | Inbound SMS (optional) | Buyer SMS replies on the timeline | Configured reply number |
 
 ## 11. Success metrics
 
@@ -331,17 +328,15 @@ numbers come from the release coordinator.
 
 ## 12. Decisions taken for the owner
 
-- D1. Route: build inside Together (alternatives: Chatwoot as a separate service, Zammad or FreeScout as a separate service). Why: no new SIL-3 service, multi-workspace already, one data processor chain. Revert: "revert D1 → Chatwoot".
-- D2. Inbound mail: Amazon SES receiving in the EU, raw mail to S3 plus a signed SNS notification (alternatives: Mailgun routes, Postmark). Why: same vendor and infrastructure as outbound. Revert: "revert D2 → Mailgun".
+- D1. Route: build inside Together (alternatives: a separate helpdesk). Why: reuse product multi-workspace, transport and erasure contracts. Revert: "revert D1 → Chatwoot".
+- D2. Inbound mail: SES receiving in the EU, S3 raw mail and signed SNS notifications (alternatives: Mailgun, Postmark). Why: reuse supported adapter interfaces. Revert: "revert D2 → Mailgun".
 - D3. SMS provider: SMSAPI behind an SMS port, one account per workspace (alternatives: Twilio, SerwerSMS, a platform account). Why: Polish, EEA, DPA, PLN billing, free test mode. Revert: "revert D3 → Twilio".
 - D4. InPost phone rule at checkout covers every InPost-carrier rate, courier included (alternative: parcel lockers only). Why: Together's own shipment step refuses a non-Polish phone for both services. Revert: "revert D4 → lockers only".
 - D5. Together collects the phone for InPost rates and the order uses it; Stripe keeps collecting a phone for one release so a rollback still has one, and stops in the next release. Revert: "revert D5 → Stripe phone off now".
-- D6. Delivery-correction audit is kept inline in the order's delivery data, no migration (alternative: an event table). Why: ships without a migration during the promotion freeze; the same pattern as personalisation corrections. Revert: "revert D6 → event table".
+- D6. Delivery-correction audit is kept inline in order delivery data, without a migration (alternative: an event table). Why: reuse the personalisation-correction pattern. Revert: "revert D6 → event table".
 - D7. Retention: until the end of the calendar year three years after the last entry, then a minimal record (alternatives: 2 years, 6 years). Why: covers warranty and the business-claim limitation. Revert: "revert D7 → 6 years".
 - D8. Attachments: images, PDF and text; 10 MB per file, 25 MB per message (alternative: any type). Revert: "revert D8 → any file type".
 - D9. Inbound SMS is a later, optional slice; without a reply number the SMS asks the buyer to reply by e-mail. Revert: "revert D9 → reply number now".
 
-Open, need the owner's explicit OK (nothing else waits on them):
-- Production MX record and SES receipt rule for the reply sub-domain (slice 5).
-- A paid SMSAPI account and sender name for the shop (slice 6).
-- A paid reply number (slice 8).
+Activation prerequisites are deployment configuration: reply-domain MX and SES
+receipt rule, a workspace SMS account and sender, and an optional reply number.

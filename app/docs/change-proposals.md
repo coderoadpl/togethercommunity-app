@@ -316,13 +316,10 @@ a scope no release before `6befddc8` knows. A release before `6befddc8` that
 reads shop management keys (migration `0159_shop_management_keys` or later)
 parses their scopes with a closed list, so it fails on every key created with
 that scope: its key authentication, the workspace's key list and revocation;
-a release before `0159` never reads shop management keys. `6befddc8` is in
-the history this release is built on, so this release reaches production only
-together with `6befddc8` or after it, and once a key with `shop:courses:read`
-exists, no release before `6befddc8`, such as a production release deployed
-before the promotion that carries `6befddc8`, may be a rollback target. A
-retreat to the release before this one, or further to `6befddc8`, needs no
-data step for that scope; what those releases do with such a key is under
+a release before `0159` never reads shop management keys. `6befddc8` is an
+ancestor of this release. Once a key with `shop:courses:read` exists, a build
+before `6befddc8` is not a supported rollback target. A retreat to the preceding
+release, or further to `6befddc8`, needs no data step for that scope; see
 [Rollback](shop-management-keys.md#rollback).
 
 Migration `0176_propose_integration_scope` replaces the check
@@ -360,8 +357,7 @@ alone, `course.update` in a group) end the approval `stale` with the
 unknown-operation note and change nothing. No test runs a `shipx.set-sender`
 proposal through that release.
 
-Rolling back further, to `883a763a`, the release on production when the
-sender proposal was added:
+Rolling back further to the compatibility build `883a763a`:
 `scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
 release's key schemas and propose-mode capability mapping, its stored proposal
 and owner detail schemas, its registry lookup and the first statements of its
@@ -425,7 +421,7 @@ stored proposal schema, its registry lookup, applicability checks and
 reference check, its choice of the first item of a group it cannot apply, and
 its owner view, owner list and rejection answer schemas, taken from the earlier
 build `d5857f06`, whose files they come from are unchanged in `a4a2e295`.
-The production release `d48eaaa1` that carries `a4a2e295` also carries the
+The comparison build `d48eaaa1` that carries `a4a2e295` also carries the
 purchase-smoke key purpose, which among the copied files changes only
 `core/domain/shop-management-key.ts` and which the copies leave out; it adds
 no scope, maps no scope to other capabilities and leaves the stored scope
@@ -2839,8 +2835,7 @@ columns: `8141fd15` has no schema, statement or query that names any of the
 three tables, so it never reads or writes these columns and never meets their
 checks.
 
-The release on production when proposed images were added, `8141fd15`,
-predates `0169`. What it does with what this release stores and answers is
+The rollback test baseline `8141fd15` predates `0169`. What it does with what this release stores and answers is
 proven by `scripts/change-proposal-image-rollback-8141fd15.test.ts`, which
 holds literal copies of its schemas and parsing steps:
 
@@ -3241,8 +3236,7 @@ pending, unexpired proposal holds, even after its 7 days; it also removes a
 file still linked to a rejected, withdrawn or expired proposal, in case the
 release after that decision did not finish.
 
-**Rolling back.** The release on production when these operations were added,
-`8141fd15`, ends at migration `0167` (there is no `0168`; the releases after
+**Rolling back.** The rollback test baseline `8141fd15` ends at migration `0167` (there is no `0168`; the releases after
 it added `0169` and `0170`), so a rollback to it also retreats past
 `0170_key_download_files`; the tables and columns it then
 ignores are listed under the [key rollback](shop-management-keys.md#rollback).
@@ -3746,8 +3740,7 @@ chosen to approve. A direct-mode key that creates a product with access items
 learns whether its list passes the check as a whole, under one message for
 every reason.
 
-**Rolling back.** The release on production when this operation was added,
-`8141fd15`, does not know `product.set-access`; what it does with what this
+**Rolling back.** The rollback test baseline `8141fd15` does not know `product.set-access`; what it does with what this
 release stores is proven by
 `scripts/change-proposal-download-rollback-8141fd15.test.ts`:
 

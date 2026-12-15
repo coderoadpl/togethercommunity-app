@@ -39,7 +39,7 @@ at `http://localhost:48980`.
 
 Open **http://studio.localhost:48730** and **http://acme.localhost:48730** —
 sign in as `creator@together.dev` / `demo-password-15` on studio, or
-`kontakt+smoke-creator@togethercommunity.app` / `demo-password-15` on acme.
+`smoke-creator@example.com` / `demo-password-15` on acme.
 Each tenant domain opens the panel with its own isolated courses, products and
 members; branding (logo, accent color) is per tenant too — in the seed only
 `akademia` is branded. Note:
@@ -60,7 +60,7 @@ progress, then re-runs the seed. Other tenants are untouched.
 | Tenant | Subdomain | Owner |
 | --- | --- | --- |
 | Studio Demo | http://studio.localhost:48730 | `creator@together.dev` |
-| Acme Courses | http://acme.localhost:48730 | `kontakt+smoke-creator@togethercommunity.app` |
+| Acme Courses | http://acme.localhost:48730 | `smoke-creator@example.com` |
 | Akademia Samouka | http://akademia.localhost:48730 | `creator3@together.dev` |
 
 **Courses**
@@ -138,7 +138,7 @@ See [Member lessons](docs/member-lessons.md) for reading and enlarging lesson im
 See [Reading lesson text](docs/lessons.md) for the centred column, collapsible text, and browser preference.
 
 ```bash
-pnpm --silent run cli login --email kontakt+smoke-creator@togethercommunity.app --password demo-password-15
+pnpm --silent run cli login --email smoke-creator@example.com --password demo-password-15
 pnpm --silent run cli tenant list
 pnpm --silent run cli tenant switch acme
 pnpm --silent run cli product list
@@ -150,6 +150,13 @@ Every command supports `--json` and exits with a code mapped from the error
 taxonomy (`validation`=2, `unauthorized`=3, `forbidden`=4, `not_found`=5,
 `conflict`=6, `tenant_not_found`=7, `internal`=10). That makes the CLI a
 deterministic verification loop for AI agents — and the reference client.
+
+## Runtime reference
+
+[Runtime checks](docs/runtime-checks.md) describes health endpoints, remote smoke
+outcomes and synthetic-fixture safety. [Runtime security requirements](docs/security.md#runtime-security-requirements)
+covers boot safeguards and known product limits. Hosting-specific configuration
+and acceptance evidence are maintained by each operator.
 
 ## Marketing e-mail
 

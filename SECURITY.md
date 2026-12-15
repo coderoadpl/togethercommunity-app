@@ -61,8 +61,8 @@ tenant, or privilege boundary.
 ## Known findings and evidence
 
 Known gaps are recorded rather than implied to be fixed. The
-[go-live checklist](app/docs/go-live-checklist.md) identifies incomplete owner
-actions and pre-launch verification, while the
+[runtime security requirements](app/docs/security.md#runtime-security-requirements)
+describe boot safeguards and product limits, while the
 [server edge-security document](app/docs/security.md) records accepted
 dependency advisories. The recurring
 [audit roster](app/docs/audits/README.md), especially the

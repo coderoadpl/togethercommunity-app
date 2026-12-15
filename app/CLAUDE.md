@@ -88,33 +88,10 @@ The conditions in `docs/visual-regression.md` name the commits to record and
 what a moved base requires. The ten baselines are six changed by #448 and four
 changed by #450 and re-recorded in #452.
 
-## Alerting (owner decision 2026-09-06 — HARD RULE)
+## Hosted instances
 
-Every monitor that can page starts observe-only — summary and `::notice::`, no
-SMS — until its first green run on that environment, and a check added to an
-armed monitor inherits observe-only until it is green there too.
-A page needs a state change: the previous completed run was green, or the failing
-set changed; never two pages in a row for the same failing set, and a `RECOVERED`
-SMS closes every incident.
-Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
-itself when to page is a bug — see `app/docs/observability.md`.
-
-Backup jobs in the cluster (owner decision 2026-12-14, approved for PR #640):
-the four database backup jobs that run `app/scripts/backup-runner.ts` in the
-cluster (backup, monitor, integrity, retention-check) each attempt one SMS
-directly through SNS on every handled failed run, outside the gate, with no
-observe-only start, no page state between runs and no `RECOVERED` SMS. The
-repository owner approved this on 2026-12-14 with a personal approving review
-on PR #640 for the exact head commit
-`43cd0b770d0916823da1e5d1340c19712ae3711b`:
-https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
-The full scope and the conditions are in
-`app/docs/decisions/2026-12-13-backup-jobs.md`; changing them needs a new dated
-owner decision.
-
-This exception covers only those four jobs. Every other monitor still pages
-only through the gate, and any other sender of SMS outside the gate needs a new
-dated decision.
+Operators of a hosted instance keep environment-specific instructions in an
+untracked `CLAUDE.local.md` at the repository root.
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
@@ -133,17 +110,14 @@ GitHub repository variables and secrets, or in import datasets produced by
 tooling the owner keeps privately. A tenant's legacy URLs reach the platform as
 `redirect` import records, never as code that knows their shape.
 
-Forwarded prefixes (owner decision 2026-10-04): the hosted deployment's edge
-serves the web app for most paths and forwards a fixed prefix list to the server
-(`app/vercel.json`), so for ordinary browser requests the per-workspace redirect
-table can answer only under a forwarded prefix; the social and search crawlers
-listed in that file are forwarded on every path and do receive the stored answer.
-`/link/` is reserved platform-wide as the short-link prefix: a workspace stores
-`/link/<key>` redirect rows for printed material and QR codes.
-`/courses/` is forwarded so redirect rows for course paths minted by a previous
-site can answer. The platform owns the prefixes, never the keys: keys stay
-workspace data and `link` is not a reserved redirect root. Adding a forwarded
-prefix needs a dated owner decision here.
+Forwarded prefixes are a product routing contract in `app/vercel.json` and
+`apps/server/src/forwarded-paths.ts`. Ordinary browser requests can resolve
+workspace redirects only under a forwarded prefix; the listed social and search
+crawlers reach the server on every path. `/link/` is the platform short-link
+prefix, and `/courses/` supports imported course redirects. Workspaces own the
+keys, not the prefixes: `link` is not a reserved redirect root. Update both
+routing definitions and their regression tests when changing the prefix list.
+Adding a forwarded prefix needs a dated owner decision here.
 
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may
@@ -241,24 +215,16 @@ never by another key. Risk accepted by the owner: whoever holds such a key can
 change that workspace's shop and, with the integration scope on a direct-mode
 key, its payment configuration, until the key expires or is revoked.
 
-Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493): a
-program may buy and refund in payment test mode on production to prove that
-payments work. A shop management key with the purpose `purchase-smoke` therefore
-exists for the synthetic `tenant-acme` workspace only. It carries no scope,
-holds only the closed `purchase-smoke:run` capability, which no session, role or
-other key holds, and is admitted on exactly two routes: starting one of four
-fixed test-mode checkouts for the seeded synthetic member, and reading the
-result of a checkout the same key started. The caller chooses no buyer, product,
-amount, mode, workspace or URL. It is issued, revoked and expires like any shop
-management key (a verified owner in their own session, 30 days at most), and the
-fixture reseed keeps it without minting, extending or restoring it. The
-workspace's payment slot uses a provider sandbox that serves only this fixture;
-the runner holds a separate restricted key of that sandbox, which the owner must
-restrict to reading checkouts, events and webhook endpoints and to creating and
-reading refunds. Risk accepted by the owner: whoever holds the key can start up
-to 40 test-mode checkouts per day in the fixture workspace and read their
-results, and whoever holds the runner's provider key can refund test payments in
-that sandbox, until the keys expire or are revoked; neither reaches live money.
+Purchase smoke keys exist only for the fixed synthetic `tenant-acme` workspace.
+They carry no ordinary scope, hold only the closed `purchase-smoke:run`
+capability, and authenticate exactly two routes: starting a fixed TEST checkout
+and reading a checkout the same key started. No session, role or other key holds
+that capability. Callers choose no buyer, product, amount, mode, workspace or URL.
+A verified owner issues and revokes the key in their own session, with an absolute
+expiry at most 30 days away. Reseeding never mints, extends or restores it.
+The fixture requires an empty live slot and a dedicated provider sandbox. The
+runner uses a separate restricted test key; neither credential reaches live money.
+See [runtime checks](docs/runtime-checks.md#purchase-smoke-fixtures-and-machine-key).
 
 Application keys ([owner decision of 2026-11-29, confirmed 2026-12-05 for PR #496](https://github.com/coderoadpl/togethercommunity-app/pull/496#issuecomment-7445441787)):
 a verified owner with a direct workspace grant may issue a rate-limited key
@@ -280,58 +246,6 @@ This scope decision is not approval of any commit, merge, or deployment. It does
 not authorize live credential issuance, host-control claims, activation, or use
 of the client credential for authentication.
 
-Staging purchase run (proposed): only the repository owner's personal approving
-review on PR #548 for the exact proposed head commit can approve this decision.
-That same head must pass the applicable repository merge gates. The review date
-is the decision date; before enabling a job, record the approved SHA, review
-link and date here. Approval does not carry over to another head. An AI PASS,
-green checks or a merge without that review do not constitute owner approval.
-
-This proposal does not change current credential rules or enable a job. The
-staging review gate keeps existing bypass credentials in their current jobs. A
-separate, owner-approved change to that rule must be in effect and permit
-exactly one additional job before a follow-up workflow may read the staging
-bypass value.
-
-If these conditions are met, one additional CI job could run the purchase
-end-to-end runner (`pnpm run e2e:purchase:remote`) in payment test mode against
-`acme.staging.togethercommunity.app` after the staging smoke. It would send the
-staging deployment-protection bypass value only to that fixture host. It would
-sign in as the staging fixture creator/owner, hold that account's full staging
-session and use the owner's tenant secret API to store its own signing secret
-as the `tenant-acme` test-slot webhook secret. It would forward its own provider
-events, signed with that secret, to the staging webhook route. Its
-purchase-specific secrets would be the staging sandbox test-mode keys
-(`STRIPE_TEST_RESTRICTED_KEY_STAGING`, `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`)
-and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture
-owner. No production access, live-mode key, hosting login, hosting session or
-deployment token is in scope. The bypass value must stay out of provider URLs
-and any job other than the existing staging smoke and the separately authorized
-purchase job. The proposal does not change how the application registers
-webhook endpoints.
-
-Risk for the owner to approve: the full session can change any fixture workspace
-secret or setting, create test orders and refunds there, and carry any other
-staging roles the account holds. The proposal authorizes use only in the fixture
-workspace. The bypass value lets the job send requests past staging deployment
-protection. The runner checks the fixture target and payment test mode, but
-those checks do not restrict what the job can do with the full session. The
-proposed job must not override the fixture account email. Production data and
-live payments are outside the grant. Without a configured password the runner
-tries the publicly seeded demo password.
-
-Stop in-flight purchase runs and remove the workflow or its access to the
-staging bypass value to stop future delivery. Removal does not invalidate a
-copy already obtained. If credentials were disclosed, revoke or rotate the
-affected staging bypass value, sandbox key and fixture webhook signing secret
-at their respective sources; preserve the staging smoke's authorized access
-when replacing its bypass value. Deleting the optional password secret alone
-is not revocation. To revoke fixture-owner access already obtained, persist a
-non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the fixture
-owner's account to that password and invalidate existing sessions. Without the
-deployment setting, a fixture reseed can restore the public demo password. If a
-purchase job is later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING`
-must match the configured fixture password.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in
@@ -354,21 +268,11 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
-  Backup image (owner decision 2026-12-14, approved for PR #640): the database
-  backup image built from `deploy/backup.Dockerfile` may ship the closed list
-  of Debian system libraries under GPL and LGPL terms in
-  `app/docs/decisions/2026-12-13-backup-jobs.md`, which the programs in the
-  image load as unmodified, separately packaged shared libraries. The
-  repository owner approved this on 2026-12-14 with a personal approving review
-  on PR #640 for the exact head commit
-  `43cd0b770d0916823da1e5d1340c19712ae3711b`:
-  https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
-  In the text of that review the owner extended the exception to the CA
-  certificate bundle from the Debian `ca-certificates` package (Mozilla
-  certificate data, MPL-2.0), shipped unmodified with its copyright notice and
-  exact source version, and to the Debian licence texts from `base-files`. The
-  full scope and the conditions are in that record. Any other copyleft
-  dependency, including any AGPL library, needs a new dated decision.
+  Backup image: the closed Debian shared-library list and CA/base-files notice
+  obligations are in [backup image licensing](docs/decisions/2026-12-13-backup-jobs.md).
+  Ship libraries unmodified and separately packaged, with copyright notices,
+  licence texts and exact source versions. Do not copy their code into the app.
+  Any other copyleft dependency, including any AGPL library, needs a new dated decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.
@@ -463,7 +367,7 @@ legitimate when rendered behavior matters.
 pnpm run db:up && pnpm run db:migrate && pnpm run db:seed
 pnpm run dev:server &          # port 48730
 pnpm --silent run cli --json health
-pnpm --silent run cli login --email kontakt+smoke-creator@togethercommunity.app --password demo-password-15
+pnpm --silent run cli login --email smoke-creator@example.com --password demo-password-15
 pnpm --silent run cli --tenant acme product list
 ```
 
@@ -485,4 +389,4 @@ resolves `--tenant` → `TOGETHER_CLI_TENANT` → the selected profile.
   `Domain=.localhost` cookies → per-subdomain login in dev only.
 - Better Auth CSRF requires an `Origin` header on auth POSTs (CLI sends its API URL).
 - Seed is idempotent; demo credentials `creator@together.dev` (studio) and
-  `kontakt+smoke-creator@togethercommunity.app` (acme), both `demo-password-15`.
+  `smoke-creator@example.com` (acme), both `demo-password-15`.

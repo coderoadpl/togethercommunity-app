@@ -501,7 +501,7 @@ workflow code and never executes pull-request code.
 
 ## Chromatic
 
-Chromatic uses one project for promotion review. Snapshot testing runs for
+Configure a Chromatic project for UI review. Snapshot testing runs for
 promotion pull requests targeting `main`, plus manual `workflow_dispatch` runs.
 It reviews Storybook UI snapshots for baseline changes before promotion; it is
 not the visual regression gate and does not replace `pnpm run visual` or the
@@ -533,10 +533,10 @@ so the skip decision comes only from the Chromatic CLI's own `--skip` flag,
 keeping every job on the lockfile-pinned dependency tree instead of an ad hoc
 install.
 
-The free plan budget is 5,000 snapshots per month in Chrome. The snapshot cost follows the current catalogue size. With
-TurboSnap enabled through `onlyChanged`, most promotion and main-baseline builds
-should snapshot only stories affected by the change instead of the whole
-catalogue. Manual runs still spend quota according to the number of stories
+Choose a snapshot quota for your configured Chromatic plan and catalogue size.
+With TurboSnap enabled through `onlyChanged`, builds snapshot affected stories
+instead of the whole catalogue when possible. Manual runs still consume quota
+according to the number of stories captured.
 Chromatic snapshots. Non-UI pull requests spend nothing through the `--skip`
 rule, and non-UI promotions never start a main-baseline build because the push
 trigger filters the same paths.

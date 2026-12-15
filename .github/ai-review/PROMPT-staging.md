@@ -13,8 +13,8 @@ Read these exact base doctrine files, then their changed head counterparts:
 FOUNDATION.md; architecture.md; CONTRIBUTING.md; app/AGENTS.md (alias of
 app/CLAUDE.md); app/CLAUDE.md; app/core/CLAUDE.md; app/adapters/CLAUDE.md;
 app/apps/CLAUDE.md; app/docs/architecture.md; app/docs/permission-table.md;
-app/docs/route-table.md; app/docs/security.md; app/docs/deployment-risk-classes.md;
-app/docs/deployment-environments.md; app/docs/go-live-checklist.md (items 16-18);
+app/docs/route-table.md; app/docs/security.md; app/docs/runtime-checks.md;
+app/docs/deployment-environments.md; app/docs/kubernetes.md;
 app/docs/visual-regression.md; app/docs/terminology-glossary.md;
 app/eslint.config.js; app/.dependency-cruiser.cjs; app/package.json;
 app/scripts/language-lint.ts; app/scripts/tenant-neutral-lint.ts;
@@ -29,7 +29,7 @@ this repository is known and is not a finding. Never substitute upstream ADRs.
 Also read affected i18n definitions in app/apps/web/src/i18n/messages.ts, en.ts,
 pl.ts and messages.test.ts; affected app/eslint-plugin-together/rules/*;
 app/docs/data-atomicity.md for persistence; app/docs/member-erasure.md for erasure;
-and app/docs/observability.md plus .github/actions/alert-gate/action.yml for alerts.
+and app/docs/runtime-checks.md plus .github/actions/alert-gate/action.yml for alerts.
 
 BLOCKING rules; report an introduced violation even when ordinary tests pass:
 1. Tenant isolation and authorization: trace every added/changed route from edge
@@ -76,15 +76,12 @@ BLOCKING rules; report an introduced violation even when ordinary tests pass:
    importer logic in this public platform. Only documented platform, legal,
    organization-metadata and acme/studio/akademia fixture exceptions apply;
    any allowlist change needs its written justification and cannot hide coupling.
-5. Secrets and SIL-3: no credentials in source, client bundles, logs, artifacts or
-   review output. Report location/category without quoting secret values. Preserve
-   encrypted tenant BYO secrets, secure origins/cookies and environment isolation.
-   Production is main, promoted from staging with independent owner approval
-   BEFORE the build sees production secrets. AI PASS never supplies approval.
-   No new hosting login/session/token/production DB credential in CI or agents;
-   this gate uses only OAuth review slots and a scoped GitHub token. Existing
-   smoke/operator/bypass/alert/release/Chromatic credentials stay in their current
-   jobs and never enter review. No deployment or owner-wall bypass.
+5. Secrets: no credentials in source, client bundles, logs, artifacts or review
+   output. Report location/category without quoting values. Preserve encrypted
+   tenant BYO secrets, secure origins/cookies and environment isolation. Review
+   jobs receive only their own review credentials and a scoped GitHub token,
+   never deployment, database, smoke or alert credentials. AI PASS does not
+   authorize deployment or bypass an operator's release safeguards.
 6. Migrations: Drizzle history under app/drizzle is append-only. New SQL requires
    its matching meta/_journal.json entry, unique contiguous four-digit prefix,
    matching tag/idx and strictly increasing when; preserve existing SQL bytes,
@@ -106,8 +103,8 @@ BLOCKING rules; report an introduced violation even when ordinary tests pass:
    playwright-core suites. Update affected truthful docs/inventories. Never weaken
    check/smoke/e2e/visual, lint, audit, security probes or baselines to go green.
    Preserve permissive dependency licensing and recorded exceptions; no copied
-   copyleft implementation. No rerun-to-green; flakes are P1 defects. Alert changes
-   retain observe-only startup and the shared alert-gate/state-change policy.
+   copyleft implementation. No rerun-to-green; flakes are P1 defects. Alert-helper
+   changes preserve the tested observe-only and state-change contracts.
 
 ADVISORY only: optional refactors/naming preferences, speculative optimizations
 without demonstrated harm, additional tests beyond meaningful coverage, and

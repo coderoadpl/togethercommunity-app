@@ -180,7 +180,7 @@ describe('promotion guard', () => {
       'app/core/domain/user.ts',
       'app/core/server/user.ts',
       'app/apps/web/src/page.tsx',
-      'app/docs/staging.md',
+      'app/docs/deployment-environments.md',
       '.github/workflows/promotion-guard.yml',
       'README.md',
     ])).toEqual([

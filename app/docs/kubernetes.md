@@ -4,8 +4,8 @@ This is the contract between the application image and a Kubernetes
 deployment: what to build, which commands to run, which ports and probes to
 wire, which environment variables the processes read, and which scheduled
 calls replace the platform crons in [`vercel.json`](../vercel.json). The
-[packaged manifests](../../deploy/k8s) live here; the production delivery
-repository pins the signed release separately. The
+[packaged manifests](../../deploy/k8s) describe the container interface; keep
+installation-specific delivery resources in your deployment configuration. The
 [self-host guide](self-host.md) covers the single-machine Compose stack. It
 runs the same Node entry, so the shutdown sequence and the not-found answers
 described here apply there too. Its guide covers the separate Compose runtime
@@ -13,11 +13,10 @@ configuration.
 
 ## Image
 
-The signed production workflow builds a new app image for the `main` commit
-identified by `GITHUB_SHA`; it does not reuse an image from `staging`. It checks
-out the full Git history and runs the same [version derivation](versioning.md)
-as the hosted build. Before building or pushing images it requires complete
-history, a matching derived SHA, and a valid version string.
+Build the app image from the commit you intend to run. Check out full Git
+history and use [version derivation](versioning.md) to supply a matching
+version and SHA. Select image publication and signature policy in your deployment
+configuration.
 
 The browser bundle embeds its configuration at build time, so the values
 below are build arguments, not runtime settings. None of them is a secret;
@@ -38,7 +37,7 @@ cd app
 docker buildx build --platform linux/amd64 --load \
   --build-arg APP_VERSION="$(node scripts/derive-version.ts)" \
   --build-arg APP_COMMIT_SHA="$(git rev-parse HEAD)" \
-  --build-arg APP_BASE_DOMAIN=togethercommunity.app \
+  --build-arg APP_BASE_DOMAIN=example.com \
   --tag together:"$(git rev-parse --short HEAD)" .
 ```
 
@@ -60,12 +59,10 @@ argument. The image labels `org.opencontainers.image.version` and
 
 ## Database backup runner
 
-The alerting and backup image exceptions were approved by the repository owner
-on 2026-12-14; [the backup jobs record](decisions/2026-12-13-backup-jobs.md)
-holds the approved SHA, review link, scope and conditions, including the CA
-certificate bundle and Debian licence texts extension. The repository holds a
-runner and an image recipe, not scheduled cluster jobs. The decision approves
-these exceptions, not any commit, merge or deployment.
+The [backup image licensing reference](decisions/2026-12-13-backup-jobs.md)
+lists the closed shared-library set, CA certificate bundle, Debian licence
+texts and exact-source obligations. The repository supplies a runner and image
+recipe; choose backup schedules and alert policy in your deployment configuration.
 
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
 with `app/` as the build context. No release workflow publishes or signs it yet;
@@ -163,22 +160,12 @@ mode takes precedence) and exits with code 1. A healthy run sends nothing and
 logs no alert skip.
 
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
-forced eviction, or enforced job deadline, sends no SMS from the runner. This
-repository ships no check of backup age scheduled outside the cluster. Such a
-check must run on its own schedule with read-only object storage access and
-page only through `.github/actions/alert-gate`, like every other monitor, so it
-can still alert when a backup is missed or the cluster is unreachable. The
-[approved exception](decisions/2026-12-13-backup-jobs.md) covers only the four
-cluster jobs, not an external sender. Running this runner's
-`monitor` mode outside the cluster sends no SMS itself and only reports failure
-through its exit code and structured logs.
-
-The cluster jobs' alert settings hold a separate identity that may only publish
-SMS through SNS. Never store the access keys of the GitHub monitors in
-the cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
-`ALERT_AWS_SECRET_ACCESS_KEY` are the same. Those monitors do not check backup
-age. Provision the cluster identity separately from both those monitors and the
-object storage identities.
+eviction or job deadline, cannot send an alert. Use an independently scheduled
+backup-age check with read-only object storage access to detect missed runs.
+Outside a cluster, `monitor` reports failure through its exit code and logs
+without sending SMS. Provision separate least-privilege identities for object
+storage, the runner's SNS publishing and any external monitor. Never share
+monitor credentials across these boundaries.
 
 These settings apply only to the backup runner. All means all four modes. A
 dash in the last column means no mode rejects the variable just because it is
@@ -213,85 +200,40 @@ set.
 
 ## Release workflows
 
-`release-production.yml` publishes signed releases. Its `edge_mode` input uses
-`default` for production candidates; `wildcard` packages the DNS-01 overlay for
-non-production rehearsal only, and the delivery repository must reject that
-artifact for production. `rollback-production.yml` verifies an older signed
-candidate with `edgeMode: default` in `release.json`; it does not deploy it.
-Both workflows accept only `workflow_dispatch` (manual dispatch).
+Build and verify an immutable image, run migrations once, then roll the app.
+Choose release automation, approvals and reconciliation in your deployment configuration.
 
 ## Production overlay ownership
 
-The owner-controlled signed bootstrap reconciles only the migration, app and
-standard edge workload overlays from the OCI artifact, in that order. Their
-namespaces are `together-migration`, `together` and `together-edge`,
-respectively. The platform overlay owns the namespaces and default NetworkPolicies,
-including the policies for app and Caddy. It starts with database and general
-app egress closed; the owner supplies narrowly scoped rules before activation.
-The signed workload reconcilers do not prune. The packaged Flux resources are
-not the signed bootstrap: their secret and workload reconciliations start
-suspended. Per-resource prune protection covers all four platform namespaces,
-the app, edge, and migration default-deny policies, and Caddy data.
-
-The platform overlay sets Pod Security enforcement to `privileged` for
-`together-edge` so Caddy can bind node ports 80 and 443 using `hostPort`.
-Caddy itself still runs as non-root with all Linux capabilities dropped.
-
-The secrets overlay uses a 1Password ClusterSecretStore restricted to
-`together` and `together-migration`. The owner supplies
-`ONEPASSWORD_CLUSTER_VAULT_ID` through Flux and the operator authentication
-Secret in `together-secret-operator`. The app and cron secrets materialize in
-`together`; only the migration namespace receives `together-migrate-env`.
-If the database uses a private CA, provide the `together-database-ca`
-ConfigMap separately in both database-client namespaces. Flux supplies the
-prefixed `SECRETS_GENERATION` and `APP_ROLLOUT_GENERATION` annotation values
-so the overlays do not add a prefix themselves.
-
-The [wildcard edge overlay](../../deploy/k8s/overlays/prod/edge-wildcard/README.md)
-is for non-production rehearsal under the current signed bootstrap. It is not
-a production activation path.
+Your deployment configuration owns namespaces, network policy, secret delivery
+and activation order. Keep runtime and migration database credentials separate,
+and supply private CA certificates to each database client when required.
 
 ### Opt in to custom-domain DNS verification
 
-The signed release ships the [domain-check runtime overlay](../../deploy/k8s/overlays/prod/domain-check-runtime/)
-without referencing it from the production umbrella or a default reconciler.
-Use the owner-controlled deployment path to opt in:
+Before enabling DNS mode, route only the exact domain-check HTTP path to the
+application on port 80 without redirecting. Keep the ACME challenge prefix with
+the certificate proxy and redirect ordinary HTTP to HTTPS. Use
+`DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET` and a strong
+`DOMAIN_CHECK_SECRET`; DNS mode refuses to boot without its signer key.
+Set `DOMAIN_PROVISIONER_APEX_A_RECORD` only when offering apex attachments.
 
-1. Deploy the HTTP routing change before enabling DNS mode. Rehearse the
-   standard and wildcard edge configurations in their intended environments.
-   Verify the exact check path reaches the app on port 80 without redirecting,
-   the ACME challenge prefix stays with Caddy, and ordinary HTTP still redirects.
-2. Generate `DOMAIN_CHECK_SECRET` with `openssl rand -hex 32` and set that field
-   on the existing `together-app-env` item in the secret store. Reconcile the
-   opt-in overlay with the same `SECRETS_GENERATION` convention as the main
-   secrets overlay. Wait for the `together-domain-check-env` Secret to sync.
-   The signer key is optional at the app's Secret reference, but DNS mode
-   refuses to boot without it. It is not part of the shared app Secret,
-   CronJob credentials or migration credentials.
-3. The opt-in policy adds web-pod egress to public IPv4 on TCP 80 and UDP/TCP
-   53. It does not replace cluster DNS, database or HTTPS policies. Add any
-   site-reserved CIDRs as exceptions in the owner overlay; NetworkPolicy
-   allowances are additive, so no other policy should reopen those paths.
-   From a web pod, confirm recursive DNS, authoritative DNS over UDP and TCP,
-   and the public edge on port 80 (including CNI/NAT hairpin routing). Confirm
-   that probe traffic to private destinations is denied.
-4. Supply `DOMAIN_PROVISIONER=dns` and the public `APP_CUSTOM_DOMAIN_TARGET`
-   through app substitution. Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to the
-   public edge IPv4 only to offer apex attachments. Roll web replicas with the
-   same signing key. Coordinate secret rotation with an app rollout; a mix of
-   old and new keys can temporarily fail pending checks, but does not demote
-   a verified row.
-5. Rehearse a pending attachment from the [workspace guide](custom-domains.md#dns-mode-on-a-self-hosted-edge)
-   through both proofs and its first successful HTTPS request. Activate only
-   one 15-minute scheduler through the existing cutover procedure; the signed
-   overlay keeps CronJobs suspended.
+DNS checks need public IPv4 egress on TCP 80 and authoritative DNS over UDP/TCP
+53, alongside cluster DNS and database connectivity. Exclude private and
+site-reserved destinations; network-policy allowances are additive. Verify
+public edge access including CNI/NAT hairpin routing and denial of private probes.
+Use the same signing key on every web replica. Rotate the key with a rollout;
+mixed keys can fail pending checks but do not demote verified rows.
 
-To stop DNS checks without undoing stored verification, unset
-`DOMAIN_PROVISIONER`, roll the app, and withdraw the optional egress and
-signer wiring through the same deployment path. Existing DNS-mode rows stay
-verified, but a build older than DNS mode may not manage those attachments;
-account for them before downgrading.
+Rehearse both proofs and HTTPS using the
+[workspace guide](custom-domains.md#dns-mode-on-a-self-hosted-edge). Run only one
+15-minute scheduler for domain checks. To stop checks, unset
+`DOMAIN_PROVISIONER`, roll the app and withdraw optional egress and signer
+wiring. Existing DNS-mode rows stay verified, but a build older than DNS mode
+may not manage them; account for those rows before downgrading.
 
+DNS-01 credentials should be limited to the required zone and record types.
+Certificate checks prove issuance for the tested host, not arbitrary future names.
 ## Commands
 
 Every container uses the working directory `/app` and runs as the unprivileged
@@ -427,8 +369,7 @@ Required by the chosen configuration:
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
-The packaged production overlay wires the SES settings. Supply the SMTP
-settings in a separate overlay if using SMTP instead.
+Supply the settings for the selected e-mail adapter in your deployment configuration.
 
 Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `PLATFORM_OWNER_EMAILS`,
 `PRODUCTION_DATABASE_FINGERPRINT`, `APP_CUSTOM_DOMAIN_TARGET`,
@@ -528,15 +469,11 @@ Production refuses to boot without `CRON_SECRET`, and
 `/api/internal/marketing/imports/tick` accepts no other credential, so the
 CronJobs need only that one secret.
 
-By default, the Node server runs the three in-process tickers named in the
-last column outside test mode. The packaged K3s app sets
-`NODE_BACKGROUND_TICKERS_ENABLED=false`, so it relies on the CronJobs for this
-scheduled work. The production overlay uses the `suspend-app-crons` component
-to set every CronJob to `suspend: true` before cutover. Flux substitution cannot
-remove that hold. While the CronJobs are suspended, neither scheduler runs that
-work in K3s. The tickers cannot replace the CronJobs: the HTTP calls also
-drain notification fan-out and purge rate-limit windows, and three endpoints
-have no ticker at all.
+By default the Node server runs the in-process tickers outside test mode.
+Set `NODE_BACKGROUND_TICKERS_ENABLED=false` when your deployment uses CronJobs
+instead, and ensure the scheduler is active. Tickers cannot replace all scheduled
+HTTP calls: those also drain notification fan-out and purge rate-limit windows,
+and three endpoints have no ticker at all.
 
 ## Routing
 
@@ -556,15 +493,14 @@ exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
 
-On public HTTP, both production edge modes proxy only the exact, unencoded
-`/.well-known/together-domain-check` path, with or without a query, to port
-`48730`, preserving the original Host, path and query. The `/.well-known/acme-challenge/*` prefix
-is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
-The private certificate admission endpoint remains on `48732`.
+A self-hosted edge should proxy only the exact, unencoded
+`/.well-known/together-domain-check` HTTP path, with or without a query, to
+port `48730`, preserving Host, path and query. Reserve
+`/.well-known/acme-challenge/*` for certificate challenges and redirect other
+HTTP paths to HTTPS. Keep certificate admission private on `48732`.
 
-Both production edge modes send JSON access logs to stdout without the request
-object, response headers, or user ID. The default Caddy logger also removes the
-request object from runtime logs, including HTTP errors.
+The sample edge logger sends JSON to stdout without request objects, response
+headers or user IDs, including runtime HTTP errors.
 
 ## Known limits
 

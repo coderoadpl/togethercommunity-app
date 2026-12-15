@@ -1809,15 +1809,13 @@ middleware, and the handler checks it again. Every rejection returns the same
   `secret:fingerprint:read`; no other principal holds that capability and the
   credential is accepted on no other route.
 
-**The credential lives only in the owner's 1Password item and on the
-deployment, never in CI.** It is not a GitHub Actions secret, and a
-config-regression test (`config-regression/prod-smoke-workflow.test.ts`) fails
-when any file under `.github/workflows` mentions `SECRET_FINGERPRINT_READ_SECRET`
-or its header. The operator secret stays in GitHub Actions for the smoke
-workflows and gives no access to fingerprints. Whoever holds the read secret,
-which is the owner and any copy of it, can read the fingerprint list of the
-deployment that sets it. The variable is itself fingerprinted, so the owner can
-check that the deployment holds the value stored in 1Password.
+**Keep the read credential only in your operator-managed secret store and on
+the deployment, never in CI.** It is not a GitHub Actions secret;
+`config-regression/prod-smoke-workflow.test.ts` rejects workflow references to
+`SECRET_FINGERPRINT_READ_SECRET` or its header. Operator smoke credentials
+grant no fingerprint access. Whoever holds the read secret can read that
+deployment's fingerprint list. The variable is itself fingerprinted so the
+operator can compare the deployed value with the trusted secret-store value.
 
 A fingerprint does not reveal the value, but anyone holding it can test guesses
 offline, without the server seeing an attempt. A long random secret stays out of
@@ -1825,7 +1823,7 @@ reach; a low-entropy value such as a short password does not. Fingerprints
 therefore belong where the read secret is kept, never in tickets or public logs.
 
 To rotate the read secret, generate a new random value of at least 16
-characters, store it in the 1Password item's `SECRET_FINGERPRINT_READ_SECRET`
+characters, store it in your secret manager's `SECRET_FINGERPRINT_READ_SECRET`
 field, set the same value on the deployment and redeploy; the old value stops
 working with that deployment. To switch the route off, remove the variable and
 redeploy. Never reuse another secret's value: the route would stay off.
@@ -1839,27 +1837,23 @@ in the `operator` group but reads its credential only from
 replaces the sent value in a server error before printing it. It does not send
 the saved session bearer or workspace header. The API URL must match
 `SECRET_FINGERPRINT_BASE_URL`, loaded with the read credential from the same
-trusted 1Password item:
+trusted secret-store item:
 
 ```bash
 pnpm --silent run cli --api-url https://platform.example operator secrets fingerprints
 ```
 
-The owner verifies a deployment against 1Password with
-[`scripts/secrets-verify.ts`](../scripts/secrets-verify.ts). There is one env
-example per environment, and each references only its own 1Password item:
+Verify a deployment against your secret store with
+[`scripts/secrets-verify.ts`](../scripts/secrets-verify.ts). Select independent
+`<vault>/<item>` references for each deployment; templates use
+`op://<vault>/<item>/<field>` and do not prescribe item names or field inventory.
 
-- [`scripts/secrets-verify.production.env.example`](../scripts/secrets-verify.production.env.example)
-  reads the item `togethercommunity-app prod secrets`, including its
-  `SECRET_FINGERPRINT_READ_SECRET` and `SECRET_FINGERPRINT_BASE_URL` fields, and carries `PROD_OPERATOR_SECRET`,
-  with no staging operator field.
-- [`scripts/secrets-verify.staging.env.example`](../scripts/secrets-verify.staging.env.example)
-  reads the item `togethercommunity-app preview secrets`, for staging and
-  preview, including its own `SECRET_FINGERPRINT_READ_SECRET` and
-  `SECRET_FINGERPRINT_BASE_URL` fields, and carries
-  no production operator field. Its field names are assumed to mirror the
-  production item; a field named differently in the preview item needs a
-  one-line edit of the owner's local copy.
+- [Production example](../scripts/secrets-verify.production.env.example): map
+  `SECRET_FINGERPRINT_READ_SECRET`, `SECRET_FINGERPRINT_BASE_URL` and the
+  production operator field to your production item, never a staging field.
+- [Staging example](../scripts/secrets-verify.staging.env.example): use separate
+  staging credentials and no production operator field. Adapt field names in
+  your local copy to your deployment's schema.
 
 In each 1Password item, set `SECRET_FINGERPRINT_BASE_URL` to the canonical
 HTTPS base URL of that deployment, including its path prefix if any. Keep the
@@ -1878,11 +1872,10 @@ checkout, use `op run` to inject the values only into the local verifier process
 op run --env-file secrets-verify.production.env -- pnpm --silent run secrets:verify -- --base-url https://platform.example
 ```
 
-The staging example is for a staging or preview endpoint reachable by the
-owner without an additional edge credential (for example, on a private
-network). The verifier does not support [deployment protection on the hosted
-staging endpoint](observability.md#staging-smoke); do not use a CI bypass value
-with it. Never copy a production field into a staging item.
+The staging example requires an endpoint reachable without an additional edge
+credential, for example on a private network. The verifier does not support
+deployment-protection bypass credentials; do not supply a CI bypass value.
+Never copy a production field into a staging item.
 
 The tool authenticates only with `SECRET_FINGERPRINT_READ_SECRET` and exits 2
 before any request when it is absent. The operator secrets in the env file are
@@ -1902,8 +1895,8 @@ read the fingerprinted names from one list in
 variable matched and every fingerprinted name present locally is listed by the
 server and matched; otherwise it exits 1. A line for a variable the deployment
 does not set reports `NOT SET ON SERVER` and fails the run; when that is
-intended, remove the line from the env file. The items have no AWS fields, so
-the AWS pair reports `NOT IN LOCAL ENV` until the env file gets lines for it.
+intended, remove the line from the env file. Include any AWS fields that your
+deployment fingerprints; an absent local field reports `NOT IN LOCAL ENV`.
 
 ## Download copy privacy
 
@@ -2106,9 +2099,9 @@ retry rules are described in [Meta Conversions API](integrations/meta-capi.md).
 
 ## Purchase smoke machine purpose
 
-The exclusive `purchase-smoke` purpose belongs only to `tenant-acme`. Verified
-owners issue and revoke it through the existing shop key flow, with no ordinary
-scopes and no propose mode; it holds only the closed `purchase-smoke:run`
+The exclusive `purchase-smoke` purpose is restricted to the fixed synthetic
+fixture workspace, not a configurable tenant. Verified owners issue and revoke it
+through the existing shop key flow, with no ordinary scopes and no propose mode; it holds only the closed `purchase-smoke:run`
 capability, which no session, role or other key holds. The maximum lifetime
 remains 30 days. Authentication
 rechecks the issuer's verified owner grant, expiry and revocation; machine keys
@@ -2148,3 +2141,173 @@ Reseeds preserve purpose keys and their original
 expiry, revocation, audit, quotas and bindings transactionally; they never
 restore a purged key or clear revocation. Rolling back leaves the additive
 schema in place and leaves these keys inert.
+
+## Runtime security requirements
+
+### Magic links and development routes
+
+Magic-link exposure fails closed at boot. `AUTH_DEV_EXPOSE_MAGIC_LINKS` defaults
+to `false` (`apps/server/src/env.ts:109-112`), and every environment except local
+development rejects `true` (`apps/server/src/env.ts:219-234`). Local development
+means `NODE_ENV` other than `production` with `APP_ENV` unset or `development`
+(`apps/server/src/env.ts:34-39`), so staging and preview refuse to boot with the
+flag on. In local development the auth adapter writes issued links to `dev_magic_links`
+(`adapters/auth/create-auth.ts:943-952`), the dev magic-link endpoint returns
+them (`apps/server/src/internal-app.ts:1272-1276`), and the simulated-purchase
+response includes the issued link (`apps/server/src/internal-app.ts:1268-1269`).
+
+Simulation endpoints fail closed at boot and are mounted only in local
+development. `SIMULATED_PAYMENTS` defaults to `false`
+(`apps/server/src/env.ts:105-108`) and is rejected outside local development
+(`apps/server/src/env.ts:219-226`); `selectDevEndpoints`
+(`apps/server/src/composition.ts:606-614`) additionally forces both dev flags off
+whenever the process is not a local development one, so no `/api/dev/*` route is
+registered on production, staging or preview. The resulting flag gates the
+complete `/api/dev/*` block, including purchase, grant, magic-link, e-mail, and
+subscription-cycle simulation endpoints
+(`apps/server/src/internal-app.ts:915-1171`).
+
+### Workspace bootstrap
+
+`TENANT_CREATION=open` is interpreted as `bootstrap` in production
+(`apps/server/src/composition.ts:371-376`). In bootstrap mode, the tenant
+creation use-case allows the first workspace only while the tenant store is
+empty and rejects later attempts (`core/server/usecases/create-tenant.ts:36-42`).
+The repository also makes the first-workspace write atomic, so concurrent
+requests cannot create a second workspace.
+
+For a new installation, verify the first workspace can be created exactly once,
+then set `TENANT_CREATION=closed` for steady state. For an installation that is
+provisioned before launch, set it to `closed` before the first production boot.
+
+### Secrets and payment providers
+
+Production boot rejects development defaults for `BETTER_AUTH_SECRET`
+(`apps/server/src/env.ts:29`, `apps/server/src/env.ts:100-106`),
+`SECRETS_MASTER_KEY` (`apps/server/src/env.ts:31`,
+`apps/server/src/env.ts:107-113`), `EMAIL_DISPATCH_SECRET`
+(`apps/server/src/env.ts:58`, `apps/server/src/env.ts:142-147`),
+`MARKETING_TICK_SECRET` (`apps/server/src/env.ts:59`,
+`apps/server/src/env.ts:149-154`), and `CRON_SECRET`
+(`apps/server/src/env.ts:60`, `apps/server/src/env.ts:156-162`).
+
+Set `OPERATOR_SECRET` too: it is the one name every environment uses for the
+internal operator routes, and the per-environment names it
+falls back to are deprecated.
+
+Generate and set every secret before deployment. Generate the master key with:
+
+```sh
+openssl rand -base64 32
+```
+
+Set `SECRETS_MASTER_KEY` before storing any Stripe, SES, Bunny, or S3 tenant
+secret. Rotating it later requires re-encrypting `tenant_secrets`, and the
+repository has no rotation tool.
+
+Production boot rejects every `PAYMENT_PROVIDER` value except `stripe`. The
+fake adapter remains available outside production for local and staging use.
+
+### E-mail dispatch and cookies
+
+Production boot rejects the default `EMAIL_PROVIDER=dev` and requires `ses` or
+`smtp`. The selected real provider also requires `EMAIL_FROM`.
+
+Queued messages leave the outbox only when a scheduler drains it. Node runs
+the drain every `EMAIL_DISPATCH_INTERVAL_MS` unless tickers are disabled. The
+Vercel adapter uses `GET /api/internal/dispatch-email`, authenticated by
+`Authorization: Bearer <CRON_SECRET>`. A deployment without a working
+scheduler can leave messages queued indefinitely.
+
+Production requires `SECURE_COOKIES=true`. Session cookies use `Secure`,
+`HttpOnly` and `SameSite=Lax`; terminate public traffic over HTTPS.
+
+### Rate limiting and CORS
+
+The authentication provider uses Better Auth's built-in limiter. Custom rules allow
+20 requests per 60 seconds for `/sign-in/magic-link`,
+`/request-password-reset`, `/magic-link/verify`, and `/sign-in/email`
+(`adapters/auth/create-auth.ts`). Its windows use database storage, backed by
+`rate_limit`, so restarts and concurrent serverless instances share buckets.
+The auth edge discards client-supplied forwarding input. Set
+`AUTH_TRUSTED_PROXY_HEADER=direct` when Node receives traffic directly; the
+socket peer is then authoritative. The shipped Caddy configuration overwrites
+`X-Forwarded-For`, so its sanctioned value is `x-forwarded-for`. Other
+production reverse proxies must overwrite the selected header. Vercel
+deployments use the platform-written `x-vercel-forwarded-for` header.
+
+Unauthenticated write routes carry a second application limiter: fixed windows
+in `rate_limit_buckets`, keyed by scope and subject and claimed with one upsert
+per request (`core/server/usecases/public-rate-limit.ts`,
+`apps/server/src/public-rate-limit.ts`). Checkout session creation, sales-link
+checkout (`POST /api/public/sales-links/:slug/checkout`), coupon validation,
+survey submissions (`POST /api/public/surveys/:slug/submit`), the marketing
+unsubscribe, preference and double opt-in confirmation forms and Meta
+conversion consent decisions (`POST /api/public/meta-capi/consent`) spend the
+`public-write:ip` and
+`public-write:tenant` windows: 30 requests per minute per client address and
+300 per minute per resolved tenant; magic-link,
+password-reset, sign-up and verification requests share that per-address budget
+and allow 5 per ten minutes per e-mail address. The direct offer page's coupon
+preview spends its own `coupon-preview:ip` and `coupon-preview:tenant` windows
+with the same 30-per-minute-per-address and 300-per-minute-per-tenant budgets
+(they reuse the public-write limits), so an exhausted preview budget hides the
+discount line but never blocks checkout. The sign-in method lookup
+(`/api/public/auth-resolve`) spends its own `auth-resolve:ip` and
+`auth-resolve:tenant` windows — 60 per minute per client address and 1000 per
+minute per resolved tenant — so a shared address exhausting the lookup cannot
+block checkout. The sign-in IP default preserves that 60-request budget for
+visitors sharing a NAT address.
+Sign-in lookups, magic links and password attempts also spend separate
+`sign-in:<method>:ip` and `sign-in:<method>:email` buckets. Production defaults
+are 60 per minute per IP and 10 per ten minutes per normalized email hash;
+magic links use only the existing `auth-link:email` budget of 5 per ten minutes.
+The existing 30/min public-write IP budget also applies to magic links, and the
+authentication provider retains its password sign-in limits. The new budgets
+are configurable with `PUBLIC_RATE_LIMIT_SIGN_IN_PER_IP_PER_MINUTE` and
+`PUBLIC_RATE_LIMIT_SIGN_IN_PER_EMAIL_PER_10_MINUTES`.
+The existing six limits are configurable
+(`PUBLIC_RATE_LIMIT_WRITES_PER_IP_PER_MINUTE`,
+`PUBLIC_RATE_LIMIT_WRITES_PER_TENANT_PER_MINUTE`,
+`PUBLIC_RATE_LIMIT_AUTH_LINKS_PER_EMAIL_PER_10_MINUTES`,
+`PUBLIC_RATE_LIMIT_AUTH_RESOLVES_PER_IP_PER_MINUTE`,
+`PUBLIC_RATE_LIMIT_AUTH_RESOLVES_PER_TENANT_PER_MINUTE`,
+`PUBLIC_RATE_LIMIT_DEEP_HEALTH_PER_IP_PER_MINUTE`), relax outside
+production so the end-to-end suites are unaffected, and switch off per bucket
+at `0`. Rejections answer `429` with `Retry-After`, and the KSeF
+dispatch run deletes expired windows.
+
+`marketing_throttle_buckets` remains a per-tenant SES sending budget rather
+than a request limiter (`adapters/db/app-schema.ts:1387`).
+
+Application rate limits do not replace edge or WAF protection for auth routes
+and `POST /api/public/auth-resolve`; choose those controls for your deployment.
+
+`POST /api/public/auth-resolve` answers CORS only to the platform host, the
+tenant subdomains of `APP_BASE_DOMAIN` and the `custom` `tenant_domains` rows
+already marked verified (`apps/server/src/tenant-cors.ts`). A preflight from any
+other origin answers `403` and no response ever carries a wildcard
+`Access-Control-Allow-Origin`, so pointing a new custom domain at Together also
+requires verifying it before a browser on that domain can read the lookup.
+
+### Realtime connections
+
+`REALTIME_TRANSPORT` defaults to `pg`, so the realtime bus holds a dedicated
+`LISTEN` connection resolved from `REALTIME_DATABASE_URL`, then
+`DATABASE_URL_UNPOOLED`, then `DATABASE_URL`
+(`apps/server/src/realtime-transport.ts`). Transaction-mode poolers accept
+`LISTEN` and never deliver a notification, so a pooled URL degrades in-app
+notifications and direct messages to the 25 s stream rotation without any error.
+
+Confirm which URL the managed database integration injects into each deployed
+environment. If `DATABASE_URL` points at a pooler, set `REALTIME_DATABASE_URL`
+or `DATABASE_URL_UNPOOLED` to the direct connection for each applicable environment.
+The listener logs `[realtime] listener connection targets a pooled host` at boot
+when the hostname contains `pooler` or the port is 6543 or 6432; check the
+deployment log after the first request. That heuristic cannot see every pooler
+(RDS Proxy and PgBouncer on 5432 look like a direct host), so confirm the URL
+against the provider console rather than relying on the absence of the warning.
+
+Each warm instance holds one direct connection, which counts against the
+database `max_connections` budget. Verify that the compute size can carry the
+expected number of concurrent streams.

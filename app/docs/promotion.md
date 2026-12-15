@@ -1,165 +1,14 @@
-# Production promotion
+# Release checks
 
-Production is promoted through a pull request from `staging` to `main`.
-`promote-*` branches are no longer used.
-
-## Runbook
-
-0. One time, the owner marks `staging-freeze` as a required status check in the
-   `staging` branch ruleset. Until that ruleset requires the check, setting
-   `STAGING_FREEZE=true` only turns the check red; it does not block merges.
-
-1. Freeze staging merges before starting the promotion:
-
-   ```bash
-   gh variable set STAGING_FREEZE --body true
-   ```
-
-2. Wait for in-flight merges to finish. Confirm the newest `ci.yml` and
-   `staging-smoke.yml` push runs are green for the current `staging` head.
-
-3. Open the promotion pull request from `staging` to `main`. Use a title in the
-   form `promote: ...`, and include the merged pull requests since `main`, any
-   migrations, and verification links in the body.
-
-4. Let the AI promotion review and `promotion-guard` run on the promotion pull
-   request.
-
-5. The owner approves the pull request on GitHub. Merge it after that approval.
-
-6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
-   commit, follow
-   [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
-   Then clear the freeze:
-
-   ```bash
-   gh variable set STAGING_FREEZE --body false
-   ```
-
-   Clearing `STAGING_FREEZE` does not re-run existing pull request checks by
-   itself. Find pull request run IDs and re-run `staging-freeze` on open pull
-   requests, or push to those branches so the pull request workflow runs again:
-
-   ```bash
-   gh run list --workflow staging-freeze.yml --event pull_request
-   gh run rerun <run-id>
-   ```
-
-   `repository_dispatch` always runs against the default branch (`main`), so it
-   cannot refresh a failing check on an open pull request targeting `staging`.
-   `repository_dispatch` is not useful for re-running this check on open
-   staging pull requests. `workflow_dispatch` and `repository_dispatch` also
-   require the workflow file to already exist on the default branch before they
-   can be triggered through the API or CLI. During the first promotion cycle,
-   before this workflow file has been promoted to `main`, the only ways to
-   refresh the check on open pull requests are `gh run rerun` or pushing a new
-   commit to the pull request branch.
-
-## Recovery: the merge commit is on `main` but nothing ran
-
-GitHub can create the merge commit and still deliver no push event, for example
-when the merge request itself answers with a server error. No workflow starts
-and the hosting provider builds nothing; `main-watchdog` reports `main-delivery`
-failing on its ci run part 10 minutes after the commit, and on its deployment
-part too from 30 minutes. That is one incident: one FAILED SMS, and nothing more
-while the owner fixes one part after the other.
-
-1. Confirm on the commit page
-   (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
-   has no checks and no deployment, or from the command line:
-
-   ```bash
-   gh run list --commit <commit>
-   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
-   ```
-
-   No run with event `push` and an empty list confirm it.
-
-2. The owner creates a production deployment of that commit in the hosting
-   provider's dashboard. Agents hold no hosting access.
-
-3. Once production serves the commit, smoke it explicitly with the full
-   40-character commit (the workflow rejects a shortened one):
-
-   ```bash
-   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
-   ```
-
-4. The owner sets the repository Actions variable
-   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
-   part then passes as "acknowledged by the owner", and the next run that also
-   sees production serving the commit sends `RECOVERED`. The variable covers
-   only that commit; it can stay set, because the next head of `main` is judged
-   normally.
-
-What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
-`ci` run on `main` and its release tag are not produced until the next push to
-`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
-part until then. That release number is never tagged: the next promotion
-derives the next minor version, because the untagged promotion still counts,
-and its changelog starts at the last existing tag, so it lists both promotions.
-
-## Promotion Guard
-
-The `promotion-guard` workflow rejects production promotion pull requests unless
-the head branch is `staging`, the head SHA still matches `origin/staging`, and
-`STAGING_FREEZE=true`. For `ci.yml` and `staging-smoke.yml`, only runs started
-by a `push` to `staging` count for that exact SHA, and the newest such run of
-each workflow must complete successfully. If runs tie at the newest creation
-time, all of them must complete successfully. Runs started by hand, by a
-schedule, or by a pull request never count.
-
-A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
-without cancelling it. If a push run is still pending while its predecessor
-stops, queuing a scheduled or manual run cancels the pending push run. The
-promotion guard rejects the cancelled run, so re-run the push run. A push to
-`staging` or a re-run of a push run cancels the smoke in progress. A push run is
-re-run only when it was cancelled (for example by a scheduled or manual run
-queued behind it) or after the identified cause of its failure has been fixed
-(for example the owner redeployed `staging`). An unexplained failure is a P1
-defect to fix, not to re-run. Re-run the newest push run for that commit with
-`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
-re-running an older push run for the same commit never changes the verdict. If
-several push runs tie at the newest creation time, the same rule applies to each
-one that is not green, one at a time, before re-running the guard. Once the
-newest push runs are green, re-run a failed `promotion-guard` with
-`gh run rerun <guard-run-id>`, or mark a draft promotion ready instead. A smoke
-re-run does not start the guard.
-
-The guard runs when a promotion pull request is opened, reopened or receives a
-new head, and again when it leaves draft. A promotion kept as a draft while
-`staging` still moves is therefore judged once more at the moment it is marked
-ready: freeze `staging` first, then mark the pull request ready, and the guard
-re-evaluates without a manual re-run.
-
-When the source, tip and freeze checks pass, the guard re-reads the runs every
-30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
-required workflow is not completed, and up to 3 minutes if no push run exists
-yet. The guard does not wait when every required workflow has a push run and
-all of the newest push runs have completed, even if one failed. After the wait
-it re-reads the staging tip and evaluates as before; the comment and the failure
-message say how long it waited and what was still unfinished. A failed read of
-the runs during the wait is logged and the next poll goes ahead while the bound
-has not passed; when the last read before the bound fails, the guard fails with
-a reason naming the API error and still updates its comment. A failed first
-read, before any wait, fails the guard as before. The guard fails without judging
-promotion evidence from an incomplete list when the API reports more push runs
-for the commit than the one page it reads. The job's 50-minute timeout covers
-the bound.
-
-The guard comment inventories the merged pull requests between `main` and the
-promotion head, added migrations under `app/drizzle`, changed top-level areas,
-and links to the staging runs it evaluated.
-
-`promote-*` branches are retired. Promotion pull requests come from `staging`
-itself so the production candidate is the same commit that passed staging.
-
-The owner adds `promotion-guard` to the `main` ruleset as a required check.
+Public release checks describe contribution acceptance, not deployment authority.
+Operators select release approvals, backups, rollout and recovery in their deployment configuration.
+The release guard uses exact source-head CI evidence; a deployment-specific smoke
+requirement must be rebound to your own release gate before that smoke job is removed
+or renamed. A green public CI gate is not proof of deployment acceptance.
 
 ## Required checks
 
-After the [transition from per-job checks](#transition-from-per-job-checks),
-the `staging` and `main` rulesets will require one CI check, `dispatch-ci`, plus
+The `staging` and `main` rulesets should require one CI check, `dispatch-ci`, plus
 their separate workflow checks. What CI runs and what blocks a merge is decided
 in the repository by `app/ci/dispatch-ci.manifest.json`, so adding, removing or
 relaxing a CI job never needs a ruleset edit.
@@ -392,18 +241,9 @@ Three surfaces run that comparison:
 
 ### Transition from per-job checks
 
-`ci.yml` still reports every per-job check under its old name (`check`,
-`visual`, `smoke`, `e2e (<suite>)`), because the live rulesets keep requiring
-them until the owner swaps the list. Until then the drift report lists
-`dispatch-ci` as expected and the per-job names as legacy to keep until
-`dispatch-ci` is required on that branch, and the `Ruleset drift` issue stays
-open. Swap order: wait until `dispatch-ci` has
-reported on a run of each branch, add it to both rulesets, then remove the
-legacy names, and add the separate deletion-protection ruleset.
-
-Rollout order matters in both directions. Add a check to a ruleset only after
-a run of the branch has already reported it, otherwise every open pull request
-waits on a check that never arrives. When removing a check, drop it from the
-ruleset first and delete the job afterwards; if a pull request deletes or
-renames a still-required check, the pull-request drift gate fails because the
-live ruleset would otherwise block every pull request.
+Add a required check only after it has reported on a run of each target branch.
+Require the aggregate gate before dropping its legacy per-job requirements.
+When removing or renaming a check, drop its ruleset requirement before deleting
+the job, or pull requests can wait forever on a check that cannot arrive.
+Keep branch deletion protection in a separate ruleset. Verify configured rules
+instead of treating repository documentation as a live-state attestation.

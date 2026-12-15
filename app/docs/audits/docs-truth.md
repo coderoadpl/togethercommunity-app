@@ -48,7 +48,7 @@ Choose and label the run mode before collecting evidence:
 2. Compare operational and security claims with the authoritative
    [security posture](../security.md), [route table](../route-table.md),
    [permission table](../permission-table.md), and
-   [go-live checklist](../go-live-checklist.md). Link corrections to those
+   [runtime security requirements](../security.md#runtime-security-requirements). Link corrections to those
    documents; do not restate their inventories here.
 3. Verify commands, paths, environment names, expected exit codes, and stated
    gate membership against the repository rather than prior audit prose.
@@ -92,4 +92,3 @@ evidence is unverified, not an inferred contradiction.
 - A partial audit cannot establish truth for unreviewed files or claims. Even a
   full inventory is bounded by identified claims, accessible evidence, and the
   audited commit rather than future behavior.
-

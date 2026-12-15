@@ -240,6 +240,7 @@ export const SalesPanel = () => {
     },
   });
   const sendSelected = async (orderIds: string[]) => {
+    const batchPage = page;
     setSendingSelected(true);
     setBatch({ sent: 0, total: orderIds.length, failedId: null });
     try {
@@ -250,6 +251,8 @@ export const SalesPanel = () => {
         } catch {
           setBatch({ sent: index, total: orderIds.length, failedId: orderId });
           setSelected(orderIds.slice(index));
+          setPage(batchPage);
+          selectInspector(null);
           break;
         }
       }

@@ -75,7 +75,7 @@ const ownerContext: PanelContextValue = { tenant: { id: 't1', slug: 'acme', name
 
 interface Recorded { list: URLSearchParams[]; exports: URLSearchParams[]; packing: URLSearchParams[]; saves: unknown[]; resets: number }
 
-const serve = (layout: ListLayout | null, rows: OrderListItem[] = orders, total?: number): Recorded => {
+const serve = (layout: ListLayout | null, rows: OrderListItem[] = orders, total?: number, secondPageRows = rows): Recorded => {
   const recorded: Recorded = { list: [], exports: [], packing: [], saves: [], resets: 0 };
   server.use(
     http.get('/api/panel/list-layouts/orders', () => HttpResponse.json({ ok: true, data: { layout } })),
@@ -89,7 +89,8 @@ const serve = (layout: ListLayout | null, rows: OrderListItem[] = orders, total?
       const params = new URL(request.url).searchParams;
       recorded.list.push(params);
       const requested = params.get('invoiceRequested');
-      const filtered = requested === null ? rows : rows.filter((row) => orderInvoiceRequestKind(row) === requested);
+      const pageRows = params.get('page') === '2' ? secondPageRows : rows;
+      const filtered = requested === null ? pageRows : pageRows.filter((row) => orderInvoiceRequestKind(row) === requested);
       return HttpResponse.json({ ok: true, data: { orders: filtered, total: total ?? filtered.length, page: Number(params.get('page') ?? 1), pageSize: 25, sources: [] } });
     }),
     http.get('/api/orders/export', ({ request }) => {
@@ -925,7 +926,7 @@ describe('order inspector', () => {
   it('restores unsent batch selections after a page change during sending', async () => {
     const user = userEvent.setup();
     const heldRows = ['first', 'second', 'third'].map((id) => order(id, { invoice: heldInvoice(id) }));
-    const recorded = serve(null, heldRows, 50);
+    const recorded = serve(null, heldRows, 50, [order('another-page', { invoice: heldInvoice('another-page') })]);
     let release: () => void = () => undefined;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const sends: string[] = [];
@@ -945,11 +946,15 @@ describe('order inspector', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Go to next page' }));
     await waitFor(() => expect(recorded.list.at(-1)?.get('page')).toBe('2'));
+    expect(await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: another-page` })).not.toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: second` })).not.toBeInTheDocument();
     release();
     expect(await screen.findByText(en.sales.bulkStopped({ id: 'second' }))).toBeVisible();
+    expect(await screen.findByText('1–25 of 50')).toBeInTheDocument();
     expect(sends).toEqual(['first', 'second']);
-    expect(screen.getByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: first` })).not.toBeChecked();
+    expect(await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: first` })).not.toBeChecked();
     for (const id of ['second', 'third']) expect(screen.getByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: ${id}` })).toBeChecked();
+    await waitFor(() => expect(within(screen.getByTestId('sales-bulk-bar')).getByRole('button', { name: en.sales.sendSelectedToKsef })).toBeEnabled());
   });
 
   it('clears KSeF selection when changing pages', async () => {

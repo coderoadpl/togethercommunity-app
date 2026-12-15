@@ -183,7 +183,7 @@ export const SalesPanel = () => {
   const storedFilters: OrderFilters = hasOrderFilters(urlSearch)
     ? Object.fromEntries(ORDER_FILTER_KEYS.flatMap((key) => (urlSearch[key] === undefined ? [] : [[key, urlSearch[key]]])))
     : validGridFilters(layout.filters, schema);
-  const filters: OrderFilters = heldView ? { ...storedFilters, invoice: 'with' } : storedFilters;
+  const filters: OrderFilters = heldView ? Object.fromEntries(Object.entries(storedFilters).filter(([key]) => key !== 'invoice')) : storedFilters;
   useEffect(() => {
     if (heldView && urlSearch.invoice === 'without') void navigate({ to: '/panel/sales', search: { ...urlSearch, invoice: 'with' }, replace: true });
   }, [heldView, urlSearch, navigate]);

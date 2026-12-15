@@ -747,6 +747,11 @@ describe('order inspector', () => {
     await user.click(screen.getByRole('columnheader', { name: new RegExp(en.sales.amount, 'u') }));
     await waitFor(() => expect(screen.getAllByTestId('sales-row')[0]).toHaveTextContent('expensive@example.com'));
     expect(router.state.location.href).toContain('view=held');
+    await waitFor(() => expect(recorded.saves.length).toBeGreaterThan(0), { timeout: 3000 });
+    expect(z.object({ layout: listLayoutSchema }).parse(recorded.saves.at(-1)).layout.filters).toEqual({});
+    await act(async () => { await router.navigate({ to: '/panel/sales', search: {} }); });
+    await waitFor(() => expect(recorded.list.at(-1)?.get('pageSize')).toBe('25'));
+    expect(recorded.list.at(-1)?.has('invoice')).toBe(false);
   });
 
 

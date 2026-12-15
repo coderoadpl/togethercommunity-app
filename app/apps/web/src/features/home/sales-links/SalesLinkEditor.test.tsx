@@ -12,6 +12,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { SalesLinkEditor } from './SalesLinkEditor.js';
 import { sampleBundleProducts, sampleSalesLink } from '../../../test/sales-link-fixtures.js';
 import { formatValidityTime, parseValidityTime } from './validity-time.js';
+import salesLinkStories from '../../../stories/SalesLinks.stories.js';
 
 beforeEach(() => {
   server.use(http.get('/api/products/:productId/prices', ({ params }) => HttpResponse.json({ ok: true, data: { prices: [{ id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' }] } })));
@@ -21,6 +22,19 @@ const saveAfterChecks = async () => {
   await waitFor(() => expect(screen.queryByText(en.studioEditor.checking)).not.toBeInTheDocument());
   await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
 };
+
+it('renders the ordinary sales-link story without remote price or settings data', async () => {
+  let requests = 0;
+  server.use(
+    http.get('/api/products/:productId/prices', () => { requests += 1; return HttpResponse.error(); }),
+    http.get('/api/tenant/settings', () => { requests += 1; return HttpResponse.error(); }),
+  );
+  renderWithProviders(salesLinkStories.render());
+  await waitFor(() => expect(screen.queryByText(en.studioEditor.checking)).not.toBeInTheDocument());
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeEnabled();
+  expect(requests).toBe(0);
+});
 
 it('saves reordered non-duplicated lines and workspace validity instants', async () => {
   const save = vi.fn();

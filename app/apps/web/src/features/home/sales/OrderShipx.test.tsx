@@ -263,11 +263,11 @@ describe('OrderShipx', () => {
     expect(screen.getByText('InPost: Some data are invalid.; receiver.phone: invalid')).toBeVisible();
     unmount();
     const { unmount: unmountMissing } = renderWithProviders(<OrderShipx {...props} view={{ ...ready, available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
     unmountMissing();
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox', available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
   });
 

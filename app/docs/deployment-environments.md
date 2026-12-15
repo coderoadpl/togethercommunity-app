@@ -1,17 +1,18 @@
 # Deployment environments
 
-Together serves the static web app and Hono API on Vercel. Runtime adapters
-require interactive transactions, so every environment uses
+Production serves the web app and API on Kubernetes through the
+[owner-run signed release route](promotion.md#runbook). Staging and Preview
+remain on Vercel. Runtime adapters require interactive transactions, so every environment uses
 `DB_DRIVER=node-postgres`; see [Data atomicity](data-atomicity.md).
 
 ## Branches and databases
 
-| Environment | Source | Vercel deployment | Database |
+| Environment | Source | Runtime / delivery | Database |
 |---|---|---|---|
 | Development | local worktree | local Node entry | local Docker Postgres |
-| Preview | pull request to `staging` | automatic Preview | disposable Neon preview branch |
-| Staging | `staging` | stable Preview alias | automatic integration-managed Neon staging branch |
-| Production | `main` | Vercel Production Branch | Neon production branch |
+| Preview | pull request to `staging` | automatic Vercel Preview | disposable Neon preview branch |
+| Staging | `staging` | stable Vercel Preview alias | automatic integration-managed Neon staging branch |
+| Production | `main` | signed release, owner-controlled Kubernetes delivery | owner-managed production PostgreSQL |
 
 
 `main` is the default and production branch. Feature pull requests merge into
@@ -20,7 +21,9 @@ to `main`. Follow the [production promotion runbook](promotion.md). Preserve
 merge commits and their GitHub-generated subjects: the [version
 derivation](versioning.md) counts those events.
 
-Set Vercel Production Branch Tracking to `main`. Merges to `staging` create
+A merge to `main` does not deliver production: the owner publishes the signed
+release and updates the private delivery pin. Vercel Production Branch Tracking
+is not the production delivery control. Merges to `staging` create Vercel
 Preview deployments only, using the integration-managed Neon staging branch.
 The legacy `production` branch is not a deployment target. Environment data and
 credentials remain isolated.
@@ -33,7 +36,11 @@ and [deployment controls](deployment-risk-classes.md#together-controls).
 
 ## Runtime and build configuration
 
-The Vercel project root is `app`. `api/index.ts` delegates to
+Production uses the Node image, separate migration Job and scheduled endpoints
+in the [Kubernetes contract](kubernetes.md); delivery and runtime configuration
+are owner actions documented in the private operations runbook.
+
+For Staging and Preview, the Vercel project root is `app`. `api/index.ts` delegates to
 `apps/server/src/entry.vercel.ts`, while local and smoke processes keep using
 `entry.node.ts`. `NODEJS_HELPERS=0` is mandatory because the Hono node-style
 handler owns request-body consumption. Vercel provisions this as a project-level
@@ -52,11 +59,12 @@ transactional e-mail outbox (`GET /api/internal/dispatch-email`). The scheduler
 GET variants authenticate with `Authorization: Bearer $CRON_SECRET`, the header
 Vercel attaches to its own cron invocations.
 
-The build runs append-only migrations against the environment database before
-building the web bundle. Preview databases are disposable. Staging and
-production migrations are forward-only and use expand then contract across
-separate releases. A production release containing a constraint or destructive
-migration requires a recorded Neon restore point before promotion. Restoring
+The Vercel build runs append-only migrations against the Staging or Preview
+database before building the web bundle; production migrations run separately
+from the image build. Preview databases are disposable. Staging and production
+migrations are forward-only and use expand then contract across separate
+releases. A production release containing a constraint or destructive migration
+requires an owner-recorded database restore point before promotion. Restoring
 one is followed by an
 [order change feed epoch rotation](#order-change-feed-after-a-move-or-restore).
 
@@ -467,14 +475,15 @@ hand before anything follows its feed:
 DATABASE_URL='<branch database URL>' pnpm run orders:rotate-feed-epoch
 ```
 
-The function runs in Vercel `fra1`; the Neon project must remain in
-`aws-eu-central-1`. Moving either side requires moving both. Deployed tenant
-resolution uses `X-Tenant` until a wildcard base domain is attached.
+For Staging and Preview, the function runs in Vercel `fra1`; the Neon project
+must remain in `aws-eu-central-1`. Moving either side requires moving both.
+Deployed tenant resolution uses `X-Tenant` until a wildcard base domain is attached.
 
 Every environment sets `DATABASE_URL`, `DB_DRIVER=node-postgres`,
-`APP_BASE_URL`, `APP_BASE_DOMAIN`,
-`AUTH_TRUSTED_PROXY_HEADER=x-vercel-forwarded-for`, production-grade secrets,
-and the applicable payment, e-mail, and KSeF configuration. Production
+`APP_BASE_URL`, `APP_BASE_DOMAIN`, production-grade secrets,
+and the applicable payment, e-mail, and KSeF configuration. Vercel deployments
+set `AUTH_TRUSTED_PROXY_HEADER=x-vercel-forwarded-for`; production follows the
+[Kubernetes proxy contract](kubernetes.md#client-address). Production
 additionally sets `APP_ENV=production`, `NODE_ENV=production`, secure cookies,
 real payments, production KSeF, and cron secrets. Preview and staging values
 must never reuse production credentials.
@@ -551,7 +560,8 @@ mail delivery work before returning. The projection needs the staging operator
 secret: without it the check is skipped with the name of the repository secret to
 create, and every other staging check still runs.
 
-Before deployment, confirm `NODEJS_HELPERS=0` is set for every target Vercel
-environment.
-Project linkage, environment provisioning, and deployment require the
-operator to authenticate with the hosting provider.
+Before a Staging or Preview deployment on Vercel, confirm `NODEJS_HELPERS=0`
+is set for the target environment. Vercel project linkage, environment
+provisioning, and deployment require the operator to authenticate with that
+hosting provider. Production follows the [signed release runbook](promotion.md#runbook),
+not this Vercel path.

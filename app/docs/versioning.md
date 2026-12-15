@@ -44,11 +44,12 @@ any machine.
 
 ## Where the number surfaces
 
-On the first `vercel-build` invocation per deployment, the version is derived
-and written into that build's copy of `app/package.json` before migrations and
-the build run. Later invocations reuse the artifact only after verifying its
-entry hash and derived manifest version. The manifest is already the single
-version source every surface reads, so nothing else has to be rewired:
+For Staging and Preview on Vercel, the first `vercel-build` invocation per
+deployment derives the version and writes it into that build's copy of
+`app/package.json` before migrations and the build run. Later invocations reuse
+the artifact only after verifying its entry hash and derived manifest version.
+Production uses the signed image build described below, not `vercel-build`.
+Both routes stamp the manifest version read by these surfaces:
 
 - `/api/health` version and the OpenTelemetry service version;
 - the browser build stamp `vX.Y.Z (<sha>)` in the footer and on the login

@@ -88,8 +88,9 @@ repository has no rotation tool.
 Production boot rejects every `PAYMENT_PROVIDER` value except `stripe`. The
 fake adapter remains available outside production for local and staging use.
 
-**OWNER ACTION:** Set `PAYMENT_PROVIDER=stripe` for the Production environment
-in the Vercel project settings.
+**OWNER ACTION:** Set `PAYMENT_PROVIDER=stripe` in the production runtime
+configuration through the owner-controlled path in the private operations runbook;
+see the [Kubernetes environment contract](kubernetes.md#environment).
 
 Open **Integrations → Stripe** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
@@ -137,16 +138,20 @@ Production boot rejects the default `EMAIL_PROVIDER=dev` and requires `ses` or
 `smtp`. The selected real provider also requires `EMAIL_FROM`.
 
 **OWNER ACTION:** Set `EMAIL_PROVIDER=ses` or `EMAIL_PROVIDER=smtp` and set
-`EMAIL_FROM` for the Production environment in the Vercel project settings.
+`EMAIL_FROM` in the production runtime configuration through the owner-controlled
+path in the private operations runbook.
 
 Send a transactional test message from the production deployment.
 
-Queued messages leave the outbox only when something drains it. A Node
-deployment drains it in-process every `EMAIL_DISPATCH_INTERVAL_MS`
-(`apps/server/src/entry.node.ts`); on Vercel the drain is the every-minute cron
-for `GET /api/internal/dispatch-email` declared in `vercel.json`, authenticated
-with `Authorization: Bearer $CRON_SECRET`. Confirm the job appears under Cron
-Jobs and that a test message reaches the inbox rather than staying queued.
+Queued messages leave the outbox only when something drains it. The packaged
+production Node runtime disables in-process tickers and relies on Kubernetes
+CronJobs; the shipped production overlay suspends those jobs until owner
+activation. Verify activation through the private operations runbook and confirm
+that a test message reaches the inbox rather than staying queued. The
+[scheduled-endpoint contract](kubernetes.md#scheduled-endpoints) describes
+`GET /api/internal/dispatch-email` and its `Authorization: Bearer $CRON_SECRET`
+authentication. Vercel's `vercel.json` cron configuration is not proof that the
+production scheduler is running.
 
 ### 7. Secure cookies
 
@@ -154,8 +159,8 @@ Jobs and that a test message reaches the inbox rather than staying queued.
 
 Production boot rejects the default `SECURE_COOKIES=false` and requires `true`.
 
-**OWNER ACTION:** Set `SECURE_COOKIES=true` for the Production environment in
-the Vercel project settings.
+**OWNER ACTION:** Set `SECURE_COOKIES=true` in the production runtime
+configuration through the owner-controlled path in the private operations runbook.
 
 Sign in on the production origin, open the browser developer tools, and confirm
 the session cookie has `Secure`, `HttpOnly`, and `SameSite=Lax`.
@@ -464,8 +469,8 @@ The seed creates `creator@together.dev` and
 `adapters/db/seed.ts:129`; `CLAUDE.md`). On the staging branch Preview
 deployment only, `vercel-build` runs migrations, checks for seed markers, and
 applies `db:seed` only when those markers are absent. Existing seeded staging
-data is left in place; production deployment still runs migration and build
-steps only.
+data is left in place. Production follows the [signed release route](promotion.md#runbook),
+with migrations separate from the image build and no demo seed step.
 
 Never point `db:seed` or `db:reseed` at the production `DATABASE_URL`. Verify:
 
@@ -605,15 +610,18 @@ topology and the checks needed to verify live configuration are described in
 
 **STATUS:** owner-action
 
-Create and link production under a paid commercial hosting team or account
-whose membership is reviewed by the owner. Verify that no agent has a hosting
-login, CLI session, deployment token, database credential, or production
-secret. Preview and staging must not reuse the production hosting, database, or
-credential boundary.
+Keep production under a paid commercial hosting account whose membership the
+owner reviews. Verify the owner-controlled production signing and delivery boundary
+through the private operations runbook. The [signed release route](promotion.md#runbook)
+requires owner dispatch and approval, then an owner update of the private
+delivery pin; a Vercel build of `main` does not deliver production. Verify that
+no agent has a production hosting login, CLI session, deployment token, database
+credential, or production secret. Preview and staging must not reuse the
+production hosting, database, or credential boundary.
 
-After item 16 creates `staging`, set Vercel Production Branch Tracking to
-`main` and verify that a `staging` merge creates staging only. Staging is the
-`staging`-branch Preview deployment: it must carry `APP_ENV=staging` scoped
+The following hosting integration checks apply to Staging and Preview only.
+Verify that a `staging` merge creates staging only. Staging is the
+`staging`-branch Vercel Preview deployment: it must carry `APP_ENV=staging` scoped
 to Preview with branch `staging`, and its pooled and unpooled database URLs must
 point at the empty database on the protected Neon branch described in
 [staging.md](staging.md). Migrations must run from `0000` at build time, the
@@ -641,8 +649,8 @@ whatever static database variable is in scope, and a static Preview-scoped
 production database URL therefore must not exist at all. Staging may carry its
 own branch-scoped static database URLs, but they must be scoped only to the
 staging branch Preview environment. Review the
-live hosting-team membership, Git integration, environment scopes, and
-production branch setting; repository files cannot prove any of them. Record
+live Staging and Preview hosting-team membership, Git integration, and
+environment scopes; repository files cannot prove any of them. Record
 the owner who performed the review and the target project and team in the
 launch record.
 

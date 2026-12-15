@@ -40,8 +40,10 @@ weaken Together's target production wall.
 3. **No agent-held hosting identity.** An agent must not receive a production
    hosting login, CLI session, deployment token, database credential, or
    production secret. Project creation, linkage, environment provisioning, and
-   the first deployment remain owner actions. Deployment follows the reviewed
-   Git promotion through the host integration.
+   the first deployment remain owner actions. Production delivery follows the
+   reviewed Git promotion through the [signed release runbook](promotion.md#runbook):
+   owner dispatch and approval of the release, then an owner update of the private
+   delivery pin. Publishing or verifying an artifact does not deploy it.
 4. **Manually attested deployment.** The same commit is intended to advance
    through staging and production. After each deployment, the owner must run
    `smoke:remote` with `EXPECTED_SHA` set to the approved Git SHA and retain the
@@ -81,10 +83,12 @@ procedural commitment, and no enforced production-promotion wall is claimed,
 until the owner records the live rules, the approving owner, the promotion pull
 request, the `staging` SHA, and the resulting `main` SHA in the launch record.
 
-The live hosting account membership, credential boundary, and Vercel Production
-Branch settings are not established by repository files or this ruleset read.
-Recording the live rules, correcting the ruleset gaps, verifying that hosting
-boundary, and the manual SHA attestation remain explicit owner actions in items 16–18 of the
+The live production signing approvals, private delivery pin controls and
+credential boundary are not established by repository files or this ruleset read.
+The owner verifies them through the private operations runbook, not Vercel
+Production Branch settings. Recording the live rules, correcting the ruleset
+gaps, verifying the production boundary, and the manual SHA attestation remain
+explicit owner actions in items 16–18 of the
 [go-live checklist](go-live-checklist.md#16-production-branch-and-approval-wall).
 Production promotions derive their version from Git history and receive immutable
 tags and generated release notes through the [versioning workflow](versioning.md).

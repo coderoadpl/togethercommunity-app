@@ -409,12 +409,14 @@ checks something else.
 
 ## Main watchdog
 
-`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
-records without delivering its push event: no workflow starts, so `ci` never
-creates the release tag, and the hosting provider builds nothing while
-production keeps serving the previous release. It runs every ten minutes (at
-minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
-install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+`.github/workflows/main-watchdog.yml` checks whether the head of `main` has a
+`ci` push run and whether production health reports that commit. It detects a
+missing CI push event or a production SHA mismatch, not a missing Vercel build,
+signed release or delivery-pin update. Production delivery is the
+[owner-run signed release route](promotion.md#runbook); the watchdog does not
+perform it. It runs every ten minutes (at minutes 7, 17, … 57) and on
+`workflow_dispatch`, on plain Node without an install
+(`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
 manual run from another ref that carries this workflow unchanged does nothing.
 The condition is read from the dispatched ref's own copy of the workflow, so it
 is a guard against accidents, not against a ref that edits it.
@@ -424,17 +426,17 @@ only in the reason text:
 
 | Part | Judged from | Passes when |
 | --- | --- | --- |
-| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (a red run belongs to CI; a missing one means no release tag), or the owner acknowledged the head commit (below). |
+| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (success is not required), or the owner acknowledged the head commit (below). |
 | deployment | 30 minutes after the commit time | `/api/health` on `PROD_HEALTH_HOST` reports the head commit as its `sha`. |
 
 The health endpoint's commit is the only deployment evidence. The `Production`
 deployment records for the head are read as one list only to say in the reason
-how many exist; a record never passes the part. Every `main` commit is built
-(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
-30 minutes cover the build's own wait of up to 20 minutes for a parallel build
-(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
-ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
-merge.
+how many exist; a record never passes the part, and an empty list never fails it
+when health reports the expected SHA. The script applies its fixed 30-minute
+grace to every head of `main`, regardless of owner release timing. It does not
+inspect hosting builds, image signatures or the delivery repository. With the
+ten-minute schedule a measured SHA mismatch is reported 30 to 40 minutes after
+the commit; this is not a guarantee that an owner-controlled release has run.
 
 Each run ends in one outcome:
 
@@ -601,10 +603,14 @@ wipes them again.
 
 ### The scheduler check on a non-production deployment
 
-Vercel cron jobs (`app/vercel.json`) fire against the production deployment only,
-so no scheduler run ever starts on staging or a preview. `scheduler-freshness`
-therefore reports `skipped` with `scheduler runs only on production` on every
-non-production deployment instead of ageing out into a failure. The check stays
+Production scheduled work follows the
+[Kubernetes scheduled-endpoint contract](kubernetes.md#scheduled-endpoints):
+the packaged app disables in-process tickers and the shipped production overlay
+suspends CronJobs until owner activation through the private operations runbook.
+Vercel's `app/vercel.json` is not evidence that production scheduling is active.
+Staging and Preview remain on Vercel without production cron invocations.
+`scheduler-freshness` reports `skipped` with `scheduler runs only on production`
+on every non-production deployment instead of ageing out into a failure. The check stays
 `ok`, measures no subject, and carries its reason in the report; only production
 compares the last run's age against the two-hour ceiling.
 

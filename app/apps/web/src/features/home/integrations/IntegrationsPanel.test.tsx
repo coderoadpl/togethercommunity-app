@@ -470,8 +470,8 @@ describe('IntegrationsPanel', () => {
     await userEvent.click(await within(row).findByRole('link'));
     expect(router.state.location.hash).toBe(`furgonetka-${slot}`);
     expect(await screen.findByRole('combobox', { name: en.furgonetka.connection })).toHaveTextContent(en.furgonetka[slot]);
-    await userEvent.type(screen.getByLabelText(en.furgonetka.clientId), 'client-id');
-    await userEvent.type(screen.getByLabelText(en.furgonetka.clientSecret), 'client-secret');
+    await userEvent.type(screen.getByLabelText(new RegExp(en.furgonetka.clientId)), 'client-id');
+    await userEvent.type(screen.getByLabelText(new RegExp(en.furgonetka.clientSecret)), 'client-secret');
     await userEvent.click(screen.getByRole('button', { name: en.furgonetka.saveApp }));
     await waitFor(() => expect(submissions).toEqual([{ slot, app: { clientId: 'client-id', clientSecret: 'client-secret' } }]));
   });

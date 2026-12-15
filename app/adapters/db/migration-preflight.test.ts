@@ -16,7 +16,7 @@ const { spawnSync } = process.getBuiltinModule('node:child_process');
 const adminUrl = process.env['DATABASE_URL'];
 if (adminUrl === undefined) throw new Error('DATABASE_URL must name a disposable test database');
 const folders: string[] = [];
-const reader = uniqueTestDatabaseName('together_day2_p1_reader');
+const reader = uniqueTestDatabaseName('together_migration_preflight_reader');
 const readerPassword = crypto.randomUUID();
 const first = { tag: '0000_probe', sql: 'CREATE TABLE runner_probe (id integer);' };
 const second = { tag: '0001_row', sql: 'INSERT INTO runner_probe VALUES (1);' };
@@ -44,7 +44,7 @@ const withClient = async <T>(url: string, work: (client: pg.Client) => Promise<T
 };
 
 const withDatabase = async (work: (url: string) => Promise<void>): Promise<void> => {
-  const name = uniqueTestDatabaseName('together_day2_p1_preflight');
+  const name = uniqueTestDatabaseName('together_migration_preflight_preflight');
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
   await withClient(adminUrl, async (client) => { await client.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`); });

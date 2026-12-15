@@ -721,9 +721,12 @@ describe('order inspector', () => {
 
   it('does not advance the packing queue after sending an invoice', async () => {
     const { router } = await renderSales();
+    const held = heldInvoice('order-1');
+    const queued = { ...held, status: 'queued', ksef: { ...held.ksef, state: 'queued', p2: 'FV/1', issueDate: '2026-12-01', xmlArtifactKey: 'invoice.xml', xmlByteSize: 1, xmlSha256: 'a'.repeat(64) } };
+    let sent = false;
     server.use(
-      http.get('/api/orders/order-1', () => HttpResponse.json({ ok: true, data: { order: rows[0], invoice: heldInvoice('order-1') } })),
-      http.post('/api/orders/order-1/invoice/send', () => HttpResponse.json({ ok: true, data: { invoice: heldInvoice('order-1') } })),
+      http.get('/api/orders/order-1', () => HttpResponse.json({ ok: true, data: { order: rows[0], invoice: sent ? queued : held } })),
+      http.post('/api/orders/order-1/invoice/send', () => { sent = true; return HttpResponse.json({ ok: true, data: { invoice: queued } }); }),
     );
     await act(async () => { await router.navigate({ to: '/panel/sales', search: { fulfilmentStatus: 'to_pack' } }); });
     const row = (await screen.findAllByTestId('sales-row'))[0];
@@ -733,10 +736,39 @@ describe('order inspector', () => {
     await userEvent.click(await within(inspector).findByRole('button', { name: en.sales.sendToKsef }));
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await within(inspector).findAllByText(en.sales.ksefStates.queued)).toHaveLength(2);
+    expect(within(inspector).queryByRole('button', { name: en.sales.sendToKsef })).not.toBeInTheDocument();
     expect(await within(inspector).findByRole('heading', { name: /Buyer 1 ·/u })).toBeVisible();
     expect(within(inspector).getByRole('link', { name: en.sales.openFullPage })).toHaveAttribute('href', '/panel/sales/order-1');
   });
 
+
+  it('refreshes the list when an invoice send finishes after closing its inspector', async () => {
+    const { queryClient, router } = await renderSales();
+    const errors = vi.spyOn(console, 'error');
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let sent = false;
+    const held = heldInvoice('order-1');
+    const queued = { ...held, status: 'queued', ksef: { ...held.ksef, state: 'queued', p2: 'FV/1', issueDate: '2026-12-01', xmlArtifactKey: 'invoice.xml', xmlByteSize: 1, xmlSha256: 'a'.repeat(64) } };
+    server.use(
+      http.get('/api/orders/order-1', () => HttpResponse.json({ ok: true, data: { order: rows[0], invoice: held } })),
+      http.post('/api/orders/order-1/invoice/send', async () => { await pending; sent = true; return HttpResponse.json({ ok: true, data: { invoice: queued } }); }),
+      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: rows.slice(0, 25).map((row, index) => ({ ...row, invoice: sent && index === 0 ? queued : null })), total: 26, page: 1, pageSize: 25 } })),
+    );
+    await userEvent.click((await screen.findAllByTestId('sales-order-link'))[0] ?? document.body);
+    const inspector = await screen.findByTestId('order-inspector');
+    await userEvent.click(await within(inspector).findByRole('button', { name: en.sales.sendToKsef }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await userEvent.click(within(inspector).getByRole('button', { name: en.common.close }));
+    release();
+    expect(await screen.findByText(en.sales.invoiceStatuses.queued)).toBeVisible();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/panel/sales');
+    expect(errors).not.toHaveBeenCalled();
+  });
 
   it('shows campaign sources on a cold held-view link', async () => {
     serve(null);

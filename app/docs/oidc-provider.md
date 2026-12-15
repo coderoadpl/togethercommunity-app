@@ -68,7 +68,7 @@ cannot log in to Together or authorize any other Together API.
    approve (or explicitly waived client IDs), disclosures, workspace-scoped
    subjects and the 90-day client secret with no-overlap rotation. Provision
    a separate signing key set for each environment.
-2. Apply migration `0196` with the provider disabled. Configure the canonical
+2. Apply migration `0197` with the provider disabled. Configure the canonical
    HTTPS platform origin, secure cookies in production and the exact
    [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
    pairs as `workspace-id=host`, using the immutable ID rather than the slug.
@@ -137,16 +137,18 @@ Use one confidential client record and its own secret for each testflock
 environment. Both the web and iOS flows use testflock's BFF for the HTTPS callback;
 Together never redirects to an iOS custom scheme or Universal Link.
 
-| Testflock environment | Exact redirect URI | Together issuer environment | Host proof |
-| --- | --- | --- | --- |
-| `test-1` (tailnet) | `https://test-1.gazelle-copperhead.ts.net/testflock/auth/oidc/callback` | Staging | Approved operator attestation |
-| `staging-1` | `https://testflock.51-91-58-195.sslip.io/auth/oidc/callback` | Staging | Approved operator attestation |
-| Production | `https://<testflock-production-host>/auth/oidc/callback` | Production | DNS TXT |
+The following hosts are documentation examples, not deployment targets.
+Register the exact callback URI supplied by each environment's operator.
 
-The two nonproduction hosts cannot publish the required TXT record. Do not
-register `test-1.gazelle-copperhead.ts.net` before accepting that its permanent
-reservation prevents any other Together sign-in client on that shared host,
-regardless of path. Configure `TESTFLOCK_OIDC_ISSUER`, `TESTFLOCK_OIDC_CLIENT_ID`
+| Testflock environment | Example redirect URI | Together issuer environment | Host proof |
+| --- | --- | --- | --- |
+| Private test | `https://private-test.example/testflock/auth/oidc/callback` | Staging | Approved operator attestation if DNS TXT is unavailable |
+| Public staging | `https://staging-client.example/auth/oidc/callback` | Staging | DNS TXT, or separately approved operator attestation |
+| Production | `https://client.example/auth/oidc/callback` | Production | DNS TXT |
+
+Before registering a shared host, accept that its permanent reservation
+prevents any other Together sign-in client on that host, regardless of path.
+Configure `TESTFLOCK_OIDC_ISSUER`, `TESTFLOCK_OIDC_CLIENT_ID`
 and `TESTFLOCK_OIDC_CLIENT_SECRET_FILE` separately for each testflock deployment.
 Request `openid profile email`.
 
@@ -168,7 +170,7 @@ exchange codes or use UserInfo, respectively. Neither switch changes stored
 client state. To terminate a client permanently, use the current release's
 retirement operation; do not retire a client simply to suspend it.
 
-The frozen `4850db01e` binary can run its reseed against migration `0196`;
+The frozen `4850db01e` binary can run its reseed against migration `0197`;
 OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
 retire pending clients, including those with verified hosts. The old binary
 ignores the new pending-proof columns, which are tolerated on retired rows.

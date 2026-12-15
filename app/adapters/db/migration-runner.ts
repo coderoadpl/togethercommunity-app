@@ -434,7 +434,7 @@ const checkPreflight = async (
   client: pg.Client,
   migrations: readonly Migration[],
   options: MigrationRunOptions,
-): Promise<void> => {
+): Promise<LegacyRow[]> => {
   const identity = firstRow(await client.query<{ database: string; role: string }>(
     'select current_database() as database, current_user as role',
   ), 'preflight identity');
@@ -475,12 +475,13 @@ const checkPreflight = async (
     throw new MigrationRefusal('Migration preflight: ordered pending migration tags or hashes differ from expectation');
   }
   await preflightPrivileges(client, pending.length > 0, tables);
+  return legacy;
 };
 
 const serialized = async <T>(
   client: pg.Client,
   lockWaitMs: number,
-  work: () => Promise<T>,
+  work: (acceptedLegacyRows?: readonly LegacyRow[]) => Promise<T>,
   preflight?: { options: MigrationRunOptions; migrations: readonly Migration[] },
 ): Promise<T> => {
   // Under a repeatable read or serializable default the snapshot would predate the lock, and a
@@ -496,8 +497,9 @@ const serialized = async <T>(
       await client.query('RELEASE SAVEPOINT migration_preflight_reads');
     }
     await acquireRunLock(client, lockWaitMs, timeoutBudget(preflight?.options));
-    if (preflight !== undefined) await checkPreflight(client, preflight.migrations, preflight.options);
-    const result = await work();
+    const acceptedLegacyRows = preflight === undefined ? undefined
+      : await checkPreflight(client, preflight.migrations, preflight.options);
+    const result = await work(acceptedLegacyRows);
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -518,8 +520,22 @@ const prepareJournal = async (
   migrations: readonly Migration[],
   fenceLockWaitMs: number,
   budget?: MigrationPreflightOptions,
+  acceptedLegacyRows?: readonly LegacyRow[],
 ): Promise<JournalStepResult> => {
   const tables = await journalTables(client);
+  if (acceptedLegacyRows !== undefined && tables.legacy && !(await legacyFence(client)).fenced) {
+    await waitingAtMost(
+      client,
+      fenceLockWaitMs,
+      { text: `LOCK TABLE ${LEGACY_JOURNAL} IN ACCESS EXCLUSIVE MODE` },
+      `Another session kept ${LEGACY_JOURNAL} in use for more than ${String(fenceLockWaitMs)} ms, so this run could not fence it. Nothing was changed. Run the migration again; see ${JOURNAL_FENCE_DOC}.`,
+      timeoutBudget(budget),
+    );
+    const lockedRows = await preflightRows(client, LEGACY_JOURNAL, migrations);
+    if (JSON.stringify(lockedRows) !== JSON.stringify(acceptedLegacyRows)) {
+      throw new MigrationRefusal('Migration preflight: legacy journal changed after preflight; this transaction was rolled back');
+    }
+  }
   const fencedLegacyJournal = tables.legacy && await fenceLegacyJournal(client, fenceLockWaitMs, timeoutBudget(budget));
   const copiedJournalRows = await ensureJournal(client, tables);
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
@@ -557,7 +573,7 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   try {
     // The fence commits before any migration runs, so neither a deadlock with an earlier release's
     // migrator nor a failed migration can roll it back, and its exclusive lock is held only briefly.
-    const journal = await serialized(client, lockWaitMs, () => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options), preflight);
+    const journal = await serialized(client, lockWaitMs, (acceptedLegacyRows) => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options, acceptedLegacyRows), preflight);
     const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, preflight?.options), preflight);
     return { applied, ...journal };
   } finally {

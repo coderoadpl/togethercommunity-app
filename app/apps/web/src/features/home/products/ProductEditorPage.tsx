@@ -196,6 +196,8 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
       ...(images === undefined ? {} : { images }),
         });
         if (JSON.stringify(latestPersonalization.current) === JSON.stringify(personalization)) setPersonalizationTouched(false);
+        setVisibilityDraft((current) => current === visibilityDraft ? null : current);
+        setSalesChannelDraft((current) => current === salesChannelDraft ? null : current);
         setTitle((current) => current === title ? title.trim() : current);
         setCoverUrl((current) => current === coverUrl ? coverUrl.trim() : current);
         setSavedDraft({ ...draft, title: title.trim(), coverUrl: coverUrl.trim() });

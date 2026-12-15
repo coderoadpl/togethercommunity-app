@@ -834,6 +834,55 @@ describe('ProductsPanel', () => {
     expect(rendered.updatedProduct()).toMatchObject({ visibility: 'listed', salesChannel: 'sales_links_only' });
   });
 
+  it('clears saved channel and visibility drafts before a later title-only save', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/draft-1');
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.unlisted }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await screen.findByText(en.products.detailsSaved);
+    rendered.changeEditedProductElsewhere({ ...base, salesChannel: 'any', visibility: 'listed' });
+    expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelAny);
+    expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.listed);
+    await userEvent.type(screen.getByLabelText(en.products.titleLabel), ' revised');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
+    expect(rendered.updateInputs[1]).not.toHaveProperty('salesChannel');
+    expect(rendered.updateInputs[1]).not.toHaveProperty('visibility');
+  });
+
+  it('retains channel and visibility edits made while the preceding save is pending', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1');
+    let release: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    let received = false;
+    server.use(http.post('/api/products/update', async () => {
+      received = true;
+      await response;
+      return HttpResponse.json({ ok: true, data: { product: { ...base, visibility: 'unlisted', salesChannel: 'sales_links_only' } } });
+    }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.unlisted }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(received).toBe(true));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelAny }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.listed }));
+    release();
+    await screen.findByText(en.products.detailsSaved);
+    expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelAny);
+    expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.listed);
+    expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled();
+  });
+
   it('saves a title edit without writing back a sales channel or visibility changed elsewhere after the editor opened', async () => {
     const user = userEvent.setup();
     const rendered = await renderProductsPanel([], '/panel/products/draft-1');

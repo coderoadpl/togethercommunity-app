@@ -246,6 +246,7 @@ export const SalesPanel = () => {
           setBatch({ sent: index + 1, total: orderIds.length, failedId: null });
         } catch {
           setBatch({ sent: index, total: orderIds.length, failedId: orderId });
+          setSelected(orderIds.slice(index));
           break;
         }
       }

@@ -858,6 +858,36 @@ describe('order inspector', () => {
     expect(await screen.findByRole('heading', { name: /Buyer 1 · Workshop ·/u })).toBeVisible();
   });
 
+  it('restores unsent batch selections after a page change during sending', async () => {
+    const user = userEvent.setup();
+    const heldRows = ['first', 'second', 'third'].map((id) => order(id, { invoice: heldInvoice(id) }));
+    const recorded = serve(null, heldRows, 50);
+    let release = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const sends: string[] = [];
+    server.use(http.post('/api/orders/:orderId/invoice/send', async ({ params }) => {
+      sends.push(String(params.orderId));
+      if (params.orderId === 'first') {
+        await pending;
+        return HttpResponse.json({ ok: true, data: { invoice: heldInvoice('first') } });
+      }
+      return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Send failed' } }, { status: 500 });
+    }));
+    await render();
+    for (const row of heldRows) await user.click(await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: ${row.id}` }));
+    await user.click(within(screen.getByTestId('sales-bulk-bar')).getByRole('button', { name: en.sales.sendSelectedToKsef }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(sends).toEqual(['first']));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }));
+    await waitFor(() => expect(recorded.list.at(-1)?.get('page')).toBe('2'));
+    release();
+    expect(await screen.findByText(en.sales.bulkStopped({ id: 'second' }))).toBeVisible();
+    expect(sends).toEqual(['first', 'second']);
+    expect(screen.getByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: first` })).not.toBeChecked();
+    for (const id of ['second', 'third']) expect(screen.getByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: ${id}` })).toBeChecked();
+  });
+
   it('clears KSeF selection when changing pages', async () => {
     const user = userEvent.setup();
     const heldRows = rows.map((row) => ({ ...row, invoice: heldInvoice(row.id) }));

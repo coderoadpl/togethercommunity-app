@@ -317,6 +317,22 @@ describe('ProductsPanel', () => {
     expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
   });
 
+  it('round two: sends no checkout consents in an access-only save', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1');
+    const editor = await screen.findByTestId('access-editor-draft-1');
+    await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
+    const requests: unknown[] = [];
+    server.use(http.post('/api/products/access-items', async ({ request }) => {
+      requests.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } });
+    }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toEqual({ id: base.id, accessItems: [] });
+  });
+
   it.each([false, true])('does not make VAT a publication prerequisite or show published-product blockers: %s', async (published) => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');

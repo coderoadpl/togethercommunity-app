@@ -14,7 +14,7 @@ import { captureScreenshot as captureA } from './visual-band-capture-candidate.j
 import { captureScreenshot as captureB, waitForPaint } from './visual-band-capture-under-test.js';
 import { SCREENS as pageScreens, VIEWPORTS, includesViewport } from './visual-screen-inventory.js';
 
-export const MEASUREMENT_PUSH: number = 1;
+export const MEASUREMENT_PUSH: number = 2;
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
 export const METHODS = ['a', 'B', 'a-freeze-first', 'd'] as const;
 export const SCREENS = ['course-long-curriculum--shadcn--desktop', 'lesson--shadcn--desktop', 'lesson--shadcn--mobile', 'lesson--shadcn--mobile-375'] as const;

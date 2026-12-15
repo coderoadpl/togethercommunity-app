@@ -279,14 +279,16 @@ describe('migration preflight', () => {
     });
   });
 
-  it('refuses an owner with revoked journal INSERT before any write', async () => {
+  it.each(['INSERT', 'sequence USAGE'])('refuses an owner with revoked journal %s before any write', async (privilege) => {
     await withDatabase(async (url) => {
       await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
       await withClient(url, async (client) => {
         for (const table of ['runner_probe', '__drizzle_migrations']) await client.query(`ALTER TABLE public.${table} OWNER TO ${pg.escapeIdentifier(reader)}`);
         await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${pg.escapeIdentifier(reader)}`);
         await client.query(`GRANT CREATE ON DATABASE ${pg.escapeIdentifier(new URL(url).pathname.slice(1))} TO ${pg.escapeIdentifier(reader)}`);
-        await client.query(`REVOKE INSERT ON public.__drizzle_migrations FROM ${pg.escapeIdentifier(reader)}`);
+        await client.query(privilege === 'INSERT'
+          ? `REVOKE INSERT ON public.__drizzle_migrations FROM ${pg.escapeIdentifier(reader)}`
+          : `REVOKE USAGE ON SEQUENCE public.__drizzle_migrations_id_seq FROM ${pg.escapeIdentifier(reader)}`);
       });
       const restricted = new URL(url);
       restricted.username = reader;

@@ -413,15 +413,19 @@ const preflightPrivileges = async (client: pg.Client, needsMigrations: boolean, 
       and ($2::boolean or has_schema_privilege('public', 'CREATE'))
       and (not $1::boolean or (
         has_schema_privilege('public', 'CREATE')
+        and case when $2::boolean then (
+          has_table_privilege('public.__drizzle_migrations', 'INSERT')
+          and coalesce(has_sequence_privilege(pg_get_serial_sequence('public.__drizzle_migrations', 'id'), 'USAGE'), true)
+        ) else true end
         and not exists (
           select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
-          where n.nspname not like 'pg_%' and n.nspname <> 'information_schema'
+          where not starts_with(n.nspname, 'pg_') and n.nspname <> 'information_schema'
             and c.relkind in ('r', 'p', 'S', 'v', 'm', 'f') and not pg_has_role(c.relowner, 'USAGE')
         )
         and has_database_privilege(current_database(), 'CREATE')
         and not exists (
           select 1 from pg_namespace n
-          where n.nspname not like 'pg_%' and n.nspname <> 'information_schema'
+          where not starts_with(n.nspname, 'pg_') and n.nspname <> 'information_schema'
             and (not has_schema_privilege(n.oid, 'USAGE') or not has_schema_privilege(n.oid, 'CREATE'))
         )
       ))

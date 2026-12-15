@@ -129,7 +129,7 @@ const emailSends: EmailSendProjection[] = [
   },
 ];
 
-const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
+const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
   const banBodies: unknown[] = [];
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
@@ -158,7 +158,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
           memberName: member.displayName,
           productTitle: 'Full Course',
           couponCode: null,
-        }],
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
         activeSubscriptions: [{
           id: 'subscription-1',
           tenantId: 't1',
@@ -176,7 +176,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
           createdAt: '1998-07-08T10:00:00.000Z',
           updatedAt: '1998-07-08T10:00:00.000Z',
           productTitle: 'Full Course',
-        }],
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
       },
     })),
     http.get('/api/members/:memberId/timeline', () => HttpResponse.json({
@@ -294,6 +294,15 @@ describe('MemberDetail', () => {
     );
     expect(rows[1]).toHaveTextContent(en.members.timelineEmail({ subject: 'auth-magic-link' }));
     expect(rows[2]).toHaveTextContent(en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.orderShipped }));
+  });
+
+  it('labels test purchases and subscriptions in the mixed-mode rail', async () => {
+    setup(emailSends, ['live', 'test']);
+    renderMemberDetail();
+    const rail = await screen.findByRole('complementary');
+    await waitFor(() => expect(within(rail).getAllByText(en.sales.testChip)).toHaveLength(2));
+    expect(within(rail).getByRole('link', { name: /Test/ })).toHaveAttribute('href', '/panel/sales/order-1-test');
+    expect(within(rail).getAllByRole('link').find((link) => link.getAttribute('href') === '/panel/sales/order-1')).not.toHaveTextContent(en.sales.testChip);
   });
 
   it('shows the complete 360 overview from account through commerce and domain events', async () => {

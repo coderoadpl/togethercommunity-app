@@ -53,7 +53,7 @@ export const SalesLinkEditor = ({ salesLink, products, initialProductId, onSave,
     ...(productIds.length === 0 || selectedProducts.some((product) => product === undefined || !product.published || product.type === 'membership') ? [t.studioEditor.unpublished] : []),
     ...(bundlePrices.pending || settings.isPending ? [t.studioEditor.checking] : []),
     ...(bundlePrices.error || settings.isError ? [t.studioEditor.priceUnavailable] : []),
-    ...(!bundlePrices.pending && !bundlePrices.error && (bundlePrices.prices.some((entries) => entries.filter((price) => price.active && !price.imported).length !== 1) || prices.length !== productIds.length) ? [t.studioEditor.singlePrice] : []),
+    ...(!bundlePrices.pending && !bundlePrices.error && (bundlePrices.prices.some((entries) => entries.filter((price) => price.active && !price.imported && price.kind === 'one_time').length !== 1) || prices.length !== productIds.length) ? [t.studioEditor.singlePrice] : []),
     ...(new Set(prices.map((price) => price.currency)).size > 1 ? [t.studioEditor.currencies] : []),
     ...(selectedProducts.some((product) => product?.vatRate == null && (settings.data === undefined || !resolveInvoiceVat(settings.data.settings).ok)) ? [t.studioEditor.vatMissing] : []),
   ];

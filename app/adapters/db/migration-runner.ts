@@ -1,7 +1,9 @@
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import pg from 'pg';
 
-import { lockNotAvailable } from './pg-errors.js';
+import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
+
+import { lockNotAvailable, queryCanceled } from './pg-errors.js';
 
 const { readFileSync } = process.getBuiltinModule('node:fs');
 const { join } = process.getBuiltinModule('node:path');
@@ -20,8 +22,17 @@ const LEGACY_JOURNAL_FENCE = 'migration_journal_moved_to_public';
 // migrator rolls back the migrations it ran in the same transaction.
 const FENCE_STATEMENT = `ALTER TABLE ${LEGACY_JOURNAL} ADD CONSTRAINT ${LEGACY_JOURNAL_FENCE} CHECK (false) NOT VALID`;
 const NAMED_ROWS_LIMIT = 10;
+const BUDGET_REFUSAL = 'Migration preflight: timeout budget exceeded; this transaction was rolled back';
 
-export interface MigrationRunOptions {
+export interface MigrationPreflightOptions {
+  expectedDatabaseFingerprint?: string | undefined;
+  expectedRole?: string | undefined;
+  expectedPending?: readonly { tag: string; hash: string }[] | undefined;
+  lockTimeoutMs?: number | undefined;
+  statementTimeoutMs?: number | undefined;
+}
+
+export interface MigrationRunOptions extends MigrationPreflightOptions {
   connectionString: string;
   migrationsFolder: string;
   lockWaitMs?: number;
@@ -116,6 +127,7 @@ const waitingAtMost = async (
   waitMs: number,
   query: { text: string; values?: unknown[] },
   refusal: string,
+  budget?: MigrationPreflightOptions,
 ): Promise<void> => {
   const previous = firstRow(
     await client.query<TimeoutsRow>(
@@ -124,12 +136,19 @@ const waitingAtMost = async (
     'timeouts',
   );
   await client.query(
-    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
-    [`${String(waitMs)}ms`],
+    budget === undefined
+      ? "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)"
+      : "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+    budget === undefined
+      ? [`${String(waitMs)}ms`]
+      : [`${String(Math.min(waitMs, budget.lockTimeoutMs ?? waitMs))}ms`, previous.statement_timeout],
   );
   try {
     await client.query(query.text, query.values);
   } catch (error) {
+    if (budget !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
+      throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
+    }
     if (lockNotAvailable(error)) throw new MigrationRefusal(refusal, { cause: error });
     throw error;
   }
@@ -139,12 +158,13 @@ const waitingAtMost = async (
   );
 };
 
-const acquireRunLock = async (client: pg.Client, lockWaitMs: number): Promise<void> => {
+const acquireRunLock = async (client: pg.Client, lockWaitMs: number, budget?: MigrationPreflightOptions): Promise<void> => {
   await waitingAtMost(
     client,
     lockWaitMs,
     { text: 'select pg_advisory_xact_lock(hashtextextended($1, 0))', values: [LOCK_NAME] },
     `Another migration run held the migration lock for more than ${String(lockWaitMs)} ms; nothing was applied. Run one migrator at a time.`,
+    budget,
   );
 };
 
@@ -196,7 +216,7 @@ const legacyFence = async (client: pg.Client): Promise<LegacyFenceRow> =>
     'legacy journal fence',
   );
 
-const fenceLegacyJournal = async (client: pg.Client, fenceLockWaitMs: number): Promise<boolean> => {
+const fenceLegacyJournal = async (client: pg.Client, fenceLockWaitMs: number, budget?: MigrationPreflightOptions): Promise<boolean> => {
   const state = await legacyFence(client);
   if (state.fenced) return false;
   if (!state.owned) {
@@ -209,6 +229,7 @@ const fenceLegacyJournal = async (client: pg.Client, fenceLockWaitMs: number): P
     fenceLockWaitMs,
     { text: FENCE_STATEMENT },
     `Another session kept ${LEGACY_JOURNAL} in use for more than ${String(fenceLockWaitMs)} ms, so this run could not fence it. Nothing was changed. Run the migration again; see ${JOURNAL_FENCE_DOC}.`,
+    budget,
   );
   return true;
 };
@@ -265,9 +286,19 @@ const statementsOf = (migration: Migration): readonly string[] =>
     ? migration.sql.map((statement) => statement.replaceAll(LEGACY_JOURNAL, JOURNAL))
     : migration.sql;
 
+const applyBudget = async (client: pg.Client, options?: MigrationPreflightOptions): Promise<void> => {
+  if (options?.lockTimeoutMs !== undefined) {
+    await client.query("select set_config('lock_timeout', $1, true)", [`${String(options.lockTimeoutMs)}ms`]);
+  }
+  if (options?.statementTimeoutMs !== undefined) {
+    await client.query("select set_config('statement_timeout', $1, true)", [`${String(options.statementTimeoutMs)}ms`]);
+  }
+};
+
 const applyPending = async (
   client: pg.Client,
   migrations: readonly Migration[],
+  budget?: MigrationPreflightOptions,
 ): Promise<number> => {
   const last = (
     await client.query<CreatedAtRow>(
@@ -277,7 +308,11 @@ const applyPending = async (
   let applied = 0;
   for (const migration of migrations) {
     if (last !== undefined && Number(last.created_at) >= migration.folderMillis) continue;
-    for (const statement of statementsOf(migration)) await client.query(statement);
+    for (const statement of statementsOf(migration)) {
+      await applyBudget(client, budget);
+      await client.query(statement);
+    }
+    await applyBudget(client, budget);
     await client.query(`insert into ${JOURNAL} ("hash", "created_at") values ($1, $2)`, [
       migration.hash,
       migration.folderMillis,
@@ -294,17 +329,178 @@ const positiveWait = (value: number, what: string): number => {
   return value;
 };
 
-const serialized = async <T>(client: pg.Client, lockWaitMs: number, work: () => Promise<T>): Promise<T> => {
+const preflightEnabled = (options: MigrationPreflightOptions): boolean =>
+  Object.values(options).some((value) => value !== undefined);
+
+const requiredValue = (value: string, name: string): string => {
+  if (value.trim() === '') throw new MigrationRefusal(`${name} must not be empty`);
+  return value;
+};
+
+const isPendingExpectation = (value: unknown): value is { tag: string; hash: string } =>
+  typeof value === 'object' && value !== null
+  && 'tag' in value && typeof value.tag === 'string' && value.tag.trim() !== ''
+  && 'hash' in value && typeof value.hash === 'string' && /^[a-f0-9]{64}$/u.test(value.hash);
+
+const validatePreflight = (options: MigrationPreflightOptions): void => {
+  if (options.expectedDatabaseFingerprint !== undefined) requiredValue(options.expectedDatabaseFingerprint, 'Expected database fingerprint');
+  if (options.expectedRole !== undefined) requiredValue(options.expectedRole, 'Expected role');
+  if (options.expectedPending !== undefined && (!Array.isArray(options.expectedPending) || !options.expectedPending.every(isPendingExpectation))) {
+    throw new MigrationRefusal('Expected pending migrations must be an array of nonempty tags and SHA-256 hashes');
+  }
+  for (const [name, value] of [['lock timeout', options.lockTimeoutMs], ['statement timeout', options.statementTimeoutMs]] as const) {
+    if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 2_147_483_647)) {
+      throw new MigrationRefusal(`The ${name} must be a positive whole number of milliseconds, at most 2147483647`);
+    }
+  }
+};
+
+export const migrationPreflightFromEnv = (env: NodeJS.ProcessEnv): MigrationPreflightOptions => {
+  const pending = env['MIGRATION_EXPECT_PENDING'];
+  let expectedPending: MigrationPreflightOptions['expectedPending'];
+  if (pending !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(pending);
+    } catch {
+      throw new MigrationRefusal('MIGRATION_EXPECT_PENDING must be a JSON array of tags and SHA-256 hashes');
+    }
+    if (!Array.isArray(parsed) || !parsed.every(isPendingExpectation)) {
+      throw new MigrationRefusal('MIGRATION_EXPECT_PENDING must be a JSON array of tags and SHA-256 hashes');
+    }
+    expectedPending = parsed;
+  }
+  const milliseconds = (name: string): number | undefined => {
+    const value = env[name];
+    if (value === undefined) return undefined;
+    if (!/^\d+$/u.test(value)) throw new MigrationRefusal(`${name} must be a positive whole number of milliseconds`);
+    return Number(value);
+  };
+  const options: MigrationPreflightOptions = {
+    expectedDatabaseFingerprint: env['MIGRATION_EXPECT_DATABASE_FINGERPRINT'],
+    expectedRole: env['MIGRATION_EXPECT_ROLE'],
+    expectedPending,
+    lockTimeoutMs: milliseconds('MIGRATION_LOCK_TIMEOUT_MS'),
+    statementTimeoutMs: milliseconds('MIGRATION_STATEMENT_TIMEOUT_MS'),
+  };
+  validatePreflight(options);
+  return options;
+};
+
+const preflightRows = async (client: pg.Client, table: string, migrations: readonly Migration[]): Promise<LegacyRow[]> => {
+  const rows = (await client.query<LegacyRow>(`select id, hash, created_at::text as created_at from ${table} order by id`)).rows;
+  for (const row of rows) {
+    if (!migrations.some((migration) => migration.hash === row.hash)) {
+      throw new MigrationRefusal(`Migration preflight: ${table} contains a journal row unknown to this release (id ${String(row.id)})`);
+    }
+  }
+  return rows;
+};
+
+const preflightPrivileges = async (client: pg.Client, needsMigrations: boolean, tables: JournalTablesRow): Promise<void> => {
+  if (tables.legacy) {
+    const fence = await legacyFence(client);
+    if (!fence.fenced && !fence.owned) throw new MigrationRefusal('Migration preflight: session role lacks legacy journal ownership');
+  }
+  const { allowed } = firstRow(await client.query<{ allowed: boolean }>(`
+    select r.rolsuper or (
+      has_schema_privilege('public', 'USAGE')
+      and ($2::boolean or has_schema_privilege('public', 'CREATE'))
+      and (not $1::boolean or (
+        has_schema_privilege('public', 'CREATE')
+        and not exists (
+          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname not like 'pg_%' and n.nspname <> 'information_schema'
+            and c.relkind in ('r', 'p', 'S', 'v', 'm', 'f') and not pg_has_role(c.relowner, 'USAGE')
+        )
+        and has_database_privilege(current_database(), 'CREATE')
+        and not exists (
+          select 1 from pg_namespace n
+          where n.nspname not like 'pg_%' and n.nspname <> 'information_schema'
+            and (not has_schema_privilege(n.oid, 'USAGE') or not has_schema_privilege(n.oid, 'CREATE'))
+        )
+      ))
+    ) as allowed from pg_roles r where r.rolname = current_user
+  `, [needsMigrations, tables.current]), 'preflight privileges');
+  if (!allowed) throw new MigrationRefusal('Migration preflight: session role lacks migration ownership or CREATE privileges');
+};
+
+const checkPreflight = async (
+  client: pg.Client,
+  migrations: readonly Migration[],
+  options: MigrationRunOptions,
+): Promise<void> => {
+  const identity = firstRow(await client.query<{ database: string; role: string }>(
+    'select current_database() as database, current_user as role',
+  ), 'preflight identity');
+  if (options.expectedDatabaseFingerprint !== undefined) {
+    const target = new URL(options.connectionString);
+    target.pathname = `/${encodeURIComponent(identity.database)}`;
+    target.searchParams.delete('database');
+    const fingerprint = databaseIdentityFingerprint(target.toString());
+    if (fingerprint === null || fingerprint !== options.expectedDatabaseFingerprint) {
+      throw new MigrationRefusal('Migration preflight: database fingerprint differs from expectation');
+    }
+  }
+  if (options.expectedRole !== undefined && identity.role !== options.expectedRole) {
+    throw new MigrationRefusal('Migration preflight: session role differs from expectation');
+  }
+  const tables = await journalTables(client);
+  const current = tables.current ? await preflightRows(client, JOURNAL, migrations) : [];
+  const legacy = tables.legacy ? await preflightRows(client, LEGACY_JOURNAL, migrations) : [];
+  const currentTimes = current.flatMap((row) => row.created_at === null ? [] : [Number(row.created_at)]);
+  const currentLatest = currentTimes.length === 0 ? 0 : Math.max(...currentTimes);
+  if (tables.current && legacy.some((row) => Number(row.created_at) > currentLatest || !current.some((moved) => moved.hash === row.hash))) {
+    throw new MigrationRefusal('Migration preflight: migration journals diverge');
+  }
+  const rows = tables.current ? current : legacy;
+  if (rows.length === 0) {
+    const { count } = firstRow(await client.query<CountRow>(`
+      select count(*)::int as count from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> '__drizzle_migrations'
+    `), 'preflight untracked tables');
+    if (count > 0) throw new MigrationRefusal('Migration preflight: application tables exist without a migration journal');
+  }
+  const latest = rows.length === 0 ? undefined
+    : rows.some((row) => row.created_at === null) ? 0 : Math.max(...rows.map((row) => Number(row.created_at)));
+  const pending = migrations.filter((migration) => latest === undefined || migration.folderMillis > latest);
+  if (options.expectedPending !== undefined && (
+    options.expectedPending.length !== pending.length
+    || options.expectedPending.some((expected, index) => expected.tag !== pending[index]?.tag || expected.hash !== pending[index]?.hash)
+  )) {
+    throw new MigrationRefusal('Migration preflight: ordered pending migration tags or hashes differ from expectation');
+  }
+  await preflightPrivileges(client, pending.length > 0, tables);
+};
+
+const serialized = async <T>(
+  client: pg.Client,
+  lockWaitMs: number,
+  work: () => Promise<T>,
+  preflight?: { options: MigrationRunOptions; migrations: readonly Migration[] },
+): Promise<T> => {
   // Under a repeatable read or serializable default the snapshot would predate the lock, and a
   // session-level lock taken before BEGIN would not survive a transaction-mode pooler.
   await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
   try {
-    await acquireRunLock(client, lockWaitMs);
+    if (preflight !== undefined) {
+      const { options, migrations } = preflight;
+      await applyBudget(client, options);
+      await checkPreflight(client, migrations, options);
+    }
+    await acquireRunLock(client, lockWaitMs, preflight?.options);
+    if (preflight !== undefined) await checkPreflight(client, preflight.migrations, preflight.options);
     const result = await work();
     await client.query('COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
+    if (preflight !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
+      throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
+    }
+    if (preflight !== undefined && error instanceof pg.DatabaseError && error.code === '42501') {
+      throw new MigrationRefusal('Migration preflight: session role lacks required privileges; this transaction was rolled back', { cause: error });
+    }
     throw error;
   }
 };
@@ -313,16 +509,17 @@ const prepareJournal = async (
   client: pg.Client,
   migrations: readonly Migration[],
   fenceLockWaitMs: number,
+  budget?: MigrationPreflightOptions,
 ): Promise<JournalStepResult> => {
   const tables = await journalTables(client);
-  const fencedLegacyJournal = tables.legacy && await fenceLegacyJournal(client, fenceLockWaitMs);
+  const fencedLegacyJournal = tables.legacy && await fenceLegacyJournal(client, fenceLockWaitMs, budget);
   const copiedJournalRows = await ensureJournal(client, tables);
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
   await refuseUntrackedSchema(client);
   return { copiedJournalRows, fencedLegacyJournal };
 };
 
-const migratePrepared = async (client: pg.Client, migrations: readonly Migration[]): Promise<number> => {
+const migratePrepared = async (client: pg.Client, migrations: readonly Migration[], budget?: MigrationPreflightOptions): Promise<number> => {
   const tables = await journalTables(client);
   if (!tables.current || (tables.legacy && !(await legacyFence(client)).fenced)) {
     throw new MigrationRefusal(
@@ -331,13 +528,17 @@ const migratePrepared = async (client: pg.Client, migrations: readonly Migration
   }
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
   await refuseUntrackedSchema(client);
-  return applyPending(client, migrations);
+  return applyPending(client, migrations, budget);
 };
 
 export const runMigrations = async (options: MigrationRunOptions): Promise<MigrationRunResult> => {
   const lockWaitMs = positiveWait(options.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS, 'migration lock wait');
   const fenceLockWaitMs = positiveWait(options.fenceLockWaitMs ?? DEFAULT_FENCE_LOCK_WAIT_MS, 'journal fence lock wait');
+  validatePreflight(options);
   const migrations = readMigrations(options.migrationsFolder);
+  const { expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs } = options;
+  const preflight = preflightEnabled({ expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs })
+    ? { options, migrations } : undefined;
   const client = new pg.Client({ connectionString: options.connectionString });
   // A dropped connection also rejects the pending query, which is what reports the failure.
   client.on('error', () => undefined);
@@ -345,8 +546,8 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   try {
     // The fence commits before any migration runs, so neither a deadlock with an earlier release's
     // migrator nor a failed migration can roll it back, and its exclusive lock is held only briefly.
-    const journal = await serialized(client, lockWaitMs, () => prepareJournal(client, migrations, fenceLockWaitMs));
-    const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations));
+    const journal = await serialized(client, lockWaitMs, () => prepareJournal(client, migrations, fenceLockWaitMs, preflight?.options), preflight);
+    const applied = await serialized(client, lockWaitMs, () => migratePrepared(client, migrations, preflight?.options), preflight);
     return { applied, ...journal };
   } finally {
     await client.end();

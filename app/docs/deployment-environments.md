@@ -170,6 +170,47 @@ its stack trace.
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
 
+### Optional migration preflight
+
+With all options unset, the runner uses its original SQL sequence and permission
+requirements. Operators may opt in through these environment variables:
+
+| Variable | Expectation or budget |
+|---|---|
+| `MIGRATION_EXPECT_DATABASE_FINGERPRINT` | The 16-character `databaseIdentityFingerprint(DATABASE_URL)` from `adapters/crypto/database-fingerprint.ts`: SHA-256 of the JSON array `[host, port, database]`, truncated to 16 hexadecimal characters. Unlike the health host fingerprint, it distinguishes databases on the same server. The runner verifies the connected database name. |
+| `MIGRATION_EXPECT_ROLE` | Exact `current_user` session role, not just the URL login. |
+| `MIGRATION_EXPECT_PENDING` | JSON array of `{ "tag": "0000_example", "hash": "<64 lowercase hexadecimal characters>" }`, in migration order. Hashes are SHA-256 of each complete SQL file, as read by drizzle-orm. `[]` means exactly zero pending migrations, not a disabled check. |
+| `MIGRATION_LOCK_TIMEOUT_MS` | Positive integer PostgreSQL `lock_timeout`, in milliseconds. |
+| `MIGRATION_STATEMENT_TIMEOUT_MS` | Positive integer PostgreSQL `statement_timeout`, in milliseconds, per statement, not a total run deadline. |
+
+An unset option is unchecked; an explicitly empty string or invalid value is an
+error. Any supplied option activates the read-only preflight in **both**
+transactions, before journal preparation, row copying, fencing or the advisory
+lock. It repeats after acquiring the advisory lock to detect changes committed
+while waiting. Every historical journal row is checked, including earlier rows,
+and the legacy journal is read without moving or fencing it on refusal. Pending
+tags and hashes must match exactly: missing, extra, reordered and changed entries
+all refuse. An old journal row with a hash absent from the release also refuses.
+
+The opt-in permission policy is deliberately conservative: journal preparation
+needs `USAGE` on `public`, `CREATE` there when creating the journal, and ownership
+(including inherited membership) of an unfenced legacy journal. Pending
+migrations additionally require ownership of relations in non-system schemas,
+`CREATE` on the database and `USAGE`/`CREATE` on those schemas. A read-only role
+can pass when the prepared journal has nothing pending. A superuser passes
+these catalog checks. This is not a SQL privilege simulator: migrations
+that access foreign objects or privileged extensions can still fail during
+execution. The preflight does not grant anything or change deployment settings.
+
+Timeouts are transaction-local in both transactions and also bound the advisory
+and fence lock waits; the existing shorter lock-wait limits still apply. A
+refusal prints one line and exits 1. A timeout rolls back its transaction, not a
+previously committed journal step. PostgreSQL sequence increments are not
+transactional. If another migrator changes the pending set between transactions,
+the second check refuses rather than silently accepting a new plan. Run one
+operator-controlled migration at a time; the checks do not exclude arbitrary
+concurrent DDL by other sessions.
+
 ### Buyer timeline index build
 
 Deploy `0177_buyer_order_mail_index.sql` on its own before deploying

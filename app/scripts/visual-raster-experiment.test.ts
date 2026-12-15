@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { ARMS, CLUSTERS, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
+import { ARMS, CLUSTERS, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
 
 const sample = (story: string, arm: Arm, launch: number, load: number, shot: number, sha256 = 'aaa'): Sample =>
   ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
@@ -12,12 +12,12 @@ describe('visual cause measurement probe', () => {
     expect(CLUSTERS).toHaveLength(11);
   });
 
-  it('plans 160 independent navigations and two shots per navigation over five launches', () => {
-    const plan = planEntries(['telemetry-overview'], 5, 32, 2);
-    expect(plan).toHaveLength(160);
+  it('plans 96 independent navigations and two full-page shots over four launches', () => {
+    const plan = planEntries(['telemetry-overview'], LAUNCHES, LOADS_PER_LAUNCH, 2);
+    expect(plan).toHaveLength(96);
     expect(plan[0]).toEqual({ story: 'telemetry-overview', arm: 'control', launch: 1, load: 1, shots: 2 });
-    expect(plan[32]).toEqual({ story: 'telemetry-overview', arm: 'control', launch: 2, load: 1, shots: 2 });
-    expect(plan[159]).toEqual({ story: 'telemetry-overview', arm: 'control', launch: 5, load: 32, shots: 2 });
+    expect(plan[24]).toEqual({ story: 'telemetry-overview', arm: 'control', launch: 2, load: 1, shots: 2 });
+    expect(plan[95]).toEqual({ story: 'telemetry-overview', arm: 'control', launch: 4, load: 24, shots: 2 });
   });
 
   it('keeps later shots out of first-shot hash frequencies', () => {

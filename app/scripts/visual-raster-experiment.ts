@@ -22,8 +22,8 @@ const countPixels = z.function().args(z.instanceof(Buffer), z.instanceof(Buffer)
 
 export const TOTAL_BUDGET_MS = 13 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
-const LAUNCHES = 5;
-const LOADS_PER_LAUNCH = 32;
+export const LAUNCHES = 4;
+export const LOADS_PER_LAUNCH = 24;
 const SHOTS_PER_ENTRY = 2;
 const CLEANUP_BUDGET_MS = 30_000;
 export const ARMS = ['control'] as const;
@@ -167,7 +167,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
   const output = resolve('out/visual');
   rmSync(output, { recursive: true, force: true });
   mkdirSync(output, { recursive: true });
-  for (const file of ['samples.jsonl', 'launches.jsonl']) writeFileSync(join(output, file), '');
+  for (const file of ['samples.jsonl', 'launches.jsonl', 'clips.jsonl']) writeFileSync(join(output, file), '');
   const stories = STORY_SELECTION.map((selected) => {
     const spec = [...pageScreens, ...componentScreens].find((entry) => entry.name === selected.screen);
     const viewport = VIEWPORTS.find((entry) => entry.name === selected.viewport);
@@ -295,6 +295,21 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
             samples.push(sample);
             const file = pngPath(story.story, sha256);
             if (!pngs.has(file)) { writeFileSync(file, png); pngs.add(file); }
+          }
+          const clipPlan = [
+            { name: 'viewport', fullPage: false, clip: { x: 0, y: 0, width: 1440, height: 900 } },
+            { name: 'top-beyond', fullPage: true, clip: { x: 0, y: 0, width: 1440, height: 900 } },
+            { name: 'middle-beyond', fullPage: true, clip: { x: 0, y: 1400, width: 1440, height: 900 } },
+            { name: 'full-after-clips', fullPage: true, clip: { x: 0, y: 0, width: 1440, height: 9854 } },
+          ];
+          if (planned.load % 2 === 0) clipPlan.splice(0, 2, ...clipPlan.slice(0, 2).reverse());
+          for (const [index, condition] of clipPlan.entries()) {
+            const clipStartedAt = performance.now();
+            const png = await page.screenshot({ fullPage: condition.fullPage, clip: condition.clip, animations: 'disabled', caret: 'hide', scale: 'css' });
+            const sha256 = createHash('sha256').update(png).digest('hex');
+            const file = `${condition.name}--${sha256}.png`;
+            if (!pngs.has(file)) { writeFileSync(join(output, file), png); pngs.add(file); }
+            appendFlushed(join(output, 'clips.jsonl'), { launch: planned.launch, load: planned.load, order: index + 1, ...condition, sha256, file, milliseconds: performance.now() - clipStartedAt, sinceNavigationMilliseconds: performance.now() - entryStartedAt });
           }
           const diagnostics = await page.evaluate(() => ({ fixtureErrors: document.documentElement.dataset['fixtureErrors'], text: document.body.innerText.slice(0, 2000) }));
           const diagnosticFields = captureDiagnosticFields({ ...diagnostics, pageErrors });

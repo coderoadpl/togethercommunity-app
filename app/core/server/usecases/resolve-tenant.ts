@@ -67,11 +67,12 @@ export const resolveTenant = async (
   const host = hostOf(hostHeader).toLowerCase();
   if (deps.platformHost !== null && host === deps.platformHost.toLowerCase()) return ok(null);
 
-  const customDomain = await deps.tenantDomains.findByDomain(host);
-  if (customDomain) {
-    const tenant = await deps.tenants.findById(customDomain.tenantId);
+  const domain = await deps.tenantDomains.findAnyByDomain(host);
+  if (domain?.kind === 'custom' && !domain.verified) return err(tenantNotFound());
+  if (domain?.verified) {
+    const tenant = await deps.tenants.findById(domain.tenantId);
     return tenant
-      ? resolvedIfActive(tenant, 'custom-domain', customDomain)
+      ? resolvedIfActive(tenant, 'custom-domain', domain)
       : err(tenantNotFound('Tenant domain is not attached'));
   }
 

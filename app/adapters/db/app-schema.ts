@@ -2168,10 +2168,13 @@ export const tenantDomains = pgTable(
     domain: text('domain').notNull(),
     kind: text('kind', { enum: ['subdomain', 'custom'] }).notNull(),
     verified: boolean('verified').notNull().default(false),
-    provider: text('provider', { enum: ['manual', 'vercel'] }).notNull().default('manual'),
+    provider: text('provider', { enum: ['manual', 'vercel', 'dns'] }).notNull().default('manual'),
     verification: jsonb('verification').$type<DnsRecord[]>().notNull().default([]),
     records: jsonb('records').$type<DomainDnsRecord[]>().notNull().default([]),
     providerVerified: boolean('provider_verified').notNull().default(false),
+    ownershipToken: text('ownership_token'),
+    ownershipVerifiedAt: timestamp('ownership_verified_at', { withTimezone: true, mode: 'string' }),
+    routingVerifiedAt: timestamp('routing_verified_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
     verifiedAt: timestamp('verified_at', { withTimezone: true, mode: 'string' }),
     lastCheckedAt: timestamp('last_checked_at', { withTimezone: true, mode: 'string' }),
@@ -2180,6 +2183,15 @@ export const tenantDomains = pgTable(
   (table) => [
     uniqueIndex('tenant_domains_domain_uidx').on(table.domain),
     index('tenant_domains_pending_idx').on(table.kind, table.verified, table.lastCheckedAt),
+    check('tenant_domains_dns_proofs_check', sql`
+      ${table.provider} <> 'dns' OR (
+        ${table.kind} = 'custom' AND ${table.ownershipToken} IS NOT NULL
+        AND (${table.routingVerifiedAt} IS NULL OR ${table.ownershipVerifiedAt} IS NOT NULL)
+        AND (NOT ${table.verified} OR (
+          ${table.verifiedAt} IS NOT NULL AND ${table.ownershipVerifiedAt} IS NOT NULL AND ${table.routingVerifiedAt} IS NOT NULL
+        ))
+      )
+    `),
   ],
 );
 

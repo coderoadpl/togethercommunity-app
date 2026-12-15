@@ -1790,10 +1790,9 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `MARKETING_TICK_SECRET`, `CRON_SECRET`, `OPERATOR_SECRET`, `PROD_OPERATOR_SECRET`,
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
-`REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`,
-`SMOKE_CREATOR_PASSWORD` and `SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
+`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
+`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the
@@ -1814,6 +1813,12 @@ under two names from producing equal fingerprints. A variable that is absent,
 empty or equal to its schema default reports `set: false` and a null
 fingerprint, so a deployment that never set `DATABASE_URL` shows it as not set
 instead of fingerprinting the localhost default the schema falls back to.
+
+`DOMAIN_CHECK_SECRET` is a dedicated key for DNS custom-domain routing checks.
+Generate it from 32 random bytes, install the same value on all web replicas,
+and never reuse it as a scheduler, operator or fingerprint-reader credential.
+Without explicit DNS mode the public routing probe does not sign, even if a key
+was supplied.
 
 `GET /api/internal/secret-fingerprints` returns
 `{ secrets: [{ name, set, fingerprint }] }`. The fingerprints are computed once

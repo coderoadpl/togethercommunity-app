@@ -1,0 +1,41 @@
+Backup image notices
+
+This image contains a Node.js backup runner, age, the PostgreSQL client tools
+psql and pg_dump, their shared libraries, and a CA certificate bundle.
+
+Each included Debian package has a copyright notice at
+/usr/share/licenses/<package>. The standard license texts these notices refer
+to are in /usr/share/common-licenses. Node.js and age licences are in
+/usr/share/licenses/node and /usr/share/licenses/age. The Go standard library
+and age's non-test module licence texts and copyright notices are in
+/usr/share/licenses/age-go-modules, with their exact versions and source URLs.
+Bundled npm package licenses and attribution notices are
+in /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt. A bundled package with
+missing or blank license text can take it only from its named donor on a
+reviewed list. The donor must also be bundled and share the same source
+repository and declared license. The entry names the donor and keeps the
+receiving package's own notices.
+
+/usr/share/licenses/PACKAGES.tsv lists the binary package, binary version,
+source package, and exact source version in that order.
+/usr/share/licenses/SOURCES.tsv lists each binary package, its source package,
+exact source version, and exact-version source download address. For Debian
+archive packages the address opens https://snapshot.debian.org/package/ at
+that source package and version; download the .dsc and all source files linked
+under Source files. Snapshot preserves old versions after mirrors replace them.
+For .pgdg versions the address points to the exact .dsc in the PostgreSQL APT
+source archive at https://apt-archive.postgresql.org/pub/repos/apt/pool/main/;
+download it and every source file it lists from the same directory. Distributors
+must keep these exact sources obtainable for as long as the image is offered.
+
+base-files contributes only the standard licence texts, not program code.
+ca-certificates contributes only the unmodified certificate bundle (Mozilla
+certificate data, MPL-2.0), not its update scripts. Its copyright notice is in
+/usr/share/licenses/ca-certificates, and its exact source version is recorded
+alongside the other packages in /usr/share/licenses/PACKAGES.tsv. The CA bundle
+and base-files licence texts are covered by the extension approved on 2026-12-14
+in app/docs/decisions/2026-12-13-backup-jobs.md. libzstd is dual licensed; this image
+uses its BSD-3-Clause option and preserves the MIT component notices.
+
+psql loads GNU Readline (GPL-3.0-or-later) as an unmodified, separately
+packaged shared library.

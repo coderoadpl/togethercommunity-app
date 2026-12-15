@@ -31,6 +31,7 @@ import {
   type ShopManagementScope,
 } from '#core/domain/index.js';
 
+import { DOMAIN_ROUTING_CHECK_PATH } from '#core/domain/domain-routing-challenge.js';
 import { publicRouteManifestEntry } from '../apps/server/src/public-route-manifest.js';
 import { selfAuthenticatingRouteManifestEntry } from '../apps/server/src/self-authenticating-route-manifest.js';
 import { collectRuntimeRoutes } from './generate-route-table.mjs';
@@ -166,7 +167,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/robots.txt' || path === '/sitemap.xml') return 'offer:read';
   if (path === '/api/download-copies') return 'order:read';
   if (path === '/api/change-proposals' || path.startsWith('/api/change-proposals/')) return method === 'GET' ? 'proposal:read' : 'proposal:decide';
-  if (path.startsWith('/api/health')) return 'health:read';
+  if (path === DOMAIN_ROUTING_CHECK_PATH || path.startsWith('/api/health')) return 'health:read';
   if (publicRouteManifestEntry({ method, path })?.why.toLowerCase().includes('authentication') === true) return 'auth:use';
   if (path === '/api/public/offer' || path === '/offer/:slug') return 'offer:read';
   if (path === '/api/public/orders/qr/:token') return 'offer:read';

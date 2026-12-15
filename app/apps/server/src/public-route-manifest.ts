@@ -10,6 +10,7 @@ import {
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
+import { DOMAIN_ROUTING_CHECK_PATH } from '#core/domain/domain-routing-challenge.js';
 
 export type PublicRouteManifestEntry = {
   path: string;
@@ -24,6 +25,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: OAUTH2_ROUTES.authorize.path, methods: ['GET'], mutating: true, why: 'Rate-limited authorization request for a registered client' },
   { path: OAUTH2_ROUTES.token.path, methods: ['POST'], mutating: true, why: 'Confidential OAuth client exchanges a single-use authorization code' },
   { path: OAUTH2_ROUTES.userinfo.path, methods: ['GET', 'POST'], mutating: false, why: 'Scope-limited identity claims with an OAuth access token' },
+  { path: DOMAIN_ROUTING_CHECK_PATH, methods: ['GET'], mutating: false, why: 'Bounded DNS domain routing challenge without tenant or session access' },
   { path: API_PATHS.publicMetaCapiConsent, methods: ['POST'], mutating: true, why: 'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes' },
   { path: '/offer/:slug', methods: ['GET'], mutating: false, why: 'Sales-link metadata and checkout redirect without creating sessions for crawlers' },
   { path: API_PATHS.directSalesLinkCheckout, methods: ['POST'], mutating: true, why: 'Rate-limited direct sales-link checkout session creation' },

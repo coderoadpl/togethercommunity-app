@@ -72,12 +72,6 @@ const testValues = new Map(Object.entries({
   AWS_ACCESS_KEY_ID: 'test-access-key',
   AWS_SECRET_ACCESS_KEY: 'test-secret-access-key',
 }));
-const fluxValue = (value: string): string | undefined => {
-  const match = /^\$\{(?<name>[A-Z_][A-Z0-9_]*)(?::=(?<fallback>[^}]*))?\}$/u.exec(value);
-  if (match?.groups === undefined) return value;
-  return testValues.get(match.groups['name'] ?? '') ?? match.groups['fallback'];
-};
-
 const appContainer = (manifest: unknown): z.output<typeof container> => {
   const { containers } = appDeployment.parse(manifest).spec.template.spec;
   const app = containers.find(({ name }) => name === 'app');
@@ -85,15 +79,25 @@ const appContainer = (manifest: unknown): z.output<typeof container> => {
   return app;
 };
 
-const podEnvironment = (): Map<string, string | undefined> => {
+const prodApp = 'overlays/prod/app/kustomization.yaml';
+const baseSecrets = 'overlays/prod/secrets/external-secrets.yaml';
+const domainSecret = 'overlays/prod/domain-check-runtime/external-secret.yaml';
+
+const podEnvironment = (values = testValues, withDomainSecret = false): Map<string, string | undefined> => {
+  const fluxValue = (value: string): string | undefined => {
+    const match = /^\$\{(?<name>[A-Z_][A-Z0-9_]*)(?::=(?<fallback>[^}]*))?\}$/u.exec(value);
+    if (match?.groups === undefined) return value;
+    return values.get(match.groups['name'] ?? '') ?? match.groups['fallback'];
+  };
   const configs = [
     'base/together/app/kustomization.yaml',
     'components/runtime-contract/kustomization.yaml',
-    'overlays/prod/app/kustomization.yaml',
+    prodApp,
   ].map((file) => kustomization.parse(parse(read(k8s, file))));
   const configMaps = new Map(configs.flatMap(({ configMapGenerator }) => configMapGenerator)
     .map(({ name, literals }) => [name, new Map(literals.map(([key, value]) => [key, fluxValue(value)] as const))] as const));
-  const secrets = new Map(parseAllDocuments(read(k8s, 'overlays/prod/secrets/external-secrets.yaml'))
+  const secretFiles = withDomainSecret ? [baseSecrets, domainSecret] : [baseSecrets];
+  const secrets = new Map(secretFiles.flatMap((file) => parseAllDocuments(read(k8s, file)))
     .map((document) => externalSecret.parse(document.toJSON()))
     .map(({ metadata, spec: { target, data } }) => {
       const sources = new Set(data.map(({ secretKey }) => secretKey));
@@ -104,7 +108,7 @@ const podEnvironment = (): Map<string, string | undefined> => {
         }
       }
       const keys = template === undefined ? [...sources] : Object.keys(template);
-      return [`${metadata.namespace}/${target.name ?? metadata.name}`, new Map(keys.map((key) => [key, testValues.get(key)] as const))] as const;
+      return [`${metadata.namespace}/${target.name ?? metadata.name}`, new Map(keys.map((key) => [key, values.get(key)] as const))] as const;
     }));
 
   const base = appContainer(parse(read(k8s, 'base/together/app/deployment.yaml')));
@@ -189,6 +193,49 @@ describe('K3s application environment', () => {
     const parsed = envSchema.safeParse(Object.fromEntries(bindings));
     expect(parsed.success ? [] : parsed.error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`),
       'Production env schema issues with synthetic secret and Flux values').toEqual([]);
+  });
+
+  it('boots without opting in and only wires the dedicated signer secret into the app container', () => {
+    const bindings = podEnvironment();
+    expect(bindings.get('DOMAIN_PROVISIONER')).toBe('');
+    expect(bindings.get('DOMAIN_PROVISIONER_APEX_A_RECORD')).toBe('');
+    expect(bindings.has('DOMAIN_CHECK_SECRET')).toBe(false);
+    expect(envSchema.parse(Object.fromEntries(bindings)).DOMAIN_PROVISIONER).toBeUndefined();
+
+    const { patches } = kustomization.parse(parse(read(k8s, prodApp)));
+    const deployment = patches.map(({ patch }) => appDeployment.safeParse(parse(patch)))
+      .find((result) => result.success)?.data;
+    expect(deployment?.spec.template.spec.containers.map(({ name }) => name)).toEqual(['app']);
+    expect(appContainer(deployment).env?.filter(({ name }) => name === 'DOMAIN_CHECK_SECRET')).toEqual([{
+      name: 'DOMAIN_CHECK_SECRET',
+      valueFrom: { secretKeyRef: { name: 'together-domain-check-env', key: 'DOMAIN_CHECK_SECRET', optional: true } },
+    }]);
+    for (const file of [baseSecrets, 'base/together/app/deployment.yaml', 'base/together/app/cron-jobs.yaml', 'overlays/prod/migrate/kustomization.yaml']) {
+      expect(read(k8s, file), file).not.toMatch(/DOMAIN_CHECK_SECRET|together-domain-check-env/u);
+    }
+  });
+
+  it('boots in DNS mode only with the opt-in signer secret and substitutes the optional apex address', () => {
+    const values = new Map(testValues);
+    const signerKey = 'synthetic-signer-key-'.repeat(2);
+    values.set('DOMAIN_PROVISIONER', 'dns');
+    values.set('APP_CUSTOM_DOMAIN_TARGET', 'edge.example.org');
+    values.set('DOMAIN_CHECK_SECRET', signerKey);
+
+    const withoutSecret = envSchema.safeParse(Object.fromEntries(podEnvironment(values)));
+    expect(withoutSecret.error?.issues.map(({ path }) => path)).toContainEqual(['DOMAIN_CHECK_SECRET']);
+    const parsed = envSchema.parse(Object.fromEntries(podEnvironment(values, true)));
+    expect(parsed).toMatchObject({
+      DOMAIN_PROVISIONER: 'dns', APP_CUSTOM_DOMAIN_TARGET: 'edge.example.org', DOMAIN_CHECK_SECRET: signerKey,
+    });
+    expect(parsed.DOMAIN_PROVISIONER_APEX_A_RECORD).toBeUndefined();
+
+    const documentationAddress = '192.0.2.1';
+    values.set('DOMAIN_PROVISIONER_APEX_A_RECORD', documentationAddress);
+    const withApex = podEnvironment(values, true);
+    expect(withApex.get('DOMAIN_PROVISIONER_APEX_A_RECORD')).toBe(documentationAddress);
+    expect(envSchema.safeParse(Object.fromEntries(withApex)).error?.issues.map(({ path }) => path))
+      .toContainEqual(['DOMAIN_PROVISIONER_APEX_A_RECORD']);
   });
 
   it('only injects variables read by the server schema or documented SDK readers', () => {

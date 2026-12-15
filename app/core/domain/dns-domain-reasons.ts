@@ -1,0 +1,17 @@
+export const DNS_DOMAIN_REASONS = {
+  enterDomain: 'Enter a domain',
+  domainTooLong: 'A domain cannot be longer than 253 characters',
+  punycodeRequired: 'Enter the punycode (xn--) form of an international domain',
+  domainExample: 'Enter a domain such as courses.example.com',
+  publishTxt: 'Publish the TXT record shown below.',
+  unavailable: 'DNS could not be checked. Try again shortly.',
+  publicAddressRequired: 'The domain does not resolve to a supported public address.',
+  httpNotVerified: 'The HTTP routing check did not reach this platform. Check your DNS and redirect settings.',
+  missingOwnershipRecord: 'This domain is missing its ownership record. Remove and add it again.',
+  delegationRequired: 'The authoritative DNS zone could not be found. Establish public delegation and try again.',
+  apexUnsupported: 'Apex domains are not supported by this deployment. Use a subdomain such as courses.example.org.',
+  publicNameRequired: 'Enter a public DNS name such as courses.example.org',
+  ownershipNameTooLong: 'This domain is too long for its ownership TXT record',
+  readdForDns: 'Remove and add this pending domain again to use DNS verification.',
+  dnsDisabled: 'DNS verification is not enabled. Remove and add this pending domain again to use the current provider.',
+} as const;

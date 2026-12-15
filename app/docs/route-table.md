@@ -8,6 +8,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 
 | Route | Access | Operation | Purpose |
 |---|---|---|---|
+| `GET /.well-known/together-domain-check` | public | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
 | `GET /api/oauth2/.well-known/openid-configuration` | public | read | OpenID Connect discovery |
 | `GET /api/oauth2/.well-known/jwks.json` | public | read | Public OIDC signing keys |

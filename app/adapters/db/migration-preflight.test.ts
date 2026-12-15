@@ -317,6 +317,17 @@ describe('migration preflight', () => {
     expect(source).toContain('has_sequence_privilege');
   });
 
+  it('preserves the original migration cancellation with identity-only options', async () => {
+    await withDatabase(async (url) => {
+      const failure: unknown = await runMigrations({ connectionString: url,
+        migrationsFolder: folderOf([{ tag: first.tag, sql: "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '57014', MESSAGE = 'migration cancellation probe'; END $$;" }]),
+        expectedDatabaseFingerprint: databaseIdentityFingerprint(url) ?? '' }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(pg.DatabaseError);
+      expect(failure).not.toBeInstanceOf(MigrationRefusal);
+      expect(failure).toMatchObject({ code: '57014', message: 'migration cancellation probe' });
+    });
+  });
+
   it('preserves safe PostgreSQL diagnostics and the original budget cause', async () => {
     await withDatabase(async (url) => {
       const failure: unknown = await runMigrations({ connectionString: url,

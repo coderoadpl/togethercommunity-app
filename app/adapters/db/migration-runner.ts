@@ -509,7 +509,7 @@ const serialized = async <T>(
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     if (error instanceof MigrationRefusal) throw error;
-    if (preflight !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
+    if (timeoutBudget(preflight?.options) !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
       throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
     }
     if (preflight !== undefined && error instanceof pg.DatabaseError && error.code === '42501') {

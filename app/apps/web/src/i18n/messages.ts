@@ -1614,6 +1614,7 @@ export interface Messages {
   sales: {
     exportMenu: string;
     invoiceActionConfirm: string;
+    invoiceIssueConfirm: string;
     exportFilterScope: string;
     consumerSalesMenu: string;
     consumerSalesMonth: string;

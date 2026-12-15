@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
+import { pl } from '../../../i18n/pl.js';
+import { LanguageProvider } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
@@ -20,7 +22,8 @@ import { SalesPanel } from './SalesPanel.js';
 import { heldInvoice } from './sales-test-fixtures.js';
 import { OrderDetailPage } from './OrderDetailPage.js';
 
-const renderOrderDetail = async () => {
+const renderOrderDetail = async (language: 'en' | 'pl' = 'en') => {
+  window.localStorage.setItem('together-language', language);
   server.use(http.get('/api/download-copies', ({ request }) => {
     expect(new URL(request.url).searchParams.get('orderId')).toBe('o1');
     return HttpResponse.json({ ok: true, data: { copies: [] } });
@@ -36,7 +39,7 @@ const renderOrderDetail = async () => {
     history: createMemoryHistory({ initialEntries: ['/panel/sales/o1'] }),
   });
   await router.load();
-  return renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
+  return renderWithProviders(<LanguageProvider><PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider></LanguageProvider>);
 };
 
 beforeEach(() => {
@@ -485,7 +488,8 @@ describe('controlled KSeF submission', () => {
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
   });
 
-  it('requests a test invoice with billing data and exposes the held send action', async () => {
+  it.each(['en', 'pl'] as const)('requests a test invoice with truthful %s confirmation and exposes the held send action', async (language) => {
+    const messages = language === 'pl' ? pl : en;
     let requested = false;
     server.use(
       http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: {
@@ -496,13 +500,16 @@ describe('controlled KSeF submission', () => {
         return HttpResponse.json({ ok: true, data: { invoice: heldInvoice('o1') } });
       }),
     );
-    await renderOrderDetail();
-    await userEvent.click(await screen.findByRole('button', { name: en.sales.issueInvoice }));
-    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.issueInvoice }));
+    await renderOrderDetail(language);
+    await userEvent.click(await screen.findByRole('button', { name: messages.sales.issueInvoice }));
+    const confirmation = await screen.findByRole('dialog');
+    expect(confirmation).toHaveTextContent(messages.sales.invoiceIssueConfirm);
+    expect(confirmation).not.toHaveTextContent(messages.sales.invoiceActionConfirm);
+    await userEvent.click(within(confirmation).getByRole('button', { name: messages.sales.issueInvoice }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(await screen.findByText(en.sales.ksefStates.held)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: en.sales.sendToKsef })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
+    expect(await screen.findByText(messages.sales.ksefStates.held)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: messages.sales.sendToKsef })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: messages.sales.issueInvoice })).not.toBeInTheDocument();
     expect(requested).toBe(true);
   });
 

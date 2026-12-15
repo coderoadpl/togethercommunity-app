@@ -548,7 +548,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
           {detailsInRail ? detailsCard : null}
         </Box>
       </Box>
-      <ConfirmDialog open={invoiceConfirmation !== null} title={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} body={t.sales.invoiceActionConfirm} confirmLabel={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} cancelLabel={t.common.cancel} onClose={() => setInvoiceConfirmation(null)} onConfirm={() => {
+      <ConfirmDialog open={invoiceConfirmation !== null} title={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} body={invoiceConfirmation === 'send' ? t.sales.invoiceActionConfirm : t.sales.invoiceIssueConfirm} confirmLabel={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} cancelLabel={t.common.cancel} onClose={() => setInvoiceConfirmation(null)} onConfirm={() => {
         const confirmed = invoiceConfirmation;
         setInvoiceConfirmation(null);
         if (confirmed === 'send') sendInvoice.mutate(order.id);

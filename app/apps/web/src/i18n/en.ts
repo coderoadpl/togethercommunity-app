@@ -2010,6 +2010,7 @@ export const en: Messages = {
   sales: {
     exportMenu: 'Export',
     invoiceActionConfirm: 'This submits the invoice to the invoicing provider and may assign a fiscal number. Check the billing details before confirming.',
+    invoiceIssueConfirm: 'This creates an invoice. Depending on the workspace settings, it may wait for a separate submission to the invoicing provider. Check the billing details before confirming.',
     exportFilterScope: 'Follows the current filters; ignores the selection.',
     consumerSalesMenu: 'Consumer sales without invoice (WEW)',
     consumerSalesMonth: 'Month',

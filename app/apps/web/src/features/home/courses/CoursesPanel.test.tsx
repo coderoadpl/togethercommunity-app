@@ -139,7 +139,7 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(router.state.location.searchStr).toBe(''));
   });
 
-  it('round two: retains a new module selection during a stale-cache refetch', async () => {
+  it('retains a new module selection during a stale-cache refetch', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     server.use(
@@ -164,7 +164,7 @@ describe('CoursesPanel courses tab', () => {
     expect(await screen.findByLabelText(en.products.titleLabel)).toHaveValue('Module Two');
   });
 
-  it('round two: guards edits made after saving the selected lesson inside the course', async () => {
+  it('guards edits made after saving the selected lesson inside the course', async () => {
     let current = lesson();
     server.use(
       http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),

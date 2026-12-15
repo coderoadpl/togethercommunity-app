@@ -295,7 +295,7 @@ const renderProductsPanel = async (
 };
 
 describe('ProductsPanel', () => {
-  it('round two: retains the access draft until the refreshed product arrives', async () => {
+  it('retains the access draft until the refreshed product arrives', async () => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');
     await renderProductsPanel([], '/panel/products/queried/draft-1');
@@ -317,7 +317,7 @@ describe('ProductsPanel', () => {
     expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
   });
 
-  it('round two: sends no checkout consents in an access-only save', async () => {
+  it('sends no checkout consents in an access-only save', async () => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');
     await renderProductsPanel([], '/panel/products/draft-1');
@@ -333,7 +333,7 @@ describe('ProductsPanel', () => {
     expect(requests[0]).toEqual({ id: base.id, accessItems: [] });
   });
 
-  it('round two: names and locates a rejected access-only save at the access editor', async () => {
+  it('names and locates a rejected access-only save at the access editor', async () => {
     await renderProductsPanel([], '/panel/products/draft-1');
     const editor = await screen.findByTestId('access-editor-draft-1');
     await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));

@@ -109,7 +109,7 @@ const setup = (productFixture: Product = product): { bodies: unknown[] } => {
 };
 
 describe('ProductAccessEditor', () => {
-  it('round two: leaves save controls and feedback to the controlled editor parent', async () => {
+  it('leaves save controls and feedback to the controlled editor parent', async () => {
     setup();
     renderWithProviders(<ProductAccessEditor product={product} items={[]} onItemsChange={() => undefined} />);
     await screen.findByRole('combobox', { name: en.access.courseLabel });

@@ -79,8 +79,7 @@ export const GrantAccessDrawer = ({ members, memberIds, bulk = false, onClose, o
       for (const memberId of remaining) {
         if (!mountedRef.current) return;
         await grant.mutateAsync({ memberId, productId, expiresAt: expiresAt === '' ? null : new Date(expiresAt).toISOString() });
-        if (!mountedRef.current) return;
-        setCompleted((ids) => [...ids, memberId]);
+        if (mountedRef.current) setCompleted((ids) => [...ids, memberId]);
         onProcessed?.(memberId);
         await Promise.all([
           cache.invalidateQueries(actions.memberGrantsInvalidates(memberId)),

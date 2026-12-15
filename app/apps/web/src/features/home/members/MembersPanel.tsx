@@ -277,7 +277,7 @@ export const MembersPanel = () => {
         {menu?.member.deletedAt === null ? <MenuItem disabled={removeMember.isPending} onClick={() => { if (menu) setRemoving(menu.member); setMenu(null); }}>{t.members.remove}</MenuItem> : null}
       </Menu>
       {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected, true)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
-      {grantSearch.open ? <GrantAccessDrawer bulk={bulkGrant} members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); }} /> : null}
+      {grantSearch.open ? <GrantAccessDrawer bulk={bulkGrant} members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); setGrantTargets((ids) => ids?.filter((entry) => entry !== id)); }} /> : null}
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}
       {failedSubscriptionIds.length > 0 ? (
         <Alert severity="warning" data-testid="member-remove-cancellation-warning">

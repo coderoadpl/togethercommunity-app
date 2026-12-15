@@ -214,6 +214,45 @@ describe('MembersPanel', () => {
     expect(received).toEqual(['member-3', 'member-2'].map((memberId) => ({ memberId, productId: 'product-0', expiresAt: expiry ? new Date(expiry).toISOString() : null })));
   });
 
+  it('settles an in-flight grant after Back and excludes it when returning with Forward', async () => {
+    useMembers();
+    const response = holdResponse();
+    const received: string[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const { memberId } = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(memberId);
+        if (received.length === 1) await response.pending;
+        return HttpResponse.json({ ok: true, data: { memberId, grantId: `grant-${memberId}`, renewed: false } });
+      }),
+    );
+    const { router, queryClient } = await renderPanel();
+    await userEvent.click(await screen.findByRole('checkbox', { name: en.members.selectPage }));
+    await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+    const invalidation = vi.spyOn(queryClient, 'invalidateQueries');
+    try {
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await waitFor(() => expect(received).toEqual(['member-3']));
+      router.history.back();
+      await waitFor(() => expect(screen.queryByRole('button', { name: en.members.granting })).not.toBeInTheDocument());
+      response.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await waitFor(() => expect(screen.getByTestId('members-bulk-bar')).toHaveTextContent(en.members.selectedCount({ count: 2 })));
+      expect(invalidation).toHaveBeenCalledWith(actions.membersInvalidates());
+      expect(invalidation).toHaveBeenCalledWith(actions.memberGrantsInvalidates('member-3'));
+      router.history.forward();
+      await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+      await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await waitFor(() => expect(received).toEqual(['member-3', 'member-2', 'member-1']));
+    } finally {
+      response.release();
+    }
+  });
+
   beforeEach(() => {
     server.use(
       http.get('/api/members/erasure-requests', () =>

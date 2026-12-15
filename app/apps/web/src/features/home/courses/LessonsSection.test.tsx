@@ -125,7 +125,10 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
       await screen.findByText(en.lessons.durationInvalid);
       expect(requests).toEqual([]);
       expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
-      if (mode === 'leave') await userEvent.click(screen.getByRole('button', { name: en.studioEditor.stay }));
+      if (mode === 'leave') {
+        await userEvent.click(screen.getByRole('button', { name: en.studioEditor.stay }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      }
     }
     fireEvent.change(duration, { target: { value: '' } });
     if (mode === 'leave') void router.navigate({ to: '/panel/lessons' });

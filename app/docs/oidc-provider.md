@@ -133,25 +133,27 @@ relying-party operators so they can refresh cached JWKS and respond to any
 sessions they issued. Removing a key or disabling the provider does not revoke
 previously issued relying-party sessions or force remote JWKS caches to refresh.
 
-## Testflock registration and secret rotation
+## Example client registration and secret rotation
 
-Use one confidential client record and its own secret for each testflock
-environment. Both the web and iOS flows use testflock's BFF for the HTTPS callback;
+Use one confidential client record and its own secret for each environment of the
+client application. Both the web and iOS flows use the client application's
+backend-for-frontend for the HTTPS callback;
 Together never redirects to an iOS custom scheme or Universal Link.
 
 The following hosts are documentation examples, not deployment targets.
 Register the exact callback URI supplied by each environment's operator.
 
-| Testflock environment | Example redirect URI | Together issuer environment | Host proof |
+| Client environment | Example redirect URI | Together issuer environment | Host proof |
 | --- | --- | --- | --- |
-| Private test | `https://private-test.example/testflock/auth/oidc/callback` | Staging | Approved operator attestation if DNS TXT is unavailable |
+| Private test | `https://private-test.example/auth/oidc/callback` | Staging | Approved operator attestation if DNS TXT is unavailable |
 | Public staging | `https://staging-client.example/auth/oidc/callback` | Staging | DNS TXT, or separately approved operator attestation |
 | Production | `https://client.example/auth/oidc/callback` | Production | DNS TXT |
 
 Before registering a shared host, accept that its permanent reservation
 prevents any other Together sign-in client on that host, regardless of path.
-Configure `TESTFLOCK_OIDC_ISSUER`, `TESTFLOCK_OIDC_CLIENT_ID`
-and `TESTFLOCK_OIDC_CLIENT_SECRET_FILE` separately for each testflock deployment.
+Configure the client application's issuer, client id and client-secret file
+settings (for example `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET_FILE`) separately for each deployment.
 Request `openid profile email`.
 
 Rotate the client secret **before day 90** and coordinate the new file and

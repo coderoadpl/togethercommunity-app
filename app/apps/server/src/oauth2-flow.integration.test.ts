@@ -19,7 +19,7 @@ import { createDeps } from './composition.js';
 import { envSchema, type Env } from './env.js';
 
 const authSecret = 'oidc-flow-fixture-auth-secret-at-least-32-characters';
-const clientName = 'Testflock fixture';
+const clientName = 'Example client fixture';
 const workspaceName = 'Relying party workspace';
 const accountName = 'OIDC account';
 const picture = 'https://images.example.test/avatar.png';
@@ -83,8 +83,8 @@ const provider = async (tx: Db, origin: string, setApp: (app: ReturnType<typeof 
   const now = new Date();
   const at = now.toISOString();
   const actor = await browserSession(tx, now);
-  const host = `testflock-${randomUUID()}.example.test`;
-  const callback = `https://${host}/testflock/auth/oidc/callback`;
+  const host = `example-client-${randomUUID()}.example.test`;
+  const callback = `https://${host}/auth/oidc/callback`;
   const configure = (overrides: { OIDC_PROVIDER?: Env['OIDC_PROVIDER']; SIGN_IN_CLIENT_HOSTS?: string } = {}) => {
     const env = envSchema.parse({
       NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: origin,
@@ -235,7 +235,7 @@ it('rejects a null consent POST origin but accepts the issuer origin', () => wit
 }));
 
 authMethods.forEach((method) => {
-  it(`completes the discovered Testflock flow using ${method} and verifies the ID token with remote JWKS`, () => withProvider(async (f, servedJwks) => {
+  it(`completes the discovered example client flow using ${method} and verifies the ID token with remote JWKS`, () => withProvider(async (f, servedJwks) => {
     const metadata = await f.discover();
     const authorization = await f.issueCode(metadata);
     const tokens = await readTokens(await f.exchange(metadata, authorization, method));

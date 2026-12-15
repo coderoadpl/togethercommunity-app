@@ -431,6 +431,7 @@ export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?
   const { language } = useLanguage();
   const queryClient = useQueryClient();
   const [section, setSection] = useState<'transactional' | 'campaigns'>(initialSection);
+  const [expandedTransports, setExpandedTransports] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
@@ -607,8 +608,8 @@ export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?
         <Typography variant="body2">{t.marketing.transportPriority}</Typography>
         <Stack spacing={1}>
           {transports.map((transport, index) => <Box key={transport.key}>
-            <Accordion defaultExpanded={activeTransport === transport.key}>
-              <AccordionSummary><Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{index + 1}. {transport.label}</Typography>{activeTransport === transport.key ? <Chip size="small" label={t.marketing.inUse} /> : null}</Stack></AccordionSummary>
+            <Accordion expanded={expandedTransports[transport.key] ?? activeTransport === transport.key} onChange={(_, expanded) => setExpandedTransports((current) => ({ ...current, [transport.key]: expanded }))}>
+              <AccordionSummary id={`email-transport-${transport.key}`}><Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{index + 1}. {transport.label}</Typography>{activeTransport === transport.key ? <Chip size="small" label={t.marketing.inUse} /> : null}</Stack></AccordionSummary>
               <AccordionDetails>{transport.form}</AccordionDetails>
             </Accordion>
           </Box>)}
@@ -627,7 +628,11 @@ export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?
       {!credentialsConfigured ? (
         <Alert
           severity="warning"
-          action={<Button size="small" color="inherit" onClick={() => setSection('transactional')}>{t.marketing.ownSes}</Button>}
+          action={<Button size="small" color="inherit" onClick={() => {
+            setSection('transactional');
+            setExpandedTransports((current) => ({ ...current, ses: true }));
+            requestAnimationFrame(() => document.getElementById('email-transport-ses')?.focus());
+          }}>{t.marketing.ownSes}</Button>}
         >
           {t.marketing.ownSesRequired}
         </Alert>

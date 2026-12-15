@@ -95,6 +95,10 @@ describe('email transport wizard', () => {
     await userEvent.click(screen.getByRole('tab', { name: en.marketing.campaignsHeading }));
     expect(screen.getByText(en.marketing.ownSesRequired)).toBeVisible();
     expect(within(screen.getByText(en.marketing.identityVerified).closest('li') ?? document.body).getByText(en.marketing.blocked)).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: en.marketing.ownSes }));
+    expect(screen.getByLabelText(en.marketing.accessKeyLabel)).toBeVisible();
+    expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveFocus());
   });
 
   it('saves independent preferences immediately without submitting other unsaved drafts', async () => {

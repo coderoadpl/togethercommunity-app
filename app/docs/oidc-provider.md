@@ -81,7 +81,7 @@ cannot log in to Together or authorize any other Together API.
 3. Deliver `OIDC_SIGNING_KEYS` to the app container only through the delivery
    configuration as a separate dated change before enabling the provider.
    This repository does not wire the key. Use the environment's write-only
-   secret management path; see the [Kubernetes wiring](kubernetes.md#oidc-signing-keys).
+   secret management path; see the [Kubernetes notes](kubernetes.md#oidc-signing-keys).
 4. Set `OIDC_PROVIDER=enabled` and complete the app rollout. Confirm that
    canonical discovery and JWKS return `200`, the advertised issuer is exact,
    JWKS exposes only public fields and `/api/oauth2/*` still returns `404` on

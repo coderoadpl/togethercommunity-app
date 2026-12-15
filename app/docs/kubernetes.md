@@ -425,7 +425,7 @@ Required by the chosen configuration:
 - DNS verification: `DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET`, `DOMAIN_CHECK_SECRET`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [wiring below](#oidc-signing-keys))
+- Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [notes below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
 The packaged production overlay wires the SES settings. Supply the SMTP
@@ -453,6 +453,7 @@ the signing key to the app container only requires a separate dated change in
 the delivery configuration when the owner decides to enable the provider.
 Until then, the provider stays disabled and the app starts without the key.
 An enabled app refuses to start without valid keys.
+Do not put key material in a ConfigMap, a committed Secret manifest, the image, or the migration and cron workloads.
 
 Set `OIDC_PROVIDER` and the non-secret `OIDC_HOST_ATTESTATION` and
 `OIDC_SELF_APPROVAL_CLIENT_IDS` settings in app runtime configuration, not as

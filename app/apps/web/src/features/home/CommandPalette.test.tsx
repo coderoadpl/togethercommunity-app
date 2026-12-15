@@ -51,6 +51,17 @@ const openPalette = async () => {
 };
 
 describe('CommandPalette', () => {
+  it.each(['owner', 'admin'] as const)('offers redirect creation only to an owner, keeping redirect browsing for %s', async (role) => {
+    const { router } = await renderPalette(role);
+    await userEvent.type(await openPalette(), 'redirect');
+    const list = within(screen.getByRole('listbox'));
+    expect(list.getByRole('option', { name: en.redirects.title })).toBeInTheDocument();
+    if (role === 'owner') expect(list.getByRole('option', { name: en.commandPalette.createRedirect })).toBeInTheDocument();
+    else expect(list.queryByRole('option', { name: en.commandPalette.createRedirect })).toBeNull();
+    await userEvent.click(list.getByRole('option', { name: en.redirects.title }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/settings/redirects'));
+  });
+
   it('discards the previous course draft when the palette changes the course', async () => {
     const saved: unknown[] = [];
     await renderPalette('owner', '/panel/courses/c1', true);

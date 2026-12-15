@@ -105,7 +105,7 @@ export const CommandPalette = () => {
     { id: 'grant-access', label: t.members.grantProduct, to: '/panel/members' },
     { id: 'create-coupon', label: t.commandPalette.createCoupon, to: '/panel/sales/coupons/new' },
     { id: 'create-sales-link', label: t.salesLinks.create, to: '/panel/products/sales-links', search: { new: 1 } },
-    { id: 'create-redirect', label: t.commandPalette.createRedirect, to: '/panel/settings/redirects', search: { new: 1 } },
+    ...(tenant.staffRole === 'owner' ? [{ id: 'create-redirect', label: t.commandPalette.createRedirect, to: '/panel/settings/redirects', search: { new: 1 } }] : []),
     { id: 'redirects', label: t.redirects.title, to: '/panel/settings/redirects' },
     ...(tenant.staffRole === 'owner' ? [{ id: 'proposals', label: t.sections.proposals, to: '/panel/proposals' }] : []),
     ...studioDestinations(t),

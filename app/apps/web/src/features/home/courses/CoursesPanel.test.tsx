@@ -176,6 +176,7 @@ describe('CoursesPanel courses tab', () => {
     expect(screen.queryByText(current.name)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: current.name })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.restore }));
     await waitFor(() => expect(screen.queryByText(current.name)).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));

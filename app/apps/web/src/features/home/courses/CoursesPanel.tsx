@@ -196,7 +196,7 @@ export const CoursesListPanel = () => {
               <PanelListRow
                 key={course.id}
                 data-testid="course-row"
-                title={<Stack component="span" direction="row" spacing={1} sx={{ alignItems: 'center' }}><Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="">{course.name.slice(0, 1)}</Avatar><Link to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</Link></Stack>}
+                title={<Stack component="span" direction="row" spacing={1} sx={{ alignItems: 'center' }}><Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="">{course.name.slice(0, 1)}</Avatar>{archived ? course.name : <Link to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</Link>}</Stack>}
                 badges={<Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />}
                 actions={
                   archived ? (

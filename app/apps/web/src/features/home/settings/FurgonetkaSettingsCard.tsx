@@ -134,10 +134,10 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   );
 };
 
-export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
+export const FurgonetkaSettingsCard = ({ canEdit, initialSlot = 'production' }: { canEdit: boolean; initialSlot?: FurgonetkaSlot }) => {
   const t = useTranslations();
   const m = t.furgonetka;
-  const [slot, setSlot] = useState<FurgonetkaSlot>('production');
+  const [slot, setSlot] = useState<FurgonetkaSlot>(initialSlot);
   const queryClient = useQueryClient();
   const settings = useQuery({ ...actions.furgonetka.settings, retry: false });
   const refresh = () => Promise.all([

@@ -28,7 +28,7 @@ const integrationsSectionFromHash = (hash: string): IntegrationsSection => {
     case 'storage': case 's3': return 'storage';
     case 'video': case 'bunny': return 'video';
     case 'invoicing': case 'ifirma': case 'ksef': return 'invoicing';
-    case 'carriers': case 'shipx': case 'furgonetka': return 'carriers';
+    case 'carriers': case 'shipx': case 'furgonetka': case 'furgonetka-production': case 'furgonetka-sandbox': return 'carriers';
     case 'telemetry': return 'telemetry';
     case 'api-keys': return 'api-keys';
     default: return 'connections';
@@ -77,7 +77,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const production = copy.production;
   const test = copy.testEnvironment;
   const shared = copy.sharedEnvironment;
-  const rows: { id: string; section: ConnectionSection; name: string; environment: string; configured: boolean | null; salesConfigured?: boolean | null; configurationLabel?: string; tasks: string[]; testKeys: string[]; provider?: string; campaign?: boolean }[] = [
+  const rows: { id: string; section: ConnectionSection; hash?: string; editable?: boolean; name: string; environment: string; configured: boolean | null; salesConfigured?: boolean | null; configurationLabel?: string; tasks: string[]; testKeys: string[]; provider?: string; campaign?: boolean }[] = [
     {
       id: 'stripe-live', section: 'stripe', name: copy.tabStripe, environment: production,
       salesConfigured: payment.data?.stripeConfigured ?? null,
@@ -94,7 +94,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
     { id: 'ksef-test', section: 'invoicing', name: `${copy.tabInvoicing} · KSeF`, environment: test, configured: has('ksef.test.token', 'ksef.test.contextNip'), tasks: [copy.invoiceTask], testKeys: ['ksef-test-slot'] },
     ...(['production', 'sandbox'] as const).flatMap((slot) => [
       { id: `shipx-${slot}`, section: 'carriers' as const, name: `${copy.tabCarriers} · InPost ShipX`, environment: slot === 'production' ? production : test, configured: shipx.data?.[slot].configured ?? null, tasks: [copy.labelsTask], testKeys: [] },
-      { id: `furgonetka-${slot}`, section: 'carriers' as const, name: `${copy.tabCarriers} · Furgonetka`, environment: slot === 'production' ? production : test, configured: furgonetka.isSuccess ? furgonetka.data.slots[slot].status === 'connected' : null, tasks: [copy.labelsTask], testKeys: [] },
+      { id: `furgonetka-${slot}`, section: 'carriers' as const, hash: `furgonetka-${slot}`, editable: furgonetka.isSuccess, name: `${copy.tabCarriers} · Furgonetka`, environment: slot === 'production' ? production : test, configured: furgonetka.isSuccess ? furgonetka.data.slots[slot].status === 'connected' : null, tasks: [copy.labelsTask], testKeys: [] },
     ]),
     { id: 'telemetry', section: 'telemetry', name: t.telemetryStore.title, environment: shared, configured: telemetry.isSuccess ? telemetry.data.settings.connectedAt !== null : null, tasks: [t.telemetryStore.title], testKeys: ['probe'] },
   ];
@@ -113,7 +113,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
             .at(-1);
           const passed = lastTest?.passed === true;
           return <TableRow key={row.id} data-testid={`connection-${row.id}`}>
-            <TableCell><Link component={RouterLink} to="/panel/integrations" hash={row.section}>{row.name}</Link></TableCell>
+            <TableCell>{row.editable === false ? row.name : <Link component={RouterLink} to="/panel/integrations" hash={row.hash ?? row.section}>{row.name}</Link>}</TableCell>
             <TableCell>{row.environment}</TableCell>
             <TableCell><Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
               <Chip size="small" variant="outlined" label={row.configured === null ? copy.unknown : row.configured ? copy.configured : copy.notConfigured} />
@@ -193,7 +193,7 @@ export const IntegrationsPanel = () => {
       {section === 'video' ? <VideoTab /> : null}
       {section === 'telemetry' ? <><Link component={RouterLink} to="/panel/settings" hash="analytics">{t.integrations.telemetrySplit}</Link><TelemetryTab /></> : null}
       {section === 'invoicing' ? <><Link component={RouterLink} to="/panel/settings" hash="sales-invoicing">{t.integrations.invoicingSplit}</Link><InvoicingTab /></> : null}
-      {section === 'carriers' ? <><Link component={RouterLink} to="/panel/settings" hash="shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard canEdit={tenant.staffRole === 'owner'} /></> : null}
+      {section === 'carriers' ? <><Link component={RouterLink} to="/panel/settings" hash="shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard key={hash} initialSlot={hash === 'furgonetka-sandbox' ? 'sandbox' : 'production'} canEdit={tenant.staffRole === 'owner'} /></> : null}
       {section === 'api-keys' ? <ApiKeysTab /> : null}
     </Stack>
   </PanelPage>;

@@ -447,6 +447,37 @@ describe('IntegrationsPanel', () => {
     expect(row).not.toHaveTextContent(en.integrations.testPassed);
   });
 
+  it.each(['production', 'sandbox'] as const)('opens Furgonetka in the %s slot and saves to that slot', async (slot) => {
+    const emptySlot = { status: 'not_configured', clientId: null, clientSecret: null, companyId: null, defaults: null, map: null };
+    const submissions: unknown[] = [];
+    server.use(
+      http.get('/api/integrations/furgonetka', () => HttpResponse.json({ ok: true, data: {
+        redirectUri: 'https://example.test/api/furgonetka/callback', slots: { production: emptySlot, sandbox: emptySlot },
+      } })),
+      http.post('/api/integrations/furgonetka/configure', async ({ request }) => {
+        submissions.push(await request.json());
+        return HttpResponse.json({ ok: true, data: emptySlot });
+      }),
+    );
+    window.history.replaceState(null, '', '/panel/integrations');
+    const { router } = renderPanel();
+    const row = await screen.findByTestId(`connection-furgonetka-${slot}`);
+    await userEvent.click(within(row).getByRole('link'));
+    expect(router.state.location.hash).toBe(`furgonetka-${slot}`);
+    expect(await screen.findByRole('combobox', { name: en.furgonetka.connection })).toHaveTextContent(en.furgonetka[slot]);
+    await userEvent.type(screen.getByLabelText(en.furgonetka.clientId), 'client-id');
+    await userEvent.type(screen.getByLabelText(en.furgonetka.clientSecret), 'client-secret');
+    await userEvent.click(screen.getByRole('button', { name: en.furgonetka.saveApp }));
+    await waitFor(() => expect(submissions).toEqual([{ slot, app: { clientId: 'client-id', clientSecret: 'client-secret' } }]));
+  });
+
+  it('does not link to an unavailable Furgonetka editor', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel();
+    const row = await screen.findByTestId('connection-furgonetka-sandbox');
+    await waitFor(() => expect(within(row).queryByRole('link')).not.toBeInTheDocument());
+  });
+
   it('does not present a legacy test key in the live slot as production configuration or a passed production test', async () => {
     window.history.replaceState(null, '', '/panel/integrations');
     renderPanel([

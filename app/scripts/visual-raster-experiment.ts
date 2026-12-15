@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import type { Browser, Page } from 'playwright-core';
 import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
@@ -124,11 +125,38 @@ export const readPageSignals = (page: Page) => page.evaluate((clusters) => {
     devicePixelRatio: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY,
     visualViewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null,
     readyState: document.readyState, hidden: document.hidden,
-    navigation: performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
+    navigation: window.performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
     resources: performance.getEntriesByType('resource').map((entry) => ({ name: new URL(entry.name).pathname, startTime: entry.startTime, duration: entry.duration })),
     browserTime: performance.now(),
   };
 }, CLUSTERS);
+
+const startRasterTrace = async (browser: Browser, path: string) => {
+  const session = await browser.newBrowserCDPSession();
+  await session.send('Tracing.start', { categories: 'cc,viz,gpu,disabled-by-default-skia', transferMode: 'ReturnAsStream' });
+  return {
+    mark: (syncId: string) => session.send('Tracing.recordClockSyncMarker', { syncId }),
+    stop: async () => {
+      try {
+        const complete = new Promise<string>((resolve, reject) => session.once('Tracing.tracingComplete', (event) => {
+          if (event.stream) resolve(event.stream);
+          else reject(new Error('Trace did not return a stream'));
+        }));
+        await session.send('Tracing.end');
+        const handle = await complete;
+        const chunks: Buffer[] = [];
+        try {
+          for (;;) {
+            const chunk = await session.send('IO.read', { handle, size: 1024 * 1024 });
+            chunks.push(Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'utf8'));
+            if (chunk.eof) break;
+          }
+        } finally { await session.send('IO.close', { handle }); }
+        writeFileSync(path, gzipSync(Buffer.concat(chunks)));
+      } finally { await session.detach(); }
+    },
+  };
+};
 
 class DeadlineError extends Error {}
 
@@ -262,6 +290,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
       entries.push(entry);
       const key = `${planned.arm}/${story.viewport.name}/${story.spec.auth}/${story.spec.isolateCapture ? story.story : 'shared'}`;
       let active = true;
+      let trace: Awaited<ReturnType<typeof startRasterTrace>> | undefined;
       try {
         await withinDeadline(Math.min(deadline, entryStartedAt + ENTRY_BUDGET_MS), async () => {
           let capture = story.spec.isolateCapture ? undefined : captures.get(key);
@@ -276,6 +305,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
           if (!active) return;
           entry.prepared = true;
           entry.prepareMilliseconds = performance.now() - entryStartedAt;
+          trace = await startRasterTrace(entryBrowser, join(output, `trace--${String(planned.launch)}--${String(planned.load)}.json.gz`));
           for (let shot = 1; shot <= planned.shots; shot += 1) {
             if (shot > 1) await page.waitForTimeout(250);
             const { shapes, ...signals } = await readPageSignals(page);
@@ -285,7 +315,9 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
             const layoutFile = join(output, `layout--${layoutSha256}.json`);
             if (!pngs.has(layoutFile)) { writeFileSync(layoutFile, JSON.stringify(shapes)); pngs.add(layoutFile); }
             const shotStartedAt = performance.now();
+            await trace.mark(`full-shot-${String(shot)}-start`);
             const png = await screenshotStorybookCapture(page, story.spec);
+            await trace.mark(`full-shot-${String(shot)}-end`);
             if (!active) return;
             if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
             if (png.length <= (story.spec.minBytes ?? 10 * 1024)) throw new Error(`Screenshot is only ${String(png.length)} bytes`);
@@ -305,7 +337,9 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
           if (planned.load % 2 === 0) clipPlan.splice(0, 2, ...clipPlan.slice(0, 2).reverse());
           for (const [index, condition] of clipPlan.entries()) {
             const clipStartedAt = performance.now();
+            await trace.mark(`${condition.name}-start`);
             const png = await page.screenshot({ fullPage: condition.fullPage, clip: condition.clip, animations: 'disabled', caret: 'hide', scale: 'css' });
+            await trace.mark(`${condition.name}-end`);
             const sha256 = createHash('sha256').update(png).digest('hex');
             const file = `${condition.name}--${sha256}.png`;
             if (!pngs.has(file)) { writeFileSync(join(output, file), png); pngs.add(file); }
@@ -323,6 +357,9 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
         const capture = captures.get(key);
         if (capture) await withinDeadline(performance.now() + 1000, () => capture.context.close()).catch(() => undefined);
         captures.delete(key);
+      } finally {
+        const activeTrace = trace;
+        if (activeTrace) await withinDeadline(performance.now() + 10_000, () => activeTrace.stop()).catch((error: unknown) => errors.push(`Trace: ${String(error)}`));
       }
       entry.milliseconds = performance.now() - entryStartedAt;
       writeSummary();

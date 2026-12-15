@@ -295,6 +295,28 @@ const renderProductsPanel = async (
 };
 
 describe('ProductsPanel', () => {
+  it('round two: retains the access draft until the refreshed product arrives', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/queried/draft-1');
+    const editor = await screen.findByTestId('access-editor-draft-1');
+    await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let fetching = false;
+    server.use(
+      http.post('/api/products/access-items', () => HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } })),
+      http.get('/api/products', async () => { fetching = true; await held; return HttpResponse.json({ ok: true, data: { products: [{ ...base, accessItems: [] }], stock: [] } }); }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(fetching).toBe(true));
+    const itemsDuringRefetch = within(editor).queryAllByTestId('access-item').length;
+    release();
+    await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
+    expect(itemsDuringRefetch).toBe(0);
+    expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
+  });
+
   it.each([false, true])('does not make VAT a publication prerequisite or show published-product blockers: %s', async (published) => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');

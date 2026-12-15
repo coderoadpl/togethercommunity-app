@@ -207,9 +207,9 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
       try {
         const latestProduct = queryClient.getQueryData<{ products: Product[] }>(actions.products.queryKey)?.products.find((entry) => entry.id === product.id) ?? product;
         await consentSave.mutateAsync({ id: product.id, accessItems: accessDirty ? accessItems : latestProduct.accessItems, checkoutConsentDefinitionIds: consents });
-        setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
         setSavedConsents(consents);
         await queryClient.invalidateQueries(actions.productsInvalidates());
+        setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
       } catch { setPartial(t.studioEditor.partial({ done, total, section: t.products.checkoutConsentsHeading })); return false; }
     }
     return true;

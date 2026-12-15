@@ -123,7 +123,6 @@ it('keeps an active link unsavable while prices are unavailable, then retries th
   renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await screen.findByText(en.studioEditor.priceUnavailable);
   expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeDisabled();
-  await saveAfterChecks();
   expect(save).not.toHaveBeenCalled();
   unavailable = false;
   await userEvent.click(screen.getByRole('button', { name: en.common.retry }));

@@ -311,6 +311,7 @@ describe('ProductsPanel', () => {
     const rendered = await renderProductsPanel([], '/panel/products/draft-1');
     const course = { id: 'c2', tenantId: 't1', name: 'Course B', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false, legacyId: null, createdAt: base.createdAt };
     server.use(http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course] } })));
+    await screen.findByRole('combobox', { name: en.access.courseLabel });
     await act(() => rendered.queryClient.invalidateQueries(actions.courses));
     await userEvent.click(await screen.findByRole('button', { name: en.common.remove }));
     await userEvent.click(screen.getByRole('combobox', { name: en.access.courseLabel }));
@@ -1921,7 +1922,9 @@ it('stops the old publish queue after leaving and returning to the list', async 
   await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
   await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
   await waitFor(() => expect(calls).toEqual(['first']));
-  await userEvent.click(screen.getAllByRole('link', { name: en.products.manage })[0] ?? document.body);
+  const manage = (await screen.findAllByRole('link', { name: en.products.manage }))[0];
+  if (manage === undefined) throw new Error('Missing product link');
+  await userEvent.click(manage);
   await userEvent.click(await screen.findByRole('link', { name: en.products.allProducts }));
   await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: second` });
   release();

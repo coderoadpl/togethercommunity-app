@@ -206,7 +206,7 @@ needs `USAGE` on `public`, `CREATE` there when creating the journal, and ownersh
 (including inherited membership) of an unfenced legacy journal. Pending
 migrations additionally require ownership of relations in non-system schemas,
 `CREATE` on the database, `USAGE`/`CREATE` on those schemas, `INSERT` on an existing
-current journal and `USAGE` on its serial sequence when present. A read-only role
+current journal and `USAGE` or `UPDATE` on its serial sequence when present. A read-only role
 can pass when the prepared journal has nothing pending. A superuser passes
 these catalog checks. This is not a SQL privilege simulator: migrations
 that access foreign objects or privileged extensions can still fail during

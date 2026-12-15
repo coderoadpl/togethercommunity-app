@@ -415,7 +415,7 @@ const preflightPrivileges = async (client: pg.Client, needsMigrations: boolean, 
         has_schema_privilege('public', 'CREATE')
         and case when $2::boolean then (
           has_table_privilege('public.__drizzle_migrations', 'INSERT')
-          and coalesce(has_sequence_privilege(pg_get_serial_sequence('public.__drizzle_migrations', 'id'), 'USAGE'), true)
+          and coalesce(has_sequence_privilege(pg_get_serial_sequence('public.__drizzle_migrations', 'id'), 'USAGE, UPDATE'), true)
         ) else true end
         and not exists (
           select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace

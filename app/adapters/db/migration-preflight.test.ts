@@ -310,6 +310,30 @@ describe('migration preflight', () => {
     });
   });
 
+  it('accepts journal sequence UPDATE without USAGE for pending migrations', async () => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
+      await withClient(url, async (client) => {
+        for (const table of ['runner_probe', '__drizzle_migrations']) await client.query(`ALTER TABLE public.${table} OWNER TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`GRANT CREATE ON DATABASE ${pg.escapeIdentifier(new URL(url).pathname.slice(1))} TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`REVOKE USAGE ON SEQUENCE public.__drizzle_migrations_id_seq FROM ${pg.escapeIdentifier(reader)}`);
+      });
+      const restricted = new URL(url);
+      restricted.username = reader;
+      restricted.password = readerPassword;
+      await withClient(restricted.toString(), async (client) => {
+        expect((await client.query("select has_sequence_privilege('public.__drizzle_migrations_id_seq', 'USAGE') as usage, has_sequence_privilege('public.__drizzle_migrations_id_seq', 'UPDATE') as update")).rows)
+          .toEqual([{ usage: false, update: true }]);
+      });
+      await expect(runMigrations({ connectionString: restricted.toString(), migrationsFolder: folderOf([first, second]), expectedPending: expectation([second]) }))
+        .resolves.toMatchObject({ applied: 1 });
+      await withClient(url, async (client) => {
+        expect((await client.query('select id from public.__drizzle_migrations order by id')).rows).toEqual([{ id: 1 }, { id: 2 }]);
+      });
+    });
+  });
+
   it('checks similarly named non-system schemas rather than treating underscore as a wildcard', () => {
     const source = readFileSync('adapters/db/migration-runner.ts', 'utf8');
     expect(source).not.toContain("n.nspname not like 'pg_%'");

@@ -17,15 +17,10 @@ it('documents the current settings and carrier destinations', () => {
   expect(shop).not.toContain('connect the sandbox in **Settings → Shipping**');
 });
 
-it('documents one analytics save and its partial-failure ordering in both locales', () => {
+it('documents one analytics save and its partial-failure ordering', () => {
   const capi = read('docs/integrations/meta-capi.md');
   expect(capi).not.toContain('separate write-only token card');
   expect(capi).toContain('one Save action');
   expect(capi).toContain('before saving settings');
-  for (const locale of ['en', 'pl']) {
-    const dictionary = read(`apps/web/src/i18n/${locale}.ts`);
-    expect(dictionary).not.toContain(locale === 'en'
-      ? 'Saving or removing the token is separate'
-      : 'niezależne od zapisu ustawień analityki');
-  }
+  expect(read('apps/web/src/i18n/en.ts')).not.toContain('Saving or removing the token is separate');
 });

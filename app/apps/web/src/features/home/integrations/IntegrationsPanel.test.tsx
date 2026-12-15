@@ -46,6 +46,7 @@ const renderPanel = (
   initialApiKeys: TenantApiKeyPublic[] = [],
   staffRole: 'owner' | 'admin' = 'owner',
   initialTestLastEventAt: string | null = null,
+  effectivePayment?: { stripeConfigured: boolean; testConfigured: boolean },
 ) => {
   let secrets = [...initial];
   let settings = { ...initialSettings };
@@ -61,6 +62,13 @@ const renderPanel = (
   let apiKeys = [...initialApiKeys];
 
   server.use(
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      ...(effectivePayment ?? {
+        stripeConfigured: stripeMode !== 'test' && ['stripe.restrictedKey', 'stripe.webhookSecret'].every((key) => secrets.some((secret) => secret.key === key)),
+        testConfigured: ['stripe.testRestrictedKey', 'stripe.testWebhookSecret'].every((key) => secrets.some((secret) => secret.key === key)),
+      }),
+      simulatedPaymentsEnabled: false,
+    } })),
     http.get('/api/api-keys', () => HttpResponse.json({ ok: true, data: { apiKeys } })),
     http.get('/api/api-keys/:id/import-audit', ({ params }) => HttpResponse.json({
       ok: true,
@@ -418,11 +426,8 @@ describe('IntegrationsPanel', () => {
   });
 
   it('uses inherited effective payment readiness without inventing local secrets', async () => {
-    server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, testConfigured: true, simulatedPaymentsEnabled: false,
-    } })));
     window.history.replaceState(null, '', '/panel/integrations');
-    renderPanel();
+    renderPanel([], defaultSettings, null, 'success', [], 'owner', null, { stripeConfigured: true, testConfigured: true });
     for (const id of ['connection-stripe-live', 'connection-stripe-test']) {
       const row = await screen.findByTestId(id);
       await waitFor(() => expect(row).toHaveTextContent(en.integrations.notConfigured));
@@ -462,7 +467,7 @@ describe('IntegrationsPanel', () => {
     window.history.replaceState(null, '', '/panel/integrations');
     const { router } = renderPanel();
     const row = await screen.findByTestId(`connection-furgonetka-${slot}`);
-    await userEvent.click(within(row).getByRole('link'));
+    await userEvent.click(await within(row).findByRole('link'));
     expect(router.state.location.hash).toBe(`furgonetka-${slot}`);
     expect(await screen.findByRole('combobox', { name: en.furgonetka.connection })).toHaveTextContent(en.furgonetka[slot]);
     await userEvent.type(screen.getByLabelText(en.furgonetka.clientId), 'client-id');

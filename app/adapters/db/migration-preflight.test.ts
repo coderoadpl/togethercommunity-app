@@ -3,11 +3,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
+import { createContentHash } from '../crypto/content-hash.js';
+
 import { MigrationRefusal, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
 import type { MigrationPreflightOptions } from './migration-runner.js';
 import { uniqueTestDatabaseName } from './test-database-name.js';
 
-const { createHash } = process.getBuiltinModule('node:crypto');
 const { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, symlinkSync } = process.getBuiltinModule('node:fs');
 const { tmpdir } = process.getBuiltinModule('node:os');
 const { join } = process.getBuiltinModule('node:path');
@@ -20,7 +21,7 @@ const readerPassword = crypto.randomUUID();
 const first = { tag: '0000_probe', sql: 'CREATE TABLE runner_probe (id integer);' };
 const second = { tag: '0001_row', sql: 'INSERT INTO runner_probe VALUES (1);' };
 type Source = { tag: string; sql: string };
-const hashOf = (sql: string): string => createHash('sha256').update(sql).digest('hex');
+const hashOf = (sql: string): string => createContentHash().sha256(sql);
 const expectation = (sources: readonly Source[]): { tag: string; hash: string }[] =>
   sources.map(({ tag, sql }) => ({ tag, hash: hashOf(sql) }));
 

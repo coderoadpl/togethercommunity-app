@@ -596,7 +596,7 @@ describe('migration preflight', () => {
         await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([first]), expectedPending: [] }))
           .rejects.toThrow('ordered pending migration tags or hashes differ');
       } finally { Reflect.set(pg.Client.prototype, 'query', original); }
-      expect(statements.every((statement) => /^(?:select|BEGIN|ROLLBACK)/iu.test(statement.trim()))).toBe(true);
+      expect(statements.every((statement) => /^(?:select|BEGIN|ROLLBACK|SAVEPOINT|RELEASE)/iu.test(statement.trim()))).toBe(true);
       expect(statements.join('\n')).not.toMatch(/pg_advisory|for update|lock table/iu);
     });
   });

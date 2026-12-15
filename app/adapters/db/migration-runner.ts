@@ -490,7 +490,10 @@ const serialized = async <T>(
     if (preflight !== undefined) {
       const { options, migrations } = preflight;
       await applyBudget(client, options);
+      await client.query('SAVEPOINT migration_preflight_reads');
       await checkPreflight(client, migrations, options);
+      await client.query('ROLLBACK TO SAVEPOINT migration_preflight_reads');
+      await client.query('RELEASE SAVEPOINT migration_preflight_reads');
     }
     await acquireRunLock(client, lockWaitMs, timeoutBudget(preflight?.options));
     if (preflight !== undefined) await checkPreflight(client, preflight.migrations, preflight.options);

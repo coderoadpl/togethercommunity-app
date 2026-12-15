@@ -295,6 +295,31 @@ const renderProductsPanel = async (
 };
 
 describe('ProductsPanel', () => {
+  it.each(['save', 'discard'])('guards access changes before publishing or leaving: %s', async (choice) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/draft-1');
+    const course = { id: 'c2', tenantId: 't1', name: 'Course B', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false, legacyId: null, createdAt: base.createdAt };
+    server.use(http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course] } })));
+    await act(() => rendered.queryClient.invalidateQueries(actions.courses));
+    await userEvent.click(await screen.findByRole('button', { name: en.common.remove }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.access.courseLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Course B' }));
+    await userEvent.click(screen.getByRole('button', { name: en.access.addFullCourse }));
+    expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
+    const requests: unknown[] = [];
+    server.use(http.post('/api/products/access-items', async ({ request }) => {
+      requests.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [{ level: 'course', courseId: 'c2' }] } } });
+    }));
+    await userEvent.click(screen.getByRole('link', { name: en.products.allProducts }));
+    const dialog = await screen.findByRole('dialog');
+    expect(rendered.router.state.location.pathname).toBe('/panel/products/draft-1');
+    await userEvent.click(within(dialog).getByRole('button', { name: choice === 'save' ? en.studioEditor.saveAndLeave : en.studioEditor.discard }));
+    await waitFor(() => expect(rendered.router.state.location.pathname).toBe('/panel/products'));
+    expect(requests).toEqual(choice === 'save' ? [expect.objectContaining({ accessItems: [{ level: 'course', courseId: 'c2' }] })] : []);
+  });
+
   it('hands a clean product-prefilled URL to the sales-link editor and clears both query fields on cancel', async () => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing product fixture');

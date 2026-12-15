@@ -88,7 +88,7 @@ const sameImages = (left: readonly ProductImage[], right: readonly ProductImage[
 
 type ProductEditorProps = { product: Product; productsDataUpdatedAt: number };
 
-const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: ProductEditorProps & { children: ReactNode }) => {
+const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: ProductEditorProps & { children: (accessEditor: ReactNode) => ReactNode }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [visibilityDraft, setVisibilityDraft] = useState<ProductVisibility | null>(null);
@@ -132,7 +132,11 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const [partial, setPartial] = useState<string | undefined>();
   const detailsDirty = JSON.stringify({ ...draft, visibility: visibilityDraft ?? savedDraft.visibility, salesChannel: salesChannelDraft ?? savedDraft.salesChannel }) !== JSON.stringify(savedDraft) || (imagesDraft !== null && !sameImages(imagesDraft, storedImages));
   const consentsDirty = JSON.stringify(consents) !== JSON.stringify(savedConsents);
-  const dirty = detailsDirty || consentsDirty || galleryUploading;
+  const [accessDraft, setAccessDraft] = useState<Product['accessItems'] | null>(null);
+  const [accessPending, setAccessPending] = useState(false);
+  const accessItems = accessDraft ?? product.accessItems;
+  const accessDirty = JSON.stringify(accessItems) !== JSON.stringify(product.accessItems);
+  const dirty = detailsDirty || consentsDirty || galleryUploading || accessDirty;
   const consentSave = useMutation({ ...actions.updateProductAccessItems });
   const prices = useQuery(actions.productPrices(product.id));
   const spaces = useQuery(actions.staffSpaces);
@@ -158,7 +162,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   });
 
   const saveAll = async (): Promise<boolean> => {
-    if (galleryUploading || title.trim().length === 0 || save.isPending || consentSave.isPending) return false;
+    if (galleryUploading || title.trim().length === 0 || save.isPending || consentSave.isPending || accessPending) return false;
     setPartial(undefined);
     const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
     setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
@@ -168,7 +172,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     setPersonalizationInvalid(parsedPersonalization?.ok === false);
     if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return false;
     const images = imagesDraft !== null && !sameImages(parsedImages.data, storedImages) ? parsedImages.data : undefined;
-    const total = Number(detailsDirty) + Number(consentsDirty);
+    const total = Number(detailsDirty) + Number(consentsDirty || accessDirty);
     let done = 0;
     if (detailsDirty) {
       try {
@@ -199,10 +203,11 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         done += 1;
       } catch { setPartial(t.studioEditor.partial({ done, total, section: t.products.detailsHeading })); return false; }
     }
-    if (consentsDirty) {
+    if (consentsDirty || accessDirty) {
       try {
         const latestProduct = queryClient.getQueryData<{ products: Product[] }>(actions.products.queryKey)?.products.find((entry) => entry.id === product.id) ?? product;
-        await consentSave.mutateAsync({ id: product.id, accessItems: latestProduct.accessItems, checkoutConsentDefinitionIds: consents });
+        await consentSave.mutateAsync({ id: product.id, accessItems: accessDirty ? accessItems : latestProduct.accessItems, checkoutConsentDefinitionIds: consents });
+        setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
         setSavedConsents(consents);
         await queryClient.invalidateQueries(actions.productsInvalidates());
       } catch { setPartial(t.studioEditor.partial({ done, total, section: t.products.checkoutConsentsHeading })); return false; }
@@ -215,10 +220,10 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     setDeliveryMethod(savedDraft.deliveryMethod); setParcelTemplate(savedDraft.parcelTemplate);
     setCompliance(savedDraft.compliance); setVariant(savedDraft.variant); setPersonalization(savedDraft.personalization);
     setVisibilityDraft(null); setSalesChannelDraft(null);
-    setGallery({ imagesDraft: null, appendFeedback: undefined }); setConsents(savedConsents);
+    setGallery({ imagesDraft: null, appendFeedback: undefined }); setConsents(savedConsents); setAccessDraft(null);
     setPersonalizationInvalid(false); setComplianceFailing([]); setGalleryIssue(null); setPartial(undefined);
   };
-  const navigation = useEditorNavigation({ dirty, pending: save.isPending || consentSave.isPending, save: saveAll, discard });
+  const navigation = useEditorNavigation({ dirty, pending: save.isPending || consentSave.isPending || accessPending, save: saveAll, discard });
   const spaceCount = spaces.data?.spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id)).length ?? 0;
   const readyFiles = assets.data?.assets.filter((asset) => asset.status === 'ready' && !asset.supersededAt).length ?? 0;
   const hasDelivery = product.type === 'physical' || product.accessItems.length > 0 || spaceCount > 0 || readyFiles > 0;
@@ -366,7 +371,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     )}
     {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
     {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
-    {children}
+    {children(<ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />)}
     <CheckoutConsentsSection selected={consents} onChange={setConsents} error={consentSave.error} />
     </Stack>
     <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 16, minWidth: 0 }}>
@@ -386,7 +391,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
       </SectionCard>
     </Stack>
     </Box>
-    <EditorSaveBar dirty={dirty || galleryUploading} pending={save.isPending || consentSave.isPending} disabled={galleryUploading || title.trim().length === 0} message={partial} onSave={() => void saveAll()} onDiscard={discard} />
+    <EditorSaveBar dirty={dirty || galleryUploading} pending={save.isPending || consentSave.isPending || accessPending} disabled={galleryUploading || title.trim().length === 0} message={partial} onSave={() => void saveAll()} onDiscard={discard} />
     {navigation.dialog}
     <ConfirmDialog open={publishConfirm} title={t.products.publishConfirmTitle} body={t.products.publishConfirmIntro} cancelLabel={t.common.cancel} confirmLabel={t.products.publish} pending={publish.isPending} onClose={() => setPublishConfirm(false)} onConfirm={() => publish.mutate({ id: product.id }, { onSuccess: () => setPublishConfirm(false) })} />
     <ConfirmDialog open={unpublishConfirm} title={t.products.unpublishConfirmTitle} body={t.products.unpublishConfirmBody} cancelLabel={t.common.cancel} confirmLabel={t.products.unpublish} pending={unpublish.isPending} onClose={() => setUnpublishConfirm(false)} onConfirm={() => unpublish.mutate({ id: product.id }, { onSuccess: () => setUnpublishConfirm(false) })} />
@@ -784,17 +789,17 @@ export const ProductEditorPage = ({ product, productsDataUpdatedAt }: ProductEdi
       title={product.title}
       backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>}
     >
-      <ProductDetailsSection key={product.id} product={product} productsDataUpdatedAt={productsDataUpdatedAt}>
+      <ProductDetailsSection key={product.id} product={product} productsDataUpdatedAt={productsDataUpdatedAt}>{(accessEditor) => <>
       <Box id="prices" sx={{ scrollMarginTop: '1rem' }}>
         <PricesSection product={product} />
       </Box>
       {product.type === 'physical' ? <ProductStockSection productId={product.id} /> : null}
       {product.type === 'digital_download' ? <><DownloadAssetsSection productId={product.id} /><DownloadCopyLookup productId={product.id} /></> : null}
       {product.type === 'physical' ? null : <SectionCard title={t.studioEditor.gives}>
-        <ProductAccessEditor product={product} />
+        {accessEditor}
       </SectionCard>}
       {product.published ? null : <SectionCard title={t.studioEditor.danger}><DeleteProductDraftAction product={product} onDeleted={() => void navigate({ to: '/panel/products' })} /></SectionCard>}
-      </ProductDetailsSection>
+      </>}</ProductDetailsSection>
     </PanelPage>
   );
 };

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Button,
@@ -100,14 +100,21 @@ const courseLessonIds = (modules: CourseModule[], courseId: string): Set<string>
 const toggle = (values: string[], id: string): string[] =>
   values.includes(id) ? values.filter((value) => value !== id) : [...values, id];
 
-export const ProductAccessEditor = ({ product }: { product: Product }) => {
+export const ProductAccessEditor = ({ product, items: controlledItems, onItemsChange, onPendingChange }: {
+  product: Product;
+  items?: AccessItem[];
+  onItemsChange?: (items: AccessItem[]) => void;
+  onPendingChange?: (pending: boolean) => void;
+}) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const courses = useQuery(actions.courses);
   const modules = useQuery(actions.modules);
   const lessons = useQuery(actions.lessons);
 
-  const [items, setItems] = useState<AccessItem[]>(product.accessItems);
+  const [localItems, setLocalItems] = useState<AccessItem[]>(product.accessItems);
+  const items = controlledItems ?? localItems;
+  const setItems = onItemsChange ?? setLocalItems;
   const [pro, setPro] = useState(false);
   const [courseId, setCourseId] = useState('');
   const [level, setLevel] = useState<AccessLevel>('course');
@@ -122,6 +129,8 @@ export const ProductAccessEditor = ({ product }: { product: Product }) => {
       await queryClient.invalidateQueries(actions.productsInvalidates());
     },
   });
+
+  useEffect(() => { onPendingChange?.(save.isPending); }, [onPendingChange, save.isPending]);
 
   const resetDraft = () => {
     setCourseId('');

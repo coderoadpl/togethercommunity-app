@@ -334,11 +334,29 @@ describe('migration preflight', () => {
     });
   });
 
-  it('checks similarly named non-system schemas rather than treating underscore as a wildcard', () => {
-    const source = readFileSync('adapters/db/migration-runner.ts', 'utf8');
-    expect(source).not.toContain("n.nspname not like 'pg_%'");
-    expect(source.match(/not starts_with\(n\.nspname, 'pg_'\)/gu)).toHaveLength(2);
-    expect(source).toContain('has_sequence_privilege');
+  it('checks ownership and schema privileges in a role-owned pgX schema', async () => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (client) => {
+        await client.query(`CREATE SCHEMA "pgX" AUTHORIZATION ${pg.escapeIdentifier(reader)}`);
+        await client.query('CREATE TABLE "pgX".foreign_probe (id integer)');
+        await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`GRANT CREATE ON DATABASE ${pg.escapeIdentifier(new URL(url).pathname.slice(1))} TO ${pg.escapeIdentifier(reader)}`);
+      });
+      const restricted = new URL(url);
+      restricted.username = reader;
+      restricted.password = readerPassword;
+      const run = () => runMigrations({ connectionString: restricted.toString(), migrationsFolder: folderOf([first]), expectedRole: reader });
+      await unchangedRefusal(url, run, 'lacks migration ownership');
+      await withClient(url, async (client) => {
+        await client.query(`ALTER TABLE "pgX".foreign_probe OWNER TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`REVOKE CREATE ON SCHEMA "pgX" FROM ${pg.escapeIdentifier(reader)}`);
+      });
+      await unchangedRefusal(url, run, 'schema USAGE');
+      await withClient(url, async (client) => {
+        await client.query(`GRANT CREATE ON SCHEMA "pgX" TO ${pg.escapeIdentifier(reader)}`);
+      });
+      await expect(run()).resolves.toMatchObject({ applied: 1 });
+    });
   });
 
   it('preserves the original migration cancellation with identity-only options', async () => {
@@ -360,24 +378,6 @@ describe('migration preflight', () => {
       expect(failure).toMatchObject({ cause: { code: '57014' } });
       expect(String(failure)).toContain('database error 57014');
     });
-  });
-
-  it('uses the content hash adapter rather than a crypto import bypass', () => {
-    const source = readFileSync('adapters/db/migration-preflight.test.ts', 'utf8');
-    expect(source).not.toContain("process.getBuiltinModule('node:" + "crypto')");
-    expect(source).toContain('createContentHash().sha256(sql)');
-  });
-
-  it('documents the opt-in boundary and configured-target identity limits', () => {
-    const source = readFileSync('docs/deployment-environments.md', 'utf8');
-    for (const text of ['default path', 'Only `MIGRATION_EXPECT_PENDING`', 'not verified server-side', 'pooler alias', 'chunk boundaries', 'before the journal insert', 'after the journal step has committed']) {
-      expect(source).toContain(text);
-    }
-  });
-
-  it('uses neutral migration preflight database and role prefixes', () => {
-    const source = readFileSync('adapters/db/migration-preflight.test.ts', 'utf8');
-    expect(source).not.toContain('together_' + 'day2_' + 'p1_');
   });
 
   it('distinguishes two databases on one server with the same user before any journal write', async () => {

@@ -128,7 +128,7 @@ with drizzle-orm's columns (`id`, `hash`, `created_at`). The runner never
 creates a schema, so a role that owns schema `public` without `CREATE` on the
 database can migrate.
 
-A run is two `READ COMMITTED` transactions, whatever
+On the default path, a run is two `READ COMMITTED` transactions, whatever
 `default_transaction_isolation` the database or role sets. Each takes a
 transaction-scoped advisory lock and reads the journal only after the lock is
 granted; at that isolation level every statement sees what was committed before
@@ -156,7 +156,7 @@ recorded for it is the same in every database. Every other migration runs
 exactly as written, so a later migration that cleans up or drops the old table
 acts on the old table.
 
-The runner refuses in six cases, each with no migration applied. `db:migrate`
+The default path refuses in six cases, each with no migration applied. `db:migrate`
 prints the refusal as one line on stderr, without a stack trace, and exits 1;
 any other failure, such as a migration statement that fails, is reported with
 its stack trace.
@@ -185,31 +185,52 @@ requirements. Operators may opt in through these environment variables:
 
 An unset option is unchecked; an explicitly empty string or invalid value is an
 error. Any supplied option activates the read-only preflight in **both**
-transactions, before journal preparation, row copying, fencing or the advisory
-lock. It repeats after acquiring the advisory lock to detect changes committed
-while waiting. Every historical journal row is checked, including earlier rows,
-and the legacy journal is read without moving or fencing it on refusal. Pending
-tags and hashes must match exactly: missing, extra, reordered and changed entries
-all refuse. An old journal row with a hash absent from the release also refuses.
+transactions, before the advisory lock and again after acquiring it. Initial
+reads use a savepoint that is rolled back and released before the lock wait, so
+they do not retain journal read locks while another runner prepares the journal.
+Every historical journal row is checked, including earlier rows; a hash absent
+from the release refuses. Only `MIGRATION_EXPECT_PENDING` pins the ordered pending
+list: missing, extra, reordered and changed tag/hash entries then all refuse,
+including a changed list between the two transactions. Other options do not pin
+that list. Before fencing an unfenced legacy journal, the runner takes its
+exclusive table lock within the fence wait limit and compares its rows with the
+post-advisory-lock preflight snapshot. A change refuses before fencing or copying.
+
+The identity uses the configured connection target and the database name verified
+by `current_database()`. A different server-reported database name refuses. The
+host and port are not verified server-side. A pooler alias in front of the same
+database gives a different configured target and therefore a different fingerprint.
 
 The opt-in permission policy is deliberately conservative: journal preparation
 needs `USAGE` on `public`, `CREATE` there when creating the journal, and ownership
 (including inherited membership) of an unfenced legacy journal. Pending
 migrations additionally require ownership of relations in non-system schemas,
-`CREATE` on the database and `USAGE`/`CREATE` on those schemas. A read-only role
+`CREATE` on the database, `USAGE`/`CREATE` on those schemas, `INSERT` on an existing
+current journal and `USAGE` on its serial sequence when present. A read-only role
 can pass when the prepared journal has nothing pending. A superuser passes
 these catalog checks. This is not a SQL privilege simulator: migrations
 that access foreign objects or privileged extensions can still fail during
 execution. The preflight does not grant anything or change deployment settings.
 
-Timeouts are transaction-local in both transactions and also bound the advisory
-and fence lock waits; the existing shorter lock-wait limits still apply. A
-refusal prints one line and exits 1. A timeout rolls back its transaction, not a
-previously committed journal step. PostgreSQL sequence increments are not
-transactional. If another migrator changes the pending set between transactions,
-the second check refuses rather than silently accepting a new plan. Run one
-operator-controlled migration at a time; the checks do not exclude arbitrary
-concurrent DDL by other sessions.
+Timeout budgets are transaction-local in both transactions. They are ceilings:
+a shorter positive session timeout, including one set by a migration with
+`SET LOCAL`, stays shorter; zero (unlimited), a looser value or a reset to a
+looser default is capped. The ceiling is re-applied at chunk boundaries and
+before the journal insert. A migration that raises a timeout inside one chunk
+keeps its own value until the next boundary; the runner does not scan or reject
+migration SQL. Budgets also bound advisory and fence lock waits, where the
+existing shorter lock-wait limits still apply. Without a statement budget,
+`statement_timeout` is zero during those waits, as on the default path.
+
+A refusal prints one line and exits 1. Identity, role, pending-list, journal and
+privilege refusals in the first transaction, including the locked legacy-row
+comparison, leave the legacy journal untouched by this run. A timeout or another
+failure in that transaction also rolls back its journal preparation. The same
+checks can refuse in the second transaction, after the journal step has committed;
+lock-wait refusals, timeouts, privilege failures and migration failures there do
+not undo the earlier fence, journal creation or row copy. PostgreSQL sequence
+increments are not transactional. Run one operator-controlled migration at a
+time; the checks do not exclude arbitrary concurrent DDL by other sessions.
 
 ### Buyer timeline index build
 

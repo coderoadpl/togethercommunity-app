@@ -4,7 +4,7 @@ import pg from 'pg';
 import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
 import { databaseConnectionTarget } from './connection-target.js';
-import { lockNotAvailable, queryCanceled } from './pg-errors.js';
+import { lockNotAvailable, queryCanceled, safePgFailure } from './pg-errors.js';
 
 const { readFileSync } = process.getBuiltinModule('node:fs');
 const { join } = process.getBuiltinModule('node:path');
@@ -152,7 +152,7 @@ const waitingAtMost = async (
   } catch (error) {
     if ((lockNotAvailable(error) && budget?.lockTimeoutMs !== undefined && budget.lockTimeoutMs < waitMs)
       || (queryCanceled(error) && budget?.statementTimeoutMs !== undefined)) {
-      throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
+      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
     }
     if (lockNotAvailable(error)) throw new MigrationRefusal(refusal, { cause: error });
     throw error;
@@ -510,10 +510,10 @@ const serialized = async <T>(
     await client.query('ROLLBACK').catch(() => undefined);
     if (error instanceof MigrationRefusal) throw error;
     if (preflight !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
-      throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
+      throw new MigrationRefusal(`${BUDGET_REFUSAL} (${safePgFailure(error)})`, { cause: error });
     }
     if (preflight !== undefined && error instanceof pg.DatabaseError && error.code === '42501') {
-      throw new MigrationRefusal('Migration preflight: session role lacks required privileges; this transaction was rolled back', { cause: error });
+      throw new MigrationRefusal(`Migration preflight: session role lacks required privileges; this transaction was rolled back (${safePgFailure(error)})`, { cause: error });
     }
     throw error;
   }

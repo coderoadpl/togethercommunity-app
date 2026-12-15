@@ -69,6 +69,38 @@ describe('migration release class detector', () => {
     expect(detectMigrationReleaseClass('CREATE INDEX widgets_idx ON widgets (id);')).toBe('window');
   });
 
+  it.each([
+    'CREATE TABLE copied (id) AS (SELECT id FROM widgets);',
+    'CREATE TABLE copied AS VALUES (1);',
+    'CREATE TABLE copied AS WITH source AS (SELECT 1) SELECT * FROM source;',
+    'CREATE TABLE copied (id) AS TABLE other;',
+    'CREATE TABLE copied AS EXECUTE prepared_query(1);',
+    'CREATE TABLE copied AS (SELECT id FROM widgets);',
+  ])('requires a window for every top-level CREATE TABLE AS form: %s', (sql) => {
+    expect(detectMigrationReleaseClass(sql)).toBe('window');
+    const root = fixture({ '0197_widgets.sql': sql }, { '0197_widgets.sql': { class: 'additive-safe' } });
+    expect(lintMigrationReleaseClasses(root)).toEqual([expect.stringContaining('weaker than minimum window')]);
+  });
+
+  it.each([
+    'CREATE TABLE widgets (as_select text);',
+    'CREATE TABLE widgets (label text DEFAULT CAST(\'value\' AS text));',
+    'CREATE TABLE widgets ("label as select" text);',
+  ])('ignores AS inside a plain table definition: %s', (sql) => {
+    expect(detectMigrationReleaseClass(sql)).toBe('alone');
+  });
+
+  it.each([
+    'CREATE TABLE widgets (id text) unexpected (label text);',
+    'CREATE TABLE widgets (id text) (label text);',
+    'CREATE TABLE widgets (id text));',
+    'CREATE TABLE widgets ((id text);',
+    'CREATE TABLE widgets ();',
+    'CREATE TABLE widgets (id text) INHERITS (other);',
+  ])('leaves unbalanced definitions and unrecognized trailing clauses unknown: %s', (sql) => {
+    expect(detectMigrationReleaseClass(sql)).toBe('unknown-needs-review');
+  });
+
   it('requires isolation for new-table migrations and accepts their local indexes', () => {
     expect(detectMigrationReleaseClass('CREATE TABLE widgets (id text PRIMARY KEY); CREATE INDEX widgets_idx ON widgets (id);')).toBe('alone');
   });

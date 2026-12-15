@@ -17,7 +17,7 @@ const classStrength: Record<ReleaseClass, number> = {
 const historicalLastPrefix = 196;
 const identifier = String.raw`(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`;
 const relation = `${identifier}(?: \\. ${identifier})?`;
-const createTable = new RegExp(`^create table (${relation}) \\( [\\s\\S]+ \\)$`);
+const createTable = new RegExp(`^create table (${relation}) \\( `);
 const createIndex = new RegExp(`^create (?:unique )?index (concurrently )?${relation} on (?:only )?(${relation}) \\(`);
 const nullableColumn = new RegExp(`^alter table ${relation} add (?:column )?${identifier} (?:text|boolean|integer|bigint|jsonb|uuid|timestamptz|timestamp(?: with(?:out)? time zone)?)(?: null)?$`);
 const enumType = new RegExp(`^create type ${relation} as enum \\( (?:'\\?'(?: , '\\?')*) \\)$`);
@@ -52,17 +52,36 @@ const sqlStatements = (sql: string): string[] | undefined => {
   return statements;
 };
 
+const tableStatementClass = (statement: string, newTables: Set<string>): ReleaseClass => {
+  let depth = 0;
+  let lists = 0;
+  let definitionEnd = -1;
+  for (const match of statement.matchAll(/"(?:[^"]|"")*"|'\?'|[a-z_][a-z0-9_$]*|[()]/g)) {
+    const value = match[0];
+    if (value === 'as' && depth === 0) return 'window';
+    if (value === '(') {
+      if (depth === 0) lists++;
+      depth++;
+    } else if (value === ')') {
+      depth--;
+      if (depth < 0) return 'unknown-needs-review';
+      if (depth === 0) definitionEnd = match.index;
+    }
+  }
+  const header = createTable.exec(statement);
+  const table = header?.[1];
+  if (header === null || table === undefined || depth !== 0 || lists !== 1
+    || definitionEnd !== statement.length - 1 || header[0].length >= definitionEnd) return 'unknown-needs-review';
+  newTables.add(table);
+  return 'alone';
+};
+
 const statementClass = (statement: string, newTables: Set<string>): ReleaseClass => {
   if (/^(?:drop|truncate|lock|do|update|delete|cluster|reindex)\b|^vacuum full\b/.test(statement)) return 'window';
   if (/^alter\b/.test(statement) && /\brename\b/.test(statement)) return 'window';
   if (/^alter table\b/.test(statement) && /\b(?:drop|type|set not null|set data type|set tablespace|set access method|set logged|set unlogged|attach|detach|default|generated)\b/.test(statement)) return 'window';
-  if (/^create table\b/.test(statement) && /\bas select\b/.test(statement)) return 'window';
+  if (/^create table\b/.test(statement)) return tableStatementClass(statement, newTables);
 
-  const table = createTable.exec(statement)?.[1];
-  if (table !== undefined) {
-    newTables.add(table);
-    return 'alone';
-  }
   const index = createIndex.exec(statement);
   if (index !== null && index[2] !== undefined) {
     if (index[1] !== undefined) return 'alone';

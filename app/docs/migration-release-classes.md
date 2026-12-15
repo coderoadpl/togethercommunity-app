@@ -41,8 +41,12 @@ Unknown is deliberately strongest so it cannot be hidden behind a window label.
 Concurrent indexes are classified at least `alone`, but the existing migration
 lint still rejects them because the current runner uses a transaction.
 Quoted or schema-qualified relation names must match exactly for the detector
-to recognize a newly created table. Nested block comments are unsupported and
-fall back to unknown. These conservative limits can over-classify migrations.
+to recognize a newly created table. A plain `CREATE TABLE` must have one balanced,
+nonempty column-definition list and no trailing clauses; unsupported clauses
+remain unknown. Every top-level `CREATE TABLE ... AS` requires a window,
+regardless of the query spelling. `AS` inside a column definition is not a
+query marker. Nested block comments are unsupported and fall back to unknown.
+These conservative limits can over-classify migrations.
 
 ## Add a migration
 

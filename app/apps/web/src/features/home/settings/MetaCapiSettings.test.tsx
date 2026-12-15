@@ -9,6 +9,28 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 
+it.each(['12345', '1234567', 'not-a-pixel'])('rejects invalid analytics before replacing a token: %s', async (pixel) => {
+  const tokens = vi.fn();
+  const updates = vi.fn();
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    http.post('/api/tenant-secrets', () => { tokens(); return HttpResponse.error(); }),
+    http.post('/api/tenant/settings', () => { updates(); return HttpResponse.error(); }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const token = await screen.findByLabelText(en.metaCapi.token);
+  await waitFor(() => expect(token).toBeEnabled());
+  fireEvent.change(token, { target: { value: 'replacement-token' } });
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.metaPixelId), { target: { value: pixel } });
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  expect(save).toBeDisabled();
+  fireEvent.submit(screen.getByTestId('analytics-settings'));
+  await userEvent.click(save);
+  expect(tokens).not.toHaveBeenCalled();
+  expect(updates).not.toHaveBeenCalled();
+});
+
 it('requires the pixel, privacy URL and write-only token before enabling CAPI in one form', async () => {
   const updates = vi.fn();
   const tokens = vi.fn();

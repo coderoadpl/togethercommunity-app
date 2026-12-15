@@ -14,6 +14,8 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { updateTenantSettingsInputSchema } from '#core/domain/index.js';
+
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
@@ -62,13 +64,27 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       setDraft(null);
     },
   });
+  const payload = updateTenantSettingsInputSchema.safeParse({
+    privacyUrl: value.privacyUrl.trim() || null,
+    analyticsMetaCapiEnabled: value.analyticsMetaCapiEnabled,
+    analyticsMetaCapiTestEventCode: value.analyticsMetaCapiTestEventCode.trim() || null,
+    analyticsMetaCapiConsentHeading: value.analyticsMetaCapiConsentHeading.trim() || null,
+    analyticsMetaCapiConsentBody: value.analyticsMetaCapiConsentBody.trim() || null,
+    analyticsMetaCapiConsentAcceptLabel: value.analyticsMetaCapiConsentAcceptLabel.trim() || null,
+    analyticsMetaCapiConsentDeclineLabel: value.analyticsMetaCapiConsentDeclineLabel.trim() || null,
+    analyticsTagId: value.analyticsTagId.trim() || null,
+    analyticsMetaPixelId: value.analyticsMetaPixelId.trim() || null,
+    analyticsConsentCookieName: value.analyticsConsentCookieName.trim() || null,
+    analyticsConsentCookieValue: value.analyticsConsentCookieValue.trim() || null,
+    analyticsLoadWithoutConsent: value.analyticsLoadWithoutConsent,
+  });
   const privacy = URL.canParse(value.privacyUrl.trim()) ? new URL(value.privacyUrl.trim()) : null;
-  const requirementsMet = /^\d{5,20}$/.test(value.analyticsMetaPixelId.trim())
+  const requirementsMet = /^\d{8,20}$/.test(value.analyticsMetaPixelId.trim())
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
     && !removeToken && (savedToken || token.trim() !== '');
   const unavailable = !settings.isSuccess || (canEdit && !secrets.isSuccess)
     || update.isPending || saveToken.isPending || deleteToken.isPending;
-  const invalid = value.analyticsMetaCapiEnabled && !requirementsMet;
+  const invalid = !payload.success || (value.analyticsMetaCapiEnabled && !requirementsMet);
   const secretError = saveToken.error ?? deleteToken.error;
   useToastOutcome(update.isSuccess && (!removeToken || deleteToken.isSuccess), t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
 
@@ -80,28 +96,14 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || invalid}>{t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!canEdit || unavailable || invalid) return;
+        if (!canEdit || unavailable || invalid || !payload.success) return;
         const submit = async () => {
           if (token.trim() !== '' && !removeToken) {
             await saveToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken', value: token.trim() });
             setToken('');
             await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
           }
-          await update.mutateAsync({
-          privacyUrl: value.privacyUrl.trim() || null,
-          analyticsMetaCapiEnabled: value.analyticsMetaCapiEnabled,
-          analyticsMetaCapiTestEventCode: value.analyticsMetaCapiTestEventCode.trim() || null,
-          analyticsMetaCapiConsentHeading: value.analyticsMetaCapiConsentHeading.trim() || null,
-          analyticsMetaCapiConsentBody: value.analyticsMetaCapiConsentBody.trim() || null,
-          analyticsMetaCapiConsentAcceptLabel: value.analyticsMetaCapiConsentAcceptLabel.trim() || null,
-          analyticsMetaCapiConsentDeclineLabel: value.analyticsMetaCapiConsentDeclineLabel.trim() || null,
-
-          analyticsTagId: value.analyticsTagId || null,
-          analyticsMetaPixelId: value.analyticsMetaPixelId || null,
-          analyticsConsentCookieName: value.analyticsConsentCookieName || null,
-          analyticsConsentCookieValue: value.analyticsConsentCookieValue || null,
-          analyticsLoadWithoutConsent: value.analyticsLoadWithoutConsent,
-          });
+          await update.mutateAsync(payload.data);
           if (removeToken) {
             await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
             setRemoveToken(false);

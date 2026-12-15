@@ -321,7 +321,8 @@ export const RedirectsPanel = () => {
     setAddingState(next);
     if (openNew) void navigate({ to: '/panel/settings/redirects', search: {}, replace: true });
   };
-  const [editing, setEditing] = useState<TenantRedirect | null>(null);
+  const [editingState, setEditing] = useState<TenantRedirect | null>(null);
+  const editing = openNew ? null : editingState;
   const [pending, setPending] = useState<TenantRedirect | null>(null);
   const debouncedSearch = useDebouncedValue(search);
   const remove = useMutation(actions.deleteTenantRedirect);

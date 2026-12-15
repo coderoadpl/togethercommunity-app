@@ -187,7 +187,7 @@ const installBackend = (seed: TenantRedirect[], createResult?: 'conflict'): Back
   return backend;
 };
 
-const renderPage = () => {
+const renderPage = (initialEntry = '/panel/settings/redirects') => {
   const rootRoute = createRootRoute();
   const redirectsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -201,20 +201,51 @@ const renderPage = () => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([redirectsRoute, settingsRoute]),
-    history: createMemoryHistory({ initialEntries: ['/panel/settings/redirects'] }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 
-  return renderWithProviders(
+  return { router, ...renderWithProviders(
     <ToastProvider>
       <RouterProvider router={router} />
     </ToastProvider>,
-  );
+  ) };
 };
 
 const findToast = async (kind: 'success' | 'error') =>
   screen.findByTestId(new RegExp(`^toast-${kind}-`));
 
 describe('RedirectsPanel', () => {
+  it('opens a new redirect from the URL and removes the flag on cancel', async () => {
+    installBackend([]);
+    const { router } = renderPage('/panel/settings/redirects?new=1');
+    expect(await screen.findByTestId('redirect-add')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    expect(screen.queryByTestId('redirect-add')).not.toBeInTheDocument();
+  });
+
+  it('creates rather than updates after the URL requests a new redirect during editing', async () => {
+    const backend = installBackend([redirect()]);
+    const { router } = renderPage();
+    await userEvent.click(await screen.findByTestId('redirect-edit-redirect-1'));
+    await userEvent.clear(screen.getByTestId('redirect-target-path'));
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/unsaved');
+    await router.navigate({ to: '/panel/settings/redirects', search: { new: 1 } });
+    expect(await screen.findByTestId('redirect-add')).toBeInTheDocument();
+    expect(screen.getByTestId('redirect-from-path')).toHaveValue('');
+    expect(screen.getByTestId('redirect-from-path')).toBeEnabled();
+    await userEvent.type(screen.getByTestId('redirect-from-path'), '/new');
+    await userEvent.click(screen.getByRole('radio', { name: en.redirects.targetPath }));
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/my');
+    await userEvent.click(screen.getByRole('button', { name: en.redirects.submit }));
+    await waitFor(() => expect(backend.created).toEqual([{
+      fromPath: '/new', target: { kind: 'path', path: '/my' }, permanent: false, locked: false,
+    }]));
+    expect(backend.updated).toEqual([]);
+    expect(await findToast('success')).toHaveTextContent(en.redirects.created({ fromPath: '/course/javascript' }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+  });
+
   it('lists redirects with their kind, origin, hits, and lock state', async () => {
     installBackend([
       redirect({ hitCount: 17, locked: true }),

@@ -11,6 +11,31 @@ import { ConsumerSalesCard } from './ConsumerSalesCard.js';
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('ConsumerSalesCard', () => {
+  it('reloads the same month and blocks download until the preview refreshes', async () => {
+    let requests = 0;
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    server.use(http.get('/api/orders/consumer-sales-summary', async () => {
+      requests += 1;
+      if (requests === 2) await pending;
+      const value = { orderCount: requests, lineCount: requests, netCents: requests * 100, vatCents: 0, grossCents: requests * 100 };
+      return HttpResponse.json({ ok: true, data: { from: '2026-09-01', to: '2026-09-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: value, orderIds: [], orders: [] } });
+    }));
+    renderWithProviders(<ConsumerSalesCard />);
+    fireEvent.change(screen.getByLabelText(en.sales.consumerSalesMonth), { target: { value: '2026-09' } });
+    const load = screen.getByRole('button', { name: en.sales.consumerSalesLoad });
+    const download = screen.getByRole('button', { name: en.sales.consumerSalesDownload });
+    await userEvent.click(load);
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText(en.sales.consumerSalesTotal).closest('tr')).toHaveTextContent('PLN 1.00');
+    await userEvent.click(load);
+    await waitFor(() => expect(requests).toBe(2));
+    expect(download).toBeDisabled();
+    release();
+    await waitFor(() => expect(within(table).getByText(en.sales.consumerSalesTotal).closest('tr')).toHaveTextContent('PLN 2.00'));
+    await waitFor(() => expect(download).toBeEnabled());
+  });
+
   it('makes no request before month submission, shows the range and downloads that month', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-09-30T22:00:00Z'));

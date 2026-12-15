@@ -55,11 +55,12 @@ export const ConsumerSalesCard = () => {
         event.preventDefault();
         if (draftRange === null) return;
         setExportError(null);
-        setSubmittedMonth(month);
+        if (month === submittedMonth) void summary.refetch();
+        else setSubmittedMonth(month);
       }}>
         <TextField type="month" label={t.sales.consumerSalesMonth} placeholder="YYYY-MM" value={month} onChange={(event) => setMonth(event.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
         <Button type="submit" disabled={draftRange === null || summary.isFetching}>{t.sales.consumerSalesLoad}</Button>
-        <Button disabled={range === null || month !== submittedMonth || summary.isPending || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
+        <Button disabled={range === null || month !== submittedMonth || summary.isPending || summary.isFetching || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
       </Stack>
       {range === null ? <Typography color="text.secondary">{t.sales.consumerSalesChooseMonth}</Typography> : <>
         <Typography data-testid="consumer-sales-range">{t.sales.consumerSalesRange({ from: range.from, to: range.to })}</Typography>

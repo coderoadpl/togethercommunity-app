@@ -29,7 +29,7 @@ const renderLessonsAt = async (initialEntry = '/panel/lessons', secrets: TenantS
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
 };
 
 const referencesPayload = (courses: Array<{ courseId: string; courseName: string; publiclyVisible: boolean }>) => ({
@@ -105,6 +105,34 @@ describe('LessonsSection pagination', { timeout: 15000 }, () => {
 });
 
 describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
+  it.each(['save', 'leave'])('validates duration without truncating on %s and permits clearing it', async (mode) => {
+    const existing: CourseLesson = { id: 'lesson-1', tenantId: 't1', name: 'Intro lesson', isPreview: false, contents: [], durationMinutes: 12, legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    const requests: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        requests.push(input);
+        return HttpResponse.json({ ok: true, data: { lesson: existing } });
+      }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/lesson-1');
+    const duration = await screen.findByLabelText(en.lessons.durationLabel);
+    for (const value of ['1.5', '0', '-1']) {
+      fireEvent.change(duration, { target: { value } });
+      if (mode === 'leave' && screen.queryByRole('dialog') === null) void router.navigate({ to: '/panel/lessons' });
+      await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.studioEditor.save }));
+      await screen.findByText(en.lessons.durationInvalid);
+      expect(requests).toEqual([]);
+      expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
+      if (mode === 'leave') await userEvent.click(screen.getByRole('button', { name: en.studioEditor.stay }));
+    }
+    fireEvent.change(duration, { target: { value: '' } });
+    if (mode === 'leave') void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.studioEditor.save }));
+    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ durationMinutes: null })]));
+  });
+
   it('uploads an attachment directly to storage and completes the lesson record', async () => {
     const lesson: CourseLesson = {
       id: 'lesson-1',

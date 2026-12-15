@@ -3370,6 +3370,7 @@ export const pl: Messages = {
     noBlocks: 'Brak bloków.',
     blockTypeLabel: 'Typ bloku',
     durationLabel: 'Czas trwania (minuty)',
+    durationInvalid: 'Wpisz dodatnią, całkowitą liczbę minut albo pozostaw czas trwania pusty.',
     durationHelper: 'Widoczny w programie kursu, np. „12 min”.',
     previewLabel: 'Bezpłatna lekcja próbna',
     previewHelper: 'Każdy może otworzyć tę lekcję bez zakupu kursu i bez logowania.',

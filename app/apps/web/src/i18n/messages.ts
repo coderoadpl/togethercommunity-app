@@ -2782,6 +2782,7 @@ export interface Messages {
     noBlocks: string;
     blockTypeLabel: string;
     durationLabel: string;
+    durationInvalid: string;
     durationHelper: string;
     previewLabel: string;
     previewHelper: string;

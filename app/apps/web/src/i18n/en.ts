@@ -3322,6 +3322,7 @@ export const en: Messages = {
     noBlocks: 'No blocks yet.',
     blockTypeLabel: 'Block type',
     durationLabel: 'Duration (minutes)',
+    durationInvalid: 'Enter a positive whole number of minutes, or leave the duration empty.',
     durationHelper: 'Shown in the course program, e.g. "12 min".',
     previewLabel: 'Free preview lesson',
     previewHelper: 'Anyone can open this lesson without purchasing the course or signing in.',

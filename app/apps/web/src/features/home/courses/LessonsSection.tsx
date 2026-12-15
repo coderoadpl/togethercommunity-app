@@ -590,9 +590,9 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
     setValidationError(null);
     const parsed = parseBlocks(blocks, t);
     if (!parsed.ok) { setValidationError(parsed.message); return false; }
+    const durationMinutes = duration === '' ? null : Number(duration);
+    if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); return false; }
     if (!await shared.confirm()) return false;
-    const minutes = Number.parseInt(duration, 10);
-    const durationMinutes = Number.isInteger(minutes) && minutes > 0 ? minutes : null;
     try {
       const saved = created ?? (lesson ? await updateLesson.mutateAsync({ id: lesson.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
       setBaseline({ name, duration, isPreview, blocks });

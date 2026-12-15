@@ -698,6 +698,27 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('keeps an opened inspector through initial saved layout hydration only', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width:1208px)', media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
+    const coldOrder = order('cold', { memberName: 'Cold buyer' });
+    const recorded = serve(savedLayout, [coldOrder]);
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/panel/list-layouts/orders', async () => { await pending; return HttpResponse.json({ ok: true, data: { layout: savedLayout } }); }),
+      http.get('/api/orders/cold', () => HttpResponse.json({ ok: true, data: { order: coldOrder, invoice: null } })),
+    );
+    const { router } = await render();
+    await userEvent.click(await screen.findByTestId('sales-order-link'));
+    const inspector = await screen.findByTestId('order-inspector');
+    await within(inspector).findByRole('heading', { name: /Cold buyer ·/u });
+    release();
+    await waitFor(() => expect(recorded.list.at(-1)?.get('sortBy')).toBe('amountCents'));
+    expect(screen.getByTestId('order-inspector')).toBe(inspector);
+    await act(async () => { await router.navigate({ to: '/panel/sales', search: { status: 'refunded' } }); });
+    await waitFor(() => expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument());
+  });
+
   it('does not advance the packing queue after sending an invoice', async () => {
     const { router } = await renderSales();
     server.use(

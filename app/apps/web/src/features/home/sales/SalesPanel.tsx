@@ -190,8 +190,11 @@ export const SalesPanel = () => {
   const sort = orderSort(layout);
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
   const inspectorQuery = JSON.stringify(listFilters);
-  const [previousInspectorQuery, setPreviousInspectorQuery] = useState(inspectorQuery);
-  if (previousInspectorQuery !== inspectorQuery) { setPreviousInspectorQuery(inspectorQuery); selectInspector(null); }
+  const [previousInspectorQuery, setPreviousInspectorQuery] = useState({ query: inspectorQuery, hydrated: saved.hydrated });
+  if (previousInspectorQuery.query !== inspectorQuery || previousInspectorQuery.hydrated !== saved.hydrated) {
+    setPreviousInspectorQuery({ query: inspectorQuery, hydrated: saved.hydrated });
+    if (previousInspectorQuery.query !== inspectorQuery && (previousInspectorQuery.hydrated || !saved.hydrated)) selectInspector(null);
+  }
   const scan = useHeldInvoiceScan(listFilters, heldView);
   const heldRows = [...scan.rows].sort((a, b) => {
     const difference = sort?.field === 'amountCents' ? a.amountCents - b.amountCents : Date.parse(a.createdAt) - Date.parse(b.createdAt);

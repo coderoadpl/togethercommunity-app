@@ -123,5 +123,5 @@ export const useSavedGridLayout = ({ tenantId, userId, listId, schema, readOnly 
     write(session, revision, operations.reset, false);
   };
 
-  return { layout, change, reset, saveError: current?.error ?? null };
+  return { layout, change, reset, hydrated: !scope.writable || saved.isFetched, saveError: current?.error ?? null };
 };

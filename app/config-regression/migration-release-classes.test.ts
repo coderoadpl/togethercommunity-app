@@ -49,6 +49,13 @@ describe('migration release class detector', () => {
     expect(detectMigrationReleaseClass(sql)).toBe('window');
   });
 
+  it('ends line comments at a bare carriage return and rejects a weaker declaration', () => {
+    const sql = `ALTER TABLE t ADD COLUMN c integer; -- note${String.fromCharCode(13)}DROP TABLE widgets;`;
+    expect(detectMigrationReleaseClass(sql)).toBe('window');
+    const root = fixture({ '0197_widgets.sql': sql }, { '0197_widgets.sql': { class: 'additive-safe' } });
+    expect(lintMigrationReleaseClasses(root)).toEqual([expect.stringContaining('weaker than minimum window')]);
+  });
+
   it('requires a window for a non-concurrent index on an existing table', () => {
     expect(detectMigrationReleaseClass('CREATE INDEX widgets_idx ON widgets (id);')).toBe('window');
   });

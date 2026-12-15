@@ -23,7 +23,7 @@ const nullableColumn = new RegExp(`^alter table ${relation} add (?:column )?${id
 const enumType = new RegExp(`^create type ${relation} as enum \\( (?:'\\?'(?: , '\\?')*) \\)$`);
 
 const sqlStatements = (sql: string): string[] | undefined => {
-  const token = /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|[eE]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<dollar>\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$)[\s\S]*?\k<dollar>|[a-zA-Z_][a-zA-Z0-9_$]*|[0-9]+|[^\s]/gy;
+  const token = /\s+|--[^\r\n]*|\/\*[\s\S]*?\*\/|[eE]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(?<dollar>\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$)[\s\S]*?\k<dollar>|[a-zA-Z_][a-zA-Z0-9_$]*|[0-9]+|[^\s]/gy;
   const statements: string[] = [];
   let words: string[] = [];
   let offset = 0;

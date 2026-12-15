@@ -926,7 +926,7 @@ describe('order inspector', () => {
     const user = userEvent.setup();
     const heldRows = ['first', 'second', 'third'].map((id) => order(id, { invoice: heldInvoice(id) }));
     const recorded = serve(null, heldRows, 50);
-    let release = () => undefined;
+    let release: () => void = () => undefined;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const sends: string[] = [];
     server.use(http.post('/api/orders/:orderId/invoice/send', async ({ params }) => {

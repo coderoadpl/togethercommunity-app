@@ -1,4 +1,4 @@
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -10,25 +10,36 @@ import { server } from '../../test/server.js';
 import { sampleBundleOrder, sampleBundleProducts } from '../../test/sales-link-fixtures.js';
 import { CommandPalette } from './CommandPalette.js';
 import { PanelContextProvider } from './panel-context.js';
+import { PanelCourseDetailRoute, PanelMemberDetailRoute } from './panel-routes.js';
 
 const member = { id: 'm1', email: 'alex@example.org', displayName: 'Alex Reader', tags: [], marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-10-08T10:00:00.000Z', deletedAt: null, productIds: [], activeProductIds: [] };
 const createdAt = '2026-10-08T10:00:00.000Z';
 
-const renderPalette = async (role: 'owner' | 'admin' = 'owner') => {
+const courses = ['c1', 'c2'].map((id, index) => ({ id, tenantId: 't1', name: `Reader course ${String(index + 1)}`, description: `Description ${id}`, imageUrl: null, moduleOrder: [], legacyId: null, createdAt }));
+const secondMember = { ...member, id: 'm2', email: 'jordan@example.org', displayName: 'Jordan Reader' };
+
+const renderPalette = async (role: 'owner' | 'admin' = 'owner', initialEntry = '/', realDetails = false) => {
   const searches: string[] = [];
   server.use(
     http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: sampleBundleProducts } })),
-    http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [{ id: 'c1', tenantId: 't1', name: 'Reader course', description: '', imageUrl: null, moduleOrder: [], legacyId: null, createdAt }] } })),
+    http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: realDetails ? courses : [{ ...courses[0], name: 'Reader course' }] } })),
+    http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+    http.get('/api/download-copies', () => HttpResponse.json({ ok: true, data: { copies: [] } })),
+    http.get('/api/members/:id/grants', () => HttpResponse.json({ ok: true, data: { grants: [] } })),
+    http.get('/api/members/:id/commerce', () => HttpResponse.json({ ok: true, data: { purchases: [], activeSubscriptions: [] } })),
+    http.get('/api/members/:id/timeline', () => HttpResponse.json({ ok: true, data: { events: [] } })),
+    http.get('/api/members/:id/learning-summary', () => HttpResponse.json({ ok: true, data: { summary: { lastActivityAt: null, courses: [] } } })),
+    http.get('/api/members/:id/emails', () => HttpResponse.json({ ok: true, data: { sends: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [{ id: 'l1', tenantId: 't1', name: 'Reader lesson', contents: [], legacyId: null, createdAt }] } })),
-    http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [member] } })),
+    http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: realDetails ? [member, secondMember] : [member] } })),
     http.get('/api/orders', ({ request }) => {
       searches.push(new URL(request.url).searchParams.get('search') ?? '');
       return HttpResponse.json({ ok: true, data: { orders: [sampleBundleOrder], total: 1, page: 1, pageSize: 5 } });
     }),
   );
-  const root = createRootRoute({ component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: role, memberId: null }, email: 'staff@example.org', emailVerified: true }}><CommandPalette /></PanelContextProvider> });
-  const paths = ['/', '/panel/products/new', '/panel/orders/verify/$token', '/panel/courses/$id', '/panel/lessons/$id', '/panel/products/$id', '/panel/members/$id', '/panel/sales/$id', '/panel/products/sales-links', '/panel/settings/redirects'];
-  const router = createRouter({ routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))), history: createMemoryHistory({ initialEntries: ['/'] }) });
+  const root = createRootRoute({ component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: role, memberId: null }, email: 'staff@example.org', emailVerified: true }}><CommandPalette /><Outlet /></PanelContextProvider> });
+  const paths = ['/', '/panel/products/new', '/panel/orders/verify/$token', '/panel/courses/$courseId', '/panel/lessons/$id', '/panel/products/$id', '/panel/members/$memberId', '/panel/sales/$id', '/panel/products/sales-links', '/panel/settings/redirects'];
+  const router = createRouter({ routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path, component: realDetails && path === '/panel/courses/$courseId' ? PanelCourseDetailRoute : realDetails && path === '/panel/members/$memberId' ? PanelMemberDetailRoute : undefined }))), history: createMemoryHistory({ initialEntries: [initialEntry] }) });
   await router.load();
   renderWithProviders(<RouterProvider router={router} />);
   return { router, searches };
@@ -40,6 +51,46 @@ const openPalette = async () => {
 };
 
 describe('CommandPalette', () => {
+  it('discards the previous course draft when the palette changes the course', async () => {
+    const saved: unknown[] = [];
+    await renderPalette('owner', '/panel/courses/c1', true);
+    server.use(http.post('/api/courses/update', async ({ request }) => {
+      saved.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { course: courses[1] } });
+    }));
+    const description = await screen.findByLabelText(en.common.description);
+    await userEvent.clear(description);
+    await userEvent.type(description, 'Unsaved course one');
+    await userEvent.type(await openPalette(), 'Reader course 2');
+    await userEvent.click(await screen.findByRole('option', { name: /Reader course 2/ }));
+    await waitFor(() => expect(screen.getByLabelText(en.common.description)).toHaveValue('Description c2'));
+    await userEvent.type(screen.getByLabelText(en.common.description), ' edited');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await waitFor(() => expect(saved).toEqual([{ id: 'c2', description: 'Description c2 edited' }]));
+  });
+
+  it('clears the previous member grant draft when the palette changes the member', async () => {
+    const saved: unknown[] = [];
+    await renderPalette('owner', '/panel/members/m1', true);
+    server.use(http.post('/api/grants', async ({ request }) => {
+      saved.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { memberId: 'm2', grantId: 'g2', renewed: false } });
+    }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Printed workbook' }));
+    fireEvent.change(screen.getByLabelText(en.members.expiresOptional), { target: { value: '2027-01-01T12:00' } });
+    await userEvent.type(await openPalette(), 'Jordan');
+    await userEvent.click(await screen.findByRole('option', { name: /Jordan Reader/ }));
+    await screen.findByRole('heading', { level: 1, name: secondMember.email });
+    expect(screen.getByRole('combobox', { name: en.members.productLabel })).toHaveTextContent(en.members.selectProduct);
+    expect(screen.getByLabelText(en.members.expiresOptional)).toHaveValue('');
+    expect(screen.getByRole('button', { name: en.members.grant })).toBeDisabled();
+    await userEvent.click(screen.getByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Printed workbook' }));
+    await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+    await waitFor(() => expect(saved).toEqual([{ memberId: 'm2', productId: 'product-1', expiresAt: null }]));
+  });
+
   it.each(['ctrlKey', 'metaKey'] as const)('opens using %s+K, closes with Escape and restores trigger focus', async (modifier) => {
     await renderPalette();
     const trigger = await screen.findByTestId('command-palette-trigger');

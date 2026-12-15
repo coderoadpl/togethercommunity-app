@@ -91,7 +91,7 @@ export const PanelCourseDetailRoute = () => {
   const course = courses.data.courses.find((entry) => entry.id === courseId);
   if (!course) return <Navigate to="/panel/courses" />;
 
-  return <CourseDetail course={course} onBack={back} />;
+  return <CourseDetail key={course.id} course={course} onBack={back} />;
 };
 
 export const PanelLessonsRoute = () => <LessonsSection />;
@@ -130,7 +130,7 @@ export const PanelMemberDetailRoute = () => {
   const member = members.data.members.find((entry) => entry.id === memberId);
   if (!member) return <Navigate to="/panel/members" />;
 
-  return <MemberDetail member={member} onBack={back} />;
+  return <MemberDetail key={member.id} member={member} onBack={back} />;
 };
 
 export const PanelSpacesRoute = () => <SpacesPanel />;

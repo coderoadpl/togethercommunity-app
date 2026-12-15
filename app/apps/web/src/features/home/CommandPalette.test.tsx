@@ -39,7 +39,7 @@ const renderPalette = async (role: 'owner' | 'admin' = 'owner', initialEntry = '
   );
   const root = createRootRoute({ component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: role, memberId: null }, email: 'staff@example.org', emailVerified: true }}><CommandPalette /><Outlet /></PanelContextProvider> });
   const paths = ['/', '/panel/products/new', '/panel/orders/verify/$token', '/panel/courses/$courseId', '/panel/lessons/$id', '/panel/products/$id', '/panel/members/$memberId', '/panel/sales/$id', '/panel/products/sales-links', '/panel/settings/redirects'];
-  const router = createRouter({ routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path, component: realDetails && path === '/panel/courses/$courseId' ? PanelCourseDetailRoute : realDetails && path === '/panel/members/$memberId' ? PanelMemberDetailRoute : undefined }))), history: createMemoryHistory({ initialEntries: [initialEntry] }) });
+  const router = createRouter({ routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path, component: realDetails && path === '/panel/courses/$courseId' ? PanelCourseDetailRoute : realDetails && path === '/panel/members/$memberId' ? PanelMemberDetailRoute : () => null }))), history: createMemoryHistory({ initialEntries: [initialEntry] }) });
   await router.load();
   renderWithProviders(<RouterProvider router={router} />);
   return { router, searches };

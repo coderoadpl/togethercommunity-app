@@ -373,7 +373,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     {children(<ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />)}
     <CheckoutConsentsSection selected={consents} onChange={setConsents} error={consentSave.error} />
     </Stack>
-    <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 16, minWidth: 0 }}>
+    <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 68, minWidth: 0 }}>
       <SectionCard title={t.studioEditor.preview}>
         {coverUrl.trim() ? <Box component="img" src={coverUrl} alt="" sx={{ width: '100%', maxHeight: 240, objectFit: 'cover' }} /> : null}
         <Typography variant="h6">{title}</Typography>

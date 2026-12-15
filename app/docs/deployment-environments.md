@@ -212,15 +212,16 @@ these catalog checks. This is not a SQL privilege simulator: migrations
 that access foreign objects or privileged extensions can still fail during
 execution. The preflight does not grant anything or change deployment settings.
 
-Timeout budgets are transaction-local in both transactions. They are ceilings:
+Timeout budgets are transaction-local in both transactions. They are ceilings
+re-applied at chunk boundaries and before the journal insert. At those points,
 a shorter positive session timeout, including one set by a migration with
 `SET LOCAL`, stays shorter; zero (unlimited), a looser value or a reset to a
-looser default is capped. The ceiling is re-applied at chunk boundaries and
-before the journal insert. A migration that raises a timeout inside one chunk
+looser default is capped. A migration that raises a timeout inside one chunk
 keeps its own value until the next boundary; the runner does not scan or reject
-migration SQL. Budgets also bound advisory and fence lock waits, where the
-existing shorter lock-wait limits still apply. Without a statement budget,
-`statement_timeout` is zero during those waits, as on the default path.
+migration SQL. During advisory and fence waits, `lock_timeout` temporarily
+replaces the session value with the smaller of the runner wait limit and the
+configured lock budget, if any. Without a statement budget, `statement_timeout`
+is zero during those waits, as on the default path.
 
 A refusal prints one line and exits 1. Identity, role, pending-list, journal and
 privilege refusals in the first transaction, including the locked legacy-row

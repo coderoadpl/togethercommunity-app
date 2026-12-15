@@ -41,6 +41,7 @@ export interface LoadResult extends PlannedLoad {
   byteIdenticalToGolden: boolean;
   countedPixelsVsGolden: number | null;
   comparisonReason: string | null;
+  comparisonReused: boolean;
   failure: string | null;
   gapMilliseconds: number;
   milliseconds: number;
@@ -107,6 +108,17 @@ export const readPageSignals = (page: Page) => page.evaluate((clusters) => {
   };
 }, CLUSTERS);
 
+interface CachedComparison { countedPixels: number | null; reason: string | null }
+export const compareCapturedPng = (cache: Map<string, CachedComparison>, key: string, options: Parameters<typeof comparePng>[0], compare = comparePng) => {
+  const cached = cache.get(key);
+  if (cached) return { ...cached, reused: true };
+  let countedPixels: number | null = null;
+  const failure = compare({ ...options, onCompared: (pixels) => { countedPixels = pixels; } });
+  const measured = { countedPixels, reason: failure?.reason ?? null };
+  cache.set(key, measured);
+  return { ...measured, reused: false };
+};
+
 const hash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 const amplifyGap = async (page: Page, output: string) => {
   const { shapes, ...signals } = await readPageSignals(page);
@@ -139,6 +151,7 @@ export const runExperiment = async (): Promise<void> => {
   const plan = planLoads();
   const results: LoadResult[] = [];
   const crashes: string[] = [];
+  const comparisons = new Map<string, CachedComparison>();
   const captures = new Map<string, Awaited<ReturnType<typeof createStorybookCapture>>>();
   const spec = componentScreens.find((entry) => entry.name === 'telemetry-overview');
   if (!spec || spec.fullPage !== true || spec.mask !== undefined) throw new Error('Unexpected telemetry capture inventory');
@@ -151,7 +164,7 @@ export const runExperiment = async (): Promise<void> => {
     return {
       measurement: 'shipped-clip-capture', platform: process.platform, browserVersion: browser?.version(), rasterizationFacts,
       gateSequence: GATE_SEQUENCE, gateSequenceDeviation: '', controlPixelHashes: CONTROL_PIXEL_HASHES,
-      comparison: { threshold: 0, includeAA: false, limit: 10 },
+      comparison: { threshold: 0, includeAA: false, limit: 10, memoizedBy: 'screen/current-sha256/golden-sha256', measuredPairs: comparisons.size },
       loadsPerArm: LOADS_PER_ARM, plannedLoads: plan.length, completedLoads: results.length,
       milliseconds: performance.now() - startedAt, arms, results, crashes,
       valid: crashes.length === 0 && results.length === plan.length,
@@ -183,7 +196,7 @@ export const runExperiment = async (): Promise<void> => {
       const currentPath = join(output, 'load.png');
       const diffPath = join(output, 'diff.png');
       const baselinePath = resolve('tasks/visual-goldens', `${planned.screen}.png`);
-      const result: LoadResult = { ...planned, sha256: null, pixelSha256: null, byteIdenticalToGolden: false, countedPixelsVsGolden: null, comparisonReason: null, failure: null, gapMilliseconds: 0, milliseconds: 0 };
+      const result: LoadResult = { ...planned, sha256: null, pixelSha256: null, byteIdenticalToGolden: false, countedPixelsVsGolden: null, comparisonReason: null, comparisonReused: false, failure: null, gapMilliseconds: 0, milliseconds: 0 };
       const loadStartedAt = performance.now();
       let gap: Awaited<ReturnType<typeof amplifyGap>> | undefined;
       try {
@@ -208,11 +221,16 @@ export const runExperiment = async (): Promise<void> => {
           }
           const png = readFileSync(currentPath);
           result.sha256 = hash(png);
-          result.byteIdenticalToGolden = png.equals(readFileSync(baselinePath));
+          const golden = readFileSync(baselinePath);
+          result.byteIdenticalToGolden = png.equals(golden);
           result.pixelSha256 = hash(await sharp(png).ensureAlpha().raw().toBuffer());
-          const comparison = comparePng({ file: planned.screen, baselinePath, currentPath, diffPath, missingBaselineReason: 'Missing golden', onCompared: (pixels) => { result.countedPixelsVsGolden = pixels; } });
-          result.comparisonReason = comparison?.reason ?? null;
           const savedPath = join(output, `${planned.screen}--${result.sha256}.png`);
+          if (existsSync(savedPath) && !png.equals(readFileSync(savedPath))) throw new Error('Different PNG bytes share a hash');
+          const comparisonKey = `${planned.screen}/${result.sha256}/${hash(golden)}`;
+          const comparison = compareCapturedPng(comparisons, comparisonKey, { file: planned.screen, baselinePath, currentPath, diffPath, missingBaselineReason: 'Missing golden' });
+          result.countedPixelsVsGolden = comparison.countedPixels;
+          result.comparisonReason = comparison.reason;
+          result.comparisonReused = comparison.reused;
           if (!existsSync(savedPath)) renameSync(currentPath, savedPath);
           const diagnostics = await page.evaluate(() => ({ fixtureErrors: document.documentElement.dataset['fixtureErrors'], text: document.body.innerText.slice(0, 2000) }));
           const fields = captureDiagnosticFields({ ...diagnostics, pageErrors: errors });

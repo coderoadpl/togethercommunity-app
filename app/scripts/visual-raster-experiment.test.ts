@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { componentScreens } from './storybook-component-screens.js';
-import { ARMS, CONTROL_PIXEL_HASHES, controlShowedSecondRendering, GATE_SEQUENCE, LOADS_PER_ARM, planLoads, SCREENS, summarizeArm, withinDeadline, type LoadResult } from './visual-raster-experiment.js';
+import { ARMS, compareCapturedPng, CONTROL_PIXEL_HASHES, controlShowedSecondRendering, GATE_SEQUENCE, LOADS_PER_ARM, planLoads, SCREENS, summarizeArm, withinDeadline, type LoadResult } from './visual-raster-experiment.js';
 
 const result = (overrides: Partial<LoadResult> = {}): LoadResult => ({
   screen: SCREENS[0], arm: 'gate', load: 1, sha256: 'aaa', pixelSha256: 'pixels',
-  byteIdenticalToGolden: true, countedPixelsVsGolden: 0, comparisonReason: null,
+  byteIdenticalToGolden: true, countedPixelsVsGolden: 0, comparisonReason: null, comparisonReused: false,
   failure: null, gapMilliseconds: 0, milliseconds: 10, ...overrides,
 });
 const source = readFileSync(join(import.meta.dirname, 'visual-raster-experiment.ts'), 'utf8');
@@ -70,12 +70,29 @@ describe('shipped clip capture measurement probe', () => {
 
   it('compares each written file and retains only the first PNG per distinct hash', () => {
     expect(source).toContain('result.sha256 = hash(png);');
-    expect(source).toContain('result.byteIdenticalToGolden = png.equals(readFileSync(baselinePath));');
-    expect(source).toContain('const comparison = comparePng(');
+    expect(source).toContain('result.byteIdenticalToGolden = png.equals(golden);');
+    expect(source).toContain('const failure = compare({ ...options, onCompared:');
+    expect(source).toContain('const comparisonKey = `${planned.screen}/${result.sha256}/${hash(golden)}`;');
+    expect(source).toContain("if (existsSync(savedPath) && !png.equals(readFileSync(savedPath))) throw new Error('Different PNG bytes share a hash');");
     expect(source).toContain('if (!existsSync(savedPath)) renameSync(currentPath, savedPath);');
     expect(source).toContain('results.push(result);');
     expect(source).toContain('if (crashes.length > 0) process.exitCode = 1;');
     expect(source).not.toContain('if (!summary().targetMet)');
+  });
+
+  it('reuses only the unchanged comparator result for an identical current/golden pair', () => {
+    const cache = new Map();
+    const options = { file: 'screen', baselinePath: 'golden.png', currentPath: 'current.png', diffPath: 'diff.png', missingBaselineReason: 'Missing golden' };
+    const compare = vi.fn((options: { onCompared?: (pixels: number) => void }) => {
+      options.onCompared?.(11);
+      return { file: 'screen', reason: '11 px differ' };
+    });
+    expect(compareCapturedPng(cache, 'screen/current/golden', options, compare)).toEqual({ countedPixels: 11, reason: '11 px differ', reused: false });
+    expect(compareCapturedPng(cache, 'screen/current/golden', options, compare)).toEqual({ countedPixels: 11, reason: '11 px differ', reused: true });
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(compareCapturedPng(cache, 'screen/current/changed-golden', options, compare).reused).toBe(false);
+    expect(compareCapturedPng(cache, 'screen/changed-current/golden', options, compare).reused).toBe(false);
+    expect(compare).toHaveBeenCalledTimes(3);
   });
 
   it('bounds a hanging load without retrying it', async () => {

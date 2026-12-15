@@ -407,7 +407,8 @@ describe('IntegrationsPanel', () => {
     expect(email).not.toHaveTextContent(`${en.marketing.transactionalHeading}: ${en.marketing.blocked}`);
 
     await openTab(en.integrations.tabStripe);
-    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
     await screen.findByTestId('payment-test-result');
     await openTab(en.integrations.tabConnections);
     expect(await screen.findByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.testPassed);
@@ -467,15 +468,31 @@ describe('IntegrationsPanel', () => {
       { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
       { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
     ], defaultSettings, mode);
-    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
     await screen.findByTestId('payment-test-result');
     await userEvent.type(screen.getByTestId('stripe-restricted-key'), 'rk_live_replacement2345');
     await userEvent.click(screen.getByTestId('stripe-configure'));
     await screen.findByTestId('stripe-configured');
+    await waitFor(() => expect(screen.queryByTestId('payment-test-result')).not.toBeInTheDocument());
     await openTab(en.integrations.tabConnections);
     const row = await screen.findByTestId('connection-stripe-live');
     expect(row).toHaveTextContent(en.integrations.notTested);
     expect(row).not.toHaveTextContent(en.integrations.testPassed);
+  });
+
+  it('clears the displayed payment test result after removing Stripe keys', async () => {
+    renderPanel([
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ], defaultSettings, 'live');
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
+    await screen.findByTestId('payment-test-result');
+    await userEvent.click(screen.getByTestId('stripe-remove'));
+    await userEvent.click(screen.getByTestId('stripe-remove-confirm'));
+    await waitFor(() => expect(screen.getByTestId('stripe-key-status')).toHaveTextContent(en.integrations.notConfigured));
+    expect(screen.queryByTestId('payment-test-result')).not.toBeInTheDocument();
   });
 
   it.each(['production', 'sandbox'] as const)('opens Furgonetka in the %s slot and saves to that slot', async (slot) => {
@@ -519,7 +536,8 @@ describe('IntegrationsPanel', () => {
     await waitFor(() => expect(row).toHaveTextContent(en.integrations.stripeLiveSlotTestKey));
     expect(within(row).getByText(en.integrations.notConfigured)).toBeInTheDocument();
     await openTab(en.integrations.tabStripe);
-    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
     await screen.findByTestId('payment-test-result');
     await openTab(en.integrations.tabConnections);
     expect(await screen.findByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.notTested);
@@ -914,7 +932,8 @@ describe('IntegrationsPanel', () => {
       { key: 's3.configuration', maskedPreview: '••••KEY2', updatedAt: '1998-07-12T10:00:00.000Z' },
     ]);
 
-    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
     expect(await screen.findByTestId('payment-test-result')).toHaveTextContent(en.integrations.paymentAvailable);
 
     await openTab(en.integrations.tabEmail);

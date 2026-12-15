@@ -275,6 +275,9 @@ export const StripeTab = () => {
         />
 
         <ProviderTest
+          key={JSON.stringify([stripeMode, storedSecrets
+            ?.filter((secret) => secret.key === 'stripe.restrictedKey' || secret.key === 'stripe.webhookSecret')
+            .map((secret) => [secret.key, secret.updatedAt])])}
           provider="payment"
           ready={stripeReady}
           hint={t.integrations.saveKeysFirst}

@@ -10,9 +10,9 @@ import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreens, componentStoryId } from './storybook-component-screens.js';
-import { pageScreens, pageStoryId } from './storybook-page-screens.js';
+import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { assertRasterPinActive } from './storybook-raster-pin.js';
-import { includesViewport, VIEWPORTS, type ScreenSpec } from './visual-screen-inventory.js';
+import { includesViewport, SCREENS, VIEWPORTS, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
 
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
@@ -23,7 +23,7 @@ const CLEANUP_BUDGET_MS = 30_000;
 export const ACTIVE_ARMS = ['amp-control', 'amp-clips', 'wait-control'] as const;
 export const ARMS = ACTIVE_ARMS;
 export type Arm = (typeof ARMS)[number];
-export const STORY_SELECTION = [{ screen: 'telemetry-overview', viewport: 'desktop' }] as const;
+export const STORY_SELECTION = [{ screen: 'telemetry-overview', viewport: 'mobile' }, { screen: 'telemetry-overview', viewport: 'desktop' }] as const;
 export const CLIP_HEIGHT = 900;
 
 export interface PlannedEntry {
@@ -163,6 +163,95 @@ const closeBrowser = async (browser: Browser): Promise<void> => {
   await withinDeadline(performance.now() + 2000, () => browser.close()).catch((error: unknown) => console.error(`Browser cleanup: ${String(error)}`));
 };
 
+export const catalogScreens = (): readonly ScreenSpec[] => [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
+  const screen = SCREENS.find((entry) => entry.name === name);
+  if (!screen) throw new Error(`Missing server HTML screen ${name}`);
+  return {
+    ...screen,
+    ready: async (page) => { await page.frameLocator('iframe').getByTestId(name).waitFor({ timeout: 20000 }); },
+    settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; }); },
+  } satisfies ScreenSpec;
+})];
+
+export const catalogOrder = (name: string): number => {
+  const componentIndex = componentScreens.findIndex((entry) => entry.name === name);
+  return componentIndex === -1 ? SCREENS.findIndex((entry) => entry.name === name) : SCREENS.length + componentIndex;
+};
+
+interface CatalogRecord {
+  pass: string;
+  story: string;
+  width: number;
+  height: number;
+  pageHeight: number;
+  countedPixels: number | null;
+  withinLimit: boolean;
+  pixelIdentical: boolean;
+  byteIdentical: boolean;
+  sha256: string;
+  pixelSha256: string;
+  milliseconds: number;
+}
+
+const runCatalog = async (browser: Browser, port: number, output: string, deadline: number, dryRun: boolean, records: CatalogRecord[]) => {
+  const all = catalogScreens();
+  const selected = dryRun ? all.filter((spec) => spec.name === 'telemetry-overview' || spec.name === [...serverHtmlScreenNames][0]) : all;
+  const expected = selected.reduce((count, spec) => count + VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).length, 0);
+  const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(resolve('storybook-static/index.json'), 'utf8')));
+  for (const spec of selected) for (const viewport of VIEWPORTS.filter((viewport) => includesViewport(spec, viewport))) {
+    const id = componentStoryId(spec.name) ?? pageStoryId(spec.name, viewport.name);
+    if (index.entries[id]?.type !== 'story') throw new Error(`Missing catalog story: ${id}`);
+    readFileSync(resolve('tasks/visual-goldens', `${spec.name}--shadcn--${viewport.name}.png`));
+  }
+  for (const pass of ['full', 'clips']) {
+    const directory = join(output, `catalog-${pass}`);
+    mkdirSync(directory, { recursive: true });
+    for (const viewport of VIEWPORTS) for (const auth of ['public', 'member', 'member-free', 'creator'] as const) {
+      const specs = selected.filter((entry) => entry.auth === auth && includesViewport(entry, viewport))
+        .sort((left, right) => catalogOrder(left.name) - catalogOrder(right.name));
+      if (specs.length === 0) continue;
+      if (performance.now() >= deadline) return { expected, complete: false };
+      const sharedCapture = await createStorybookCapture(browser, viewport);
+      try {
+        for (const spec of specs) {
+          if (performance.now() >= deadline) return { expected, complete: false };
+          const capture = spec.isolateCapture ? await createStorybookCapture(browser, viewport) : sharedCapture;
+          try {
+            await withinDeadline(Math.min(deadline, performance.now() + ENTRY_BUDGET_MS), async () => {
+              const started = performance.now();
+              const story = `${spec.name}--shadcn--${viewport.name}`;
+              const currentPath = join(directory, `${story}.png`);
+              capture.errors.length = 0;
+              await prepareStorybookCapture(capture.page, spec, viewport.name, port, false);
+              const dimensions = pass === 'clips' ? await capture.page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })) : null;
+              const tiled = dimensions ? await captureClips(capture.page, spec, spec.fullPage ? dimensions.width : viewport.width, spec.fullPage ? dimensions.height : viewport.height) : null;
+              const png = tiled?.png ?? await screenshotStorybookCapture(capture.page, spec);
+              if (png.length <= (spec.minBytes ?? 10 * 1024)) throw new Error(`Invalid catalog screenshot size: ${story}`);
+              writeFileSync(currentPath, png);
+              let countedPixels: number | null = null;
+              const baselinePath = resolve('tasks/visual-goldens', `${story}.png`);
+              const failure = dryRun ? null : comparePng({ file: story, baselinePath, currentPath, diffPath: join(directory, `diff--${story}.png`), missingBaselineReason: 'Missing golden', onCompared: (pixels) => { countedPixels = pixels; } });
+              const decoded = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+              const baselinePixels = await sharp(baselinePath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+              const diagnostics = await capture.page.evaluate(() => ({ fixtureErrors: document.documentElement.dataset['fixtureErrors'], text: document.body.innerText.slice(0, 2000), pageHeight: document.documentElement.scrollHeight }));
+              const fields = captureDiagnosticFields({ ...diagnostics, pageErrors: capture.errors });
+              if (fields.failsGate) throw new Error(`Catalog diagnostics: ${story}: ${fields.logSuffix}`);
+              const record = { pass, story, width: decoded.info.width, height: decoded.info.height, pageHeight: diagnostics.pageHeight, countedPixels, withinLimit: !dryRun && failure === null, byteIdentical: readFileSync(baselinePath).equals(png), pixelIdentical: decoded.info.width === baselinePixels.info.width && decoded.info.height === baselinePixels.info.height && decoded.data.equals(baselinePixels.data), sha256: hash(png), pixelSha256: hash(decoded.data), milliseconds: performance.now() - started };
+              records.push(record);
+              appendFlushed(join(output, 'catalog.jsonl'), { ...record, reason: failure?.reason ?? null, clips: tiled?.clips ?? [] });
+              console.log(`catalog/${pass}/${story}: ${String(countedPixels)} px, identical=${String(record.pixelIdentical)}`);
+            });
+          } catch (error) {
+            writeFileSync(join(output, 'catalog-error.json'), JSON.stringify({ pass, screen: spec.name, viewport: viewport.name, url: capture.page.url(), errors: capture.errors, error: String(error) }));
+            throw new Error(`Catalog ${pass}/${spec.name}/${viewport.name}: ${String(error)}`);
+          } finally { if (spec.isolateCapture) await capture.context.close(); }
+        }
+      } finally { await sharedCapture.context.close(); }
+    }
+  }
+  return { expected, complete: records.length === expected * 2 };
+};
+
 export const runExperiment = async (dryRun: boolean): Promise<void> => {
   const startedAt = performance.now();
   const totalBudgetMs = dryRun ? 120_000 : TOTAL_BUDGET_MS;
@@ -177,7 +266,11 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
     if (!spec || !viewport || !includesViewport(spec, viewport)) throw new Error(`Missing capture inventory: ${selected.screen}/${selected.viewport}`);
     return { story: `${spec.name}--shadcn--${viewport.name}`, spec, viewport, id: componentStoryId(spec.name) ?? pageStoryId(spec.name, viewport.name) };
   });
-  const plan = planEntries(stories.map(({ story }) => story), dryRun ? 1 : LAUNCHES, dryRun ? 1 : LOADS_PER_LAUNCH, 1);
+  const plan = stories.flatMap(({ story }, storyIndex) => planEntries([story], 1, dryRun ? 1 : 200, 1)
+    .filter((entry) => entry.arm !== 'wait-control').map((entry) => ({ ...entry, launch: storyIndex + 1 })));
+  const catalog: CatalogRecord[] = [];
+  let catalogStatus = { expected: 0, complete: false };
+  let mobileDeadline = deadline;
   const samples: Sample[] = [];
   const launches: Launch[] = [];
   const entries: EntryResult[] = [];
@@ -188,16 +281,16 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
   let comparisonsComplete = false;
   const pngPath = (story: string, sha256: string) => join(output, `${story}--${sha256}.png`);
   const summary = () => ({
-    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'amplified-clips', finalRepaint: false,
+    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'whole-catalog-clips', finalRepaint: false, catalogStatus, catalog,
     milliseconds: performance.now() - startedAt, rasterMode: 'gate-default',
     comparison: { threshold: 0, includeAA: false, limit: 10, goldenPlatform: 'darwin', currentPlatform: process.platform, goldenEvidenceValid: process.platform === 'darwin' },
     stories: stories.flatMap(({ story, spec, viewport, id }) => ARMS.map((arm) => ({
       ...summarizeStory(story, arm, samples), screen: spec.name, viewport, storyId: id,
       ...comparisons.get(`${arm}/${story}`), entries: entries.filter((entry) => entry.story === story && entry.arm === arm),
     }))),
-    totals: { plannedLaunches: dryRun ? 1 : LAUNCHES, launches: launches.length, plannedLoads: plan.length, loads: samples.length },
+    totals: { plannedLaunches: stories.length + 1, launches: launches.length, plannedLoads: plan.length, loads: samples.length },
     notRun: notRunEntries(plan, samples), launches, cutOff, comparisonsComplete,
-    valid: errors.length === 0 && comparisonsComplete && launches.length > 0 && launches.every((launch) => launch.valid === true) && samples.length > 0,
+    valid: errors.length === 0 && comparisonsComplete && catalogStatus.complete && launches.length > 0 && launches.every((launch) => launch.valid === true),
     error: errors.length === 0 ? null : errors.join('; '),
   });
   const writeSummary = () => writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
@@ -211,8 +304,24 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
     const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(resolve('storybook-static/index.json'), 'utf8')));
     for (const story of stories) if (index.entries[story.id]?.type !== 'story') throw new Error(`Missing built story: ${story.id}`);
     server = await startStorybookServer();
+    if (process.platform === 'linux') {
+      const available = Number(/MemAvailable:\s+(\d+)/u.exec(readFileSync('/proc/meminfo', 'utf8'))?.[1]) / 1024;
+      if (available < 2500) throw new Error(`Insufficient browser headroom: ${String(Math.round(available))} MB`);
+    }
+    browser = await launchStorybookBrowser();
+    const catalogFacts = await readRasterizationFacts(browser);
+    if (process.platform === 'darwin') assertRasterPinActive(catalogFacts);
+    const catalogLaunch: Launch = { launch: 0, browserVersion: browser.version(), featureStatus: catalogFacts.featureStatus, driverBugWorkarounds: catalogFacts.driverBugWorkarounds, valid: true, error: null };
+    launches.push(catalogLaunch);
+    appendFlushed(join(output, 'launches.jsonl'), catalogLaunch);
+    catalogStatus = await runCatalog(browser, server.port, output, deadline, dryRun, catalog);
+    writeSummary();
+    await closeBrowser(browser);
+    browser = undefined;
+    mobileDeadline = performance.now() + (deadline - performance.now()) / 2;
     for (const planned of plan) {
-      if (performance.now() >= deadline) { cutOff = true; break; }
+      if (!catalogStatus.complete || performance.now() >= deadline) { cutOff = true; break; }
+      if (planned.story.endsWith('--mobile') && performance.now() >= mobileDeadline) continue;
       if (activeLaunch !== planned.launch) {
         if (browser) await closeBrowser(browser);
         browser = undefined;
@@ -315,7 +424,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           let result = cache.get(`${story}/${sha256}`);
           if (!result) {
             let pixels: number | null = null;
-            const failure = comparePng({ file: story, baselinePath: resolve('tasks/visual-goldens', `${story}.png`), currentPath: pngPath(story, sha256), diffPath: join(output, `diff--${story}--${sha256}.png`), missingBaselineReason: 'Missing golden', onCompared: (count) => { pixels = count; } });
+            const failure = dryRun ? { file: story, reason: 'Comparison skipped in dry-run' } : comparePng({ file: story, baselinePath: resolve('tasks/visual-goldens', `${story}.png`), currentPath: pngPath(story, sha256), diffPath: join(output, `diff--${story}--${sha256}.png`), missingBaselineReason: 'Missing golden', onCompared: (count) => { pixels = count; } });
             result = { pixels, reason: failure?.reason ?? null };
             cache.set(`${story}/${sha256}`, result);
           }

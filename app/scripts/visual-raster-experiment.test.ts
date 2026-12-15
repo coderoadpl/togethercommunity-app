@@ -1,14 +1,27 @@
 import { performance } from 'node:perf_hooks';
+import { readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { includesViewport, VIEWPORTS } from './visual-screen-inventory.js';
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_ARMS, clipBounds, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
+import { ACTIVE_ARMS, catalogScreens, clipBounds, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
 
 const sample = (story: string, arm: Arm, launch: number, load: number, shot: number, sha256 = 'aaa'): Sample =>
   ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
 
 describe('visual clip measurement probe', () => {
-  it('uses the desktop telemetry story and three disjoint arms', () => {
-    expect(STORY_SELECTION).toEqual([{ screen: 'telemetry-overview', viewport: 'desktop' }]);
+  it('uses mobile telemetry before desktop and includes server HTML in the catalog', () => {
+    expect(STORY_SELECTION).toEqual([{ screen: 'telemetry-overview', viewport: 'mobile' }, { screen: 'telemetry-overview', viewport: 'desktop' }]);
+    const screens = catalogScreens();
+    expect(new Set(screens.map((screen) => screen.name)).size).toBe(screens.length);
+    expect(screens.some((screen) => screen.name === 'telemetry-overview')).toBe(true);
+    expect(screens.some((screen) => screen.name === 'hosted-legal-document')).toBe(true);
     expect(ACTIVE_ARMS).toEqual(['amp-control', 'amp-clips', 'wait-control']);
+  });
+
+  it('covers exactly every committed golden', () => {
+    const expected = catalogScreens().flatMap((spec) => VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).map((viewport) => `${spec.name}--shadcn--${viewport.name}.png`));
+    const goldens = readdirSync(resolve('tasks/visual-goldens')).filter((file) => file.endsWith('.png'));
+    expect(expected.sort()).toEqual(goldens.sort());
   });
 
   it('rotates 90 loads per amplified arm and 60 wait controls over three launches', () => {

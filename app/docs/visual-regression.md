@@ -117,12 +117,21 @@ icons of the mobile sales-link offer, and on another capture a mobile survey
 editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
-retried. A full-page capture of a page taller than its viewport is taken as
-consecutive clips one viewport high, from the top down, and joined into one
-image: a single full-page shot of one such page had two renderings on the CI
-runner, depending on the time between the preparation and the shot, while the
-clips gave one result in every measured load. A clip of an unexpected size, or
-a page whose size changes while the clips are taken, fails the run. Panel stories load their shell
+retried. A full-page capture of a page taller than its viewport scrolls each
+band into the real viewport, awaits paint, and takes a plain viewport screenshot.
+The final viewport's overlapping rows are trimmed before the RGBA bands are
+joined and encoded into one PNG. It never requests beyond-viewport screenshot
+clips: those could occasionally return a content-less band under pressure.
+Visible sticky and fixed elements are temporarily pinned to their initial
+rendered document positions, preserving their boxes and stacking order instead
+of repeating them in each band. Their exact inline styles and the original
+scroll position are restored afterwards, including on failure. A positioned box
+that cannot be preserved, or a document wider than the viewport, fails with
+`UnsupportedCaptureLayoutError`. An unexpected band size or a page size change
+also fails. Once all bands have been captured, visible content geometry is
+measured once; a band expected to contain controls, images or text that is
+uniformly the page background fails with `ContentlessCaptureBandError`, naming
+its index and y range. Nothing is retried or recaptured. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 The course and long-curriculum captures repaint the notification bell and its
 badge once the unread count has settled, and other captures repaint the public

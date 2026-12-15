@@ -2,40 +2,40 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { clipBounds } from './storybook-clip-capture.js';
-import { VIEWPORTS } from './visual-screen-inventory.js';
-import { ARMS, creatorReplay, hash, planIterations, SCREENS, uniformContentBackground, withinDeadline } from './visual-raster-experiment.js';
+import { ARMS, compareCapturedPng, hash, LOADS_PER_CELL, METHODS, planLoads, SCREENS, uniformContentBackground, withinDeadline } from './visual-raster-experiment.js';
 
 const source = readFileSync(join(import.meta.dirname, 'visual-raster-experiment.ts'), 'utf8');
 
-describe('gate replay capture candidate measurement', () => {
-  it('plans every arm, mode, screen and iteration once with no amplified full-page control', () => {
-    const plan = planIterations(ARMS, 10, 5);
-    expect(plan).toHaveLength(130);
-    expect(new Set(plan.map(({ arm, mode, screen, iteration }) => `${arm}/${mode}/${screen}/${iteration}`)).size).toBe(130);
+describe('five-cell rotating capture measurement', () => {
+  it('retains the reference cell order and gives each method every load position across three offsets', () => {
+    expect(LOADS_PER_CELL).toBe(30);
+    expect(ARMS).toEqual(['gate', 'gapped', 'control']);
+    const plan = planLoads();
+    expect(plan).toHaveLength(150);
+    expect(new Set(plan.map(({ screen, arm, load }) => `${screen}/${arm}/${load}`)).size).toBe(150);
+    expect(plan.slice(0, 5).map(({ arm }) => arm)).toEqual(['gate', 'gapped', 'control', 'gate', 'gapped']);
+    expect(plan.slice(5, 10).map(({ arm }) => arm)).toEqual(['gapped', 'control', 'gate', 'gapped', 'gate']);
     for (const screen of SCREENS) for (const arm of ARMS) {
-      expect(plan.filter((entry) => entry.screen === screen && entry.arm === arm)).toHaveLength(arm === 'K' ? 5 : 20);
+      const cell = plan.filter((entry) => entry.screen === screen && entry.arm === arm);
+      expect(cell).toHaveLength(screen.endsWith('--mobile') && arm === 'control' ? 0 : 30);
+      if (arm !== 'control') for (const method of METHODS) expect(cell.filter((entry) => entry.method === method)).toHaveLength(10);
     }
-    expect(plan.filter((entry) => entry.arm === 'K').every((entry) => entry.mode === 'faithful')).toBe(true);
+    for (let load = 1; load <= LOADS_PER_CELL; load++) {
+      expect(new Set(plan.filter((entry) => entry.load === load && entry.arm !== 'control').map((entry) => entry.method)).size).toBe(1);
+      expect([0, 1, 2].map((offset) => planLoads(offset).find((entry) => entry.load === load && entry.arm === 'gate')?.method).sort()).toEqual([...METHODS].sort());
+    }
+    expect(plan.filter((entry) => entry.arm === 'control').every((entry) => entry.method === 'K')).toBe(true);
   });
 
-  it('replays the entire creator group through telemetry, including the three final page predecessors', () => {
-    for (const viewport of VIEWPORTS.filter((viewport) => viewport.scope === 'all')) {
-      const replay = creatorReplay(viewport);
-      expect(replay.length).toBeGreaterThan(30);
-      expect(replay.map((spec) => spec.name).slice(-4)).toEqual(['panel-course', 'member-detail', 'member-email-timeline', 'telemetry-overview']);
-      expect(replay.every((spec) => spec.auth === 'creator')).toBe(true);
-      expect(replay.some((spec) => spec.name === 'panel-sales-grid')).toBe(false);
-    }
-  });
-
-  it('serializes the geometry callback without host-only transform helpers under the CI loader', () => {
+  it('serializes the geometry and amplifier callbacks without host-only transform helpers under the CI loader', () => {
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval',
-      "import { measureGeometry } from './scripts/visual-raster-experiment.ts'; await measureGeometry({ evaluate: async (callback) => { console.log(callback.toString()); } });"],
+      "import { measureGeometry, readPageSignals } from './scripts/visual-raster-experiment.ts'; const page = { evaluate: async (callback) => { console.log(callback.toString()); } }; await measureGeometry(page); await readPageSignals(page);"],
     { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('telemetry-overview');
+    expect(result.stdout).toContain('clusterElements');
     expect(result.stdout).not.toContain('__name');
   });
 
@@ -60,21 +60,39 @@ describe('gate replay capture candidate measurement', () => {
     expect(source).toContain('await waitForPaint(page);');
   });
 
-  it('uses the shipped capture unchanged, records all results and moves comparison offline', () => {
-    expect(source).toContain("import { captureScreenshot, clipBounds, stitchClips } from './storybook-clip-capture.js';");
-    expect(source).toContain('await prepareStorybookCapture(capture.page, spec, viewport.name, port, false);');
-    expect(source).toContain('assertRasterPinActive(facts);');
-    expect(source).toContain('browser = await launchStorybookBrowser();');
+  it('keeps one browser and reusable cell contexts, observes after capture, and preserves the full-page control', () => {
+    expect(source).toContain('const key = `${planned.arm}/${planned.screen}`;');
+    expect(source).toContain('captures.set(key, capture);');
+    expect(source).toContain('await prepareStorybookCapture(page, spec, viewport.name, port, false);');
+    expect(source).toContain('assertRasterPinActive(rasterizationFacts);');
+    expect(source.match(/browser = await launchStorybookBrowser\(\)/gu)).toHaveLength(1);
+    expect(source).toContain("if (planned.arm !== 'gate') gap = await amplifyGap(page, output);");
+    expect(source).toContain("if (planned.arm === 'control') {\n            await page.screenshot({ ...options, animations: 'disabled', caret: 'hide', scale: 'css' });");
+    expect(source).toContain('await captureScreenshot({');
+    expect(source).toContain('const png = await page.screenshot(screenshotOptions);');
+    expect(source.indexOf('() => measureGeometry(observedPage)')).toBeGreaterThan(source.indexOf('await captureCandidate(page, planned.method'));
     expect(source).toContain('results.push(result);');
     expect(source).toContain('await recordBands(bands, result, result.geometry, output)');
-    expect(source).toContain('await createVisualCapture(browser, viewport)');
-    expect(source).not.toContain('comparePng');
-    expect(source).not.toContain('visual-png-compare');
     expect(source).not.toContain('retry');
     expect(hash(Buffer.from('pixels'))).toHaveLength(64);
   });
 
-  it('bounds a hanging iteration without capturing again', async () => {
+  it('memoizes the unchanged comparator by the screen and both image hashes', () => {
+    const cache = new Map();
+    const options = { file: 'screen', baselinePath: 'golden.png', currentPath: 'current.png', diffPath: 'diff.png', missingBaselineReason: 'Missing golden' };
+    const compare = vi.fn((options: { onCompared?: (pixels: number) => void }) => {
+      options.onCompared?.(11);
+      return { file: 'screen', reason: '11 px differ' };
+    });
+    expect(compareCapturedPng(cache, 'screen/current/golden', options, compare)).toEqual({ countedPixels: 11, reason: '11 px differ', reused: false });
+    expect(compareCapturedPng(cache, 'screen/current/golden', options, compare)).toEqual({ countedPixels: 11, reason: '11 px differ', reused: true });
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(compareCapturedPng(cache, 'screen/current/changed-golden', options, compare).reused).toBe(false);
+    expect(compare).toHaveBeenCalledTimes(2);
+    expect(source).toContain('const comparisonKey = `${planned.screen}/${result.sha256}/${hash(golden)}`;');
+  });
+
+  it('bounds a hanging load without capturing again', async () => {
     await expect(withinDeadline(performance.now() + 10, () => new Promise<never>(() => undefined))).rejects.toThrow('wall-clock deadline');
     await expect(withinDeadline(performance.now() + 1000, () => Promise.resolve('finished'))).resolves.toBe('finished');
   });

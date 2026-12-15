@@ -12,7 +12,7 @@ import {
   OutlinedInput,
   Switch,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { updateTenantSettingsInputSchema } from '#core/domain/index.js';
 
@@ -37,7 +37,8 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const secrets = useQuery({ ...actions.tenantSecrets, enabled: canEdit });
   const [token, setToken] = useState('');
   const [removeToken, setRemoveToken] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const saveKey = [...actions.updateTenantSettings.mutationKey, 'analytics'];
+  const saving = useIsMutating({ mutationKey: saveKey }) > 0;
   const savedToken = secrets.data?.secrets.some((secret) => secret.key === 'analyticsMetaCapiAccessToken') === true;
   const saveToken = useMutation(actions.setTenantSecret);
   const deleteToken = useMutation(actions.deleteTenantSecret);
@@ -83,6 +84,25 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const requirementsMet = /^\d{8,20}$/.test(value.analyticsMetaPixelId.trim())
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
     && !removeToken && (savedToken || token.trim() !== '');
+  const save = useMutation({
+    mutationKey: saveKey,
+    mutationFn: async () => {
+      if (!payload.success) return;
+      saveToken.reset();
+      deleteToken.reset();
+      if (token.trim() !== '' && !removeToken) {
+        await saveToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken', value: token.trim() });
+        setToken('');
+        await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      }
+      await update.mutateAsync(payload.data);
+      if (removeToken) {
+        await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
+        setRemoveToken(false);
+        await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      }
+    },
+  });
   const unavailable = saving || !settings.isSuccess || (canEdit && !secrets.isSuccess)
     || update.isPending || saveToken.isPending || deleteToken.isPending;
   const invalid = !payload.success || (value.analyticsMetaCapiEnabled && !requirementsMet);
@@ -98,23 +118,8 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       onSubmit={(event) => {
         event.preventDefault();
         if (!canEdit || unavailable || invalid || !payload.success) return;
-        setSaving(true);
-        saveToken.reset();
-        deleteToken.reset();
-        const submit = async () => {
-          if (token.trim() !== '' && !removeToken) {
-            await saveToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken', value: token.trim() });
-            setToken('');
-            await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
-          }
-          await update.mutateAsync(payload.data);
-          if (removeToken) {
-            await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
-            setRemoveToken(false);
-            await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
-          }
-        };
-        void submit().catch(() => undefined).finally(() => setSaving(false));
+        if (queryClient.isMutating({ mutationKey: saveKey }) > 0) return;
+        save.mutate();
       }}
     >
       <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>

@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { expect, it, vi } from 'vitest';
@@ -178,6 +179,44 @@ it('locks the whole save while secrets refresh and resets partial-save evidence 
   await userEvent.click(save);
   await screen.findByTestId(new RegExp('^toast-error-'));
   expect(screen.queryByText(en.analyticsSettings.tokenSavedSettingsFailed)).not.toBeInTheDocument();
+});
+
+it('keeps a remounted analytics form locked until the whole save settles', async () => {
+  const updates = vi.fn();
+  let release: () => void = () => undefined;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null };
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    http.post('/api/tenant/settings', async () => {
+      updates();
+      await delayed;
+      return HttpResponse.json({ ok: true, data: { settings } });
+    }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const form = () => render(<QueryClientProvider client={client}><ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider></QueryClientProvider>);
+  const first = form();
+  const save = () => within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  await waitFor(() => expect(save()).toBeEnabled());
+  await userEvent.click(save());
+  await waitFor(() => expect(updates).toHaveBeenCalledOnce());
+  first.unmount();
+  const second = form();
+  try {
+    await waitFor(() => expect(screen.getByLabelText(en.analyticsSettings.tagId)).toHaveValue(''));
+    expect(save()).toBeDisabled();
+    expect(screen.getByLabelText(en.analyticsSettings.tagId)).toBeDisabled();
+    fireEvent.submit(screen.getByTestId('analytics-settings'));
+    await userEvent.tab();
+    expect(updates).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    await waitFor(() => expect(save()).toBeEnabled());
+    second.unmount();
+    client.clear();
+  }
 });
 
 it('does not remove a saved token before disabling CAPI succeeds', async () => {

@@ -301,7 +301,7 @@ describe('MemberDetail', () => {
     renderMemberDetail();
     const rail = await screen.findByRole('complementary');
     await waitFor(() => expect(within(rail).getAllByText(en.sales.testChip)).toHaveLength(2));
-    expect(within(rail).getByRole('link', { name: /Test/ })).toHaveAttribute('href', '/panel/sales/order-1-test');
+    expect(within(rail).getByRole('link', { name: (name) => name.includes(en.sales.testChip) })).toHaveAttribute('href', '/panel/sales/order-1-test');
     expect(within(rail).getAllByRole('link').find((link) => link.getAttribute('href') === '/panel/sales/order-1')).not.toHaveTextContent(en.sales.testChip);
   });
 

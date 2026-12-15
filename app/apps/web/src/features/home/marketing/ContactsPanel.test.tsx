@@ -67,10 +67,24 @@ describe('marketing contacts', () => {
     await userEvent.click(await screen.findByRole('option', { name: 'Newsletter (newsletter)' }));
     await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
     expect(await dialog.findByText('This address is archived. It has not been restored or added to the list.')).toBeInTheDocument();
+    expect(dialog.getByRole('combobox', { name: en.directory.list })).toHaveAttribute('aria-disabled', 'true');
     expect(dialog.queryByRole('button', { name: en.common.save })).not.toBeInTheDocument();
     expect(assignments).toEqual([]);
     expect(received).toEqual([{ email: 'archived@example.org', displayName: null, tags: [] }]);
     expect(received[0]).not.toHaveProperty('source');
+  });
+
+  it('disables list selection when an unchanged contact notice closes the save flow', async () => {
+    installDirectoryFixture(fixture);
+    server.use(http.post('/api/marketing/contacts', () => HttpResponse.json({ ok: true, data: { contact: page.contacts[0], outcome: 'unchanged' } })));
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.email }), 'anna@example.org');
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    expect(await dialog.findByText(en.directory.contactUnchanged)).toBeInTheDocument();
+    expect(dialog.getByRole('combobox', { name: en.directory.list })).toHaveAttribute('aria-disabled', 'true');
+    expect(dialog.queryByRole('button', { name: en.common.save })).not.toBeInTheDocument();
   });
 
   it('assigns an active duplicate to a list without overwriting its source', async () => {

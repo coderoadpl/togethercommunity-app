@@ -64,7 +64,7 @@ export const AddContactDialog = ({ onClose }: { onClose: () => void }) => {
       <DirectoryField label={t.directory.email} value={email} onChange={setEmail} type="email" required disabled={pending || savedId !== null} />
       <DirectoryField label={t.directory.name} value={name} onChange={setName} disabled={pending || savedId !== null} />
       <DirectoryField label={t.directory.tags} value={tags} onChange={setTags} disabled={pending || savedId !== null} />
-      <DirectoryListSelect value={listId} onChange={setListId} disabled={pending} staticOnly emptyLabel={t.directory.noList} />
+      <DirectoryListSelect value={listId} onChange={setListId} disabled={pending || archivedNotice || unchangedNotice} staticOnly emptyLabel={t.directory.noList} />
       <Typography variant="body2" color="text.secondary">{t.directory.addContactConsentHint}</Typography>
       {validationError ? <Alert severity="error">{t.directory.contactInvalid}</Alert> : null}
       {unchangedNotice ? <Alert severity="info">{t.directory.contactUnchanged}</Alert> : null}

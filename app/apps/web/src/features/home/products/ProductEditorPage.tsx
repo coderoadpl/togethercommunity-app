@@ -381,7 +381,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     )}
     {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
     {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
-    {children(<><ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />{accessError ? <Alert severity="error">{accessError}</Alert> : null}</>)}
+    {children(<><ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />{accessError ? <Alert severity="error">{accessError} {localizePanelError(consentSave.error, t)}</Alert> : null}</>)}
     <CheckoutConsentsSection selected={consents} onChange={setConsents} error={accessError ? null : consentSave.error} />
     </Stack>
     <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 68, minWidth: 0 }}>

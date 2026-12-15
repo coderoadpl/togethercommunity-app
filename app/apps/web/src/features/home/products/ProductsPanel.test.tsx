@@ -346,11 +346,12 @@ describe('ProductsPanel', () => {
     await renderProductsPanel([], '/panel/products/draft-1');
     const editor = await screen.findByTestId('access-editor-draft-1');
     await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
-    server.use(http.post('/api/products/access-items', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 })));
+    server.use(http.post('/api/products/access-items', () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Access denied' } }, { status: 403 })));
     await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     const section = editor.parentElement;
     if (section === null) throw new Error('Missing access section');
     expect(await within(section).findByRole('alert')).toHaveTextContent(en.studioEditor.partial({ done: 0, total: 1, section: en.access.heading }));
+    expect(within(section).getByRole('alert')).toHaveTextContent(en.errors.messageForbidden);
     const consents = screen.getByRole('heading', { name: en.products.checkoutConsentsHeading }).parentElement;
     if (consents === null) throw new Error('Missing consent section');
     expect(within(consents).queryByRole('alert')).not.toBeInTheDocument();

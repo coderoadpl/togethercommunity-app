@@ -35,7 +35,7 @@ const sqlStatements = (sql: string): string[] | undefined => {
     offset = token.lastIndex;
     if (/^\s|^--/.test(value)) continue;
     if (value.startsWith('/*')) {
-      if (value.slice(2, -2).includes('/*')) return undefined;
+      if (value.indexOf('/*', 2) !== -1) return undefined;
       continue;
     }
     if (value === "'" || value === '"' || value === '$' || value === '/' || value === '\\') return undefined;

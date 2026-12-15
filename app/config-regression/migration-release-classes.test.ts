@@ -56,6 +56,15 @@ describe('migration release class detector', () => {
     expect(lintMigrationReleaseClasses(root)).toEqual([expect.stringContaining('weaker than minimum window')]);
   });
 
+  it.each([
+    '/* /*/ ... -- */ */ DROP TABLE big;',
+    'ALTER TABLE widgets ADD COLUMN label text; /* /*/ -- */ */ DROP TABLE big;',
+  ])('rejects overlapping nested block comment openers and weaker declarations: %s', (sql) => {
+    expect(detectMigrationReleaseClass(sql)).toBe('unknown-needs-review');
+    const root = fixture({ '0197_widgets.sql': sql }, { '0197_widgets.sql': { class: 'additive-safe' } });
+    expect(lintMigrationReleaseClasses(root)).toEqual([expect.stringContaining('weaker than minimum unknown-needs-review')]);
+  });
+
   it('requires a window for a non-concurrent index on an existing table', () => {
     expect(detectMigrationReleaseClass('CREATE INDEX widgets_idx ON widgets (id);')).toBe('window');
   });

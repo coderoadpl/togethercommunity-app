@@ -76,7 +76,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     analyticsTagId: value.analyticsTagId.trim() || null,
     analyticsMetaPixelId: value.analyticsMetaPixelId.trim() || null,
     analyticsConsentCookieName: value.analyticsConsentCookieName.trim() || null,
-    analyticsConsentCookieValue: value.analyticsConsentCookieValue.trim() || null,
+    analyticsConsentCookieValue: value.analyticsConsentCookieValue || null,
     analyticsLoadWithoutConsent: value.analyticsLoadWithoutConsent,
   });
   const privacy = URL.canParse(value.privacyUrl.trim()) ? new URL(value.privacyUrl.trim()) : null;

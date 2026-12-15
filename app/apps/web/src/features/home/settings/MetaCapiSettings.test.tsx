@@ -9,6 +9,25 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 
+it.each([' analytics:true', 'analytics:true ', '   '])('preserves the stored consent substring byte-for-byte: %j', async (consentValue) => {
+  const updates = vi.fn();
+  const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, analyticsConsentCookieValue: consentValue };
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    http.post('/api/tenant/settings', async ({ request }) => {
+      updates(await request.json());
+      return HttpResponse.json({ ok: true, data: { settings } });
+    }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(screen.getByLabelText(en.analyticsSettings.consentCookieValue)).toHaveValue(consentValue);
+  await userEvent.click(save);
+  await waitFor(() => expect(updates).toHaveBeenCalledWith(expect.objectContaining({ analyticsConsentCookieValue: consentValue })));
+});
+
 it.each(['12345', '1234567', 'not-a-pixel'])('rejects invalid analytics before replacing a token: %s', async (pixel) => {
   const tokens = vi.fn();
   const updates = vi.fn();

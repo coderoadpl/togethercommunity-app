@@ -694,6 +694,7 @@ export const en: Messages = {
   },
   reports: {
     heading: 'Content reports',
+    navBadge: ({ count }) => `Open reports: ${count}`,
     loading: 'Loading reports…',
     empty: 'No open reports.',
     statusOpen: 'Open',

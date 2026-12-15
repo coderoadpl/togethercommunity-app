@@ -293,6 +293,7 @@ describe('Creator panel routing', () => {
     expect(navigation.querySelector('[aria-expanded]')).toBeNull();
     expect(screen.getByTestId('section-members')).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByTestId('reports-open-count')).toHaveTextContent('5');
+    expect(screen.getByTestId('reports-open-count')).toHaveAccessibleName(en.reports.navBadge({ count: 5 }));
     const paths = [...entries].map((entry) => entry.querySelector('path')?.getAttribute('d'));
     expect(new Set(paths).size).toBe(9);
     expect(screen.queryByTestId('color-scheme-switcher')).toBeNull();

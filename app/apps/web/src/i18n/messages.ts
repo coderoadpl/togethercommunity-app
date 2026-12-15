@@ -693,6 +693,7 @@ export interface Messages {
   };
   reports: {
     heading: string;
+    navBadge: (params: { count: number }) => string;
     loading: string;
     empty: string;
     statusOpen: string;

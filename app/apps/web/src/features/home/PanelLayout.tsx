@@ -118,7 +118,7 @@ const PanelNav = ({ onNavigate }: { onNavigate: (to: string) => void }) => {
             aria-current={active ? 'page' : undefined} onClick={() => onNavigate(to)}>
             <ListItemIcon><Icon /></ListItemIcon>
             <ListItemText primary={label} />
-            {id === 'spaces' && count > 0 ? <NavCountBadge data-testid="reports-open-count">{count}</NavCountBadge> : null}
+            {id === 'spaces' && count > 0 ? <NavCountBadge role="img" aria-label={t.reports.navBadge({ count })} data-testid="reports-open-count">{count}</NavCountBadge> : null}
           </PanelNavItem>
         );
       })}

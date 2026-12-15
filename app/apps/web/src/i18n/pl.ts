@@ -701,6 +701,7 @@ export const pl: Messages = {
   },
   reports: {
     heading: 'Zgłoszenia treści',
+    navBadge: ({ count }) => `Otwarte zgłoszenia: ${count}`,
     loading: 'Wczytywanie zgłoszeń…',
     empty: 'Brak otwartych zgłoszeń.',
     statusOpen: 'Otwarte',

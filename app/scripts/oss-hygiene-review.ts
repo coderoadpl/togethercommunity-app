@@ -3,9 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { collectDiff, scanLines } from './oss-hygiene.js';
+import { collectDiff, detectors, parsePolicy } from './oss-hygiene.js';
+import type { Change, Patch } from './oss-hygiene.js';
 
-export const INPUT_BYTE_CAP = 180_000;
+export const INPUT_BYTE_CAP = 150_000;
+export const MAX_PARTS = 8;
 export const verdictSchema = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -40,9 +42,105 @@ export function classifyVerdict(raw: string, outcome: string): 'pass' | 'block' 
   } catch { return 'infra'; }
 }
 
-export function cappedInput(context: string): string {
-  if (Buffer.byteLength(context, 'utf8') > INPUT_BYTE_CAP) throw new Error('truncated: nonexempt review input exceeds 180000 bytes; split the change');
-  return context;
+export type ReviewPart = { files: { name: string; content: string }[]; paths: string[] };
+const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
+
+function splitPatch(patch: Patch, limit: number): Patch[] {
+  const hunks = patch.content.split(/(?=^@@ )/m);
+  const pieces: Patch[] = [];
+  let content = '';
+  let length = 0;
+  const flush = () => { if (content) pieces.push({ path: patch.path, content }); content = ''; length = 0; };
+  for (const hunk of hunks) {
+    const hunkSize = bytes(hunk);
+    if (hunkSize <= limit) {
+      if (length + hunkSize > limit) flush();
+      content += hunk;
+      length += hunkSize;
+      continue;
+    }
+    flush();
+    for (const line of hunk.split(/(?<=\n)/)) {
+      const lineSize = bytes(line);
+      if (length + lineSize <= limit) { content += line; length += lineSize; continue; }
+      flush();
+      if (lineSize <= limit) { content = line; length = lineSize; continue; }
+      for (const character of line) {
+        const width = bytes(character);
+        if (length + width > limit) flush();
+        content += character;
+        length += width;
+      }
+    }
+  }
+  flush();
+  return pieces;
+}
+
+export function partitionChange(change: Change): ReviewPart[] {
+  const parts: ReviewPart[] = [{ files: [
+    { name: 'commit-messages.txt', content: change.messages + '\n' },
+    { name: 'pull-request.txt', content: change.pullRequest + '\n' },
+    { name: 'skipped.txt', content: change.skipped.join('\n') + '\n' },
+  ], paths: change.paths }];
+  const budget = INPUT_BYTE_CAP - 12_000;
+  const size = (part: ReviewPart) => part.files.reduce((sum, file) => sum + bytes(file.content), 0);
+  if (size(parts[0] ?? { files: [], paths: [] }) > budget) throw new Error('Review metadata exceeds the bounded input size.');
+  const chunks = [
+    ...change.patches.flatMap((patch) => splitPatch(patch, budget - bytes(JSON.stringify(patch.path)) - 20).map((piece) => ({ ...piece, transient: false }))),
+    ...change.transient.flatMap((patch) => splitPatch(patch, budget - bytes(JSON.stringify(patch.path)) - 20).map((piece) => ({ ...piece, transient: true }))),
+  ];
+  let sequence = 0;
+  while (chunks.length) {
+    const chunk = chunks.shift();
+    if (chunk === undefined) throw new Error('Missing chunk');
+    let part = parts.at(-1);
+    if (part === undefined) throw new Error('Missing part');
+    const label = `Path: ${JSON.stringify(chunk.path)}\n`;
+    const room = budget - size(part) - bytes(label);
+    if (bytes(chunk.content) > room) {
+      if (room >= 2000) {
+        chunks.unshift(...splitPatch(chunk, room).map((piece) => ({ ...piece, transient: chunk.transient })));
+        continue;
+      }
+      part = { files: [], paths: change.paths }; parts.push(part);
+    }
+    if (parts.length > MAX_PARTS) throw new Error('OSS hygiene AI input exceeds eight parts; maintainer review is required.');
+    sequence += 1;
+    const content = label + chunk.content;
+    if (chunk.transient) {
+      const existing = part.files.find((file) => file.name === 'transient-additions.patch');
+      if (existing) existing.content += content;
+      else part.files.push({ name: 'transient-additions.patch', content });
+    } else part.files.push({ name: `patches/${String(sequence).padStart(4, '0')}.patch`, content });
+  }
+  for (const [index, part] of parts.entries()) {
+    if (!part.files.some((file) => file.name === 'transient-additions.patch')) part.files.push({ name: 'transient-additions.patch', content: '\n' });
+    const listing = part.files.map((file) => `${file.name}\t${String(bytes(file.content))} bytes`).join('\n');
+    const content = `Part ${String(index + 1)} of ${String(parts.length)}\nRead every file listed below completely.\n${listing}\n\nChange paths (JSON strings):\n${change.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
+    part.files.unshift({ name: 'index.txt', content });
+    if (size(part) > INPUT_BYTE_CAP) throw new Error('Review manifest exceeds the bounded input size.');
+  }
+  return parts;
+}
+
+export function allPartsPassed(outcomes: readonly string[], expected: number): boolean {
+  return Number.isSafeInteger(expected) && expected > 0 && expected <= MAX_PARTS
+    && outcomes.length === expected && outcomes.every((outcome) => outcome === 'pass');
+}
+
+export function aiDisposition(event: unknown, eventName: string, repository: string, openPr = false): 'evaluate' | 'fork' | 'metadata-only' | 'open-pr' | 'outside-repository' {
+  if (!record(event)) throw new Error('Invalid event');
+  if (eventName === 'pull_request_target') {
+    const pr = event.pull_request;
+    if (!record(pr) || !record(pr.head) || !record(pr.head.repo) || !record(pr.base) || !record(pr.base.repo)) throw new Error('Invalid pull request');
+    if (pr.head.repo.full_name !== pr.base.repo.full_name) return 'fork';
+    const changes = record(event.changes) ? event.changes : {};
+    if (event.action === 'edited' && !('title' in changes) && !('body' in changes)) return 'metadata-only';
+    return 'evaluate';
+  }
+  if (repository !== 'coderoadpl/togethercommunity-app') return 'outside-repository';
+  return openPr ? 'open-pr' : 'evaluate';
 }
 
 function output(name: string, value: string): void {
@@ -52,65 +150,92 @@ function output(name: string, value: string): void {
   appendFileSync(destination, `${name}<<${delimiter}\n${value}\n${delimiter}\n`);
 }
 
-function prepare(): void {
-  const root = process.cwd();
-  const directory = join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-input');
-  if (!process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is required');
-  const event: unknown = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf8'));
+function eventInput(): unknown {
+  return JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf8'));
+}
+
+function plan(): void {
+  const disposition = aiDisposition(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', process.env.GITHUB_REPOSITORY ?? '', process.env.OPEN_PR === 'true');
+  output('mode', disposition);
+  if (disposition !== 'evaluate') { output('planned', 'true'); return; }
+  const parts = partitionChange(changeInput());
+  output('matrix', JSON.stringify({ part: parts.map((_, index) => index + 1) }));
+  output('count', String(parts.length));
+  output('planned', 'true');
+}
+
+function changeInput(): Change {
+  const event = eventInput();
   if (!record(event)) throw new Error('Invalid event');
   const pr = record(event.pull_request) ? event.pull_request : undefined;
   const metadata = pr === undefined ? '' : JSON.stringify({ title: pr.title, body: pr.body ?? '' });
-  const change = collectDiff(root, process.env.SCAN_BASE ?? '', process.env.HEAD_SHA ?? '', metadata);
-  const context = cappedInput(change.context);
-  mkdirSync(directory, { recursive: false });
-  writeFileSync(join(directory, 'change.json'), context);
+  const policy = parsePolicy(JSON.parse(readFileSync(join(process.cwd(), '.github/oss-hygiene/policy.json'), 'utf8')));
+  return collectDiff(process.cwd(), process.env.SCAN_BASE ?? '', process.env.HEAD_SHA ?? '', metadata, policy);
+}
+
+function prepare(): void {
+  const root = process.cwd();
+  if (!process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is required');
+  const directory = join(process.env.RUNNER_TEMP, 'oss-hygiene-input');
+  const parts = partitionChange(changeInput());
+  const index = Number(process.env.PART) - 1;
+  const part = parts[index];
+  if (part === undefined || !Number.isSafeInteger(index) || parts.length !== Number(process.env.PART_COUNT)) throw new Error('Invalid part');
+  mkdirSync(join(directory, 'patches'), { recursive: true });
+  for (const file of part.files) writeFileSync(join(directory, file.name), file.content);
+  writeFileSync(join(process.env.RUNNER_TEMP, 'oss-hygiene-manifest.json'), JSON.stringify(part.paths));
   const hook = join(root, '.github', 'scripts', 'review-tool-policy.sh');
   const settings = join(process.env.RUNNER_TEMP, 'oss-hygiene-settings.json');
   writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `bash ${JSON.stringify(hook)}` }] }] } }));
   output('settings', settings);
   output('prompt', readFileSync(join(root, '.github', 'oss-hygiene', 'PROMPT.txt'), 'utf8'));
   output('prepared', 'true');
-  console.log(`Prepared complete input: ${String(Buffer.byteLength(context))} bytes; ${String(change.skipped.length)} binary/AI-lockfile exclusions listed in input.`);
+  console.log(`Prepared complete input part ${String(index + 1)} of ${String(parts.length)}.`);
 }
 
-export function safeVerdictReport(raw: string): string {
+export function safeVerdictReport(raw: string, manifest: readonly string[]): string {
   const value: unknown = JSON.parse(raw);
   if (!record(value) || !Array.isArray(value.findings)) throw new Error('Invalid verdict report');
-  const safe = (text: string) => scanLines([{ path: '<report>', line: 1, text }], { detectors: {}, pathRules: [], allowlist: [] }).length === 0;
-  const rows = value.findings.map((finding: unknown) => {
-    if (!record(finding) || !nonempty(finding.path) || !nonempty(finding.kind) || !nonempty(finding.reason)) throw new Error('Invalid finding report');
-    return {
-      path: safe(finding.path) ? finding.path : '<masked-path>', line: finding.line,
-      kind: /^[a-z][a-z-]{0,40}$/.test(finding.kind) ? finding.kind : 'deployment',
-      reason: safe(finding.reason) ? finding.reason : 'Operator-specific data is not allowed in the public product.',
-    };
-  });
-  return JSON.stringify(rows, null, 2).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const categories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
+  const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return value.findings.map((finding: unknown) => {
+    if (!record(finding)) throw new Error('Invalid finding report');
+    const path = typeof finding.path === 'string' && [...manifest, '<commit-messages>', '<pull-request>'].includes(finding.path) ? finding.path : '<unverified-path>';
+    const kind = typeof finding.kind === 'string' && categories.includes(finding.kind) ? finding.kind : 'deployment';
+    return `${escape(kind)}: ${escape(path)}`;
+  }).join('\n');
+}
+
+export function executionVerdict(log: string): string {
+  try {
+    let events: unknown;
+    try { events = JSON.parse(log); } catch { events = log.split('\n').filter(Boolean).map((line): unknown => JSON.parse(line)); }
+    const terminal: unknown = Array.isArray(events) ? events.at(-1) : events;
+    if (record(terminal) && terminal.type === 'result' && terminal.is_error !== true
+      && (terminal.subtype === undefined || terminal.subtype === 'success')) return JSON.stringify(terminal.structured_output) ?? '';
+  } catch { return ''; }
+  return '';
 }
 
 function classify(): void {
-  let raw = process.env.RAW ?? '';
-  if (!raw.trim() && process.env.EXECUTION_FILE) {
-    try {
-      const log = readFileSync(process.env.EXECUTION_FILE, 'utf8');
-      let events: unknown;
-      try { events = JSON.parse(log); } catch { events = log.split('\n').filter(Boolean).map((line): unknown => JSON.parse(line)); }
-      const terminal: unknown = Array.isArray(events) ? events.at(-1) : events;
-      if (record(terminal) && terminal.type === 'result' && terminal.is_error !== true
-        && (terminal.subtype === undefined || terminal.subtype === 'success')) raw = JSON.stringify(terminal.structured_output);
-    } catch { raw = ''; }
+  let raw = '';
+  if (process.env.EXECUTION_FILE) {
+    try { raw = executionVerdict(readFileSync(process.env.EXECUTION_FILE, 'utf8')); } catch { raw = ''; }
   }
   const outcome = classifyVerdict(raw, process.env.TRY_OUTCOME ?? '');
   output('outcome', outcome);
   console.log(`OSS hygiene AI outcome: ${outcome}`);
   if (outcome === 'block' && process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OSS hygiene AI findings\n<pre>${safeVerdictReport(raw)}</pre>\n`);
+    const manifest: unknown = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-manifest.json'), 'utf8'));
+    if (!Array.isArray(manifest) || !manifest.every((path: unknown): path is string => typeof path === 'string')) throw new Error('Invalid manifest');
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OSS hygiene AI blocked operator-specific content.\n<pre>${safeVerdictReport(raw, manifest)}</pre>\n`);
   }
 }
 
 export function main(mode: string | undefined): number {
   try {
-    if (mode === 'prepare') prepare();
+    if (mode === 'plan') plan();
+    else if (mode === 'prepare') prepare();
     else if (mode === 'classify') classify();
     else if (mode === 'gate') {
       const outcomes = Array.from({ length: 7 }, (_, index) => process.env[`OUTCOME_${String(index + 1)}`] ?? 'infra');
@@ -118,11 +243,12 @@ export function main(mode: string | undefined): number {
       const message = `OSS hygiene AI: ${verdict ?? 'no verdict; missing capacity or invalid result'}`;
       console.log(message);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
-      return verdict === 'pass' ? 0 : 1;
+      if (verdict !== 'pass') return 1;
+      output('verdict', 'pass');
     } else throw new Error('Invalid review command');
     return 0;
   } catch (error) {
-    console.error(error instanceof Error && error.message.startsWith('truncated:') ? error.message : 'OSS hygiene review preparation or classification failed.');
+    console.error(error instanceof Error && error.message === 'OSS hygiene AI input exceeds eight parts; maintainer review is required.' ? error.message : 'OSS hygiene review preparation or classification failed.');
     return 1;
   }
 }

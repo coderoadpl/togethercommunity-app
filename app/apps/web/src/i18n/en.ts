@@ -4666,7 +4666,7 @@ export const en: Messages = {
     contactInvalid: 'Check the email address, name and tags.',
     contactSavedListFailed: 'The contact is saved, but list assignment failed. Retry assigns the saved contact without creating it again.',
     contactUnchanged: 'This address already exists and was not modified.',
-    contactArchived: 'This address is archived. It has not been restored or added to the list.',
+    contactArchived: 'This address is archived and was not restored.',
     legalScopeHint: 'Marketing consents use versioned documents. Platform settings contain links to terms and a privacy policy shared by registration and checkout.',
     legalSettingsLink: 'Terms and privacy policy →',
     activeConsent: 'Consent granted',

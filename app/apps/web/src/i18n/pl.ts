@@ -4724,7 +4724,7 @@ export const pl: Messages = {
     contactInvalid: 'Sprawdź adres e-mail, nazwę i tagi.',
     contactSavedListFailed: 'Kontakt został zapisany, ale przypisanie do listy się nie powiodło. Ponowienie przypisze zapisany kontakt bez ponownego tworzenia.',
     contactUnchanged: 'Ten adres już istnieje i nie został zmieniony.',
-    contactArchived: 'Ten adres jest w archiwum. Nie został przywrócony ani dodany do listy.',
+    contactArchived: 'Ten adres jest w archiwum i nie został przywrócony.',
     legalScopeHint: 'Zgody marketingowe korzystają z wersjonowanych dokumentów. W ustawieniach platformy są linki do regulaminu i polityki prywatności, wspólne dla rejestracji i zakupów.',
     legalSettingsLink: 'Regulamin i polityka prywatności →',
     activeConsent: 'Zgoda udzielona',

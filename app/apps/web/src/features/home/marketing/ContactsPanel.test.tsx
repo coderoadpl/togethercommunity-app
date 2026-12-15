@@ -66,7 +66,7 @@ describe('marketing contacts', () => {
     await userEvent.click(dialog.getByRole('combobox', { name: en.directory.list }));
     await userEvent.click(await screen.findByRole('option', { name: 'Newsletter (newsletter)' }));
     await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
-    expect(await dialog.findByText('This address is archived. It has not been restored or added to the list.')).toBeInTheDocument();
+    expect(await dialog.findByText('This address is archived and was not restored.')).toBeInTheDocument();
     expect(dialog.getByRole('combobox', { name: en.directory.list })).toHaveAttribute('aria-disabled', 'true');
     expect(dialog.queryByRole('button', { name: en.common.save })).not.toBeInTheDocument();
     expect(assignments).toEqual([]);

@@ -592,6 +592,38 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(sentContentIds).toEqual(['ct2']));
   });
 
+  it.each([false, true])('preserves the implicit module draft through optimistic reorder and rollback: fails=%s', async (fails) => {
+    let current = course({ moduleOrder: ['module-1', 'module-2'] });
+    let finish: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { finish = resolve; });
+    let received = false;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [current] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/courses/update', async ({ request }) => {
+        const input = updateCourseInputSchema.parse(await request.json());
+        received = true;
+        await response;
+        if (fails) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Cannot reorder' } }, { status: 500 });
+        current = { ...current, moduleOrder: input.moduleOrder ?? [] };
+        return HttpResponse.json({ ok: true, data: { course: current } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1');
+    const card = await screen.findByTestId('module-card');
+    fireEvent.change(within(card).getByLabelText(en.products.titleLabel), { target: { value: 'Unsaved module title' } });
+    fireEvent.change(within(card).getByLabelText(en.courses.prefixLabel), { target: { value: 'Draft prefix' } });
+    await userEvent.click(screen.getByRole('button', { name: en.courses.moveModuleDown({ name: 'Module One' }) }));
+    await waitFor(() => expect(received).toBe(true));
+    expect(within(screen.getByTestId('module-card')).getByLabelText(en.products.titleLabel)).toHaveValue('Unsaved module title');
+    finish();
+    await waitFor(() => expect(screen.getByRole('button', { name: fails ? en.courses.moveModuleDown({ name: 'Module One' }) : en.courses.moveModuleUp({ name: 'Module One' }) })).toBeEnabled());
+    const remaining = screen.getByTestId('module-card');
+    expect(within(remaining).getByLabelText(en.products.titleLabel)).toHaveValue('Unsaved module title');
+    expect(within(remaining).getByLabelText(en.courses.prefixLabel)).toHaveValue('Draft prefix');
+  });
+
   it('reorders modules with the keyboard-accessible controls', async () => {
     let courses = [course({ moduleOrder: ['module-1', 'module-2'] })];
     const modules = [

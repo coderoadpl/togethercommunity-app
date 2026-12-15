@@ -898,6 +898,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const location = useLocation();
   const selection = new URLSearchParams(location.searchStr);
   const selectedModuleId = selection.get('module');
+  const [defaultModuleId, setDefaultModuleId] = useState<string | undefined>();
   const selectedLessonId = selection.get('lesson');
   const newLessonModuleId = selection.get('newLesson');
   const targetModule = modules.data?.modules.find((module) => module.id === newLessonModuleId && module.courseIds.includes(course.id));
@@ -971,7 +972,9 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
     course,
     modules.data.modules.filter((module) => module.courseIds.includes(course.id)),
   );
-  const activeModuleId = selectedModuleId ?? (selectedLessonId === null && newLessonModuleId === null ? attached[0]?.id : undefined);
+  const defaultSelection = attached.some((module) => module.id === defaultModuleId) ? defaultModuleId : attached[0]?.id;
+  if (defaultModuleId !== defaultSelection) setDefaultModuleId(defaultSelection);
+  const activeModuleId = selectedModuleId ?? (selectedLessonId === null && newLessonModuleId === null ? defaultSelection : undefined);
   const unattached = modules.data.modules.filter((module) => !module.courseIds.includes(course.id));
   const reorderPending = reorderModules.isPending || detachModule.isPending;
 

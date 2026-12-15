@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
@@ -39,9 +39,10 @@ describe('Studio readiness composition', () => {
   it('keeps required setup visible after first steps are dismissed', async () => {
     await renderPanel();
     await userEvent.click(await screen.findByRole('button', { name: en.onboarding.dismiss }));
-    expect(await screen.findByTestId('tenant-setup-checklist')).toBeInTheDocument();
-    await userEvent.click(screen.getByTestId('tenant-setup-toggle'));
-    expect(screen.getByTestId('tenant-setup-item-stripe')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('onboarding-checklist')).not.toBeInTheDocument());
+    expect(screen.getByTestId('tenant-setup-checklist')).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-setup-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tenant-setup-item-stripe')).toBeVisible();
     expect(screen.queryByTestId('tenant-setup-dismiss')).not.toBeInTheDocument();
   });
 });

@@ -1207,9 +1207,9 @@ interval, and a change in its counts refreshes the proposal lists.
 The page follows the server's gate. An owner whose e-mail is not verified sees
 "verify your e-mail to decide" with a link to the account page, and an owner
 viewing the community as a member sees "leave the member view"; neither gets a
-Retry that cannot succeed, and the summary is not requested for either, so
-Overview shows no pending-proposal link. The Integrations, Settings and command
-palette entry points remain available to owners.
+Retry that cannot succeed, and no new summary is requested for either. The
+Integrations, Settings and command palette entry points remain available to
+owners.
 
 **Waiting for you** lists the pending proposals oldest first: one card per
 group and one card per single proposal. A card names the change in plain words

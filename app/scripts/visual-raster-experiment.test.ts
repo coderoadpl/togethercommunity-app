@@ -6,9 +6,9 @@ const sample = (story: string, arm: Arm, launch: number, load: number, shot: num
   ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
 
 describe('visual priming measurement probe', () => {
-  it('uses the desktop telemetry story and an unconditional double-viewport arm', () => {
+  it('uses the desktop telemetry story and an unconditional off-viewport middle-clip arm', () => {
     expect(STORY_SELECTION).toEqual([{ screen: 'telemetry-overview', viewport: 'desktop' }]);
-    expect(ACTIVE_ARMS).toEqual(['control', 'prime-double']);
+    expect(ACTIVE_ARMS).toEqual(['control', 'prime-middle']);
   });
 
   it('balances 150 loads per arm over two launches without tracing', () => {
@@ -17,9 +17,9 @@ describe('visual priming measurement probe', () => {
     for (let launch = 1; launch <= LAUNCHES; launch += 1) {
       for (const arm of ACTIVE_ARMS) expect(plan.filter((entry) => entry.launch === launch && entry.arm === arm)).toHaveLength(75);
     }
-    expect(plan.slice(0, 2).map(({ arm }) => arm)).toEqual(['control', 'prime-double']);
-    expect(plan.slice(2, 4).map(({ arm }) => arm)).toEqual(['prime-double', 'control']);
-    expect(plan.filter((entry) => entry.launch === 2).slice(0, 2).map(({ arm }) => arm)).toEqual(['prime-double', 'control']);
+    expect(plan.slice(0, 2).map(({ arm }) => arm)).toEqual(['control', 'prime-middle']);
+    expect(plan.slice(2, 4).map(({ arm }) => arm)).toEqual(['prime-middle', 'control']);
+    expect(plan.filter((entry) => entry.launch === 2).slice(0, 2).map(({ arm }) => arm)).toEqual(['prime-middle', 'control']);
     expect(new Set(plan.map((entry) => `${String(entry.launch)}/${String(entry.load)}/${entry.arm}`)).size).toBe(plan.length);
   });
 

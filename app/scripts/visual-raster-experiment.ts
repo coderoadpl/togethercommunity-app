@@ -20,8 +20,8 @@ const ENTRY_BUDGET_MS = 60 * 1000;
 export const LAUNCHES = 2;
 export const LOADS_PER_LAUNCH = 75;
 const CLEANUP_BUDGET_MS = 30_000;
-export const ARMS = ['control', 'prime-clip', 'prime-viewport', 'traced-control', 'prime-double'] as const;
-export const ACTIVE_ARMS = ['control', 'prime-double'] as const;
+export const ARMS = ['control', 'prime-clip', 'prime-viewport', 'traced-control', 'prime-double', 'prime-middle'] as const;
+export const ACTIVE_ARMS = ['control', 'prime-middle'] as const;
 export type Arm = (typeof ARMS)[number];
 export const STORY_SELECTION = [{ screen: 'telemetry-overview', viewport: 'desktop' }] as const;
 
@@ -163,7 +163,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
   let comparisonsComplete = false;
   const pngPath = (story: string, hash: string) => join(output, `${story}--${hash}.png`);
   const summary = () => ({
-    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'double-viewport-prime', finalRepaint: false,
+    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'middle-clip-prime', finalRepaint: false,
     milliseconds: performance.now() - startedAt, rasterMode: 'gate-default',
     comparison: { threshold: 0, includeAA: false, limit: 10, goldenPlatform: 'darwin', currentPlatform: process.platform, goldenEvidenceValid: process.platform === 'darwin' },
     stories: stories.flatMap(({ story, spec, viewport, id }) => ARMS.map((arm) => ({
@@ -245,10 +245,11 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           entry.prepareMilliseconds = performance.now() - entryStartedAt;
           const primingHashes: string[] = [];
           const primingDurations: number[] = [];
-          const primeCount = planned.arm === 'prime-double' ? 2 : planned.arm === 'prime-clip' || planned.arm === 'prime-viewport' ? 1 : 0;
+          const primeCount = planned.arm === 'prime-double' ? 2 : planned.arm === 'prime-clip' || planned.arm === 'prime-viewport' || planned.arm === 'prime-middle' ? 1 : 0;
           for (let primeIndex = 0; primeIndex < primeCount; primeIndex += 1) {
             const primeStartedAt = performance.now();
-            const prime = await page.screenshot({ fullPage: planned.arm === 'prime-clip', ...(planned.arm === 'prime-clip' ? { clip: { x: 0, y: 0, width: 1440, height: 900 } } : {}), animations: 'disabled', caret: 'hide', scale: 'css' });
+            const clipped = planned.arm === 'prime-clip' || planned.arm === 'prime-middle';
+            const prime = await page.screenshot({ fullPage: clipped, ...(clipped ? { clip: { x: 0, y: planned.arm === 'prime-middle' ? 1400 : 0, width: 1440, height: 900 } } : {}), animations: 'disabled', caret: 'hide', scale: 'css' });
             primingDurations.push(performance.now() - primeStartedAt);
             primingHashes.push(createHash('sha256').update(prime).digest('hex'));
           }

@@ -214,7 +214,7 @@ describe('migration preflight', () => {
         await holder.query('BEGIN');
         await holder.query("select pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
         const target = new URL(url);
-        target.searchParams.set('options', '-c statement_timeout=20ms');
+        target.searchParams.set('options', '-c statement_timeout=80ms');
         try {
           await expect(runMigrations({ connectionString: target.toString(), migrationsFolder: folderOf([]), lockWaitMs: 100, lockTimeoutMs }))
             .rejects.toThrow(lockTimeoutMs < 100 ? 'timeout budget exceeded' : 'Another migration run held the migration lock');

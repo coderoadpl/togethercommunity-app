@@ -238,8 +238,8 @@ export const StripeTab = () => {
   const { tenant } = usePanelContext();
   const secrets = useQuery(actions.tenantSecrets);
 
-  const storedSecrets = secrets.data?.secrets;
-  const stripeMode = secrets.data?.stripeMode ?? null;
+  const storedSecrets = secrets.isSuccess ? secrets.data.secrets : undefined;
+  const stripeMode = secrets.isSuccess ? secrets.data.stripeMode : null;
   const stripeReady =
     storedSecrets !== undefined &&
     previewFor(storedSecrets, 'stripe.restrictedKey') !== null &&

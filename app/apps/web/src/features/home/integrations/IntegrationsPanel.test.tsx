@@ -338,6 +338,7 @@ const renderPanel = (
     stripeTestRemovals,
     tenantSecretRemovals,
     testedProviders,
+    failSecretsRefresh: () => { secretsState = 'error'; },
     apiKeySubmissions,
     settingsSubmissions,
   };
@@ -493,6 +494,29 @@ describe('IntegrationsPanel', () => {
     await userEvent.click(screen.getByTestId('stripe-remove-confirm'));
     await waitFor(() => expect(screen.getByTestId('stripe-key-status')).toHaveTextContent(en.integrations.notConfigured));
     expect(screen.queryByTestId('payment-test-result')).not.toBeInTheDocument();
+  });
+
+  it('clears the payment test result when secrets refresh fails after removing Stripe keys', async () => {
+    const { failSecretsRefresh, queryClient, tenantSecretRemovals } = renderPanel([
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ], defaultSettings, 'live');
+    await waitFor(() => expect(screen.getByTestId('payment-test-connection')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('payment-test-connection'));
+    expect(await screen.findByTestId('payment-test-result')).toHaveTextContent(en.integrations.paymentAvailable);
+    failSecretsRefresh();
+    await userEvent.click(screen.getByTestId('stripe-remove'));
+    await userEvent.click(screen.getByTestId('stripe-remove-confirm'));
+    await waitFor(() => expect(queryClient.getQueryState(actions.tenantSecrets.queryKey)?.status).toBe('error'));
+    expect(tenantSecretRemovals).toEqual([
+      'stripe.webhookSecret', 'stripe.restrictedKey', 'stripe.webhookEndpointId',
+    ]);
+    expect(screen.queryByTestId('stripe-restricted-key')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('payment-test-result')).not.toBeInTheDocument();
+    expect(screen.getByTestId('payment-test-connection')).toBeDisabled();
+    expect(screen.getByTestId('stripe-webhook-url')).toHaveTextContent(
+      'https://app.example.test/base/api/webhooks/stripe/tenant-123',
+    );
   });
 
   it.each(['production', 'sandbox'] as const)('opens Furgonetka in the %s slot and saves to that slot', async (slot) => {

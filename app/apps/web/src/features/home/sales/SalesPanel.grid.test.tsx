@@ -783,8 +783,12 @@ describe('order inspector', () => {
   });
 
 
-  it('normalizes a conflicting held invoice filter and sorts scanned rows with the saved amount order', async () => {
+  it('keeps held invoice scope out of filter controls and saved layouts while sorting scanned rows', async () => {
     const user = userEvent.setup();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width') && !query.includes('599'), media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined,
+      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false,
+    }));
     const heldRows = [order('expensive', { amountCents: 9000, invoice: heldInvoice('expensive') }), order('cheap', { amountCents: 1000, invoice: heldInvoice('cheap') })];
     const recorded = serve({ ...savedLayout, filters: { invoice: 'without' } }, heldRows);
     const { router } = await render({ path: '/panel/sales?view=held&invoice=without' });
@@ -795,9 +799,16 @@ describe('order inspector', () => {
     expect(recorded.list.every((params) => params.get('invoice') === 'with')).toBe(true);
     await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
     const popover = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
-    await user.click(within(popover).getByRole('combobox', { name: en.sales.invoiceColumn }));
-    expect(screen.queryByRole('option', { name: en.sales.invoiceWithout })).not.toBeInTheDocument();
-    await user.keyboard('{Escape}{Escape}');
+    expect(within(popover).queryByRole('combobox', { name: en.sales.invoiceColumn })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('columnheader', { name: en.sales.invoiceColumn }));
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await user.click(await screen.findByRole('menuitem', { name: en.dataGrid.filter }));
+    const columnFilters = await screen.findByRole('dialog', { name: en.dataGrid.filterTitle({ column: en.sales.invoiceColumn }) });
+    expect(within(columnFilters).queryByRole('combobox', { name: en.sales.invoiceColumn })).not.toBeInTheDocument();
+    expect(within(columnFilters).getByRole('combobox', { name: en.sales.invoiceRequestedColumn })).toBeVisible();
+    expect(within(columnFilters).getByRole('combobox', { name: en.sales.invoiceData })).toBeVisible();
+    await user.keyboard('{Escape}');
     await user.click(screen.getByRole('columnheader', { name: new RegExp(en.sales.amount, 'u') }));
     await waitFor(() => expect(screen.getAllByTestId('sales-row')[0]).toHaveTextContent('expensive@example.com'));
     expect(router.state.location.href).toContain('view=held');

@@ -366,7 +366,7 @@ export const SalesPanel = () => {
       case 'couponId': return (coupons.data?.coupons ?? []).map((coupon) => ({ value: coupon.id, label: coupon.code }));
       case 'source': return [{ value: 'none', label: t.sales.noSource }, ...((heldView ? scan.data : orders.data)?.sources ?? []).map((value) => ({ value: `${ORDER_SOURCE_FILTER_PREFIX}${value}`, label: value }))];
       case 'fulfilmentStatus': return [{ value: 'to_pack', label: t.shipping.fulfilmentStatuses.to_pack }, { value: 'shipped', label: t.shipping.fulfilmentStatuses.shipped }];
-      case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, ...(heldView ? [] : [{ value: 'without', label: t.sales.invoiceWithout }])];
+      case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, { value: 'without', label: t.sales.invoiceWithout }];
       case 'invoiceRequested': return (['yes', 'no', 'unknown'] as const).map((value) => ({ value, label: t.sales.invoiceRequestedStates[value] }));
       case 'billing': return [
         { value: 'requested', label: t.sales.withBillingData },
@@ -497,7 +497,7 @@ export const SalesPanel = () => {
     column('fulfilment', { width: 104, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
     column('invoice', {
       width: 136,
-      filterKeys: ['invoice', ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
+      filterKeys: [...(heldView ? [] : ['invoice']), ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
       renderCell: ({ row }) => invoiceCell(row, { request: !invoiceRequestedVisible, billing: !billingVisible }),
     }),
     column('invoiceRequested', { width: 120, filterKeys: ['invoiceRequested'], renderCell: ({ row }) => <OrderInvoiceRequestState order={row} /> }),
@@ -623,7 +623,7 @@ export const SalesPanel = () => {
               return <Chip key={view} label={viewLabels[view]} color={active ? 'primary' : 'default'} variant={active ? 'filled' : 'outlined'} aria-pressed={active} onClick={() => chooseView(view)} data-testid={view === 'invoice_requested' ? 'sales-quick-invoice' : `sales-quick-${view}`} />;
             })}
           </Stack>}
-          renderAllFilters={() => renderFilters(ORDER_FILTER_KEYS)}
+          renderAllFilters={() => renderFilters(heldView ? ORDER_FILTER_KEYS.filter((key) => key !== 'invoice') : ORDER_FILTER_KEYS)}
           {...(phone ? {} : { onOpenColumns: () => setColumnsOpen(true) })}
         />
         {heldView ? <Stack spacing={1} sx={{ mb: 1 }}>

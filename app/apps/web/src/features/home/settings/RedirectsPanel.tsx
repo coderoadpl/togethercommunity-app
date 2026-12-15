@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
   Chip,
@@ -86,11 +86,18 @@ const existingCourseId = (redirect: TenantRedirect | null): string => {
   return courseId === undefined ? '' : decodeURIComponent(courseId);
 };
 
-const RedirectForm = ({ existing, onSaved, onCancel }: {
+const RedirectForm = ({ existing, onSaved, onCancel, saving, onSavingChange }: {
   existing: TenantRedirect | null;
   onSaved: (fromPath: string) => void;
   onCancel: () => void;
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
 }) => {
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; onSavingChange(false); };
+  }, [onSavingChange]);
   const t = useTranslations();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -146,14 +153,18 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
+    onSavingChange(true);
     try {
       const saved = existing === null
         ? await create.mutateAsync({ fromPath, target: target(), permanent, locked })
         : await update.mutateAsync({ id: existing.id, target: target(), permanent, locked });
       await queryClient.invalidateQueries(actions.tenantRedirectsInvalidates());
-      onSaved(saved.redirect.fromPath);
+      if (active.current) onSaved(saved.redirect.fromPath);
     } catch (cause) {
       toast.error(localizePanelError(cause, t));
+    } finally {
+      if (active.current) onSavingChange(false);
     }
   };
 
@@ -299,11 +310,11 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
       />
       <Typography variant="caption" color="text.secondary">{t.redirects.lockedHint}</Typography>
       <DialogActions sx={{ px: 0 }}>
-        <Button type="button" onClick={onCancel} disabled={create.isPending || update.isPending}>
+        <Button type="button" onClick={onCancel} disabled={saving}>
           {t.common.cancel}
         </Button>
-        <Button type="submit" variant="contained" disabled={!ready || create.isPending || update.isPending}>
-          {create.isPending || update.isPending
+        <Button type="submit" variant="contained" disabled={!ready || saving}>
+          {saving
             ? t.redirects.submitting
             : existing === null ? t.redirects.submit : t.redirects.save}
         </Button>
@@ -330,6 +341,7 @@ export const RedirectsPanel = () => {
     void navigate({ href: `${location.pathname}${query === '' ? '' : `?${query}`}${location.hash === '' ? '' : `#${location.hash}`}`, replace: !open });
   };
   const [editing, setEditing] = useState<TenantRedirect | null>(null);
+  const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<TenantRedirect | null>(null);
   const debouncedSearch = useDebouncedValue(search);
   const remove = useMutation(actions.deleteTenantRedirect);
@@ -366,12 +378,14 @@ export const RedirectsPanel = () => {
       <Button variant="contained" onClick={() => setAdding(true)} sx={{ alignSelf: 'flex-start' }}>
         {t.redirects.addHeading}
       </Button>
-      <Dialog open={adding || editing !== null} onClose={() => { setAdding(false); setEditing(null); }} fullWidth maxWidth="md" aria-labelledby="redirect-dialog-title">
+      <Dialog open={adding || editing !== null} onClose={() => { if (!saving) { setAdding(false); setEditing(null); } }} fullWidth maxWidth="md" aria-labelledby="redirect-dialog-title">
         <DialogTitle id="redirect-dialog-title">{editing === null ? t.redirects.addHeading : t.redirects.editHeading}</DialogTitle>
         <DialogContent>
       {adding || editing !== null ? <RedirectForm
           key={editing?.id ?? 'new'}
           existing={editing}
+          saving={saving}
+          onSavingChange={setSaving}
           onSaved={(fromPath) => {
             toast.success(editing === null
               ? t.redirects.created({ fromPath })

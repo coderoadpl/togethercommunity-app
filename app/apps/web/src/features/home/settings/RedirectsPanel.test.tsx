@@ -235,6 +235,46 @@ describe('RedirectsPanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it.each(['new-draft', 'another-page'] as const)('ignores a late save after leaving for %s', async (destination) => {
+    const backend = installBackend([]);
+    let release: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    let started = false;
+    server.use(http.post('/api/tenant/redirects', async () => {
+      started = true;
+      await response;
+      return HttpResponse.json({ ok: true, data: { redirect: redirect() } });
+    }));
+    const { router } = renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: en.redirects.addHeading }));
+    await userEvent.type(screen.getByTestId('redirect-from-path'), '/first');
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/my');
+    await userEvent.click(screen.getByRole('button', { name: en.redirects.submit }));
+    await waitFor(() => expect(started).toBe(true));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    router.history.back();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    if (destination === 'new-draft') {
+      await userEvent.click(screen.getByRole('button', { name: en.redirects.addHeading }));
+      await userEvent.type(screen.getByTestId('redirect-from-path'), '/second');
+    } else {
+      await router.navigate({ to: '/panel/settings' });
+      await screen.findByTestId('settings-route');
+    }
+    const queryCount = backend.queries.length;
+    release();
+    if (destination === 'new-draft') {
+      await waitFor(() => expect(backend.queries.length).toBeGreaterThan(queryCount));
+      await userEvent.type(screen.getByTestId('redirect-target-path'), '/second-target');
+      expect(screen.getByTestId('redirect-from-path')).toHaveValue('/second');
+      expect(router.state.location.searchStr).toContain('new=1');
+    } else {
+      await userEvent.click(screen.getByTestId('settings-route'));
+      expect(router.state.location.pathname).toBe('/panel/settings');
+    }
+  });
+
   it('middle-truncates long paths while exposing both complete addresses', async () => {
     const source = `/link/${'source-segment/'.repeat(8)}print`;
     const target = `/courses/${'target-segment/'.repeat(8)}lesson`;

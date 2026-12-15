@@ -4,13 +4,24 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { MemberWithProductIds } from '#core/domain/index.js';
+import type { MemberWithProductIds, OrderListItem } from '#core/domain/index.js';
 
+import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { DashboardPanel } from './DashboardPanel.js';
 import { PanelContextProvider } from './panel-context.js';
+import { heldInvoice } from './sales/sales-test-fixtures.js';
+
+const heldOrder = (id: string): OrderListItem => ({
+  id, tenantId: 't1', memberId: 'm1', productId: 'p1', priceId: null,
+  kind: 'one_time', status: 'paid', amountCents: 12300, currency: 'PLN',
+  provider: 'stripe', providerObjectIds: {}, couponId: null, discountCents: 0,
+  billing: null, createdAt: '2026-07-28T09:00:00.000Z', memberEmail: 'member@example.com',
+  memberName: 'Ada', productTitle: 'Workshop', couponCode: null, mode: 'test',
+  invoiceRequested: true, invoice: heldInvoice(id),
+});
 
 const member = (id: string, deletedAt: string | null = null): MemberWithProductIds => ({
   id, email: `${id}@example.test`, displayName: null, tags: [], marketingConsents: {}, externalCustomerIds: {},
@@ -104,7 +115,23 @@ describe('DashboardPanel', () => {
     expect(await within(queue).findByText('0')).toBeInTheDocument();
   });
 
-  it('does not scan invoices outside manual KSeF mode', async () => {
+  it.each(['manual', 'automatic'])('keeps held invoices visible in automatic submission starting from %s mode', async (initialMode) => {
+    setup(true);
+    let mode = initialMode;
+    server.use(
+      http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: 'ksef', ksefSubmissionMode: mode } } })),
+      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [heldOrder('held')], total: 1, page: 1, pageSize: 100 } })),
+    );
+    const { queryClient } = await renderDashboard();
+    const queue = await screen.findByTestId('dashboard-queue-ksef');
+    expect(await within(queue).findByText('1')).toBeInTheDocument();
+    mode = 'automatic';
+    await queryClient.invalidateQueries({ queryKey: actions.tenantSettings.queryKey });
+    expect(screen.getByTestId('dashboard-queue-ksef')).toBeInTheDocument();
+    expect(await within(screen.getByTestId('dashboard-queue-ksef')).findByText('1')).toBeInTheDocument();
+  });
+
+  it('does not scan invoices without a KSeF provider', async () => {
     const pages = setup();
     await renderDashboard();
     await screen.findByTestId('dashboard-queue-packing');

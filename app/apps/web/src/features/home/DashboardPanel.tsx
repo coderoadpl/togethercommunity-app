@@ -43,11 +43,11 @@ const OperationalQueue = () => {
   const reports = useQuery(actions.reports({ status: 'open' }));
   const proposals = useQuery({ ...actions.changeProposalSummary, enabled: tenant.staffRole === 'owner' });
   const settings = useQuery(actions.tenantSettings);
-  const manual = settings.data?.settings.invoicingProvider === 'ksef' && settings.data.settings.ksefSubmissionMode === 'manual';
+  const ksef = settings.data?.settings.invoicingProvider === 'ksef';
   const [scanAttempt, setScanAttempt] = useState(0);
   const [held, setHeld] = useState<{ kind: 'loading' } | { kind: 'error' } | { kind: 'success'; count: number; limited: boolean }>({ kind: 'loading' });
   useEffect(() => {
-    if (!manual) return;
+    if (!ksef) return;
     const controller = new AbortController();
     const scan = async () => {
       setHeld({ kind: 'loading' });
@@ -74,7 +74,7 @@ const OperationalQueue = () => {
     };
     void scan();
     return () => controller.abort();
-  }, [cache, manual, scanAttempt, tenant.id]);
+  }, [cache, ksef, scanAttempt, tenant.id]);
   const rows = [
     { key: 'packing', label: t.dashboard.toPack, to: '/panel/sales?fulfilmentStatus=to_pack', query: packing, count: packing.data?.total },
     { key: 'requested', label: t.dashboard.invoiceRequests, to: '/panel/sales?invoiceRequested=yes', query: requested, count: requested.data?.total },
@@ -94,7 +94,7 @@ const OperationalQueue = () => {
             {row.query.isError ? <Button onClick={() => void row.query.refetch()}>{t.common.retry}</Button> : null}
           </ListItem>
         ))}
-        {manual || settings.isError ? (
+        {ksef || settings.isError ? (
           <ListItem disablePadding sx={{ flexWrap: 'wrap' }} data-testid="dashboard-queue-ksef">
             <ListItemButton component={Link} to="/panel/sales?invoice=with">
               <ListItemText primary={t.dashboard.heldInvoices} secondary={t.dashboard.heldDerived} />

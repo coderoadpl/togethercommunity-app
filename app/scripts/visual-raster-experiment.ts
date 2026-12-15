@@ -17,8 +17,8 @@ import { SCREENS as inventory, VIEWPORTS, includesViewport } from './visual-scre
 export const ARMS = ['S', 'E', 'A', 'K'] as const;
 export type Arm = (typeof ARMS)[number];
 export type Mode = 'faithful' | 'amplified';
-export const SELECTED_ARMS: readonly Arm[] = ['S', 'K'];
-export const ITERATIONS_PER_MODE = 2;
+export const SELECTED_ARMS: readonly Arm[] = ['E'];
+export const ITERATIONS_PER_MODE = 3;
 export const CONTROL_ITERATIONS = 3;
 export const IDLE_CONTEXTS = 4;
 export const TOTAL_BUDGET_MS = 16 * 60 * 1000;
@@ -130,6 +130,13 @@ const readMemory = async (page: Page) => {
   finally { await session.detach(); }
 };
 
+const measureSize = (page: Page) => page.evaluate(() => ({
+  width: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth, document.body.offsetWidth,
+    document.documentElement.offsetWidth, document.body.clientWidth, document.documentElement.clientWidth),
+  height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, document.body.offsetHeight,
+    document.documentElement.offsetHeight, document.body.clientHeight, document.documentElement.clientHeight),
+}));
+
 const captureCandidate = async (page: Page, arm: Arm, geometry: PageGeometry, path: string, bands: CapturedBand[], repeated: number[]) => {
   const viewport = page.viewportSize();
   if (!viewport) throw new Error('Missing viewport');
@@ -152,9 +159,10 @@ const captureCandidate = async (page: Page, arm: Arm, geometry: PageGeometry, pa
     bands.push({ png, y: 0, milliseconds: performance.now() - startedAt });
     return;
   }
+  const size = arm === 'E' ? await measureSize(page) : geometry;
   const decoded = [];
   const seen = new Map<number, number>();
-  for (const clip of clipBounds(geometry.width, geometry.height, viewport.height)) {
+  for (const clip of clipBounds(size.width, size.height, viewport.height)) {
     const startedAt = performance.now();
     let png: Buffer;
     if (arm === 'A') {
@@ -180,8 +188,10 @@ const captureCandidate = async (page: Page, arm: Arm, geometry: PageGeometry, pa
     decoded.push(await sharp(png, { ignoreIcc: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true }));
   }
   repeated.push(...[...seen].filter(([, count]) => count > 1).map(([index]) => index));
-  const pixels = stitchClips(geometry.width, geometry.height, viewport.height, decoded);
-  const png = await sharp(pixels, { raw: { width: geometry.width, height: geometry.height, channels: 4 } })
+  const after = await measureSize(page);
+  if (size.width !== after.width || size.height !== after.height) throw new Error(`Page size changed during capture: ${size.width}x${size.height} to ${after.width}x${after.height}`);
+  const pixels = stitchClips(size.width, size.height, viewport.height, decoded);
+  const png = await sharp(pixels, { raw: { width: size.width, height: size.height, channels: 4 } })
     .png({ compressionLevel: 9, palette: false, adaptiveFiltering: false }).toBuffer();
   writeFileSync(path, png);
 };

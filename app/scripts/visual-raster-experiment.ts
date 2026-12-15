@@ -17,8 +17,8 @@ import { SCREENS as inventory, VIEWPORTS, includesViewport } from './visual-scre
 export const ARMS = ['S', 'E', 'A', 'K'] as const;
 export type Arm = (typeof ARMS)[number];
 export type Mode = 'faithful' | 'amplified';
-export const SELECTED_ARMS: readonly Arm[] = ['E'];
-export const ITERATIONS_PER_MODE = 3;
+export const SELECTED_ARMS: readonly Arm[] = ['S', 'K'];
+export const ITERATIONS_PER_MODE = 2;
 export const CONTROL_ITERATIONS = 3;
 export const IDLE_CONTEXTS = 4;
 export const TOTAL_BUDGET_MS = 16 * 60 * 1000;
@@ -70,26 +70,25 @@ export const withinDeadline = async <T>(deadline: number, run: () => Promise<T>)
   } finally { clearTimeout(timer); }
 };
 
-export const measureGeometry = (page: Page): Promise<PageGeometry> => page.evaluate(() => {
+export const measureGeometry = (page: Pick<Page, 'evaluate'>): Promise<PageGeometry> => page.evaluate(() => {
   const root = document.querySelector('[data-testid="telemetry-overview"]');
   if (!root) throw new Error('Missing telemetry content');
-  const box = (element: Element, index: number) => {
-    const rect = element.getBoundingClientRect();
-    return { index, x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
-  };
   const all = [...document.querySelectorAll('*')];
-  const visible = (element: Element) => {
-    const style = getComputedStyle(element);
+  const elements = all.map((element, index) => {
     const rect = element.getBoundingClientRect();
-    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
-  };
-  const boxes = all.flatMap((element, index) => root.contains(element) && visible(element)
-    && (element.matches('input,textarea,button,select,svg,img') || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()))
-    ? [box(element, index)] : []);
-  const positioned = all.flatMap((element, index) => {
-    const position = getComputedStyle(element).position;
-    return visible(element) && (position === 'sticky' || position === 'fixed') ? [{ ...box(element, index), position, tag: element.tagName }] : [];
+    const style = getComputedStyle(element);
+    return {
+      box: { index, x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height },
+      visible: style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && rect.width > 0 && rect.height > 0,
+      content: root.contains(element) && (element.matches('input,textarea,button,select,svg,img')
+        || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())),
+      position: style.position, tag: element.tagName,
+    };
   });
+  const boxes = elements.filter((element) => element.visible && element.content).map((element) => element.box);
+  const positioned = elements.filter((element) => element.visible && (element.position === 'sticky' || element.position === 'fixed'))
+    .map((element) => ({ ...element.box, position: element.position, tag: element.tag }));
+  const content = root.getBoundingClientRect();
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Cannot resolve page background');
@@ -104,7 +103,7 @@ export const measureGeometry = (page: Page): Promise<PageGeometry> => page.evalu
   return {
     width: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth, document.body.offsetWidth, document.documentElement.offsetWidth, document.body.clientWidth, document.documentElement.clientWidth),
     height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, document.body.offsetHeight, document.documentElement.offsetHeight, document.body.clientHeight, document.documentElement.clientHeight),
-    content: box(root, all.indexOf(root)), boxes, background, positioned,
+    content: { index: all.indexOf(root), x: content.x + window.scrollX, y: content.y + window.scrollY, width: content.width, height: content.height }, boxes, background, positioned,
   };
 });
 

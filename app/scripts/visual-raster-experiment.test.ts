@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
@@ -27,6 +28,15 @@ describe('gate replay capture candidate measurement', () => {
       expect(replay.every((spec) => spec.auth === 'creator')).toBe(true);
       expect(replay.some((spec) => spec.name === 'panel-sales-grid')).toBe(false);
     }
+  });
+
+  it('serializes the geometry callback without host-only transform helpers under the CI loader', () => {
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval',
+      "import { measureGeometry } from './scripts/visual-raster-experiment.ts'; await measureGeometry({ evaluate: async (callback) => { console.log(callback.toString()); } });"],
+    { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('telemetry-overview');
+    expect(result.stdout).not.toContain('__name');
   });
 
   it('flags only an opaque page-background content column with measured content in the band', () => {

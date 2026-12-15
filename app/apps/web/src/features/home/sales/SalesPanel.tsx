@@ -7,7 +7,7 @@ import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
 import { RefundStatusChip } from './OrderRefundJob.js';
 import { ChevronIcon } from './refund-icons.js';
 import { hasOrderFilters, ORDER_FILTER_KEYS, ORDER_FILTER_VALIDATORS, normalizeOrdersSearchText, orderListFilters, validateOrdersSearch, type OrderFilterKey, type OrderFilters, type OrderSort } from './order-filters.js';
-import { lazy, Suspense, useState, type MouseEvent } from 'react';
+import { lazy, Suspense, useRef, useState, type MouseEvent } from 'react';
 import { OrderNumber } from './OrderNumber.js';
 import { useHeldInvoiceScan } from './use-held-invoice-scan.js';
 import type { OrderView } from './order-filters.js';
@@ -139,6 +139,8 @@ export const SalesPanel = () => {
   const [inspectorId, setInspectorId] = useState<string | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
   const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const inspectorVersion = useRef(0);
+  const selectInspector = (id: string | null) => { inspectorVersion.current += 1; setInspectorId(id); setInspectorLoading(false); setInspectorError(null); };
   const compact = docked && inspectorId !== null;
   const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
   const [consumerOpen, setConsumerOpen] = useState(false);
@@ -172,6 +174,7 @@ export const SalesPanel = () => {
   }
   if (searchDraft.url !== urlSearchText || pageSearch !== debouncedSearch) {
     setPageSearch(debouncedSearch);
+    selectInspector(null);
     setPage(0);
     setSelected([]);
   }
@@ -181,6 +184,9 @@ export const SalesPanel = () => {
     : validGridFilters(layout.filters, schema);
   const sort = orderSort(layout);
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
+  const inspectorQuery = JSON.stringify(listFilters);
+  const [previousInspectorQuery, setPreviousInspectorQuery] = useState(inspectorQuery);
+  if (previousInspectorQuery !== inspectorQuery) { setPreviousInspectorQuery(inspectorQuery); selectInspector(null); }
   const heldView = urlSearch.view === 'held';
   const scan = useHeldInvoiceScan(listFilters, heldView);
   const orders = useQuery({ ...actions.orders({ ...listFilters, page: page + 1, pageSize }), enabled: !heldView, placeholderData: keepPreviousData });
@@ -191,7 +197,7 @@ export const SalesPanel = () => {
   const listLoading = heldView ? scan.isFetching : orders.isPlaceholderData;
   const reconciliation = useQuery(actions.orderReconciliation);
 
-  const resetPage = () => { setPage(0); setSelected([]); setInspectorId(null); setBatch(null); };
+  const resetPage = () => { setPage(0); setSelected([]); selectInspector(null); setBatch(null); };
   const writeUrl = (nextFilters: OrderFilters, nextSearch: string, view?: OrderView) => {
     const value = normalizeOrdersSearchText(nextSearch);
     void navigate({
@@ -250,26 +256,29 @@ export const SalesPanel = () => {
     const nextPosition = inspectorPosition + direction;
     if (inspectorIndex < 0 || nextPosition < 0 || nextPosition >= (orderPage?.total ?? 0)) return;
     const nextPage = Math.floor(nextPosition / pageSize);
-    if (nextPage === page) { setInspectorError(null); setInspectorId(rows[inspectorIndex + direction]?.id ?? null); return; }
-    if (heldView) { setInspectorError(null); setSelected([]); setPage(nextPage); setInspectorId(scan.rows[nextPosition]?.id ?? null); return; }
+    if (nextPage === page) { selectInspector(rows[inspectorIndex + direction]?.id ?? null); return; }
+    if (heldView) { setSelected([]); setPage(nextPage); selectInspector(scan.rows[nextPosition]?.id ?? null); return; }
+    const version = ++inspectorVersion.current;
     setInspectorLoading(true);
     setInspectorError(null);
     try {
       const next = await queryClient.fetchQuery(actions.orders({ ...listFilters, page: nextPage + 1, pageSize }));
+      if (version !== inspectorVersion.current) return;
       setSelected([]);
       setPage(nextPage);
-      setInspectorId(next.orders[nextPosition % pageSize]?.id ?? null);
+      selectInspector(next.orders[nextPosition % pageSize]?.id ?? null);
     } catch (error) {
-      setInspectorError(localizePanelError(error, t));
-    } finally { setInspectorLoading(false); }
+      if (version === inspectorVersion.current) setInspectorError(localizePanelError(error, t));
+    } finally { if (version === inspectorVersion.current) setInspectorLoading(false); }
   };
+  const selectionVersion = inspectorVersion.current;
   const finishQueueAction = () => {
-    if (urlSearch.view === 'held' || filters.fulfilmentStatus === 'to_pack') setInspectorId(rows[inspectorIndex + 1]?.id ?? rows[inspectorIndex - 1]?.id ?? null);
+    if (selectionVersion === inspectorVersion.current && (urlSearch.view === 'held' || filters.fulfilmentStatus === 'to_pack')) selectInspector(rows[inspectorIndex + 1]?.id ?? rows[inspectorIndex - 1]?.id ?? null);
   };
   const openInspector = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     if (!docked || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    setInspectorId(id);
+    selectInspector(id);
   };
   const chooseView = (view: OrderView) => {
     const preset: OrderFilters = {
@@ -565,9 +574,10 @@ export const SalesPanel = () => {
               page={page}
               rowsPerPage={pageSize}
               rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS}
-              onPageChange={(_event, nextPage) => { setSelected([]); setPage(nextPage); }}
+              onPageChange={(_event, nextPage) => { setSelected([]); selectInspector(null); setPage(nextPage); }}
               onRowsPerPageChange={(event) => {
                 setSelected([]);
+                selectInspector(null);
                 setPageSize(Number.parseInt(event.target.value, 10));
                 setPage(0);
               }}
@@ -636,7 +646,7 @@ export const SalesPanel = () => {
               </Stack>
             </SalesOrderCard>)}
             </SalesOrderCardList>
-            <TablePagination component="div" count={orderPage?.total ?? 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS} onPageChange={(_event, next) => { setSelected([]); setPage(next); }} onRowsPerPageChange={(event) => { setSelected([]); setPageSize(Number(event.target.value)); setPage(0); }} labelRowsPerPage={t.pagination.rowsPerPage} labelDisplayedRows={({ from, to, count }) => t.pagination.displayedRows({ from, to, count })} sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />
+            <TablePagination component="div" count={orderPage?.total ?? 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS} onPageChange={(_event, next) => { setSelected([]); selectInspector(null); setPage(next); }} onRowsPerPageChange={(event) => { setSelected([]); selectInspector(null); setPageSize(Number(event.target.value)); setPage(0); }} labelRowsPerPage={t.pagination.rowsPerPage} labelDisplayedRows={({ from, to, count }) => t.pagination.displayedRows({ from, to, count })} sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />
           </Box>
         ) : phone ? (
           <SalesOrderCardList data-testid="sales-cards">
@@ -681,6 +691,7 @@ export const SalesPanel = () => {
             paginationModel={{ page, pageSize }}
             onPaginationModelChange={(model) => {
               setSelected([]);
+              selectInspector(null);
               if (model.pageSize !== pageSize) { setPageSize(model.pageSize); setPage(0); } else setPage(model.page);
             }}
             loading={listLoading}
@@ -696,7 +707,7 @@ export const SalesPanel = () => {
             <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition <= 0 || listLoading || inspectorLoading} onClick={() => void moveInspector(-1)}>{t.sales.previousOrder}</Button>
             <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition >= (orderPage?.total ?? 0) - 1 || listLoading || inspectorLoading} onClick={() => void moveInspector(1)}>{t.sales.nextOrder}</Button>
             <Button size="small" component={Link} to={`/panel/sales/${encodeURIComponent(inspectorId)}`}>{t.sales.openFullPage}</Button>
-            <Button size="small" onClick={() => { setInspectorError(null); setInspectorId(null); }}>{t.common.close}</Button>
+            <Button size="small" onClick={() => selectInspector(null)}>{t.common.close}</Button>
           </Stack>
         </Paper>
         {inspectorError === null ? null : <Alert severity="error" sx={{ mx: 1, mb: 1 }}>{inspectorError}</Alert>}

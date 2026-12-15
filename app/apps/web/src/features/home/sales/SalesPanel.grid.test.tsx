@@ -698,6 +698,48 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('ignores a queue navigation response after closing the inspector', async () => {
+    const { queryClient, router } = await renderSales();
+    const row = (await screen.findAllByTestId('sales-row'))[24];
+    if (row === undefined) throw new Error('Expected the last order');
+    await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
+    const inspector = await screen.findByTestId('order-inspector');
+    await within(inspector).findByRole('heading', { name: /Buyer 25 ·/u });
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let requested = false;
+    server.use(http.get('/api/orders', async () => {
+      requested = true;
+      await pending;
+      return HttpResponse.json({ ok: true, data: { orders: rows.slice(25), total: 26, page: 2, pageSize: 25 } });
+    }));
+    await userEvent.click(within(inspector).getByRole('button', { name: en.sales.nextOrder }));
+    await waitFor(() => expect(requested).toBe(true));
+    await userEvent.click(within(inspector).getByRole('button', { name: en.common.close }));
+    await act(async () => { release(); await pending; });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
+    expect(screen.getByText('1–25 of 26')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/panel/sales');
+  });
+
+
+  it.each(['page', 'pageSize', 'search'])('closes the inspector when changing %s', async (change) => {
+    await renderSales();
+    const row = (await screen.findAllByTestId('sales-row'))[0];
+    if (row === undefined) throw new Error('Expected an order row');
+    await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
+    await screen.findByTestId('order-inspector');
+    if (change === 'page') await userEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+    if (change === 'pageSize') {
+      await userEvent.click(screen.getByRole('combobox', { name: en.pagination.rowsPerPage }));
+      await userEvent.click(await screen.findByRole('option', { name: '50' }));
+    }
+    if (change === 'search') await userEvent.type(screen.getByTestId('sales-search'), 'other');
+    await waitFor(() => expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument());
+  });
+
+
   it('retains a staff note draft across timeline collapse and reopening', async () => {
     await renderSales();
     server.use(http.get('/api/orders/order-1/timeline', () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } })));

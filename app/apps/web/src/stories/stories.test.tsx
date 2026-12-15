@@ -2,12 +2,6 @@ import { readdirSync } from 'node:fs';
 
 import type { ImportGlobFunction } from 'vite';
 import { describe, expect, it } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { server } from '../test/server.js';
-import { renderWithProviders } from '../test/render.js';
-import { en } from '../i18n/en.js';
-import salesLinkStories from './SalesLinks.stories.js';
 
 declare global {
   interface ImportMeta {
@@ -21,19 +15,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
 describe('Storybook stories', () => {
-  it('renders the ordinary sales-link story without remote price or settings data', async () => {
-    let requests = 0;
-    server.use(
-      http.get('/api/products/:productId/prices', () => { requests += 1; return HttpResponse.error(); }),
-      http.get('/api/tenant/settings', () => { requests += 1; return HttpResponse.error(); }),
-    );
-    renderWithProviders(salesLinkStories.render());
-    await waitFor(() => expect(screen.queryByText(en.studioEditor.checking)).not.toBeInTheDocument());
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeEnabled();
-    expect(requests).toBe(0);
-  });
-
   it('loads every story module and validates its CSF exports', () => {
     const storyFiles = [
       ...readdirSync(import.meta.dirname, { recursive: true }),

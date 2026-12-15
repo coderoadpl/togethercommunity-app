@@ -108,7 +108,7 @@ export const TenantSetupChecklist = ({ stackItems = false }: { stackItems?: bool
 
   const items = setup.data.setup.items;
   const progress = tenantSetupProgress(setup.data.setup);
-  const itemsVisible = expanded;
+  const itemsVisible = !progress.requiredComplete || expanded;
   const byTier = (tier: TenantSetupTier) => items.filter((item) => item.tier === tier);
 
   return (
@@ -117,7 +117,7 @@ export const TenantSetupChecklist = ({ stackItems = false }: { stackItems?: bool
       description={t.tenantSetup.progress({ configured: progress.configured, total: progress.total })}
       data-testid="tenant-setup-checklist"
       headerActions={
-        (
+        progress.requiredComplete ? (
           <Button
             variant="text"
             aria-expanded={itemsVisible}
@@ -126,7 +126,7 @@ export const TenantSetupChecklist = ({ stackItems = false }: { stackItems?: bool
           >
             {itemsVisible ? t.tenantSetup.hideItems : t.tenantSetup.showItems}
           </Button>
-        )
+        ) : undefined
       }
     >
       {progress.requiredComplete ? (

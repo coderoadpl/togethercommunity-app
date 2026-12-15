@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
@@ -304,15 +304,24 @@ describe('ProductsPanel', () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     let fetching = false;
+    let posts = 0;
     server.use(
-      http.post('/api/products/access-items', () => HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } })),
+      http.post('/api/products/access-items', () => { posts += 1; return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } }); }),
       http.get('/api/products', async () => { fetching = true; await held; return HttpResponse.json({ ok: true, data: { products: [{ ...base, accessItems: [] }], stock: [] } }); }),
     );
     await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(fetching).toBe(true));
     const itemsDuringRefetch = within(editor).queryAllByTestId('access-item').length;
+    const saveDuringRefetch = within(screen.getByTestId('editor-save-bar')).getByRole('button', { name: (label) => label === en.studioEditor.save || label === en.common.loading });
+    const discardDuringRefetch = screen.getByRole('button', { name: en.studioEditor.discard });
+    const saveDisabled = saveDuringRefetch.hasAttribute('disabled');
+    const discardDisabled = discardDuringRefetch.hasAttribute('disabled');
+    fireEvent.click(saveDuringRefetch);
     release();
-    await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+    expect(saveDisabled).toBe(true);
+    expect(discardDisabled).toBe(true);
+    expect(posts).toBe(1);
     expect(itemsDuringRefetch).toBe(0);
     expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
   });

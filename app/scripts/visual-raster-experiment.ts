@@ -13,7 +13,7 @@ import { assertRasterPinActive } from './storybook-raster-pin.js';
 import { captureScreenshot as captureB } from './visual-band-capture-under-test.js';
 import { SCREENS as pageScreens, VIEWPORTS } from './visual-screen-inventory.js';
 
-export const ROTATION_OFFSET = 0;
+export const ROTATION_OFFSET = 1;
 export const LOADS_PER_METHOD = 30;
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
 export const METHODS = ['S', 'B'] as const;

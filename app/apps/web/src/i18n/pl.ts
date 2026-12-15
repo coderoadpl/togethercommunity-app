@@ -1588,6 +1588,7 @@ export const pl: Messages = {
     heldDerived: 'Wyliczone z zamówień z fakturą · do 500 najnowszych',
     atLeast: ({ count }) => `Co najmniej ${count}`,
     scanLimited: 'Sprawdzono tylko 500 najnowszych zamówień z fakturą.',
+    scanUnstable: ({ count }) => `Lista zmieniła się podczas sprawdzania. Dotychczas znalezione wstrzymane faktury: ${count}.`,
     queueFailed: 'Liczba niedostępna',
     scanFailed: 'Nie udało się wyliczyć kolejki faktur. Ponów, aby zobaczyć wiarygodną liczbę.',
   },

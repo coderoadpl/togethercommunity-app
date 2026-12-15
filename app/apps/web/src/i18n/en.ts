@@ -1547,6 +1547,7 @@ export const en: Messages = {
     heldDerived: 'Calculated from invoiced orders · up to 500 most recent',
     atLeast: ({ count }) => `At least ${count}`,
     scanLimited: 'Only the 500 most recent invoiced orders were checked.',
+    scanUnstable: ({ count }) => `The list changed during the check. Held invoices found so far: ${count}.`,
     queueFailed: 'Count unavailable',
     scanFailed: 'The invoice queue could not be calculated. Retry to see a reliable count.',
   },

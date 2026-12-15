@@ -91,12 +91,21 @@ describe('DashboardPanel', () => {
 
   it('bounds the manual KSeF scan to five pages and labels the lower bound', async () => {
     const pages = setup(true);
+    server.use(http.get('/api/orders', ({ request }) => {
+      const url = new URL(request.url);
+      const page = Number(url.searchParams.get('page'));
+      if (url.searchParams.get('invoice') !== 'with') return HttpResponse.json({ ok: true, data: { orders: [], total: 0, page: 1, pageSize: 1 } });
+      pages.push(page);
+      const orders = Array.from({ length: 100 }, (_, index) => ({ ...heldOrder(`o${(page - 1) * 100 + index}`), invoice: null }));
+      return HttpResponse.json({ ok: true, data: { orders, total: 501, page, pageSize: 100 } });
+    }));
     await renderDashboard();
     const queue = await screen.findByTestId('dashboard-queue-ksef');
     await within(queue).findByText(en.dashboard.atLeast({ count: 0 }));
     expect(pages).toEqual([1, 2, 3, 4, 5]);
     expect(queue).toHaveTextContent(en.dashboard.heldDerived);
     expect(queue).toHaveTextContent(en.dashboard.scanLimited);
+    expect(queue).not.toHaveTextContent('The list changed during the check.');
   });
 
   it.each(['overlap', 'total-change'])('marks a changing scan as incomplete without double-counting held invoices: %s', async (scenario) => {
@@ -113,7 +122,8 @@ describe('DashboardPanel', () => {
     await renderDashboard();
     const queue = await screen.findByTestId('dashboard-queue-ksef');
     expect(await within(queue).findByText(en.dashboard.atLeast({ count: 1 }))).toBeInTheDocument();
-    expect(queue).toHaveTextContent(en.dashboard.scanLimited);
+    expect(queue).toHaveTextContent('The list changed during the check. Held invoices found so far: 1.');
+    expect(queue).not.toHaveTextContent(en.dashboard.scanLimited);
     expect(pageCount).toBe(2);
   });
 

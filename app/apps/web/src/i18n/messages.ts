@@ -1233,6 +1233,7 @@ export interface Messages {
     heldDerived: string;
     atLeast: (params: { count: number }) => string;
     scanLimited: string;
+    scanUnstable: (params: { count: number }) => string;
     queueFailed: string;
     scanFailed: string;
   };

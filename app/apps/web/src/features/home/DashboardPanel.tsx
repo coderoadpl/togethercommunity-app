@@ -45,7 +45,7 @@ const OperationalQueue = () => {
   const settings = useQuery(actions.tenantSettings);
   const ksef = settings.data?.settings.invoicingProvider === 'ksef';
   const [scanAttempt, setScanAttempt] = useState(0);
-  const [held, setHeld] = useState<{ kind: 'loading' } | { kind: 'error' } | { kind: 'success'; count: number; limited: boolean }>({ kind: 'loading' });
+  const [held, setHeld] = useState<{ kind: 'loading' } | { kind: 'error' } | { kind: 'success'; count: number; reason: 'unstable' | 'limit' | null }>({ kind: 'loading' });
   useEffect(() => {
     if (!ksef) return;
     const controller = new AbortController();
@@ -74,7 +74,7 @@ const OperationalQueue = () => {
           total = result.total;
           if (scanned >= total) break;
         }
-        if (!controller.signal.aborted) setHeld({ kind: 'success', count, limited: unstable || scanned < total });
+        if (!controller.signal.aborted) setHeld({ kind: 'success', count, reason: unstable ? 'unstable' : scanned < total ? 'limit' : null });
       } catch {
         if (!controller.signal.aborted) setHeld({ kind: 'error' });
       }
@@ -105,11 +105,11 @@ const OperationalQueue = () => {
           <ListItem disablePadding sx={{ flexWrap: 'wrap' }} data-testid="dashboard-queue-ksef">
             <ListItemButton component={Link} to="/panel/sales?invoice=with">
               <ListItemText primary={t.dashboard.heldInvoices} secondary={t.dashboard.heldDerived} />
-              {held.kind !== 'error' && !settings.isError ? <Typography>{held.kind === 'loading' ? '…' : held.limited ? t.dashboard.atLeast({ count: held.count }) : held.count}</Typography> : null}
+              {held.kind !== 'error' && !settings.isError ? <Typography>{held.kind === 'loading' ? '…' : held.reason !== null ? t.dashboard.atLeast({ count: held.count }) : held.count}</Typography> : null}
             </ListItemButton>
             {held.kind === 'error' || settings.isError ? (
               <StatusView surface={false} state={{ kind: 'error', message: t.dashboard.scanFailed, retry: { label: t.common.retry, onRetry: () => { void settings.refetch(); setScanAttempt((attempt) => attempt + 1); } } }} />
-            ) : held.kind === 'success' && held.limited ? <Typography variant="caption">{t.dashboard.scanLimited}</Typography> : null}
+            ) : held.kind === 'success' && held.reason !== null ? <Typography variant="caption">{held.reason === 'unstable' ? t.dashboard.scanUnstable({ count: held.count }) : t.dashboard.scanLimited}</Typography> : null}
           </ListItem>
         ) : null}
       </DividedList>

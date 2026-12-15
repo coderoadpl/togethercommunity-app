@@ -13,6 +13,14 @@ const workflowSchema = z.object({
 
 const cases = [
   {
+    file: 'oss-hygiene.yml',
+    defaults: { contents: 'read' },
+    jobs: {
+      'oss-hygiene-deterministic': { contents: 'read' },
+      'oss-hygiene-ai': { contents: 'read' },
+    },
+  },
+  {
     file: 'ci.yml',
     defaults: { contents: 'read' },
     jobs: {

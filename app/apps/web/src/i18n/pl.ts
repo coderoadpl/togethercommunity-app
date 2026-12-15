@@ -309,7 +309,7 @@ export const pl: Messages = {
     createLesson: 'Utwórz lekcję', saveAttach: 'Zapisz i dodaj do rozdziału',
     retryAttach: 'Ponów podpięcie', leaveLibrary: 'Zostaw w bibliotece',
     moveChapter: 'Przenieś do rozdziału…', reorderHelp: 'Spacja – podnieś, strzałki – przesuń, Spacja – upuść, Esc – anuluj.',
-    lifted: 'Podniesiono. Strzałki przesuwają; Spacja zapisuje; Esc anuluje.', dropped: 'Zapisano kolejność.', cancelled: 'Anulowano przenoszenie.',
+    lifted: 'Podniesiono. Strzałki przesuwają; Spacja zapisuje; Esc anuluje.', dropped: 'Upuszczono.', cancelled: 'Anulowano przenoszenie.',
     sharedEditCancelled: 'Anulowano edycję współdzielonego modułu.',
     embedEmpty: 'Wklej adres filmu lub treści interaktywnej, aby pokazać je w lekcji.',
     unpublished: 'Najpierw opublikuj ten produkt.', singlePrice: 'Wymaga dokładnie jednej aktywnej, nieimportowanej ceny jednorazowej.',

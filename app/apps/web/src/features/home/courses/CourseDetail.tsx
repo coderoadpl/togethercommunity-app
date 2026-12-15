@@ -1067,11 +1067,11 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
         await attachLesson.mutateAsync({ id: currentModule.id, chapters: currentModule.chapters.map((chapter) => chapter.id === targetChapter.id ? { ...chapter, contents: [...chapter.contents, { id: newId(), lessonId, name }] } : chapter) });
       } }} />}
       {sharedTarget.dialog}
+      {reorderModules.isError ? <MutationError error={reorderModules.error} /> : null}
       {selectedLessonId === null && newLessonModuleId === null ? <Box component="section">
         {attached.length === 0 ? null : <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
           {t.courses.modulesHeading}
         </Typography>}
-        {reorderModules.isError ? <MutationError error={reorderModules.error} /> : null}
         {detachModule.isError ? <MutationError error={detachModule.error} /> : null}
         {attached.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.courses.noModulesInCourse }} />

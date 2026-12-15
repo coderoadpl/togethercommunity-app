@@ -303,7 +303,7 @@ export const en: Messages = {
     createLesson: 'Create a lesson', saveAttach: 'Save and add to chapter',
     retryAttach: 'Retry attachment', leaveLibrary: 'Keep in library',
     moveChapter: 'Move to chapter…', reorderHelp: 'Space to lift, arrows to move, Space to drop, Escape to cancel.',
-    lifted: 'Lifted. Arrows move; Space saves; Escape cancels.', dropped: 'Order saved.', cancelled: 'Reorder cancelled.',
+    lifted: 'Lifted. Arrows move; Space saves; Escape cancels.', dropped: 'Dropped.', cancelled: 'Reorder cancelled.',
     sharedEditCancelled: 'Shared module update was cancelled.',
     embedEmpty: 'Paste a video or interactive content address to show it in the lesson.',
     unpublished: 'Publish this product first.', singlePrice: 'Requires exactly one active, non-imported one-time price.',

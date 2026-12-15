@@ -1723,7 +1723,7 @@ export const pl: Messages = {
     returnOriginsInvalid: 'Podaj najwyżej pięć różnych źródeł https, takich jak https://shop.example.test, bez ścieżki, zapytania, fragmentu, nazwy użytkownika i symboli wieloznacznych.',
     returnOriginsSave: 'Zapisz źródła sklepu',
     deliveryMethodLabel: 'Dostawa',
-    deliveryMethodHint: 'Wysyłka dodaje krok dostawy do zakupu. Sposoby dostawy ustawisz w sekcji Integracje → Przewoźnicy.',
+    deliveryMethodHint: 'Wysyłka dodaje krok dostawy do zakupu. Sposoby dostawy ustawisz w Ustawieniach → Wysyłka.',
     deliveryMethods: { pickup: 'Odbiór osobisty', shipping: 'Wysyłka paczką' },
     orderDeliveryHeading: 'Dostawa',
     orderRate: 'Sposób dostawy',

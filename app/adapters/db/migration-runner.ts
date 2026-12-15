@@ -3,6 +3,7 @@ import pg from 'pg';
 
 import { databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
+import { databaseConnectionTarget } from './connection-target.js';
 import { lockNotAvailable, queryCanceled } from './pg-errors.js';
 
 const { readFileSync } = process.getBuiltinModule('node:fs');
@@ -434,10 +435,9 @@ const checkPreflight = async (
     'select current_database() as database, current_user as role',
   ), 'preflight identity');
   if (options.expectedDatabaseFingerprint !== undefined) {
-    const target = new URL(options.connectionString);
-    target.pathname = `/${encodeURIComponent(identity.database)}`;
-    target.searchParams.delete('database');
-    const fingerprint = databaseIdentityFingerprint(target.toString());
+    const target = databaseConnectionTarget(options.connectionString);
+    if (target === null) throw new MigrationRefusal('Migration preflight: connection target cannot be resolved');
+    const fingerprint = target.database === identity.database ? databaseIdentityFingerprint(options.connectionString) : null;
     if (fingerprint === null || fingerprint !== options.expectedDatabaseFingerprint) {
       throw new MigrationRefusal('Migration preflight: database fingerprint differs from expectation');
     }
@@ -539,6 +539,9 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   const { expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs } = options;
   const preflight = preflightEnabled({ expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs })
     ? { options, migrations } : undefined;
+  if (preflight !== undefined && databaseConnectionTarget(options.connectionString) === null) {
+    throw new MigrationRefusal('Migration preflight: connection target cannot be resolved');
+  }
   const client = new pg.Client({ connectionString: options.connectionString });
   // A dropped connection also rejects the pending query, which is what reports the failure.
   client.on('error', () => undefined);

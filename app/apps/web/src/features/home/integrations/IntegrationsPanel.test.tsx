@@ -431,6 +431,22 @@ describe('IntegrationsPanel', () => {
     }
   });
 
+  it.each(['test', 'live'] as const)('drops a %s key diagnostic after replacing the live-slot configuration', async (mode) => {
+    renderPanel([
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ], defaultSettings, mode);
+    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await screen.findByTestId('payment-test-result');
+    await userEvent.type(screen.getByTestId('stripe-restricted-key'), 'rk_live_replacement2345');
+    await userEvent.click(screen.getByTestId('stripe-configure'));
+    await screen.findByTestId('stripe-configured');
+    await openTab(en.integrations.tabConnections);
+    const row = await screen.findByTestId('connection-stripe-live');
+    expect(row).toHaveTextContent(en.integrations.notTested);
+    expect(row).not.toHaveTextContent(en.integrations.testPassed);
+  });
+
   it('does not present a legacy test key in the live slot as production configuration or a passed production test', async () => {
     window.history.replaceState(null, '', '/panel/integrations');
     renderPanel([

@@ -40,6 +40,7 @@ interface SessionTest {
   key: string;
   provider: string | null;
   explicitTransport: boolean;
+  paymentConfiguration: string | null;
   passed: boolean;
   at: number;
 }
@@ -106,6 +107,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
           const lastTest = tests
             .filter((entry) => row.testKeys.includes(entry.key)
               && (row.provider === undefined || row.provider === entry.provider)
+              && (row.provider !== 'payment' || entry.paymentConfiguration === JSON.stringify(secrets.data))
               && (row.provider !== 'email' || !entry.explicitTransport))
             .sort((left, right) => left.at - right.at)
             .at(-1);
@@ -147,6 +149,7 @@ export const IntegrationsPanel = () => {
         && (mutation.state.status === 'success' || mutation.state.status === 'error'),
     },
     select: (mutation): SessionTest => {
+      const context: unknown = mutation.state.context;
       const variables: unknown = mutation.state.variables;
       const hasVariables = typeof variables === 'object' && variables !== null;
       const key = String(mutation.options.mutationKey?.at(-1) ?? '');
@@ -157,6 +160,9 @@ export const IntegrationsPanel = () => {
         key,
         provider: hasVariables && 'provider' in variables && typeof variables.provider === 'string'
           ? variables.provider : null,
+        paymentConfiguration: typeof context === 'object' && context !== null
+          && 'paymentConfiguration' in context && typeof context.paymentConfiguration === 'string'
+          ? context.paymentConfiguration : null,
         explicitTransport: hasVariables && 'emailTransport' in variables && variables.emailTransport !== undefined,
         passed,
         at: mutation.state.submittedAt,

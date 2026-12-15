@@ -84,7 +84,7 @@ export const en: Messages = {
     copyAccept: 'Accept button label',
     copyDecline: 'Decline button label',
     token: 'Meta CAPI access token',
-    tokenHelp: 'Stored encrypted and never displayed again. Saving or removing the token is separate from saving the analytics settings.',
+    tokenHelp: 'Stored encrypted and never displayed again. Use Save for both the token and analytics settings. A new token is stored before settings; removal runs after settings save.',
   },
   orderVerification: {
     title: 'Verify order',

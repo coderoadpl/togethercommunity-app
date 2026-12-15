@@ -90,7 +90,7 @@ export const pl: Messages = {
     copyAccept: 'Etykieta przycisku akceptacji',
     copyDecline: 'Etykieta przycisku odmowy',
     token: 'Token dostępu Meta CAPI',
-    tokenHelp: 'Token jest przechowywany w postaci zaszyfrowanej i nigdy nie jest ponownie wyświetlany. Zapisanie lub usunięcie tokena jest niezależne od zapisu ustawień analityki.',
+    tokenHelp: 'Token jest zaszyfrowany i nigdy nie jest ponownie wyświetlany. Przycisk Zapisz zapisuje token i ustawienia analityki. Nowy token jest zapisywany przed ustawieniami, a usunięcie następuje po ich zapisaniu.',
   },
   orderVerification: {
     title: 'Zweryfikuj zamówienie',

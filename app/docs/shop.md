@@ -680,7 +680,7 @@ works as before.
    at `https://sandbox-manager.paczkomaty.pl`; sandbox credentials do not work in
    production and the other way round. Locker shipments need funds on the
    account; the sandbox account is topped up virtually under **Payments**.
-2. In **Studio → Settings → Shipping → InPost ShipX** the owner fills in two
+2. In **Studio → Integrations → Carriers → InPost ShipX** the owner fills in two
    connections, each with its own organization id and token: **Production**
    serves paid orders, **Sandbox** serves test-mode orders, the way Stripe keeps
    a live and a test key. Each connection shows **Connected** once its
@@ -818,7 +818,7 @@ connection affects only the orders of its mode: the order view answers
 `environment` naming the connection, and create answers
 `integration_not_configured` with `details.state: 'setup_missing'` and the same
 `environment`. The order page then says which connection to save, for a
-test-mode order: connect the sandbox in **Settings → Shipping**.
+test-mode order: connect the sandbox in **Integrations → Carriers → InPost ShipX**.
 
 `composition.ts` passes no real client in deployments with
 `PAYMENT_PROVIDER=fake` (local development, the smoke gate and the end-to-end
@@ -1219,7 +1219,7 @@ delivery option available for live orders.
 
 ### Connect the workspace
 
-1. Open **Studio → Settings → Shipping → Furgonetka** on the verified
+1. Open **Studio → Integrations → Carriers → Furgonetka** on the verified
    workspace address, as a workspace owner with a verified email. Copy the
    **OAuth redirect URI for both apps** exactly; it ends in
    `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
@@ -1268,7 +1268,7 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 ### Set up tracking notifications
 
 1. After connecting the account, setting parcel defaults and adding delivery
-   rates, open **Studio → Settings → Shipping → Furgonetka → Tracking
+   rates, open **Studio → Integrations → Carriers → Furgonetka → Tracking
    notifications** on the verified workspace address. Select the matching
    slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
    full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.

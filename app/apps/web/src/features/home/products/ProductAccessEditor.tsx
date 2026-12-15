@@ -444,6 +444,7 @@ export const ProductAccessEditor = ({ product, items: controlledItems, onItemsCh
         </Box>
       )}
 
+      {onItemsChange === undefined ? <>
       <Stack direction="row" useFlexGap spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Button
           variant="contained"
@@ -456,6 +457,7 @@ export const ProductAccessEditor = ({ product, items: controlledItems, onItemsCh
       </Stack>
 
       {save.isError ? <MutationError error={save.error} /> : null}
+      </> : null}
     </Stack>
   );
 };

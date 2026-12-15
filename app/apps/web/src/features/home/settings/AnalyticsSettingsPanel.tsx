@@ -37,6 +37,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const secrets = useQuery({ ...actions.tenantSecrets, enabled: canEdit });
   const [token, setToken] = useState('');
   const [removeToken, setRemoveToken] = useState(false);
+  const [saving, setSaving] = useState(false);
   const savedToken = secrets.data?.secrets.some((secret) => secret.key === 'analyticsMetaCapiAccessToken') === true;
   const saveToken = useMutation(actions.setTenantSecret);
   const deleteToken = useMutation(actions.deleteTenantSecret);
@@ -82,7 +83,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const requirementsMet = /^\d{8,20}$/.test(value.analyticsMetaPixelId.trim())
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
     && !removeToken && (savedToken || token.trim() !== '');
-  const unavailable = !settings.isSuccess || (canEdit && !secrets.isSuccess)
+  const unavailable = saving || !settings.isSuccess || (canEdit && !secrets.isSuccess)
     || update.isPending || saveToken.isPending || deleteToken.isPending;
   const invalid = !payload.success || (value.analyticsMetaCapiEnabled && !requirementsMet);
   const secretError = saveToken.error ?? deleteToken.error;
@@ -97,6 +98,9 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       onSubmit={(event) => {
         event.preventDefault();
         if (!canEdit || unavailable || invalid || !payload.success) return;
+        setSaving(true);
+        saveToken.reset();
+        deleteToken.reset();
         const submit = async () => {
           if (token.trim() !== '' && !removeToken) {
             await saveToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken', value: token.trim() });
@@ -110,7 +114,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
           }
         };
-        void submit().catch(() => undefined);
+        void submit().catch(() => undefined).finally(() => setSaving(false));
       }}
     >
       <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>

@@ -118,6 +118,49 @@ it('reports a partial save and retries settings without resubmitting the write-o
   await waitFor(() => expect(screen.queryByText(en.analyticsSettings.tokenSavedSettingsFailed)).not.toBeInTheDocument());
 });
 
+it('locks the whole save while secrets refresh and resets partial-save evidence on the next attempt', async () => {
+  const tokens = vi.fn();
+  const updates = vi.fn();
+  let configured = false;
+  let refreshing = false;
+  let failSettings = false;
+  let release: () => void = () => undefined;
+  const refreshed = new Promise<void>((resolve) => { release = resolve; });
+  const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null };
+  const secret = { key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' };
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant-secrets', async () => {
+      if (configured) { refreshing = true; await refreshed; }
+      return HttpResponse.json({ ok: true, data: { secrets: configured ? [secret] : [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } });
+    }),
+    http.post('/api/tenant-secrets', () => { tokens(); configured = true; return HttpResponse.json({ ok: true, data: { secret } }); }),
+    http.post('/api/tenant/settings', () => {
+      updates();
+      return failSettings ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })
+        : HttpResponse.json({ ok: true, data: { settings } });
+    }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const input = await screen.findByLabelText(en.metaCapi.token);
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: 'replacement-token' } });
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  await userEvent.click(save);
+  await waitFor(() => expect(refreshing).toBe(true));
+  expect(save).toBeDisabled();
+  expect(screen.getByLabelText(en.analyticsSettings.tagId)).toBeDisabled();
+  fireEvent.submit(screen.getByTestId('analytics-settings'));
+  release();
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(tokens).toHaveBeenCalledOnce();
+  expect(updates).toHaveBeenCalledOnce();
+  failSettings = true;
+  await userEvent.click(save);
+  await screen.findByTestId(new RegExp('^toast-error-'));
+  expect(screen.queryByText(en.analyticsSettings.tokenSavedSettingsFailed)).not.toBeInTheDocument();
+});
+
 it('does not remove a saved token before disabling CAPI succeeds', async () => {
   const removed = vi.fn();
   server.use(

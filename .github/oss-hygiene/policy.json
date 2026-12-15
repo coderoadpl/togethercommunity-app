@@ -1,0 +1,54 @@
+{
+  "detectors": {
+    "ipv4": true,
+    "shared-ipv4": true,
+    "ipv6": true,
+    "address-host": true,
+    "tailnet-host": true,
+    "provider-host": true,
+    "secret-reference": true,
+    "home-path": true,
+    "credential": true,
+    "private-term": true,
+    "forbidden-path": true
+  },
+  "pathRules": [],
+  "allowlist": [
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv4",
+      "value": "8.8.8.8",
+      "reason": "Exact public resolver value defining the network classification test exception in this policy."
+    },
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv6",
+      "value": "2606:4700:4700::1111",
+      "reason": "Exact public resolver value defining the network classification test exception in this policy."
+    },
+    {
+      "path": ".github/oss-hygiene/policy.json",
+      "detector": "ipv6",
+      "value": "2001:4860:4860:0:0:0:0:8888",
+      "reason": "Exact public resolver value defining the network classification test exception in this policy."
+    },
+    {
+      "path": "app/core/domain/network.test.ts",
+      "detector": "ipv4",
+      "value": "8.8.8.8",
+      "reason": "Public Google DNS resolver used to test global and IPv4-mapped address classification."
+    },
+    {
+      "path": "app/core/domain/network.test.ts",
+      "detector": "ipv6",
+      "value": "2606:4700:4700::1111",
+      "reason": "Public Cloudflare DNS resolver used to test global IPv6 classification."
+    },
+    {
+      "path": "app/core/domain/network.test.ts",
+      "detector": "ipv6",
+      "value": "2001:4860:4860:0:0:0:0:8888",
+      "reason": "Public Google DNS resolver used to test uncompressed global IPv6 classification."
+    }
+  ]
+}

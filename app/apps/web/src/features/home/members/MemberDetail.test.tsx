@@ -290,6 +290,7 @@ describe('MemberDetail', () => {
     await router.navigate({ to: '/panel/members/$memberId', params: { memberId: member.id }, search: { grant: 1 } });
     const product = await screen.findByRole('combobox', { name: en.members.productLabel });
     await waitFor(() => expect(product).toHaveFocus());
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
     await userEvent.click(screen.getByRole('tab', { name: en.members.emailsTab }));
     expect(screen.getByRole('tab', { name: en.members.emailsTab })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument();

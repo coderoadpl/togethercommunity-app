@@ -280,8 +280,8 @@ export const SalesPanel = () => {
     } finally { if (version === inspectorVersion.current) setInspectorLoading(false); }
   };
   const selectionVersion = inspectorVersion.current;
-  const finishQueueAction = () => {
-    if (selectionVersion === inspectorVersion.current && (urlSearch.view === 'held' || filters.fulfilmentStatus === 'to_pack')) selectInspector(rows[inspectorIndex + 1]?.id ?? rows[inspectorIndex - 1]?.id ?? null);
+  const finishQueueAction = (action: 'ship' | 'invoice') => {
+    if (selectionVersion === inspectorVersion.current && ((action === 'invoice' && heldView) || (action === 'ship' && filters.fulfilmentStatus === 'to_pack'))) selectInspector(rows[inspectorIndex + 1]?.id ?? rows[inspectorIndex - 1]?.id ?? null);
   };
   const openInspector = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     if (!docked || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

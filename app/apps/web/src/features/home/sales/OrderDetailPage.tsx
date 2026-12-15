@@ -69,7 +69,7 @@ const SecondaryDetails = ({ title, collapsed, children }: { title: string; colla
   </Box>;
 };
 
-export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionComplete }: { orderId: string; inspector?: boolean; onQueueActionComplete?: () => void }) => {
+export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionComplete }: { orderId: string; inspector?: boolean; onQueueActionComplete?: (action: 'ship' | 'invoice') => void }) => {
   const t = useTranslations();
   const [invoiceConfirmation, setInvoiceConfirmation] = useState<'issue' | 'send' | null>(null);
   const columnSx = { display: inspector ? 'flex' : { xs: 'contents', lg: 'flex' }, flexDirection: 'column', gap: inspector ? '0.75rem' : '1.5rem', minWidth: 0 } as const;
@@ -94,14 +94,14 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
   const sendInvoice = useMutation({
     ...actions.sendInvoice,
     onSuccess: async () => {
-      onQueueActionComplete?.();
+      onQueueActionComplete?.('invoice');
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
   const shipOrder = useMutation({
     ...actions.shipOrder,
     onSuccess: async () => {
-      onQueueActionComplete?.();
+      onQueueActionComplete?.('ship');
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });

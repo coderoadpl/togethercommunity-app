@@ -698,6 +698,25 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('does not advance the packing queue after sending an invoice', async () => {
+    const { router } = await renderSales();
+    server.use(
+      http.get('/api/orders/order-1', () => HttpResponse.json({ ok: true, data: { order: rows[0], invoice: heldInvoice('order-1') } })),
+      http.post('/api/orders/order-1/invoice/send', () => HttpResponse.json({ ok: true, data: { invoice: heldInvoice('order-1') } })),
+    );
+    await act(async () => { await router.navigate({ to: '/panel/sales', search: { fulfilmentStatus: 'to_pack' } }); });
+    const row = (await screen.findAllByTestId('sales-row'))[0];
+    if (row === undefined) throw new Error('Expected an order row');
+    await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
+    const inspector = await screen.findByTestId('order-inspector');
+    await userEvent.click(await within(inspector).findByRole('button', { name: en.sales.sendToKsef }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await within(inspector).findByRole('heading', { name: /Buyer 1 ·/u })).toBeVisible();
+    expect(within(inspector).getByRole('link', { name: en.sales.openFullPage })).toHaveAttribute('href', '/panel/sales/order-1');
+  });
+
+
   it('shows campaign sources on a cold held-view link', async () => {
     serve(null);
     server.use(http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [order('held', { invoice: heldInvoice('held') })], sources: ['newsletter'], total: 1, page: 1, pageSize: 100 } })));

@@ -109,7 +109,7 @@ data grids finish sizing their content to their measured rows before screenshots
 Before a full-page Storybook capture, after those waits and after the screen's
 own settle step, the page is scrolled from the top down one visible height at a
 time to the bottom with a paint wait at each stop, then returned to its previous
-scroll position for a final paint wait right before the single screenshot;
+scroll position for a final paint wait right before the capture;
 viewport captures skip this pass. A full-page shot
 composites tiles that Chrome may have rasterised only off-screen, and repeated
 frames of one page on the CI runner differed in such regions (the disclosure
@@ -117,7 +117,12 @@ icons of the mobile sales-link offer, and on another capture a mobile survey
 editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
-retried. Panel stories load their shell
+retried. A full-page capture of a page taller than its viewport is taken as
+consecutive clips one viewport high, from the top down, and joined into one
+image: a single full-page shot of such a page had two renderings on the CI
+runner, depending on the time between the preparation and the shot, while the
+clips gave one result in every measured load. A clip of an unexpected size, or
+a page whose size changes while the clips are taken, fails the run. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 The course and long-curriculum captures repaint the notification bell and its
 badge once the unread count has settled, and other captures repaint the public

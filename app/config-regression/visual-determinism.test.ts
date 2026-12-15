@@ -15,7 +15,10 @@ const storybookCapture = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'storybook-capture.ts'),
   'utf8',
 );
-const captureRuntime = readFileSync(join(import.meta.dirname, '..', 'scripts', 'storybook-capture-runtime.ts'), 'utf8');
+const clipCapture = readFileSync(
+  join(import.meta.dirname, '..', 'scripts', 'storybook-clip-capture.ts'),
+  'utf8',
+);
 const requestPolicy = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'visual-request-policy.ts'),
   'utf8',
@@ -33,7 +36,7 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain("reducedMotion: 'reduce'");
     expect(browserSetup).toContain('deviceScaleFactor: 1');
     expect(browserSetup).toContain('page.clock.setFixedTime(new Date(visualSeedTime))');
-    for (const capture of [harness, captureRuntime]) {
+    for (const capture of [harness, storybookCapture]) {
       expect(capture).toContain('await createVisualCapture(browser, viewport');
       expect(capture).not.toContain('page.clock.setFixedTime');
       expect(capture).not.toContain('timezoneId:');
@@ -41,12 +44,12 @@ describe('visual regression determinism', () => {
     expect(harness).toContain("{ APP_COMMIT_SHA: '' }");
   });
 
-  it('verifies the gate raster pin before creating a golden capture', () => {
-    expect(captureRuntime).toContain('args: [rasterPinSwitch],');
-    expect(captureRuntime).toContain("await session.send('SystemInfo.getInfo')");
-    const launch = storybookCapture.indexOf('await launchStorybookBrowser(');
+  it('verifies the GPU raster pin before creating a golden capture', () => {
+    expect(storybookCapture).toContain('args: [rasterPinSwitch],');
+    expect(storybookCapture).toContain("await session.send('SystemInfo.getInfo')");
+    const launch = storybookCapture.indexOf('await chromium.launch(');
     const check = storybookCapture.indexOf('\ntry {\n  rasterizationFacts = await readRasterizationFacts(browser);\n  assertRasterPinActive(rasterizationFacts);\n');
-    const capture = storybookCapture.indexOf('createStorybookCapture(browser, viewport');
+    const capture = storybookCapture.indexOf('await createVisualCapture(browser, viewport');
     expect(storybookCapture.match(/assertRasterPinActive\(/gu)).toHaveLength(1);
     expect(check).toBeGreaterThan(launch);
     expect(capture).toBeGreaterThan(check);
@@ -62,7 +65,7 @@ describe('visual regression determinism', () => {
   });
 
   it('settles the page before every capture', () => {
-    for (const capture of [harness, captureRuntime]) {
+    for (const capture of [harness, storybookCapture]) {
       expect(capture).toContain("from './visual-browser-setup.js'");
       expect(capture).toContain('await settlePage(page');
     }
@@ -80,13 +83,13 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('transition: none !important');
     expect(browserSetup).toContain('const nativeFrame = window.requestAnimationFrame.bind(window)');
     expect(browserSetup).toContain("window.addEventListener('visual:paint-request'");
-    for (const capture of [harness, captureRuntime]) expect(capture).toContain('await waitForPaint(page)');
+    for (const capture of [harness, storybookCapture]) expect(capture).toContain('await waitForPaint(page)');
     expect(browserSetup).toContain('for (const frame of page.frames()) await settleChildFrame(page, frame);');
     expect(browserSetup).toContain("await frame.waitForLoadState('load', { timeout: 20000 });");
     expect(browserSetup).not.toMatch(/attempt|retry/iu);
   });
 
-  it('brings a full-page document on-screen right before its single shot and leaves viewport shots alone', () => {
+  it('brings a full-page document on-screen right before its capture and leaves viewport shots alone', () => {
     const pass = browserSetup.slice(browserSetup.indexOf('export const rasterizeFullDocument'), browserSetup.indexOf('export const settlePage'));
     expect(pass).toContain('const bottom = Math.max(0, scrollHeight - clientHeight);');
     expect(pass).toContain('length: Math.ceil(bottom / clientHeight) + 1 }, (_, index) => Math.min(bottom, index * clientHeight))');
@@ -94,36 +97,29 @@ describe('visual regression determinism', () => {
     expect(pass).toMatch(/\{ x: scrollX, y: scrollY \}\);\n\s+await waitForPaint\(page\);\n\};/u);
     expect(pass.match(/behavior: 'instant'/gu)).toHaveLength(2);
     expect(pass).not.toMatch(/attempt|retry|screenshot/iu);
-    const settled = captureRuntime.indexOf('await spec.settled(page);');
-    const scrollPass = captureRuntime.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
-    const shot = captureRuntime.indexOf('page.screenshot(');
+    const settled = storybookCapture.indexOf('await spec.settled(page);');
+    const scrollPass = storybookCapture.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
+    const shot = storybookCapture.indexOf('await captureScreenshot(page, {');
     expect(settled).toBeGreaterThan(-1);
     expect(scrollPass).toBeGreaterThan(settled);
     expect(shot).toBeGreaterThan(scrollPass);
-    expect(storybookCapture).toContain('await prepareStorybookCapture(page, spec, viewport.name, server.port);');
-    expect(storybookCapture.match(/screenshotStorybookCapture\(/gu)).toHaveLength(1);
-    expect(captureRuntime.match(/page\.screenshot\(/gu)).toHaveLength(1);
-    expect(captureRuntime).toContain('fullPage: spec.fullPage ?? false, animations');
-    expect(captureRuntime.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
+    expect(storybookCapture.slice(scrollPass, shot)).toMatch(/^if \(spec\.fullPage\) await rasterizeFullDocument\(page\);\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+$/u);
+    expect(storybookCapture.match(/captureScreenshot\(page, /gu)).toHaveLength(1);
+    expect(storybookCapture).not.toContain('page.screenshot(');
+    expect(storybookCapture).toContain('fullPage: spec.fullPage ?? false, mask');
+    expect(storybookCapture.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
+    expect(clipCapture.match(/page\.screenshot\(/gu)).toHaveLength(2);
+    expect(clipCapture).toContain("await page.screenshot({ path: options.path, fullPage: options.fullPage, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });");
+    expect(clipCapture).toContain("await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });");
+    expect(clipCapture).toContain('for (const clip of clipBounds(size.width, size.height, viewport.height)) {');
+    expect(clipCapture).toContain('await sharp(png, { ignoreIcc: true }).ensureAlpha().raw()');
+    expect(clipCapture).not.toMatch(/attempt|retry|rasterizeFullDocument/iu);
     expect(harness).not.toContain('rasterizeFullDocument');
     expect(harness).not.toContain('fullPage');
   });
 
-  it('repaints last by default and restores focus without scrolling', () => {
-    const scrollPass = captureRuntime.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
-    const saveFocus = captureRuntime.indexOf('const focusedElement = await page.evaluateHandle(() => document.activeElement);');
-    const repaint = captureRuntime.indexOf("await repaintLocator(page, page.locator(':root'));");
-    const restoreFocus = captureRuntime.indexOf('await focusedElement.evaluate((element) => { if (element instanceof HTMLElement) element.focus({ preventScroll: true }); });');
-    expect(captureRuntime).toContain('port: number, finalRepaint = true)');
-    expect(saveFocus).toBeGreaterThan(scrollPass);
-    expect(repaint).toBeGreaterThan(saveFocus);
-    expect(restoreFocus).toBeGreaterThan(repaint);
-    expect(captureRuntime.slice(restoreFocus)).toMatch(/\n\s+await waitForPaint\(page\);\n\s+\} finally \{\n\s+await focusedElement\.dispose\(\);\n\s+\}\n\};/u);
-    expect(captureRuntime.match(/repaintLocator\(page/gu)).toHaveLength(1);
-  });
-
   it('shares the request policy across capture paths', () => {
-    for (const capture of [harness, captureRuntime]) {
+    for (const capture of [harness, storybookCapture]) {
       expect(capture).not.toContain('context.route(');
     }
     expect(browserSetup).toContain("from './visual-request-policy.js'");

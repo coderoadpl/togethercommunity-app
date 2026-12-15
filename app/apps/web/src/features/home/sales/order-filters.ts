@@ -54,7 +54,7 @@ export const normalizeOrdersSearchText = (text: string): string =>
   text.trim().slice(0, ORDER_SEARCH_MAX_LENGTH).trimEnd();
 
 export const validateOrdersSearch = (search: Record<string, unknown>): OrderSearch => {
-  const view = orderViewSchema.safeParse(search['view']).data;
+  const view = z.literal('held').safeParse(search['view']).data;
   const result: OrderSearch = view === undefined ? {} : { view };
   for (const key of ORDER_FILTER_KEYS) {
     const value = searchValue(search[key]);

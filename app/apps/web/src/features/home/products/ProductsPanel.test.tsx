@@ -1889,6 +1889,37 @@ it('reuses the upload control with replacement details and hides earlier version
   expect(beginBody).toMatchObject({ replacesAssetId: 'asset-2', fileName: 'corrected.pdf' });
 });
 
+it('stops the old publish queue after leaving and returning to the list', async () => {
+  const base = initialProducts[0];
+  if (base === undefined) throw new Error('Missing fixture');
+  let products = ['first', 'second'].map((id) => ({ ...base, id, title: id, slug: id }));
+  const rendered = await renderProductsPanel([], '/panel/products', products);
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const calls: string[] = [];
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products, stock: [] } })),
+    http.post('/api/products/publish', async ({ request }) => {
+      const input = updateProductInputSchema.parse(await request.json());
+      calls.push(input.id);
+      await held;
+      products = products.map((product) => product.id === input.id ? { ...product, published: true } : product);
+      return HttpResponse.json({ ok: true, data: { product: products.find((product) => product.id === input.id) } });
+    }),
+  );
+  for (const id of ['first', 'second']) await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: ${id}` }));
+  await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await waitFor(() => expect(calls).toEqual(['first']));
+  await userEvent.click(screen.getAllByRole('link', { name: en.products.manage })[0] ?? document.body);
+  await userEvent.click(await screen.findByRole('link', { name: en.products.allProducts }));
+  await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: second` });
+  release();
+  await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+  expect(calls).toEqual(['first']);
+  await waitFor(() => expect(screen.getAllByTestId('product-row')[0]).toHaveTextContent(en.products.published));
+});
+
 it('publishes selected products sequentially, stops on the first failure and retries only the remaining selection', async () => {
   const base = initialProducts[0];
   if (base === undefined) throw new Error('Missing fixture');

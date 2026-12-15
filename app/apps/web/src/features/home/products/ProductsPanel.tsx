@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Avatar, Box, Button, Checkbox, Chip, IconButton, Menu, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -114,6 +114,8 @@ export const ProductsPanel = () => {
   const [bulkPending, setBulkPending] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const query = useDebouncedValue(search);
   const visible = (products.data?.products ?? []).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).filter((product) => matchesQuery(query, product.title)).filter((product) => statusFilter === 'all' || (statusFilter === 'published' ? product.published : !product.published));
   const paged = usePagedList(visible, `${query}|${statusFilter}`);
@@ -127,6 +129,7 @@ export const ProductsPanel = () => {
     let done = 0;
     try {
       for (const product of queue) {
+        if (!mounted.current) break;
         try {
           await (publish ? bulkPublish : bulkUnpublish).mutateAsync({ id: product.id });
           done += 1;

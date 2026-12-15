@@ -698,6 +698,22 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it('retains a staff note draft across timeline collapse and reopening', async () => {
+    await renderSales();
+    server.use(http.get('/api/orders/order-1/timeline', () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } })));
+    const row = (await screen.findAllByTestId('sales-row'))[0];
+    if (row === undefined) throw new Error('Expected an order row');
+    await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
+    const inspector = await screen.findByTestId('order-inspector');
+    const summary = await within(inspector).findByText(en.buyerTimeline.title, { selector: 'summary' });
+    await userEvent.click(summary);
+    await userEvent.type(await within(inspector).findByLabelText(en.buyerTimeline.noteBody), 'Call the buyer tomorrow');
+    await userEvent.click(summary);
+    await userEvent.click(summary);
+    expect(await within(inspector).findByLabelText(en.buyerTimeline.noteBody)).toHaveValue('Call the buyer tomorrow');
+  });
+
+
   it('opens the WEW dialog without requesting a summary before month submission', async () => {
     const requests: string[] = [];
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => { requests.push(request.url); return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unexpected request' } }, { status: 500 }); }));

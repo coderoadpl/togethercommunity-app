@@ -63,7 +63,7 @@ const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
 const SecondaryDetails = ({ title, collapsed, children }: { title: string; collapsed: boolean; children: ReactNode }) => {
   const [expanded, setExpanded] = useState(!collapsed);
   if (!collapsed) return children;
-  return <Box component="details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+  return <Box component="details" onToggle={(event) => { if (event.currentTarget.open) setExpanded(true); }}>
     <Typography component="summary" variant="subtitle2">{title}</Typography>
     {expanded ? children : null}
   </Box>;

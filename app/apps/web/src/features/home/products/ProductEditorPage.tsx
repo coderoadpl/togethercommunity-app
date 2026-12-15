@@ -129,6 +129,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const [consents, setConsents] = useState(product.checkoutConsentDefinitionIds ?? []);
   const [savedConsents, setSavedConsents] = useState(consents);
   const [partial, setPartial] = useState<string | undefined>();
+  const [accessError, setAccessError] = useState<string | undefined>();
   const detailsDirty = JSON.stringify({ ...draft, visibility: visibilityDraft ?? savedDraft.visibility, salesChannel: salesChannelDraft ?? savedDraft.salesChannel }) !== JSON.stringify(savedDraft) || (imagesDraft !== null && !sameImages(imagesDraft, storedImages));
   const consentsDirty = JSON.stringify(consents) !== JSON.stringify(savedConsents);
   const [accessDraft, setAccessDraft] = useState<Product['accessItems'] | null>(null);
@@ -162,6 +163,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const saveAll = async (): Promise<boolean> => {
     if (galleryUploading || title.trim().length === 0 || save.isPending || consentSave.isPending || accessPending) return false;
     setPartial(undefined);
+    setAccessError(undefined);
     const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
     setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
@@ -210,7 +212,12 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         if (consentsDirty) setSavedConsents(consents);
         await queryClient.invalidateQueries(actions.productsInvalidates());
         setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
-      } catch { setPartial(t.studioEditor.partial({ done, total, section: t.products.checkoutConsentsHeading })); return false; }
+      } catch {
+        const message = t.studioEditor.partial({ done, total, section: accessDirty ? t.access.heading : t.products.checkoutConsentsHeading });
+        setPartial(message);
+        if (accessDirty) setAccessError(message);
+        return false;
+      }
     }
     return true;
   };
@@ -221,7 +228,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     setCompliance(savedDraft.compliance); setVariant(savedDraft.variant); setPersonalization(savedDraft.personalization);
     setVisibilityDraft(null); setSalesChannelDraft(null);
     setGallery({ imagesDraft: null, appendFeedback: undefined }); setConsents(savedConsents); setAccessDraft(null);
-    setPersonalizationInvalid(false); setComplianceFailing([]); setGalleryIssue(null); setPartial(undefined);
+    setPersonalizationInvalid(false); setComplianceFailing([]); setGalleryIssue(null); setPartial(undefined); setAccessError(undefined);
   };
   const navigation = useEditorNavigation({ dirty, pending: save.isPending || consentSave.isPending || accessPending, save: saveAll, discard });
   const spaceCount = spaces.data?.spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id)).length ?? 0;
@@ -370,8 +377,8 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
     )}
     {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
     {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
-    {children(<ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />)}
-    <CheckoutConsentsSection selected={consents} onChange={setConsents} error={consentSave.error} />
+    {children(<><ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />{accessError ? <Alert severity="error">{accessError}</Alert> : null}</>)}
+    <CheckoutConsentsSection selected={consents} onChange={setConsents} error={accessError ? null : consentSave.error} />
     </Stack>
     <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 68, minWidth: 0 }}>
       <SectionCard title={t.studioEditor.preview}>

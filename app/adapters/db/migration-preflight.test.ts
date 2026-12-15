@@ -132,6 +132,16 @@ describe('migration preflight', () => {
     expect(String(failure)).not.toContain(marker);
   });
 
+  it('allows a role-only option to reach the driver with an unresolvable target', async () => {
+    const original = pg.Client.prototype.connect;
+    const failure = new Error('driver connection reached');
+    Reflect.set(pg.Client.prototype, 'connect', async () => { throw failure; });
+    try {
+      await expect(runMigrations({ connectionString: 'postgres://operator@/example',
+        migrationsFolder: folderOf([]), expectedRole: 'operator' })).rejects.toBe(failure);
+    } finally { Reflect.set(pg.Client.prototype, 'connect', original); }
+  });
+
   it('accepts host-in-query CLI targets without exposing passwords on success or refusal', async () => {
     await withDatabase(async (url) => {
       const marker = 'host-query-password-marker';

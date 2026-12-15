@@ -567,7 +567,7 @@ export const runMigrations = async (options: MigrationRunOptions): Promise<Migra
   const { expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs } = options;
   const preflight = preflightEnabled({ expectedDatabaseFingerprint, expectedRole, expectedPending, lockTimeoutMs, statementTimeoutMs })
     ? { options, migrations } : undefined;
-  if (preflight !== undefined && databaseConnectionTarget(options.connectionString) === null) {
+  if (preflight !== undefined && options.expectedDatabaseFingerprint !== undefined && databaseConnectionTarget(options.connectionString) === null) {
     throw new MigrationRefusal('Migration preflight: connection target cannot be resolved');
   }
   const client = new pg.Client({ connectionString: options.connectionString });

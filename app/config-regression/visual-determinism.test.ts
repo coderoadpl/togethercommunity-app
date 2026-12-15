@@ -112,6 +112,7 @@ describe('visual regression determinism', () => {
     expect(clipCapture).toContain("await page.screenshot({ path: options.path, fullPage: options.fullPage, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });");
     expect(clipCapture).toContain("await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });");
     expect(clipCapture).toContain('for (const clip of clipBounds(size.width, size.height, viewport.height)) {');
+    expect(clipCapture).toContain('await sharp(png, { ignoreIcc: true }).ensureAlpha().raw()');
     expect(clipCapture).not.toMatch(/attempt|retry|rasterizeFullDocument/iu);
     expect(harness).not.toContain('rasterizeFullDocument');
     expect(harness).not.toContain('fullPage');

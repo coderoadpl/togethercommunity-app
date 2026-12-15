@@ -65,7 +65,7 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   const clips: DecodedClip[] = [];
   for (const clip of clipBounds(size.width, size.height, viewport.height)) {
     const png = await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });
-    const decoded = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const decoded = await sharp(png, { ignoreIcc: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     validateClip(decoded, clip);
     clips.push(decoded);
   }

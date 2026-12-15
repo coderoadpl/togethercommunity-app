@@ -119,7 +119,7 @@ the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. A full-page capture of a page taller than its viewport is taken as
 consecutive clips one viewport high, from the top down, and joined into one
-image: a single full-page shot of such a page had two renderings on the CI
+image: a single full-page shot of one such page had two renderings on the CI
 runner, depending on the time between the preparation and the shot, while the
 clips gave one result in every measured load. A clip of an unexpected size, or
 a page whose size changes while the clips are taken, fails the run. Panel stories load their shell

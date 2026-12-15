@@ -728,7 +728,7 @@ export const SalesPanel = () => {
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography>{t.sales.selectedCount({ count: selected.length })}</Typography>
           <Button variant="contained" disabled={sending || searchPending || listLoading || !selectionReady} onClick={() => setSendConfirmation({ ids: selectedHeld, bulk: true })}>{t.sales.sendSelectedToKsef}</Button>
-          <Button disabled={sending || selected.length === 0} onClick={() => { setSelected([]); setBatch(null); }}>{t.dataGrid.clearAll}</Button>
+          <Button disabled={sending || (selected.length === 0 && batch === null)} onClick={() => { setSelected([]); setBatch(null); }}>{t.dataGrid.clearAll}</Button>
         </Stack>
         {selected.length > 0 && !selectionReady ? <Typography variant="caption">{t.sales.bulkNotReady}</Typography> : null}
         {batch === null ? null : <Typography role="status">{t.sales.bulkProgress(batch)}</Typography>}

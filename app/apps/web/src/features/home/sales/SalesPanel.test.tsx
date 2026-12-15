@@ -583,6 +583,10 @@ describe('controlled KSeF submission', () => {
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(sent).toEqual(['o1', 'o3', 'o2']));
+    const clear = within(screen.getByTestId('sales-bulk-bar')).getByRole('button', { name: en.dataGrid.clearAll });
+    await waitFor(() => expect(clear).toBeEnabled());
+    await userEvent.click(clear);
+    expect(screen.queryByTestId('sales-bulk-bar')).not.toBeInTheDocument();
   });
 
   it('keeps the campaign source in the product cell of a table row while the source column is hidden below the widest screens', async () => {

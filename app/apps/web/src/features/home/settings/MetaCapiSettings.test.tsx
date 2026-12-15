@@ -51,6 +51,27 @@ it.each(['12345', '1234567', 'not-a-pixel'])('rejects invalid analytics before r
   expect(updates).not.toHaveBeenCalled();
 });
 
+it('identifies an invalid measurement ID without showing server-events requirements', async () => {
+  const updates = vi.fn();
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    http.post('/api/tenant/settings', () => { updates(); return HttpResponse.error(); }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const measurement = screen.getByLabelText(en.analyticsSettings.tagId);
+  await waitFor(() => expect(measurement).toBeEnabled());
+  expect(screen.getByRole('switch', { name: en.metaCapi.enabled })).not.toBeChecked();
+  fireEvent.change(measurement, { target: { value: 'INVALID' } });
+  expect(screen.getByRole('alert')).toHaveTextContent(en.errors.validationField({ field: en.analyticsSettings.tagId }));
+  expect(screen.queryByText(en.analyticsSettings.missingRequirements)).not.toBeInTheDocument();
+  expect(measurement).toBeInvalid();
+  expect(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save })).toBeDisabled();
+  fireEvent.submit(screen.getByTestId('analytics-settings'));
+  await userEvent.tab();
+  expect(updates).not.toHaveBeenCalled();
+});
+
 it('requires the pixel, privacy URL and write-only token before enabling CAPI in one form', async () => {
   const updates = vi.fn();
   const tokens = vi.fn();

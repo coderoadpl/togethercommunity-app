@@ -105,7 +105,24 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   });
   const unavailable = saving || !settings.isSuccess || (canEdit && !secrets.isSuccess)
     || update.isPending || saveToken.isPending || deleteToken.isPending;
-  const invalid = !payload.success || (value.analyticsMetaCapiEnabled && !requirementsMet);
+  const missingRequirements = value.analyticsMetaCapiEnabled && !requirementsMet;
+  const invalid = !payload.success || missingRequirements;
+  const invalidField = payload.success ? undefined : payload.error.issues[0]?.path[0];
+  const fieldLabels: Record<string, string> = {
+    privacyUrl: t.legal.privacyLabel,
+    analyticsTagId: t.analyticsSettings.tagId,
+    analyticsMetaPixelId: t.analyticsSettings.metaPixelId,
+    analyticsConsentCookieName: t.analyticsSettings.consentCookieName,
+    analyticsConsentCookieValue: t.analyticsSettings.consentCookieValue,
+    analyticsLoadWithoutConsent: t.analyticsSettings.loadWithoutConsent,
+    analyticsMetaCapiEnabled: t.metaCapi.enabled,
+    analyticsMetaCapiTestEventCode: t.metaCapi.testCode,
+    analyticsMetaCapiConsentHeading: t.metaCapi.copyHeading,
+    analyticsMetaCapiConsentBody: t.metaCapi.copyBody,
+    analyticsMetaCapiConsentAcceptLabel: t.metaCapi.copyAccept,
+    analyticsMetaCapiConsentDeclineLabel: t.metaCapi.copyDecline,
+  };
+  const invalidLabel = typeof invalidField === 'string' ? fieldLabels[invalidField] : undefined;
   const secretError = saveToken.error ?? deleteToken.error;
   useToastOutcome(update.isSuccess && (!removeToken || deleteToken.isSuccess), t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
 
@@ -123,13 +140,14 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       }}
     >
       <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>
-      {canEdit && invalid ? <Alert severity="warning">{t.analyticsSettings.missingRequirements}</Alert> : null}
+      {canEdit && !payload.success ? <Alert severity="warning">{invalidLabel === undefined ? t.errors.validationForm : t.errors.validationField({ field: invalidLabel })}</Alert>
+        : canEdit && missingRequirements ? <Alert severity="warning">{t.analyticsSettings.missingRequirements}</Alert> : null}
       {secretError !== null ? <Alert severity="error">{localizePanelError(secretError, t)}</Alert> : null}
       {update.isError && saveToken.isSuccess ? <Alert severity="warning">{t.analyticsSettings.tokenSavedSettingsFailed}</Alert> : null}
       {secrets.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(secrets.error, t), retry: { label: t.common.retry, onRetry: () => void secrets.refetch() } }} /> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="analytics-privacy-url">{t.legal.privacyLabel}</FormLabel>
-        <OutlinedInput id="analytics-privacy-url" type="url" value={value.privacyUrl} disabled={!canEdit || unavailable} onChange={(event) => setDraft({ ...value, privacyUrl: event.target.value })} />
+        <OutlinedInput id="analytics-privacy-url" error={invalidField === 'privacyUrl'} type="url" value={value.privacyUrl} disabled={!canEdit || unavailable} onChange={(event) => setDraft({ ...value, privacyUrl: event.target.value })} />
       </FormControl>
       {canEdit ? <>
         <FormControl fullWidth>
@@ -143,6 +161,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <FormLabel htmlFor="analytics-tag-id">{t.analyticsSettings.tagId}</FormLabel>
         <OutlinedInput
           id="analytics-tag-id"
+          error={invalidField === 'analyticsTagId'}
           value={value.analyticsTagId}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 16, 'aria-describedby': 'analytics-tag-id-hint' }}
@@ -154,6 +173,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <FormLabel htmlFor="analytics-meta-pixel-id">{t.analyticsSettings.metaPixelId}</FormLabel>
         <OutlinedInput
           id="analytics-meta-pixel-id"
+          error={invalidField === 'analyticsMetaPixelId'}
           value={value.analyticsMetaPixelId}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 20, inputMode: 'numeric', 'aria-describedby': 'analytics-meta-pixel-id-hint' }}
@@ -166,6 +186,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <FormLabel htmlFor="analytics-consent-cookie-name">{t.analyticsSettings.consentCookieName}</FormLabel>
         <OutlinedInput
           id="analytics-consent-cookie-name"
+          error={invalidField === 'analyticsConsentCookieName'}
           value={value.analyticsConsentCookieName}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 64, 'aria-describedby': 'analytics-consent-cookie-name-hint' }}
@@ -177,6 +198,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <FormLabel htmlFor="analytics-consent-cookie-value">{t.analyticsSettings.consentCookieValue}</FormLabel>
         <OutlinedInput
           id="analytics-consent-cookie-value"
+          error={invalidField === 'analyticsConsentCookieValue'}
           value={value.analyticsConsentCookieValue}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 128, 'aria-describedby': 'analytics-consent-cookie-value-hint' }}

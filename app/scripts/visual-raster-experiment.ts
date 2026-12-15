@@ -17,8 +17,8 @@ import { SCREENS as inventory, VIEWPORTS, includesViewport } from './visual-scre
 export const ARMS = ['S', 'E', 'A', 'K'] as const;
 export type Arm = (typeof ARMS)[number];
 export type Mode = 'faithful' | 'amplified';
-export const SELECTED_ARMS: readonly Arm[] = ['S', 'K'];
-export const ITERATIONS_PER_MODE = 2;
+export const SELECTED_ARMS: readonly Arm[] = ['E'];
+export const ITERATIONS_PER_MODE = 3;
 export const CONTROL_ITERATIONS = 3;
 export const IDLE_CONTEXTS = 4;
 export const TOTAL_BUDGET_MS = 16 * 60 * 1000;

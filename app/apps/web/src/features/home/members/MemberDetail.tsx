@@ -557,7 +557,12 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
     const search = new URLSearchParams(searchStr);
     search.delete('grant');
     const query = search.toString();
-    void navigate({ href: `${pathname}${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`, replace: true });
+    void navigate({
+      href: `${pathname}${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`,
+      replace: true,
+      resetScroll: false,
+      hashScrollIntoView: false,
+    });
   }, [searchStr, tab, member.deletedAt, pathname, hash, navigate]);
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),

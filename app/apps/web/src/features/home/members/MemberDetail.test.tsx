@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type {
   EmailSendProjection,
@@ -263,11 +263,14 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
 };
 
 describe('MemberDetail', () => {
-  it('focuses the grant product when opened with the grant URL flag', async () => {
+  it('keeps the grant product focused and visible after consuming the grant URL flag', async () => {
     setup();
-    renderMemberDetail(member, '?grant=1');
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    const { router } = renderMemberDetail(member, '?grant=1');
     const product = await screen.findByRole('combobox', { name: en.members.productLabel });
     await waitFor(() => expect(product).toHaveFocus());
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('consumes the grant flag without losing other search parameters or the hash', async () => {

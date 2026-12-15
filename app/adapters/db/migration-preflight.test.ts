@@ -53,7 +53,7 @@ const withDatabase = async (work: (url: string) => Promise<void>): Promise<void>
   }
 };
 
-const snapshot = (url: string): Promise<unknown> => withClient(url, async (client) => {
+const snapshot = (url: string) => withClient(url, async (client) => {
   const schemas = (await client.query(`select nspname, nspowner::text, nspacl::text from pg_namespace
     where nspname not like 'pg_%' and nspname <> 'information_schema' order by nspname`)).rows;
   const relations = (await client.query(`select n.nspname, c.relname, c.relkind, c.relowner::text, c.relacl::text,
@@ -251,18 +251,20 @@ describe('migration preflight', () => {
         await writer.query('CREATE TABLE drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)');
         await writer.query('CREATE TABLE runner_probe (id integer)');
         await writer.query('INSERT INTO drizzle.__drizzle_migrations (id, hash, created_at) VALUES (1, $1, 1)', [hashOf(first.sql)]);
+        const before = await snapshot(url);
         await writer.query('BEGIN');
         await writer.query('LOCK TABLE drizzle.__drizzle_migrations IN ROW EXCLUSIVE MODE');
         const original: unknown = pg.Client.prototype.query;
         if (typeof original !== 'function') throw new Error('Missing pg query');
-        let before: unknown;
         let released = false;
         Reflect.set(pg.Client.prototype, 'query', async function coordinated(this: pg.Client, ...args: unknown[]): Promise<unknown> {
           if (!released && /^(?:ALTER TABLE|LOCK TABLE) drizzle\.__drizzle_migrations/u.test(String(args[0]))) {
             released = true;
+            const waiting: unknown = Reflect.apply(original, this, args);
             await writer.query('INSERT INTO drizzle.__drizzle_migrations (id, hash, created_at) VALUES (2, $1, 2)', [hashOf(second.sql)]);
+            before.journals['drizzle'] = (await writer.query('select * from drizzle.__drizzle_migrations order by id')).rows;
             await writer.query('COMMIT');
-            before = await snapshot(url);
+            return waiting;
           }
           return Reflect.apply(original, this, args);
         });

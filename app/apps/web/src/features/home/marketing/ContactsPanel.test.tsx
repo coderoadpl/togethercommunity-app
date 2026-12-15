@@ -30,7 +30,7 @@ describe('marketing contacts', () => {
     const received: unknown[] = [];
     server.use(http.post('/api/marketing/contacts', async ({ request }) => {
       received.push(marketingDirectoryContracts.upsertMarketingContact.input.parse(await request.json()));
-      return HttpResponse.json({ ok: true, data: { contact: page.contacts[0], outcome: 'created' } });
+      return HttpResponse.json({ ok: true, data: { contact: { ...page.contacts[0], source: 'studio' }, outcome: 'created' } });
     }));
     await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
     await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
@@ -42,6 +42,7 @@ describe('marketing contacts', () => {
     await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(received).toEqual([{ email: 'new@example.org', displayName: 'New Contact', tags: ['news', 'launch'] }]);
+    expect(received[0]).not.toHaveProperty('source');
   });
 
   it.each(['updated', 'unchanged'])('does not assign or report success for an archived contact returned as %s', async (outcome) => {
@@ -69,6 +70,7 @@ describe('marketing contacts', () => {
     expect(dialog.queryByRole('button', { name: en.common.save })).not.toBeInTheDocument();
     expect(assignments).toEqual([]);
     expect(received).toEqual([{ email: 'archived@example.org', displayName: null, tags: [] }]);
+    expect(received[0]).not.toHaveProperty('source');
   });
 
   it('assigns an active duplicate to a list without overwriting its source', async () => {
@@ -94,6 +96,7 @@ describe('marketing contacts', () => {
     await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(received).toEqual([{ email: 'anna@example.org', displayName: null, tags: [] }]);
+    expect(received[0]).not.toHaveProperty('source');
     expect(assignments).toEqual([{ listId: 'list-newsletter', contactIds: [page.contacts[0]?.id] }]);
   });
 

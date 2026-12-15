@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { tenantSettingsSchema } from '#core/domain/index.js';
 import { expect, waitFor, within } from 'storybook/test';
 import { actions } from '../api.js';
+import { en } from '../i18n/en.js';
 import { OrderVerification, OrderVerificationLookup } from '../features/home/sales/OrderVerification.js';
 import { Box, Stack } from '@mui/material';
 import type { Meta, StoryObj } from '@storybook/react-vite';
@@ -20,7 +21,7 @@ const EditorPreview = () => {
   });
   return <QueryClientProvider client={client}><SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={() => undefined} onCancel={() => undefined} /></QueryClientProvider>;
 };
-const meta = { title: 'SalesLinks/Bundle', decorators: [withSurveyPreview], parameters: { locale: 'en', colorScheme: 'light', layout: 'fullscreen' }, render: () => <EditorPreview />, play: async ({ canvasElement }) => { await document.fonts.ready; const editor = within(canvasElement).queryByTestId('sales-link-editor'); if (editor !== null) await waitFor(() => { expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled(); expect(within(editor).queryByRole('status')).toBeNull(); }); } } satisfies Meta;
+const meta = { title: 'SalesLinks/Bundle', decorators: [withSurveyPreview], parameters: { locale: 'en', colorScheme: 'light', layout: 'fullscreen' }, render: () => <EditorPreview />, play: async ({ canvasElement }) => { await document.fonts.ready; const editor = within(canvasElement).queryByTestId('sales-link-editor'); if (editor !== null) await waitFor(() => { expect(within(editor).getByRole('button', { name: en.salesLinks.save })).toBeEnabled(); expect(within(editor).queryByRole('status')).toBeNull(); }); } } satisfies Meta;
 export default meta;
 type Story = StoryObj<typeof meta>;
 

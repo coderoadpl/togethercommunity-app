@@ -431,7 +431,7 @@ const preflightPrivileges = async (client: pg.Client, needsMigrations: boolean, 
       ))
     ) as allowed from pg_roles r where r.rolname = current_user
   `, [needsMigrations, tables.current]), 'preflight privileges');
-  if (!allowed) throw new MigrationRefusal('Migration preflight: session role lacks migration ownership or CREATE privileges');
+  if (!allowed) throw new MigrationRefusal('Migration preflight: session role lacks migration ownership or CREATE privileges, schema USAGE, journal INSERT or sequence USAGE or UPDATE');
 };
 
 const checkPreflight = async (

@@ -207,7 +207,10 @@ describe('MembersPanel', () => {
     await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
     await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
-    expect(screen.getByText('Skipped members who already have this product: 1')).toBeInTheDocument();
+    const drawer = within(screen.getByRole('button', { name: en.members.grant }).closest('form') ?? document.body);
+    expect(drawer.queryByText(/student1@together.dev/)).not.toBeInTheDocument();
+    expect(drawer.getByText(/student2@together.dev/)).toBeInTheDocument();
+    expect(screen.getByText('Members who already have this product will be skipped: 1')).toBeInTheDocument();
     if (expiry) fireEvent.change(screen.getByLabelText(en.members.expiresOptional), { target: { value: expiry } });
     await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
     await waitFor(() => expect(received).toHaveLength(2));

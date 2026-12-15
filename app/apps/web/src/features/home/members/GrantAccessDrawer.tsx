@@ -122,7 +122,7 @@ export const GrantAccessDrawer = ({ members, memberIds, bulk = false, onClose, o
                 onChange={(_event, value) => setPicked(value)}
                 renderInput={(params) => <TextField {...params} label={t.sales.member} />}
               />
-            ) : <Typography>{targets.map((id) => members.find((member) => member.id === id)?.email ?? id).join(', ')}</Typography>}
+            ) : <Typography>{targets.filter((id) => !skipped.includes(id)).map((id) => members.find((member) => member.id === id)?.email ?? id).join(', ')}</Typography>}
             {products.isPending ? <StatusView surface={false} state={{ kind: 'loading', label: t.common.loading }} /> : products.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} /> : <>
               <FormControl>
                 <FormLabel id="grant-product-label">{t.members.productLabel}</FormLabel>

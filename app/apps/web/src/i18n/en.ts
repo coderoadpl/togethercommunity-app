@@ -3404,7 +3404,7 @@ export const en: Messages = {
     clearSelection: 'Clear selection',
     auditSettingsLink: 'Security settings →',
     bulkProgress: ({ done, total }) => `${done} of ${total} grants completed`,
-    bulkSkipped: ({ count }) => `Skipped members who already have this product: ${count}`,
+    bulkSkipped: ({ count }) => `Members who already have this product will be skipped: ${count}`,
     bulkStopped: 'Stopped at the first failure. Completed grants are kept; retry resumes with the remaining members.',
     accessTab: 'Access & purchases',
     progressTab: 'Progress',

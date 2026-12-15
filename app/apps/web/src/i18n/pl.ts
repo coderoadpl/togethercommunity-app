@@ -3453,7 +3453,7 @@ export const pl: Messages = {
     clearSelection: 'Wyczyść zaznaczenie',
     auditSettingsLink: 'Ustawienia bezpieczeństwa →',
     bulkProgress: ({ done, total }) => `Przyznane dostępy: ${done} z ${total}`,
-    bulkSkipped: ({ count }) => `Pominięto uczestników, którzy mają już ten produkt: ${count}`,
+    bulkSkipped: ({ count }) => `Uczestnicy, którzy mają już ten produkt, zostaną pominięci: ${count}`,
     bulkStopped: 'Zatrzymano na pierwszym błędzie. Przyznane dostępy pozostają; ponowienie obejmie tylko pozostałych uczestników.',
     accessTab: 'Dostępy i zakupy',
     progressTab: 'Postępy',

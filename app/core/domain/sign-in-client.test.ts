@@ -141,6 +141,14 @@ it('excludes the configured platform tree and exact additional hosts', () => {
   }
 });
 
+it('excludes canonical additional platform hosts with any number of trailing dots', () => {
+  for (const platformHost of ['CuStOm-TaRgEt.example.org..', 'CuStOm-TaRgEt.example.org.']) {
+    const exclusions = { additionalPlatformHosts: [platformHost] };
+    expect(isSignInClientHostExcluded('custom-target.example.org', exclusions)).toBe(true);
+    expect(isSignInClientHostExcluded('unrelated.example.org', exclusions)).toBe(false);
+  }
+});
+
 const at = '2026-12-11T08:00:00.000Z';
 const clientId = `sc_${'a'.repeat(22)}`;
 const publicClient = {

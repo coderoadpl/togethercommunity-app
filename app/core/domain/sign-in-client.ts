@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { stripTrailingDots } from './custom-domain.js';
+
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const localSuffixes = ['localhost', 'local', 'internal', 'home.arpa'];
 
@@ -24,7 +26,7 @@ export interface SignInClientHostExclusions {
 
 export const isSignInClientHostExcluded = (host: string, exclusions: SignInClientHostExclusions): boolean =>
   (exclusions.baseDomain !== undefined && isSignInClientPlatformHost(host, exclusions.baseDomain))
-  || exclusions.additionalPlatformHosts?.some((platformHost) => platformHost?.toLowerCase().replace(/\.$/u, '') === host) === true;
+  || exclusions.additionalPlatformHosts?.some((platformHost) => platformHost !== undefined && stripTrailingDots(platformHost.toLowerCase()) === host) === true;
 
 const canonicalPathEscapes = (path: string): boolean => {
   if (/%(?![0-9A-F]{2})/u.test(path)) return false;

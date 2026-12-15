@@ -120,6 +120,6 @@ export const SalesLinkEditor = ({ salesLink, products, initialProductId, onSave,
     <FormControlLabel control={<Switch checked={active} disabled={!active && prerequisites.length > 0} onChange={(_, checked) => setActive(checked)} />} label={t.salesLinks.active} />
     {invalid ? <Alert severity="error">{t.salesLinks.invalid}</Alert> : null}
     {error === undefined ? null : <Alert severity="error">{error}</Alert>}
-    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending || (active && prerequisites.includes(t.studioEditor.checking))}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
+    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending || (active && prerequisites.length > 0)}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
   </SectionCard>;
 };

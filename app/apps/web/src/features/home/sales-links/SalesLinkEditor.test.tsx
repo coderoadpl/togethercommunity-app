@@ -46,7 +46,7 @@ it('saves reordered non-duplicated lines and workspace validity instants', async
 
 it('does not save an empty bundle', async () => {
   const save = vi.fn();
-  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, productIds: ['product-1'] }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, productIds: ['product-1'], active: false }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await userEvent.click(screen.getByRole('button', { name: en.common.remove }));
   await saveAfterChecks();
   expect(save).not.toHaveBeenCalled();
@@ -122,6 +122,7 @@ it('keeps an active link unsavable while prices are unavailable, then retries th
   const save = vi.fn();
   renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
   await screen.findByText(en.studioEditor.priceUnavailable);
+  expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeDisabled();
   await saveAfterChecks();
   expect(save).not.toHaveBeenCalled();
   unavailable = false;

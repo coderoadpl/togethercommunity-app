@@ -17,7 +17,7 @@ import { comparePng } from './visual-png-compare.js';
 
 export const METHODS = ['S', 'E', 'A'] as const;
 export type Method = (typeof METHODS)[number] | 'K';
-export const ROTATION_OFFSET = 0;
+export const ROTATION_OFFSET = 1;
 export const LOADS_PER_CELL = 30;
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
 export const ARMS = ['gate', 'gapped', 'control'] as const;

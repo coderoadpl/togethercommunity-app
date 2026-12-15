@@ -25,7 +25,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useRouterState } from '@tanstack/react-router';
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 
 import {
   normalizeRedirectPath,
@@ -331,9 +331,17 @@ export const RedirectsPanel = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
+  const router = useRouter();
+  const openedHere = useRef(false);
   const location = useRouterState({ select: (state) => state.location });
   const adding = new URLSearchParams(location.searchStr).get('new') === '1';
   const setAdding = (open: boolean) => {
+    if (!open && adding && openedHere.current) {
+      openedHere.current = false;
+      router.history.back();
+      return;
+    }
+    if (open) openedHere.current = true;
     const params = new URLSearchParams(location.searchStr);
     if (open) params.set('new', '1');
     else params.delete('new');

@@ -235,6 +235,18 @@ describe('RedirectsPanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('returns to the previous page with one Back after closing a locally opened dialog', async () => {
+    installBackend([]);
+    const { router } = renderPage('/panel/settings');
+    await router.navigate({ to: '/panel/settings/redirects' });
+    await userEvent.click(await screen.findByRole('button', { name: en.redirects.addHeading }));
+    await userEvent.click(await screen.findByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    router.history.back();
+    await screen.findByTestId('settings-route');
+    expect(router.state.location.pathname).toBe('/panel/settings');
+  });
+
   it.each(['new-draft', 'another-page'] as const)('ignores a late save after leaving for %s', async (destination) => {
     const backend = installBackend([]);
     let release: () => void = () => undefined;
@@ -252,6 +264,8 @@ describe('RedirectsPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: en.redirects.submit }));
     await waitFor(() => expect(started).toBe(true));
     await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('dialog').parentElement ?? document.body);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     router.history.back();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

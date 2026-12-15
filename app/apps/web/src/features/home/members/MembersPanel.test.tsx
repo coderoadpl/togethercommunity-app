@@ -214,6 +214,30 @@ describe('MembersPanel', () => {
     expect(received).toEqual(['member-3', 'member-2'].map((memberId) => ({ memberId, productId: 'product-0', expiresAt: expiry ? new Date(expiry).toISOString() : null })));
   });
 
+  it('can grant another product from a single member row after completing the first grant', async () => {
+    useMembers();
+    const received: unknown[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const input = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(input);
+        return HttpResponse.json({ ok: true, data: { memberId: input.memberId, grantId: `grant-${received.length}`, renewed: false } });
+      }),
+    );
+    await renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: en.members.rowActions({ email: 'student1@together.dev' }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.members.grantProduct }));
+    for (const product of ['Guide', 'Course']) {
+      await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+      await userEvent.click(await screen.findByRole('option', { name: product }));
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await screen.findByText(en.members.grantComplete);
+      if (product === 'Guide') await userEvent.click(screen.getByRole('button', { name: en.members.grantAnother }));
+    }
+    expect(received).toEqual(['product-0', 'product-1'].map((productId) => ({ memberId: 'member-1', productId, expiresAt: null })));
+  });
+
   it('settles an in-flight grant after Back and excludes it when returning with Forward', async () => {
     useMembers();
     const response = holdResponse();

@@ -87,7 +87,7 @@ export const GrantAccessDrawer = ({ members, memberIds, bulk = false, onClose, o
         ]);
       }
       if (!mountedRef.current) return;
-      if (memberIds !== undefined && memberIds.length > 1) {
+      if (bulk || (memberIds !== undefined && memberIds.length > 1)) {
         onClose();
       } else {
         setFinished(true);

@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import type { Locator, Page } from 'playwright-core';
 import sharp from 'sharp';
-const waitForPaint = async (page: Pick<Page, 'evaluate'>): Promise<void> => {
+export const waitForPaint = async (page: Pick<Page, 'evaluate'>): Promise<void> => {
   await page.evaluate(() => new Promise<void>((resolve) => {
     window.addEventListener('visual:paint-ready', () => resolve(), { once: true });
     window.dispatchEvent(new Event('visual:paint-request'));

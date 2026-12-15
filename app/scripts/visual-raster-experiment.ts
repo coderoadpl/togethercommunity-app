@@ -4,26 +4,27 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
-import type { Browser } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId } from './storybook-page-screens.js';
 import { assertRasterPinActive } from './storybook-raster-pin.js';
-import { includesViewport, VIEWPORTS } from './visual-screen-inventory.js';
+import { includesViewport, VIEWPORTS, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
 
 export const TOTAL_BUDGET_MS = 17 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
-export const LAUNCHES = 2;
-export const LOADS_PER_LAUNCH = 75;
+export const LAUNCHES = 3;
+export const LOADS_PER_LAUNCH = 30;
 const CLEANUP_BUDGET_MS = 30_000;
-export const ARMS = ['control', 'prime-clip', 'prime-viewport', 'traced-control', 'prime-double', 'prime-middle'] as const;
-export const ACTIVE_ARMS = ['control', 'prime-middle'] as const;
+export const ACTIVE_ARMS = ['amp-control', 'amp-clips', 'wait-control'] as const;
+export const ARMS = ACTIVE_ARMS;
 export type Arm = (typeof ARMS)[number];
 export const STORY_SELECTION = [{ screen: 'telemetry-overview', viewport: 'desktop' }] as const;
+export const CLIP_HEIGHT = 900;
 
 export interface PlannedEntry {
   story: string;
@@ -58,10 +59,10 @@ interface Launch {
 export const planEntries = (stories: readonly string[], launches: number, loads: number, shots: number): PlannedEntry[] =>
   Array.from({ length: launches }, (_, launch) =>
     Array.from({ length: loads }, (_, load) => stories.flatMap((story) => {
-      const primary = ACTIVE_ARMS;
-      const rotation = (load + launch) % primary.length;
-      const arms: Arm[] = [...primary.slice(rotation), ...primary.slice(0, rotation)];
-      return arms.map((arm) => ({ story, arm, launch: launch + 1, load: load + 1, shots }));
+      const rotation = (load + launch) % ACTIVE_ARMS.length;
+      const arms = [...ACTIVE_ARMS.slice(rotation), ...ACTIVE_ARMS.slice(0, rotation)];
+      return arms.filter((arm) => arm !== 'wait-control' || load % 3 !== 2)
+        .map((arm) => ({ story, arm, launch: launch + 1, load: load + 1, shots }));
     })).flat()).flat();
 
 export const summarizeStory = (story: string, arm: Arm, samples: readonly Sample[]) => {
@@ -85,35 +86,63 @@ export const notRunEntries = (plan: readonly PlannedEntry[], samples: readonly S
   return shots.length === 0 ? [] : [{ ...entry, shots }];
 });
 
-const startRasterTrace = async (browser: Browser, path: string) => {
-  const session = await browser.newBrowserCDPSession();
-  await session.send('Tracing.start', { categories: 'cc,viz,gpu,disabled-by-default-skia', transferMode: 'ReturnAsStream' });
+export const CLUSTERS = [
+  [219, 761, 20, 8], [204, 801, 2, 2], [204, 1523, 33, 29], [219, 2027, 20, 8],
+  [204, 2075, 2, 2], [204, 2794, 25, 32], [177, 5464, 4, 3], [1259, 5466, 3, 1],
+  [178, 7367, 3, 1], [1259, 7367, 3, 1], [204, 9419, 2, 2],
+] as const;
+
+export const readPageSignals = (page: Page) => page.evaluate((clusters) => {
+  const shapes = [...document.querySelectorAll('*')].flatMap((element, index) => {
+    const style = getComputedStyle(element);
+    const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
+    if (element.tagName.toLowerCase() !== 'svg' && radii.every((radius) => Number.parseFloat(radius) === 0)) return [];
+    const rect = element.getBoundingClientRect();
+    return [{
+      index, tag: element.tagName, class: element.getAttribute('class'), testId: element.getAttribute('data-testid'),
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left },
+      style: { radii, transform: style.transform, zoom: style.zoom, opacity: style.opacity, filter: style.filter, fill: style.fill, color: style.color, boxShadow: style.boxShadow, background: style.background, border: style.border },
+    }];
+  });
   return {
-    mark: (syncId: string) => session.send('Tracing.recordClockSyncMarker', { syncId }),
-    stop: async () => {
-      try {
-        const complete = new Promise<string>((resolve, reject) => session.once('Tracing.tracingComplete', (event) => {
-          if (event.stream) resolve(event.stream);
-          else reject(new Error('Trace did not return a stream'));
-        }));
-        await session.send('Tracing.end');
-        const handle = await complete;
-        const chunks: Buffer[] = [];
-        try {
-          for (;;) {
-            const chunk = await session.send('IO.read', { handle, size: 1024 * 1024 });
-            chunks.push(Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'utf8'));
-            if (chunk.eof) break;
-          }
-        } finally { await session.send('IO.close', { handle }); }
-        writeFileSync(path, gzipSync(Buffer.concat(chunks)));
-      } finally { await session.detach(); }
-    },
+    shapes,
+    clusterElements: clusters.map(([x, y, width, height]) => ({
+      cluster: [x, y, width, height],
+      elements: shapes.filter(({ rect }) => rect.left <= x + width && rect.right >= x && rect.top <= y + height && rect.bottom >= y),
+    })),
+    fontsStatus: document.fonts.status,
+    fontFaces: [...document.fonts].map((face) => ({ family: face.family, status: face.status, weight: face.weight, style: face.style, stretch: face.stretch })),
+    incompleteImages: [...document.images].filter((image) => !image.complete).length,
+    animations: document.getAnimations().length,
+    root: { scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, clientWidth: document.documentElement.clientWidth, clientHeight: document.documentElement.clientHeight },
+    devicePixelRatio: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY,
+    visualViewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null,
+    readyState: document.readyState, hidden: document.hidden,
+    navigation: performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
+    resources: performance.getEntriesByType('resource').map((entry) => ({ name: new URL(entry.name).pathname, startTime: entry.startTime, duration: entry.duration })),
+    browserTime: performance.now(),
   };
+}, CLUSTERS);
+
+export const clipBounds = (width: number, height: number) => Array.from({ length: Math.ceil(height / CLIP_HEIGHT) }, (_, index) => ({ x: 0, y: index * CLIP_HEIGHT, width, height: Math.min(CLIP_HEIGHT, height - index * CLIP_HEIGHT) }));
+const hash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+export const captureClips = async (page: Page, spec: ScreenSpec, width: number, height: number) => {
+  const pixels = Buffer.alloc(width * height * 4);
+  const clips = [];
+  for (const clip of clipBounds(width, height)) {
+    const start = performance.now();
+    const png = await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+    const milliseconds = performance.now() - start;
+    const decoded = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    if (decoded.info.width !== width || decoded.info.height !== clip.height || decoded.info.channels !== 4) throw new Error('Invalid clip dimensions');
+    decoded.data.copy(pixels, clip.y * width * 4);
+    clips.push({ ...clip, sha256: hash(png), pixelSha256: hash(decoded.data), milliseconds });
+  }
+  const png = await sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  return { png, clips, pixelSha256: hash(pixels), width, height };
 };
 
 class DeadlineError extends Error {}
-
 export const withinDeadline = async <T>(deadline: number, run: () => Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -125,15 +154,11 @@ export const withinDeadline = async <T>(deadline: number, run: () => Promise<T>)
     ]);
   } finally { clearTimeout(timer); }
 };
-
 const appendFlushed = (path: string, value: unknown): void => {
   const descriptor = openSync(path, 'a');
-  try {
-    writeSync(descriptor, `${JSON.stringify(value)}\n`);
-    fsyncSync(descriptor);
-  } finally { closeSync(descriptor); }
+  try { writeSync(descriptor, `${JSON.stringify(value)}\n`); fsyncSync(descriptor); }
+  finally { closeSync(descriptor); }
 };
-
 const closeBrowser = async (browser: Browser): Promise<void> => {
   await withinDeadline(performance.now() + 2000, () => browser.close()).catch((error: unknown) => console.error(`Browser cleanup: ${String(error)}`));
 };
@@ -161,9 +186,9 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
   const comparisons = new Map<string, { variants: { sha256: string; countedPixelsAgainstGolden: number | null; reason: string | null }[] }>();
   let cutOff = false;
   let comparisonsComplete = false;
-  const pngPath = (story: string, hash: string) => join(output, `${story}--${hash}.png`);
+  const pngPath = (story: string, sha256: string) => join(output, `${story}--${sha256}.png`);
   const summary = () => ({
-    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'middle-clip-prime', finalRepaint: false,
+    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS, measurement: 'amplified-clips', finalRepaint: false,
     milliseconds: performance.now() - startedAt, rasterMode: 'gate-default',
     comparison: { threshold: 0, includeAA: false, limit: 10, goldenPlatform: 'darwin', currentPlatform: process.platform, goldenEvidenceValid: process.platform === 'darwin' },
     stories: stories.flatMap(({ story, spec, viewport, id }) => ARMS.map((arm) => ({
@@ -176,12 +201,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
     error: errors.length === 0 ? null : errors.join('; '),
   });
   const writeSummary = () => writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
-  const wallClockStop = setTimeout(() => {
-    cutOff = true;
-    writeSummary();
-    console.error(`visual-raster-experiment: total wall-clock budget exhausted; ${output}`);
-    process.exit(1);
-  }, totalBudgetMs);
+  const wallClockStop = setTimeout(() => { cutOff = true; writeSummary(); process.exit(1); }, totalBudgetMs);
   wallClockStop.unref();
   let server: Awaited<ReturnType<typeof startStorybookServer>> | undefined;
   let browser: Browser | undefined;
@@ -212,11 +232,8 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           launch.driverBugWorkarounds = facts.driverBugWorkarounds;
           if (process.platform === 'darwin') assertRasterPinActive(facts);
           launch.valid = true;
-        } catch (error) {
-          launch.valid = false;
-          launch.error = String(error);
-          errors.push(`Launch ${String(activeLaunch)}: ${String(error)}`);
-        } finally { appendFlushed(join(output, 'launches.jsonl'), launch); writeSummary(); }
+        } catch (error) { launch.valid = false; launch.error = String(error); errors.push(`Launch ${String(activeLaunch)}: ${String(error)}`); }
+        finally { appendFlushed(join(output, 'launches.jsonl'), launch); writeSummary(); }
         if (!launch.valid || !browser) break;
       }
       const story = stories.find((entry) => entry.story === planned.story);
@@ -228,7 +245,6 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
       entries.push(entry);
       const key = `${planned.arm}/${story.viewport.name}/${story.spec.auth}/${story.spec.isolateCapture ? story.story : 'shared'}`;
       let active = true;
-      let trace: Awaited<ReturnType<typeof startRasterTrace>> | undefined;
       try {
         await withinDeadline(Math.min(deadline, entryStartedAt + ENTRY_BUDGET_MS), async () => {
           let capture = story.spec.isolateCapture ? undefined : captures.get(key);
@@ -241,29 +257,32 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           pageErrors.length = 0;
           await prepareStorybookCapture(page, story.spec, story.viewport.name, port, false);
           if (!active) return;
+          const preparedAt = performance.now();
           entry.prepared = true;
-          entry.prepareMilliseconds = performance.now() - entryStartedAt;
-          const primingHashes: string[] = [];
-          const primingDurations: number[] = [];
-          const primeCount = planned.arm === 'prime-double' ? 2 : planned.arm === 'prime-clip' || planned.arm === 'prime-viewport' || planned.arm === 'prime-middle' ? 1 : 0;
-          for (let primeIndex = 0; primeIndex < primeCount; primeIndex += 1) {
-            const primeStartedAt = performance.now();
-            const clipped = planned.arm === 'prime-clip' || planned.arm === 'prime-middle';
-            const prime = await page.screenshot({ fullPage: clipped, ...(clipped ? { clip: { x: 0, y: planned.arm === 'prime-middle' ? 1400 : 0, width: 1440, height: 900 } } : {}), animations: 'disabled', caret: 'hide', scale: 'css' });
-            primingDurations.push(performance.now() - primeStartedAt);
-            primingHashes.push(createHash('sha256').update(prime).digest('hex'));
-          }
-          if (planned.arm === 'traced-control') trace = await startRasterTrace(entryBrowser, join(output, `trace--${String(planned.launch)}--${String(planned.load)}.json.gz`));
+          entry.prepareMilliseconds = preparedAt - entryStartedAt;
+          let dimensions = { width: story.viewport.width, height: story.viewport.height };
+          let layoutSha256: string | null = null;
+          let styleSha256: string | null = null;
+          if (planned.arm !== 'wait-control') {
+            const { shapes, ...signals } = await readPageSignals(page);
+            const layout = shapes.map(({ index, tag, class: className, testId, rect }) => ({ index, tag, class: className, testId, rect }));
+            layoutSha256 = hash(JSON.stringify(layout));
+            styleSha256 = hash(JSON.stringify(shapes));
+            const layoutFile = join(output, `layout--${layoutSha256}.json`);
+            if (!pngs.has(layoutFile)) { writeFileSync(layoutFile, JSON.stringify(shapes)); pngs.add(layoutFile); }
+            dimensions = { width: signals.root.scrollWidth, height: signals.root.scrollHeight };
+          } else await new Promise<void>((resolve) => setTimeout(resolve, 70));
           const shotStartedAt = performance.now();
-          await trace?.mark('full-shot-1-start');
-          const png = await screenshotStorybookCapture(page, story.spec);
-          await trace?.mark('full-shot-1-end');
+          const tiled = planned.arm === 'amp-clips' ? await captureClips(page, story.spec, dimensions.width, dimensions.height) : null;
+          const png = tiled?.png ?? await screenshotStorybookCapture(page, story.spec);
+          const captureFinishedAt = performance.now();
           if (!active) return;
           if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
           if (png.length <= (story.spec.minBytes ?? 10 * 1024)) throw new Error(`Screenshot is only ${String(png.length)} bytes`);
-          const sha256 = createHash('sha256').update(png).digest('hex');
-          const sample: Sample = { story: story.story, arm: planned.arm, launch: planned.launch, load: planned.load, shot: 1, sha256, bytes: png.length, milliseconds: performance.now() - shotStartedAt };
-          appendFlushed(join(output, 'samples.jsonl'), { ...sample, primingHashes, primingDurations, prepareMilliseconds: entry.prepareMilliseconds, screenshotStartedMilliseconds: shotStartedAt - entryStartedAt, screenshotFinishedMilliseconds: performance.now() - entryStartedAt });
+          const sha256 = hash(png);
+          const pixelSha256 = tiled?.pixelSha256 ?? hash(await sharp(png).ensureAlpha().raw().toBuffer());
+          const sample: Sample = { story: story.story, arm: planned.arm, launch: planned.launch, load: planned.load, shot: 1, sha256, bytes: png.length, milliseconds: captureFinishedAt - shotStartedAt };
+          appendFlushed(join(output, 'samples.jsonl'), { ...sample, pixelSha256, width: dimensions.width, height: dimensions.height, clips: tiled?.clips ?? [], gapMilliseconds: shotStartedAt - preparedAt, layoutSha256, styleSha256, prepareMilliseconds: entry.prepareMilliseconds, screenshotStartedMilliseconds: shotStartedAt - entryStartedAt, screenshotFinishedMilliseconds: captureFinishedAt - entryStartedAt });
           samples.push(sample);
           const file = pngPath(story.story, sha256);
           if (!pngs.has(file)) { writeFileSync(file, png); pngs.add(file); }
@@ -279,9 +298,6 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
         const capture = captures.get(key);
         if (capture) await withinDeadline(performance.now() + 1000, () => capture.context.close()).catch(() => undefined);
         captures.delete(key);
-      } finally {
-        const activeTrace = trace;
-        if (activeTrace) await withinDeadline(performance.now() + 10_000, () => activeTrace.stop()).catch((error: unknown) => errors.push(`Trace: ${String(error)}`));
       }
       entry.milliseconds = performance.now() - entryStartedAt;
       writeSummary();

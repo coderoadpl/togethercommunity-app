@@ -118,7 +118,7 @@ export const readPageSignals = (page: Page) => page.evaluate((clusters) => {
     devicePixelRatio: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY,
     visualViewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null,
     readyState: document.readyState, hidden: document.hidden,
-    navigation: performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
+    navigation: window.performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
     resources: performance.getEntriesByType('resource').map((entry) => ({ name: new URL(entry.name).pathname, startTime: entry.startTime, duration: entry.duration })),
     browserTime: performance.now(),
   };
@@ -129,16 +129,18 @@ const hash = (data: Buffer | string) => createHash('sha256').update(data).digest
 export const captureClips = async (page: Page, spec: ScreenSpec, width: number, height: number) => {
   const pixels = Buffer.alloc(width * height * 4);
   const clips = [];
+  let firstClip: Buffer | undefined;
   for (const clip of clipBounds(width, height)) {
     const start = performance.now();
-    const png = await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+    const png = await page.screenshot({ fullPage: spec.fullPage ?? false, clip, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+    firstClip ??= png;
     const milliseconds = performance.now() - start;
     const decoded = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     if (decoded.info.width !== width || decoded.info.height !== clip.height || decoded.info.channels !== 4) throw new Error('Invalid clip dimensions');
     decoded.data.copy(pixels, clip.y * width * 4);
     clips.push({ ...clip, sha256: hash(png), pixelSha256: hash(decoded.data), milliseconds });
   }
-  const png = await sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const png = clips.length === 1 && firstClip !== undefined ? firstClip : await sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
   return { png, clips, pixelSha256: hash(pixels), width, height };
 };
 
@@ -195,7 +197,7 @@ interface CatalogRecord {
 
 const runCatalog = async (browser: Browser, port: number, output: string, deadline: number, dryRun: boolean, records: CatalogRecord[]) => {
   const all = catalogScreens();
-  const selected = dryRun ? all.filter((spec) => spec.name === 'telemetry-overview' || spec.name === [...serverHtmlScreenNames][0]) : all;
+  const selected = dryRun ? all.filter((spec) => spec.name === 'telemetry-overview' || spec.name === 'panel-settings-security' || spec.name === [...serverHtmlScreenNames][0]) : all;
   const expected = selected.reduce((count, spec) => count + VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).length, 0);
   const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(resolve('storybook-static/index.json'), 'utf8')));
   for (const spec of selected) for (const viewport of VIEWPORTS.filter((viewport) => includesViewport(spec, viewport))) {
@@ -369,7 +371,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
           const preparedAt = performance.now();
           entry.prepared = true;
           entry.prepareMilliseconds = preparedAt - entryStartedAt;
-          let dimensions = { width: story.viewport.width, height: story.viewport.height };
+          let dimensions: { width: number; height: number } = { width: story.viewport.width, height: story.viewport.height };
           let layoutSha256: string | null = null;
           let styleSha256: string | null = null;
           if (planned.arm !== 'wait-control') {

@@ -11,6 +11,7 @@ export const useEditorNavigation = ({ dirty, pending, save, discard }: {
 }) => {
   const t = useTranslations();
   const allowRef = useRef(false);
+  if (!dirty) allowRef.current = false;
   const blocker = useBlocker({
     shouldBlockFn: () => dirty && !allowRef.current,
     enableBeforeUnload: () => dirty && !allowRef.current,

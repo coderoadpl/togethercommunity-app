@@ -138,12 +138,12 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(router.state.location.searchStr).toBe(''));
   });
 
-  it('keeps the selected lesson open after saving it inside the course', async () => {
+  it('round two: guards edits made after saving the selected lesson inside the course', async () => {
     let current = lesson();
     server.use(
       http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
-      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
-      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [current] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'Chapter', contents: [{ id: 'ct2', name: 'Next lesson', lessonId: 'lesson-2' }] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [current, lesson({ id: 'lesson-2', name: 'Next lesson' })] } })),
       http.get('/api/lessons/references', () => HttpResponse.json({ ok: true, data: { references: { lessonId: current.id, lessonName: current.name, chapters: [], courses: [], products: [], progressCount: 0 } } })),
       http.post('/api/lessons/update', () => { current = { ...current, name: 'Updated lesson' }; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
     );
@@ -154,6 +154,10 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
     expect(router.state.location.searchStr).toContain('lesson=lesson-1');
     expect(screen.getByLabelText(en.common.name)).toHaveValue('Updated lesson');
+    fireEvent.change(screen.getByLabelText(en.common.name), { target: { value: 'Unsaved again' } });
+    await userEvent.click(screen.getByRole('link', { name: 'Next lesson' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(en.common.unsavedChanges);
+    expect(router.state.location.searchStr).toContain('lesson=lesson-1');
   });
 
   it('shows an empty course hint without an empty Modules heading', async () => {

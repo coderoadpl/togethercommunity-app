@@ -20,6 +20,16 @@ const fixture = (files: Record<string, string>, declarations: unknown = {}): str
   return root;
 };
 
+const expectHistoricalMinimums = (directory: string): void => {
+  const isHistorical = ([file]: [string, unknown]): boolean => /^\d{4}_/.test(file) && Number(file.slice(0, 4)) <= 196;
+  const expected = Object.fromEntries(Object.entries(migrationReleaseMinimums(directory)).filter(isHistorical).map(([file, minimum]) => [
+    file,
+    minimum === 'unknown-needs-review' ? { class: minimum, historical: true } : { class: minimum },
+  ]));
+  const declarations: Record<string, unknown> = JSON.parse(readFileSync(join(directory, 'release-classes.json'), 'utf8'));
+  expect(Object.fromEntries(Object.entries(declarations).filter(isHistorical))).toEqual(expected);
+};
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -197,14 +207,41 @@ describe('migration release declarations', () => {
     expect(() => lintMigrationReleaseClasses(root)).toThrow();
   });
 
+  it('allows a future unknown without a historical marker in directory assertions', () => {
+    const root = fixture({
+      '0196_legacy.sql': 'SELECT custom_operation();',
+      '0197_widgets.sql': 'SELECT custom_operation();',
+    }, {
+      '0196_legacy.sql': { class: 'unknown-needs-review', historical: true },
+      '0197_widgets.sql': { class: 'unknown-needs-review' },
+    });
+    expect(lintMigrationReleaseClasses(root)).toEqual([]);
+    expectHistoricalMinimums(root);
+  });
+
+  it('allows future declarations stronger than their minimum in directory assertions', () => {
+    const root = fixture({
+      '0196_legacy.sql': 'CREATE TABLE legacy (id text);',
+      '0197_widgets.sql': 'ALTER TABLE widgets ADD COLUMN label text;',
+    }, {
+      '0196_legacy.sql': { class: 'alone' },
+      '0197_widgets.sql': { class: 'window' },
+    });
+    expect(lintMigrationReleaseClasses(root)).toEqual([]);
+    expectHistoricalMinimums(root);
+  });
+
+  it('retains exact historical minimum assertions through prefix 0196', () => {
+    const root = fixture({ '0196_legacy.sql': 'CREATE TABLE legacy (id text);' }, {
+      '0196_legacy.sql': { class: 'window' },
+    });
+    expect(lintMigrationReleaseClasses(root)).toEqual([]);
+    expect(() => expectHistoricalMinimums(root)).toThrow();
+  });
+
   it('passes the whole current directory with every historical minimum declared', () => {
     expect(lintMigrationReleaseClasses(migrations)).toEqual([]);
-    const expected = Object.fromEntries(Object.entries(migrationReleaseMinimums(migrations)).map(([file, minimum]) => [
-      file,
-      minimum === 'unknown-needs-review' ? { class: minimum, historical: true } : { class: minimum },
-    ]));
-    const declarations: unknown = JSON.parse(readFileSync(join(migrations, 'release-classes.json'), 'utf8'));
-    expect(declarations).toEqual(expected);
+    expectHistoricalMinimums(migrations);
   });
 
   it('wires validation only through package scripts and documents its limits', () => {

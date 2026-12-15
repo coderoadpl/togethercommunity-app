@@ -53,7 +53,13 @@ These conservative limits can over-classify migrations.
 1. Add the SQL migration and journal entry using the existing migration process.
    Never change an already applied SQL file or historical journal entry to
    satisfy a release-class declaration.
-2. Add its exact filename to `drizzle/release-classes.json`, for example:
+2. Determine the detected minimum and review the SQL and application
+   compatibility independently. For unsupported SQL, either extend the detector
+   with a tested conservative rule or retain `unknown-needs-review`. A `window`
+   label cannot replace an unknown minimum.
+3. Add its exact filename to `drizzle/release-classes.json`. Choose the detected
+   minimum or a stronger class; for example, a nullable-column addition may be
+   conservatively declared `window` instead of `additive-safe`:
 
    ```json
    {
@@ -61,14 +67,19 @@ These conservative limits can over-classify migrations.
    }
    ```
 
-3. Run `pnpm run migration-release-lint` and `pnpm run migration-lint`. Missing
+   If a new migration's minimum is unknown, declare
+   `{ "class": "unknown-needs-review" }` without `historical`. This passes
+   validation but only records unresolved uncertainty, not clearance to run.
+4. Run `pnpm run migration-release-lint` and `pnpm run migration-lint`. Missing
    declarations, labels weaker than the detected minimum, invalid metadata,
-   and declarations naming nonexistent SQL files fail validation.
-4. Review the SQL and application compatibility independently. A passing lint
-   is not permission to migrate or deploy. For unknown SQL, extend the detector
-   with a tested conservative rule or leave the uncertainty explicit for review.
+   and declarations naming nonexistent SQL files fail validation. A passing
+   lint is not permission to migrate or deploy.
 5. Update `config-regression/migration-release-classes.snapshot.json` with the
-   reviewed filename-to-minimum result and run the matching regression test.
+   reviewed filename-to-minimum result, not a stronger declared class. Run
+   `pnpm exec vitest run config-regression/migration-release-classes.test.ts --maxWorkers=1`.
+   The snapshot covers every SQL file; exact declaration equality and required
+   historical markers are checked only through prefix `0196`. New declarations
+   may be stronger than their minima and must not carry a historical marker.
    Do not automatically lower declarations to make validation pass.
 
 The initial declaration covers every migration through `0196`. Its labels are

@@ -3928,6 +3928,7 @@ export interface Messages {
     contactInvalid: string;
     contactSavedListFailed: string;
     contactUnchanged: string;
+    contactArchived: string;
     legalScopeHint: string;
     legalSettingsLink: string;
     activeConsent: string;

@@ -21,10 +21,12 @@ export const AddContactDialog = ({ onClose }: { onClose: () => void }) => {
   const [listId, setListId] = useState('');
   const [savedId, setSavedId] = useState<string | null>(null);
   const [unchangedNotice, setUnchangedNotice] = useState(false);
+  const [archivedNotice, setArchivedNotice] = useState(false);
   const [validationError, setValidationError] = useState(false);
   const [pending, setPending] = useState(false);
   const submit = async () => {
-    const parsed = marketingContactUpsertSchema.safeParse({ email, displayName: name || null, tags: directoryTokens(tags), source: 'studio' });
+    if (archivedNotice) return;
+    const parsed = marketingContactUpsertSchema.safeParse({ email, displayName: name || null, tags: directoryTokens(tags) });
     if (!parsed.success) { setValidationError(true); return; }
     setValidationError(false);
     setUnchangedNotice(false);
@@ -36,7 +38,11 @@ export const AddContactDialog = ({ onClose }: { onClose: () => void }) => {
         id = created.contact.id;
         setSavedId(id);
         await cache.invalidateQueries(actions.directory.invalidates(tenant.id));
-        if (created.outcome === 'unchanged' && (created.contact.archivedAt !== null || !listId)) {
+        if (created.contact.archivedAt !== null) {
+          setArchivedNotice(true);
+          return;
+        }
+        if (created.outcome === 'unchanged' && !listId) {
           setUnchangedNotice(true);
           return;
         }
@@ -62,9 +68,10 @@ export const AddContactDialog = ({ onClose }: { onClose: () => void }) => {
       <Typography variant="body2" color="text.secondary">{t.directory.addContactConsentHint}</Typography>
       {validationError ? <Alert severity="error">{t.directory.contactInvalid}</Alert> : null}
       {unchangedNotice ? <Alert severity="info">{t.directory.contactUnchanged}</Alert> : null}
+      {archivedNotice ? <Alert severity="info">{t.directory.contactArchived}</Alert> : null}
       {savedId !== null && membership.isError ? <Alert severity="warning">{t.directory.contactSavedListFailed}</Alert> : null}
       <DirectoryError error={contact.error ?? membership.error} />
     </Stack></DialogContent>
-    <DialogActions><Button disabled={pending} onClick={onClose}>{unchangedNotice ? t.common.close : t.common.cancel}</Button>{unchangedNotice ? null : <Button form="add-contact-form" type="submit" variant="contained" disabled={pending}>{t.common.save}</Button>}</DialogActions>
+    <DialogActions><Button disabled={pending} onClick={onClose}>{unchangedNotice || archivedNotice ? t.common.close : t.common.cancel}</Button>{unchangedNotice || archivedNotice ? null : <Button form="add-contact-form" type="submit" variant="contained" disabled={pending}>{t.common.save}</Button>}</DialogActions>
   </Dialog>;
 };

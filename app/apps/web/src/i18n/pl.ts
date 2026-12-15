@@ -4723,6 +4723,7 @@ export const pl: Messages = {
     contactInvalid: 'Sprawdź adres e-mail, nazwę i tagi.',
     contactSavedListFailed: 'Kontakt został zapisany, ale przypisanie do listy się nie powiodło. Ponowienie przypisze zapisany kontakt bez ponownego tworzenia.',
     contactUnchanged: 'Ten adres już istnieje i nie został zmieniony.',
+    contactArchived: 'Ten adres jest w archiwum. Nie został przywrócony ani dodany do listy.',
     legalScopeHint: 'Zgody marketingowe korzystają z wersjonowanych dokumentów. Regulaminy rejestracji i zakupów to dwa osobne linki w ustawieniach platformy.',
     legalSettingsLink: 'Regulaminy rejestracji i zakupów →',
     activeConsent: 'Zgoda udzielona',

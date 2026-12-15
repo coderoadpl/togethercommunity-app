@@ -41,7 +41,60 @@ describe('marketing contacts', () => {
     await userEvent.type(dialog.getByRole('textbox', { name: en.directory.tags }), 'news | launch | news');
     await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(received).toEqual([{ email: 'new@example.org', displayName: 'New Contact', tags: ['news', 'launch'], source: 'studio' }]);
+    expect(received).toEqual([{ email: 'new@example.org', displayName: 'New Contact', tags: ['news', 'launch'] }]);
+  });
+
+  it.each(['updated', 'unchanged'])('does not assign or report success for an archived contact returned as %s', async (outcome) => {
+    installDirectoryFixture(fixture);
+    const received: unknown[] = [];
+    const assignments: unknown[] = [];
+    server.use(
+      http.post('/api/marketing/contacts', async ({ request }) => {
+        received.push(marketingDirectoryContracts.upsertMarketingContact.input.parse(await request.json()));
+        return HttpResponse.json({ ok: true, data: { contact: { ...page.contacts[0], archivedAt: '2026-07-02T10:00:00.000Z', source: 'import' }, outcome } });
+      }),
+      http.post('/api/marketing/lists/:id/add', async ({ request }) => {
+        assignments.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { changed: 1 } });
+      }),
+    );
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.email }), 'archived@example.org');
+    await userEvent.click(dialog.getByRole('combobox', { name: en.directory.list }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Newsletter (newsletter)' }));
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    expect(await dialog.findByText('This address is archived. It has not been restored or added to the list.')).toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: en.common.save })).not.toBeInTheDocument();
+    expect(assignments).toEqual([]);
+    expect(received).toEqual([{ email: 'archived@example.org', displayName: null, tags: [] }]);
+  });
+
+  it('assigns an active duplicate to a list without overwriting its source', async () => {
+    installDirectoryFixture(fixture);
+    const received: unknown[] = [];
+    const assignments: unknown[] = [];
+    server.use(
+      http.post('/api/marketing/contacts', async ({ request }) => {
+        received.push(marketingDirectoryContracts.upsertMarketingContact.input.parse(await request.json()));
+        return HttpResponse.json({ ok: true, data: { contact: page.contacts[0], outcome: 'unchanged' } });
+      }),
+      http.post('/api/marketing/lists/:id/add', async ({ request }) => {
+        assignments.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { changed: 1 } });
+      }),
+    );
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.email }), 'anna@example.org');
+    await userEvent.click(dialog.getByRole('combobox', { name: en.directory.list }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Newsletter (newsletter)' }));
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(received).toEqual([{ email: 'anna@example.org', displayName: null, tags: [] }]);
+    expect(assignments).toEqual([{ listId: 'list-newsletter', contactIds: [page.contacts[0]?.id] }]);
   });
 
   it('retries failed list assignment without upserting the saved contact twice', async () => {

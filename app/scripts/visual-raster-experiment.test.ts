@@ -1,63 +1,84 @@
+import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { includesViewport, VIEWPORTS } from './visual-screen-inventory.js';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_ARMS, catalogScreens, clipBounds, LAUNCHES, LOADS_PER_LAUNCH, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
+import { componentScreens } from './storybook-component-screens.js';
+import { ARMS, CONTROL_PIXEL_HASHES, controlShowedSecondRendering, GATE_SEQUENCE, LOADS_PER_ARM, planLoads, SCREENS, summarizeArm, withinDeadline, type LoadResult } from './visual-raster-experiment.js';
 
-const sample = (story: string, arm: Arm, launch: number, load: number, shot: number, sha256 = 'aaa'): Sample =>
-  ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
+const result = (overrides: Partial<LoadResult> = {}): LoadResult => ({
+  screen: SCREENS[0], arm: 'gate', load: 1, sha256: 'aaa', pixelSha256: 'pixels',
+  byteIdenticalToGolden: true, countedPixelsVsGolden: 0, comparisonReason: null,
+  failure: null, gapMilliseconds: 0, milliseconds: 10, ...overrides,
+});
+const source = readFileSync(join(import.meta.dirname, 'visual-raster-experiment.ts'), 'utf8');
+const runtime = readFileSync(join(import.meta.dirname, 'storybook-capture-runtime.ts'), 'utf8');
+const gate = readFileSync(join(import.meta.dirname, 'storybook-capture.ts'), 'utf8');
 
-describe('visual clip measurement probe', () => {
-  it('uses mobile telemetry before desktop and includes server HTML in the catalog', () => {
-    expect(STORY_SELECTION).toEqual([{ screen: 'telemetry-overview', viewport: 'mobile' }, { screen: 'telemetry-overview', viewport: 'desktop' }]);
-    const screens = catalogScreens();
-    expect(new Set(screens.map((screen) => screen.name)).size).toBe(screens.length);
-    expect(screens.some((screen) => screen.name === 'telemetry-overview')).toBe(true);
-    expect(screens.some((screen) => screen.name === 'hosted-legal-document')).toBe(true);
-    expect(ACTIVE_ARMS).toEqual(['amp-control', 'amp-clips', 'wait-control']);
-  });
-
-  it('covers exactly every committed golden', () => {
-    const expected = catalogScreens().flatMap((spec) => VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).map((viewport) => `${spec.name}--shadcn--${viewport.name}.png`));
-    const goldens = readdirSync(resolve('tasks/visual-goldens')).filter((file) => file.endsWith('.png'));
-    expect(expected.sort()).toEqual(goldens.sort());
-  });
-
-  it('rotates 90 loads per amplified arm and 60 wait controls over three launches', () => {
-    const plan = planEntries(['telemetry-overview'], LAUNCHES, LOADS_PER_LAUNCH, 1);
-    expect(plan).toHaveLength(240);
-    for (let launch = 1; launch <= LAUNCHES; launch += 1) {
-      for (const arm of ACTIVE_ARMS) expect(plan.filter((entry) => entry.launch === launch && entry.arm === arm)).toHaveLength(arm === 'wait-control' ? 20 : 30);
+describe('shipped clip capture measurement probe', () => {
+  it('plans exactly 150 distinct fresh loads across five cells without retries', () => {
+    const plan = planLoads();
+    expect(LOADS_PER_ARM).toBe(30);
+    expect(ARMS).toEqual(['gate', 'gapped', 'control']);
+    expect(SCREENS).toEqual(['telemetry-overview--shadcn--desktop', 'telemetry-overview--shadcn--mobile']);
+    expect(plan).toHaveLength(150);
+    expect(new Set(plan.map(({ screen, arm, load }) => `${screen}/${arm}/${String(load)}`)).size).toBe(150);
+    for (const screen of SCREENS) for (const arm of ARMS) {
+      expect(plan.filter((entry) => entry.screen === screen && entry.arm === arm)).toHaveLength(screen.endsWith('--mobile') && arm === 'control' ? 0 : 30);
     }
-    expect(plan.slice(0, 3).map(({ arm }) => arm)).toEqual(['amp-control', 'amp-clips', 'wait-control']);
-    expect(plan.slice(3, 6).map(({ arm }) => arm)).toEqual(['amp-clips', 'wait-control', 'amp-control']);
-    expect(plan.filter((entry) => entry.launch === 2).slice(0, 3).map(({ arm }) => arm)).toEqual(['amp-clips', 'wait-control', 'amp-control']);
-    expect(new Set(plan.map((entry) => `${String(entry.launch)}/${String(entry.load)}/${entry.arm}`)).size).toBe(plan.length);
+    expect(plan.slice(0, 5).map(({ arm }) => arm)).toEqual(['gate', 'gapped', 'control', 'gate', 'gapped']);
+    expect(plan.slice(5, 10).map(({ arm }) => arm)).toEqual(['gapped', 'control', 'gate', 'gapped', 'gate']);
   });
 
-  it('tiles the full height exactly once, including a shorter last clip', () => {
-    const clips = clipBounds(1440, 9854);
-    expect(clips).toHaveLength(11);
-    expect(clips.at(-1)).toEqual({ x: 0, y: 9000, width: 1440, height: 854 });
-    expect(clips.reduce((height, clip) => height + clip.height, 0)).toBe(9854);
-    expect(clipBounds(390, 844)).toEqual([{ x: 0, y: 0, width: 390, height: 844 }]);
+  it('accounts for thrown loads and every hash without selecting a preferred image', () => {
+    expect(summarizeArm(SCREENS[0], 'gate', [
+      result(), result({ load: 2, sha256: 'bbb', byteIdenticalToGolden: false, countedPixelsVsGolden: 11 }),
+      result({ load: 3 }), result({ load: 4, sha256: null, pixelSha256: null, byteIdenticalToGolden: false, countedPixelsVsGolden: null, failure: 'screenshot failed' }),
+      result({ arm: 'gapped' }), result({ screen: SCREENS[1] }),
+    ])).toEqual({ screen: SCREENS[0], arm: 'gate', loads: 4, distinctHashes: [{ sha256: 'aaa', count: 2 }, { sha256: 'bbb', count: 1 }], byteIdenticalToGolden: 2, maxCountedPixelsVsGolden: 11, failures: 1 });
+    expect(summarizeArm(SCREENS[0], 'control', []).maxCountedPixelsVsGolden).toBeNull();
   });
 
-  it('keeps later shots out of first-shot hash frequencies', () => {
-    expect(summarizeStory('a', 'amp-control', [
-      sample('a', 'amp-control', 1, 1, 1), sample('a', 'amp-control', 1, 1, 2, 'later'),
-      sample('a', 'amp-control', 2, 1, 1), sample('b', 'amp-control', 1, 1, 1, 'other'),
-    ])).toMatchObject({ story: 'a', arm: 'amp-control', launches: 2, loads: 2, firstShotHashes: [{ sha256: 'aaa', count: 2 }], laterShots: [{ shot: 2, sha256: 'later' }] });
+  it('identifies the observed second rendering by decoded pixels, not PNG encoding', () => {
+    expect(controlShowedSecondRendering([result({ arm: 'control', pixelSha256: CONTROL_PIXEL_HASHES.first })])).toBe(false);
+    expect(controlShowedSecondRendering([result({ pixelSha256: CONTROL_PIXEL_HASHES.second })])).toBe(false);
+    expect(controlShowedSecondRendering([result({ arm: 'control', pixelSha256: CONTROL_PIXEL_HASHES.second, failure: 'failed' })])).toBe(false);
+    expect(controlShowedSecondRendering([result({ arm: 'control', pixelSha256: CONTROL_PIXEL_HASHES.second, sha256: 'different-encoder' })])).toBe(true);
   });
 
-  it('accounts for every missing entry', () => {
-    const plan = planEntries(['a'], 1, 1, 1);
-    expect(notRunEntries(plan, [sample('a', 'amp-control', 1, 1, 1)])).toHaveLength(2);
-    expect(notRunEntries(plan, plan.map((entry) => sample(entry.story, entry.arm, entry.launch, entry.load, 1)))).toEqual([]);
+  it('imports the shipped capture and mirrors gate preparation without the diagnostic final repaint', () => {
+    expect(source).toContain("import { captureScreenshot } from './storybook-clip-capture.js';");
+    expect(source).not.toMatch(/captureClips|stitchClips|export const clipBounds/u);
+    expect(source).toContain('await prepareStorybookCapture(page, spec, viewport.name, port, false);');
+    const start = runtime.indexOf('  const id = componentStoryId(spec.name)');
+    const end = runtime.indexOf('  if (!finalRepaint) return;');
+    const preparation = runtime.slice(start, end).replaceAll('spec.name', 'screen').replaceAll('${port}', '${address.port}');
+    let position = gate.indexOf('        try {\n          const host = spec.host');
+    for (const line of preparation.split('\n').slice(1).filter((line) => line.trim().length > 0)) {
+      const next = gate.indexOf(line.trim(), position);
+      expect(next, line).toBeGreaterThanOrEqual(position);
+      position = next + line.trim().length;
+    }
+    expect(gate.slice(position)).toMatch(/^\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+await captureScreenshot\(page,/u);
+    expect(GATE_SEQUENCE.at(-1)).toContain('captureScreenshot');
+    const spec = componentScreens.find((entry) => entry.name === 'telemetry-overview');
+    expect(spec?.fullPage).toBe(true);
+    expect(spec?.mask).toBeUndefined();
+    expect(source).toContain("if (planned.arm !== 'gate') gap = await amplifyGap(page, output);");
+    expect(source).toContain("if (planned.arm === 'control') {\n            await page.screenshot({ ...options, animations: 'disabled', caret: 'hide', scale: 'css' });\n          } else {\n            await captureScreenshot(page, options);");
+    expect(source).toContain('const options = { path: currentPath, fullPage: true, mask: spec.mask?.(page) ?? [] };');
   });
 
-  it('bounds a hanging entry without waiting for the operation to finish', async () => {
+  it('compares each written file and retains only the first PNG per distinct hash', () => {
+    expect(source).toContain('result.sha256 = hash(png);');
+    expect(source).toContain('result.byteIdenticalToGolden = png.equals(readFileSync(baselinePath));');
+    expect(source).toContain('const comparison = comparePng(');
+    expect(source).toContain('if (!existsSync(savedPath)) renameSync(currentPath, savedPath);');
+    expect(source).toContain('results.push(result);');
+    expect(source).toContain('if (crashes.length > 0) process.exitCode = 1;');
+    expect(source).not.toContain('if (!summary().targetMet)');
+  });
+
+  it('bounds a hanging load without retrying it', async () => {
     await expect(withinDeadline(performance.now() + 10, () => new Promise<never>(() => undefined))).rejects.toThrow('wall-clock deadline');
     await expect(withinDeadline(performance.now() + 1000, () => Promise.resolve('finished'))).resolves.toBe('finished');
   });

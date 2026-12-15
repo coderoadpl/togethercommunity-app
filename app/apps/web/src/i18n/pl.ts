@@ -1581,7 +1581,7 @@ export const pl: Messages = {
     createSalesLink: 'Utwórz link sprzedażowy',
     todo: 'Do zrobienia',
     toPack: 'Do spakowania',
-    invoiceRequests: 'Prośby o fakturę',
+    invoiceRequests: 'Prośby bez wystawionej faktury',
     contentReports: 'Zgłoszenia treści',
     decisions: 'Do decyzji',
     heldInvoices: 'Faktury oczekujące na wysłanie do KSeF',

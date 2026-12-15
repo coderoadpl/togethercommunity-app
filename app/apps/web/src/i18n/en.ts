@@ -1540,7 +1540,7 @@ export const en: Messages = {
     createSalesLink: 'New sales link',
     todo: 'To do',
     toPack: 'Orders to pack',
-    invoiceRequests: 'Invoice requests',
+    invoiceRequests: 'Invoice requests without an invoice',
     contentReports: 'Open content reports',
     decisions: 'Decisions to approve',
     heldInvoices: 'Invoices awaiting KSeF submission',

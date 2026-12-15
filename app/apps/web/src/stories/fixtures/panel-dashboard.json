@@ -369,7 +369,7 @@
         "total": 0
       }
     },
-    "listOrders:[{\"invoiceRequested\":\"yes\",\"page\":1,\"pageSize\":1}]": {
+    "listOrders:[{\"invoice\":\"without\",\"invoiceRequested\":\"yes\",\"page\":1,\"pageSize\":1}]": {
       "ok": true,
       "value": {
         "orders": [],

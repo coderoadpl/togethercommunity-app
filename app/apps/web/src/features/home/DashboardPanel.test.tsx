@@ -115,6 +115,20 @@ describe('DashboardPanel', () => {
     expect(await within(queue).findByText('0')).toBeInTheDocument();
   });
 
+  it('counts and links only invoice requests that have no invoice', async () => {
+    setup();
+    const orders = [heldOrder('invoiced'), { ...heldOrder('awaiting'), invoice: null }];
+    server.use(http.get('/api/orders', ({ request }) => {
+      const url = new URL(request.url);
+      const filtered = orders.filter((order) => url.searchParams.get('invoiceRequested') === 'yes' && order.invoiceRequested && (url.searchParams.get('invoice') !== 'without' || order.invoice === null));
+      return HttpResponse.json({ ok: true, data: { orders: filtered.slice(0, 1), total: filtered.length, page: 1, pageSize: 1 } });
+    }));
+    await renderDashboard();
+    const queue = await screen.findByTestId('dashboard-queue-requested');
+    expect(await within(queue).findByText('1')).toBeInTheDocument();
+    expect(queue).toHaveAttribute('href', '/panel/sales?invoiceRequested=yes&invoice=without');
+  });
+
   it.each(['manual', 'automatic'])('keeps held invoices visible in automatic submission starting from %s mode', async (initialMode) => {
     setup(true);
     let mode = initialMode;

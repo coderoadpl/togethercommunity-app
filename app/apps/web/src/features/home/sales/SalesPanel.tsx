@@ -189,7 +189,7 @@ export const SalesPanel = () => {
   }, [heldView, urlSearch, navigate]);
   const sort = orderSort(layout);
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
-  const inspectorQuery = JSON.stringify(listFilters);
+  const inspectorQuery = JSON.stringify({ heldView, listFilters });
   const [previousInspectorQuery, setPreviousInspectorQuery] = useState({ query: inspectorQuery, hydrated: saved.hydrated });
   if (previousInspectorQuery.query !== inspectorQuery || previousInspectorQuery.hydrated !== saved.hydrated) {
     setPreviousInspectorQuery({ query: inspectorQuery, hydrated: saved.hydrated });

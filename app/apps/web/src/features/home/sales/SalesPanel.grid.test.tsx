@@ -699,6 +699,20 @@ const renderSales = async (desktop = true) => {
 
 
 describe('order inspector', () => {
+  it.each([false, true])('closes the inspector on a router-only view change from held=%s', async (initiallyHeld) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width:1208px)', media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
+    const heldOrder = order('held', { invoice: heldInvoice('held') });
+    serve(null, [heldOrder]);
+    server.use(http.get('/api/orders/held', () => HttpResponse.json({ ok: true, data: { order: heldOrder, invoice: heldInvoice('held') } })));
+    const { router } = await render({ path: initiallyHeld ? '/panel/sales?view=held' : '/panel/sales' });
+    await userEvent.click(await screen.findByTestId('sales-order-link'));
+    const inspector = await screen.findByTestId('order-inspector');
+    await within(inspector).findByRole('heading', { name: /held@example.com ·/u });
+    await act(async () => { await router.navigate({ to: '/panel/sales', search: initiallyHeld ? {} : { view: 'held' } }); });
+    await waitFor(() => expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument());
+    expect(screen.getByTestId(initiallyHeld ? 'sales-quick-all' : 'sales-quick-held')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('keeps an opened inspector through initial saved layout hydration only', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width:1208px)', media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
     const coldOrder = order('cold', { memberName: 'Cold buyer' });

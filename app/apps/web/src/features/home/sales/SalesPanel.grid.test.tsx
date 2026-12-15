@@ -272,6 +272,7 @@ describe('orders grid', () => {
     await waitFor(() => expect(recorded.list.at(-1)?.get('billing')).toBe('company'));
     expect(recorded.list.at(-1)?.has('mode')).toBe(false);
     await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    for (const id of ['sales-export-csv', 'sales-export-json']) expect(screen.getByTestId(id)).toHaveTextContent('Live orders only, following the current filters; the selection does not affect the export.');
     await userEvent.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));

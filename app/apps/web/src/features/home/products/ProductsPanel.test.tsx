@@ -295,6 +295,16 @@ const renderProductsPanel = async (
 };
 
 describe('ProductsPanel', () => {
+  it.each([false, true])('does not make VAT a publication prerequisite or show published-product blockers: %s', async (published) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, vatRate: null, published, accessItems: published ? [] : base.accessItems }], published ? [] : initialPrices);
+    expect(screen.queryByText(en.studioEditor.vatMissing)).not.toBeInTheDocument();
+    if (published) {
+      expect(screen.queryByText(en.products.publishNeedsDelivery)).not.toBeInTheDocument();
+      expect(screen.queryByText(en.products.publishNeedsActivePrice)).not.toBeInTheDocument();
+    } else await waitFor(() => expect(screen.getByRole('button', { name: en.products.publish })).toBeEnabled());
+  });
   it.each(['save', 'discard'])('guards access changes before publishing or leaving: %s', async (choice) => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');

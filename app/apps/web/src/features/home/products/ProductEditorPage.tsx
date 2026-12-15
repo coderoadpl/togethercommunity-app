@@ -33,7 +33,6 @@ import {
   PRODUCT_IMAGE_ALT_MAX_LENGTH,
   PRODUCT_IMAGES_MAX,
   priceMajorSchema,
-  resolveInvoiceVat,
   productImagesSchema,
   productSalesChannelSchema,
   productVisibilitySchema,
@@ -141,7 +140,6 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const prices = useQuery(actions.productPrices(product.id));
   const spaces = useQuery(actions.staffSpaces);
   const assets = useQuery({ ...actions.productDownloadAssets(product.id), enabled: product.type === 'digital_download' });
-  const tenantSettings = useQuery(actions.tenantSettings);
   const routing = useQuery(actions.tenantRouting);
   const publish = useMutation({ ...actions.publishProduct, onSuccess: async () => { await queryClient.invalidateQueries(actions.productsInvalidates()); await queryClient.invalidateQueries(actions.publicOfferInvalidates()); } });
   const unpublish = useMutation({ ...actions.unpublishProduct, onSuccess: async () => { await queryClient.invalidateQueries(actions.productsInvalidates()); await queryClient.invalidateQueries(actions.publicOfferInvalidates()); } });
@@ -230,10 +228,9 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const readyFiles = assets.data?.assets.filter((asset) => asset.status === 'ready' && !asset.supersededAt).length ?? 0;
   const hasDelivery = product.type === 'physical' || product.accessItems.length > 0 || spaceCount > 0 || readyFiles > 0;
   const activePrice = prices.data?.prices.find((price) => price.active && !price.imported);
-  const blockers = [
+  const blockers = product.published ? [] : [
     ...(!hasDelivery ? [spaces.isPending || (product.type === 'digital_download' && assets.isPending) ? t.products.publishCheckingDelivery : spaces.isError || (product.type === 'digital_download' && assets.isError) ? t.studioEditor.deliveryUnknown : t.products.publishNeedsDelivery] : []),
     ...(prices.isPending ? [t.products.publishCheckingPrice] : prices.isError ? [t.products.publishPriceUnavailable] : activePrice === undefined ? [t.products.publishNeedsActivePrice] : []),
-    ...(vatRate === null && (tenantSettings.data === undefined || !resolveInvoiceVat(tenantSettings.data.settings).ok) ? [t.studioEditor.vatMissing] : []),
   ];
 
   const resetFeedback = () => {

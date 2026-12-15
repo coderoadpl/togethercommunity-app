@@ -4724,7 +4724,7 @@ export const pl: Messages = {
     contactSavedListFailed: 'Kontakt został zapisany, ale przypisanie do listy się nie powiodło. Ponowienie przypisze zapisany kontakt bez ponownego tworzenia.',
     contactUnchanged: 'Ten adres już istnieje i nie został zmieniony.',
     contactArchived: 'Ten adres jest w archiwum. Nie został przywrócony ani dodany do listy.',
-    legalScopeHint: 'Zgody marketingowe korzystają z wersjonowanych dokumentów. Regulaminy rejestracji i zakupów to dwa osobne linki w ustawieniach platformy.',
+    legalScopeHint: 'Zgody marketingowe korzystają z wersjonowanych dokumentów. W ustawieniach platformy są linki do regulaminu i polityki prywatności, wspólne dla rejestracji i zakupów.',
     legalSettingsLink: 'Regulaminy rejestracji i zakupów →',
     activeConsent: 'Zgoda udzielona',
     activeGrant: 'Aktualny dostęp',

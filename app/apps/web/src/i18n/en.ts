@@ -4666,7 +4666,7 @@ export const en: Messages = {
     contactSavedListFailed: 'The contact is saved, but list assignment failed. Retry assigns the saved contact without creating it again.',
     contactUnchanged: 'This address already exists and was not modified.',
     contactArchived: 'This address is archived. It has not been restored or added to the list.',
-    legalScopeHint: 'Marketing consents use versioned documents. Registration and checkout terms are two separate links in platform settings.',
+    legalScopeHint: 'Marketing consents use versioned documents. Platform settings contain links to terms and a privacy policy shared by registration and checkout.',
     legalSettingsLink: 'Registration and checkout terms →',
     activeConsent: 'Consent granted',
     activeGrant: 'Current access',

@@ -419,7 +419,7 @@ describe('campaign reputation warning', () => {
 
     expect(await screen.findByText(en.marketing.trackingDisabledCampaignForm)).toBeInTheDocument();
     const link = screen.getByRole('link', { name: en.marketing.trackingSettingsLink });
-    expect(link).toHaveAttribute('href', '/panel/integrations#email');
+    expect(link).toHaveAttribute('href', '/panel/integrations#ses');
     expect(screen.queryByText(en.marketing.trackingDisabledCampaignMetrics)).not.toBeInTheDocument();
     expect(within(screen.getByTestId('campaign-engagement-stats')).getAllByText('2')).toHaveLength(2);
   });

@@ -275,7 +275,7 @@ const CampaignForm = ({ campaign }: { campaign?: CampaignReadRow | undefined }) 
       {trackingDisabled ? (
         <Alert
           severity="info"
-          action={<Button component={Link} to="/panel/integrations" hash="email" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}
+          action={<Button component={Link} to="/panel/integrations" hash="ses" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}
         >
           {t.marketing.trackingDisabledCampaignForm}
         </Alert>

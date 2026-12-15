@@ -15,7 +15,7 @@ it('opens the sales-link editor from the URL and removes the flag on cancel', as
   server.use(
     http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [] } })),
     http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: sampleBundleProducts } })),
-    http.get('/api/tenant/routing', () => HttpResponse.json({ ok: true, data: { routing: { canonicalOrigin: null, baseDomain: 'example.test', platformOrigin: 'https://example.test' } } })),
+    http.get('/api/tenant/routing', () => HttpResponse.json({ ok: true, data: { routing: { tenantHost: 'acme.example.test', storageCorsOrigins: [], canonicalOrigin: 'https://acme.example.test', customDomains: [], customDomainTarget: 'example.test', apexDomainsSupported: false, canAddCustomDomain: true } } })),
   );
   const root = createRootRoute();
   const route = createRoute({

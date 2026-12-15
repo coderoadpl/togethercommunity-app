@@ -288,10 +288,10 @@ const statementsOf = (migration: Migration): readonly string[] =>
 
 const applyBudget = async (client: pg.Client, options?: MigrationPreflightOptions): Promise<void> => {
   if (options?.lockTimeoutMs !== undefined) {
-    await client.query("select set_config('lock_timeout', $1, true)", [`${String(options.lockTimeoutMs)}ms`]);
+    await client.query("select set_config('lock_timeout', least(nullif(extract(epoch from current_setting('lock_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.lockTimeoutMs]);
   }
   if (options?.statementTimeoutMs !== undefined) {
-    await client.query("select set_config('statement_timeout', $1, true)", [`${String(options.statementTimeoutMs)}ms`]);
+    await client.query("select set_config('statement_timeout', least(nullif(extract(epoch from current_setting('statement_timeout')::interval) * 1000, 0), $1::numeric)::text || 'ms', true)", [options.statementTimeoutMs]);
   }
 };
 

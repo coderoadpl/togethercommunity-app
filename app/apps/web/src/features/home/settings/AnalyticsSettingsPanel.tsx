@@ -85,9 +85,9 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
     && !removeToken && (savedToken || token.trim() !== '');
   const save = useMutation({
+    ...actions.updateTenantSettings,
     mutationKey: saveKey,
-    mutationFn: async () => {
-      if (!payload.success) return;
+    mutationFn: async (input) => {
       saveToken.reset();
       deleteToken.reset();
       if (token.trim() !== '' && !removeToken) {
@@ -95,12 +95,13 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         setToken('');
         await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       }
-      await update.mutateAsync(payload.data);
+      const result = await update.mutateAsync(input);
       if (removeToken) {
         await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
         setRemoveToken(false);
         await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       }
+      return result;
     },
   });
   const unavailable = saving || !settings.isSuccess || (canEdit && !secrets.isSuccess)
@@ -136,7 +137,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         event.preventDefault();
         if (!canEdit || unavailable || invalid || !payload.success) return;
         if (queryClient.isMutating({ mutationKey: saveKey }) > 0) return;
-        save.mutate();
+        save.mutate(payload.data);
       }}
     >
       <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>

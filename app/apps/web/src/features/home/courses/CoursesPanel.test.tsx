@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -24,6 +24,7 @@ import {
   type CourseModule,
 } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { PanelCourseDetailRoute, PanelModuleCreateRoute } from '../panel-routes.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -136,6 +137,31 @@ describe('CoursesPanel courses tab', () => {
     const { router } = await renderCoursesPanel('/panel/courses/course-1?module=detached');
     expect(await screen.findByTestId('module-card')).toBeInTheDocument();
     await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+  });
+
+  it('round two: retains a new module selection during a stale-cache refetch', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule()] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    const { router, queryClient } = await renderCoursesPanel('/panel/courses/course-1?module=module-1');
+    await screen.findByTestId('module-card');
+    server.use(http.get('/api/modules', async () => {
+      await held;
+      return HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } });
+    }));
+    let refetch: Promise<void> | undefined;
+    act(() => { refetch = queryClient.invalidateQueries(actions.modulesInvalidates()); });
+    await waitFor(() => expect(queryClient.getQueryState(actions.modules.queryKey)?.fetchStatus).toBe('fetching'));
+    await act(() => router.navigate({ to: '/panel/courses/$courseId', params: { courseId: 'course-1' }, search: { module: 'module-2' } }));
+    const pendingSelection = router.state.location.searchStr;
+    await act(async () => { release(); await refetch; });
+    expect(pendingSelection).toContain('module=module-2');
+    expect(router.state.location.searchStr).toContain('module=module-2');
+    expect(await screen.findByLabelText(en.products.titleLabel)).toHaveValue('Module Two');
   });
 
   it('round two: guards edits made after saving the selected lesson inside the course', async () => {

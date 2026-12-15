@@ -902,8 +902,8 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const selectedLessonId = selection.get('lesson');
   const newLessonModuleId = selection.get('newLesson');
   useEffect(() => {
-    if (selectedModuleId !== null && modules.isSuccess && !modules.data.modules.some((module) => module.id === selectedModuleId && module.courseIds.includes(course.id))) void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: {}, replace: true });
-  }, [course.id, modules.data, modules.isSuccess, navigate, selectedModuleId]);
+    if (selectedModuleId !== null && modules.isSuccess && modules.fetchStatus === 'idle' && !modules.data.modules.some((module) => module.id === selectedModuleId && module.courseIds.includes(course.id))) void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: {}, replace: true });
+  }, [course.id, modules.data, modules.isSuccess, modules.fetchStatus, navigate, selectedModuleId]);
   const targetModule = modules.data?.modules.find((module) => module.id === newLessonModuleId && module.courseIds.includes(course.id));
   const targetChapter = targetModule?.chapters.find((chapter) => chapter.id === selection.get('chapter'));
   const sharedTarget = useSharedEdit('module', targetModule?.id ?? '', targetModule?.courseIds ?? []);

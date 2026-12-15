@@ -1,0 +1,76 @@
+# Migration release classes
+
+`drizzle/release-classes.json` declares a release class for every SQL migration.
+`pnpm run migration-release-lint` checks these declarations with a conservative
+text detector. It also runs through `pnpm run migration-lint`, inside the existing
+`pnpm run check` aggregate.
+
+**A declared class is NOT a proof and NOT an authorisation.** This is validation
+and documentation only: the declaration does not approve execution, prove
+old-application compatibility, or measure locks, duration, or production data.
+The migration runner, transaction handling, release process, and deployment
+configuration do not consume these declarations and remain unchanged.
+
+## Classes
+
+- **additive-safe**: intended to run while the old application version still
+  serves. The detector recognizes only narrow nullable-column additions with
+  no default or constraint, and indexes on tables created earlier in the same
+  migration. Application compatibility still needs review.
+- **alone**: must be the only migration of its release. The detector assigns
+  new-table and enum-type migrations here, conservatively isolating schema
+  units and their references. Indexes on those newly created tables do not
+  themselves require a window. This lint does not inspect release membership
+  or enforce isolation at runtime.
+- **window**: needs a planned window because it blocks, rewrites, or drops.
+  Rules include table or column drops, type changes, renames, explicit locks,
+  procedural `DO` blocks, table rewrites, and non-concurrent indexes on existing
+  tables. All `UPDATE` and `DELETE` statements are classified this way: a
+  `WHERE` clause alone is not evidence of a bounded backfill. The detector also
+  conservatively requires a window for every `SET NOT NULL`, even when a
+  validated check might avoid a scan, and for column defaults or generated
+  columns. It does not attempt to prove those exceptions from SQL text.
+- **unknown-needs-review**: SQL outside the recognized rules, empty input, or
+  unsupported lexical syntax. It never silently becomes additive-safe. A
+  reviewer must resolve the uncertainty before scheduling execution; declaring
+  it unknown only records that uncertainty, not clearance to run.
+
+For validation the order is `additive-safe < alone < window < unknown-needs-review`.
+The highest detected class across all statements is the minimum declaration.
+Unknown is deliberately strongest so it cannot be hidden behind a window label.
+Concurrent indexes are classified at least `alone`, but the existing migration
+lint still rejects them because the current runner uses a transaction.
+Quoted or schema-qualified relation names must match exactly for the detector
+to recognize a newly created table. Nested block comments are unsupported and
+fall back to unknown. These conservative limits can over-classify migrations.
+
+## Add a migration
+
+1. Add the SQL migration and journal entry using the existing migration process.
+   Never change an already applied SQL file or historical journal entry to
+   satisfy a release-class declaration.
+2. Add its exact filename to `drizzle/release-classes.json`, for example:
+
+   ```json
+   {
+     "0197_example.sql": { "class": "window" }
+   }
+   ```
+
+3. Run `pnpm run migration-release-lint` and `pnpm run migration-lint`. Missing
+   declarations, labels weaker than the detected minimum, invalid metadata,
+   and declarations naming nonexistent SQL files fail validation.
+4. Review the SQL and application compatibility independently. A passing lint
+   is not permission to migrate or deploy. For unknown SQL, extend the detector
+   with a tested conservative rule or leave the uncertainty explicit for review.
+5. Update `config-regression/migration-release-classes.snapshot.json` with the
+   reviewed filename-to-minimum result and run the matching regression test.
+   Do not automatically lower declarations to make validation pass.
+
+The initial declaration covers every migration through `0196`. Its labels are
+exactly the detector's minima, not retrospective safety claims. Historical
+unknowns carry `"historical": true`, explicitly recording that they predate this
+rule without inventing a safety class. The marker is required for those unknowns
+and rejected for new migration numbers or non-unknown declarations. It changes
+neither the detector nor the validation strength. `0177` detects as `window` and
+`0189` as `alone` from SQL alone; there are no filename-specific overrides.

@@ -760,10 +760,10 @@ describe('order inspector', () => {
     let release: () => void = () => undefined;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     let requested = false;
-    server.use(http.get('/api/orders', async () => {
-      requested = true;
-      await pending;
-      return HttpResponse.json({ ok: true, data: { orders: rows.slice(25), total: 26, page: 2, pageSize: 25 } });
+    server.use(http.get('/api/orders', async ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') ?? 1);
+      if (page === 2) { requested = true; await pending; }
+      return HttpResponse.json({ ok: true, data: { orders: rows.slice((page - 1) * 25, page * 25), total: 26, page, pageSize: 25 } });
     }));
     await userEvent.click(within(inspector).getByRole('button', { name: en.sales.nextOrder }));
     await waitFor(() => expect(requested).toBe(true));
@@ -771,7 +771,7 @@ describe('order inspector', () => {
     await act(async () => { release(); await pending; });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
-    expect(screen.getByText('1–25 of 26')).toBeInTheDocument();
+    expect(await screen.findByText('1–25 of 26')).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/panel/sales');
   });
 

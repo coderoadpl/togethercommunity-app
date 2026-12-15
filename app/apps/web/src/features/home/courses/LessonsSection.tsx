@@ -590,7 +590,8 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
     finally { setAttaching(false); }
   };
   const save = async (navigateAfter = true): Promise<boolean> => {
-    if (pending || name.trim().length === 0) return false;
+    if (pending) return false;
+    if (name.trim().length === 0) { navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     if (lesson !== null && (!modules.isSuccess || !references.isSuccess)) { setValidationError(t.studioEditor.usageUnavailable); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     setValidationError(null);
     const parsed = parseBlocks(blocks, t);
@@ -607,7 +608,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
       if (latestSnapshot.current !== currentSnapshot) return false;
       if (navigateAfter) { navigation.allow(); onSaved(saved.id); }
       return true;
-    } catch { return false; }
+    } catch { navigation.cancel(); return false; }
   };
   const discard = () => { setName(baseline.name); setDuration(baseline.duration); setIsPreview(baseline.isPreview); setBlocks(baseline.blocks); setValidationError(null); };
   const navigation = useEditorNavigation({ dirty, pending, save: () => save(false), discard });

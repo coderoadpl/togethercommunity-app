@@ -137,6 +137,26 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await waitFor(() => expect(requests).toEqual([expect.objectContaining({ durationMinutes: null })]));
   });
 
+  it.each(['empty name', 'failed update'])('cancels Save and leave after %s', async (failure) => {
+    const existing: CourseLesson = { id: 'lesson-1', tenantId: 't1', name: 'Intro lesson', isPreview: false, contents: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    let posts = 0;
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.post('/api/lessons/update', () => { posts += 1; return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 }); }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/lesson-1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: failure === 'empty name' ? '' : 'Changed name' } });
+    void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.saveAndLeave }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
+    expect(name).toHaveValue(failure === 'empty name' ? '' : 'Changed name');
+    expect(posts).toBe(failure === 'empty name' ? 0 : 1);
+    if (failure === 'empty name') await waitFor(() => expect(name).toHaveFocus());
+    else expect(screen.getByRole('alert')).toBeVisible();
+  });
+
   it('uploads an attachment directly to storage and completes the lesson record', async () => {
     const lesson: CourseLesson = {
       id: 'lesson-1',

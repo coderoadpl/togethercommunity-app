@@ -118,7 +118,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       }}
     >
       <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>
-      {invalid ? <Alert severity="warning">{t.analyticsSettings.missingRequirements}</Alert> : null}
+      {canEdit && invalid ? <Alert severity="warning">{t.analyticsSettings.missingRequirements}</Alert> : null}
       {secretError !== null ? <Alert severity="error">{localizePanelError(secretError, t)}</Alert> : null}
       {update.isError && saveToken.isSuccess ? <Alert severity="warning">{t.analyticsSettings.tokenSavedSettingsFailed}</Alert> : null}
       {secrets.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(secrets.error, t), retry: { label: t.common.retry, onRetry: () => void secrets.refetch() } }} /> : null}

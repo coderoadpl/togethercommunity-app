@@ -26,7 +26,7 @@ it.each(['12345', '1234567', 'not-a-pixel'])('rejects invalid analytics before r
   const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
   expect(save).toBeDisabled();
   fireEvent.submit(screen.getByTestId('analytics-settings'));
-  await userEvent.click(save);
+  await userEvent.tab();
   expect(tokens).not.toHaveBeenCalled();
   expect(updates).not.toHaveBeenCalled();
 });
@@ -189,6 +189,21 @@ it('does not remove a saved token before disabling CAPI succeeds', async () => {
   await screen.findByTestId(new RegExp('^toast-error-'));
   expect(removed).not.toHaveBeenCalled();
   expect(remove).toBeChecked();
+});
+
+it('does not infer a missing token when staff cannot read secrets', async () => {
+  const secrets = vi.fn();
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: {
+      name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null,
+      analyticsMetaCapiEnabled: true, analyticsMetaPixelId: '123456789', privacyUrl: 'https://example.org/privacy',
+    } } })),
+    http.get('/api/tenant-secrets', () => { secrets(); return HttpResponse.error(); }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit={false} /></ToastProvider>);
+  await waitFor(() => expect(screen.getByLabelText(en.analyticsSettings.metaPixelId)).toHaveValue('123456789'));
+  expect(screen.queryByText(en.analyticsSettings.missingRequirements)).not.toBeInTheDocument();
+  expect(secrets).not.toHaveBeenCalled();
 });
 
 it('keeps the token write-only, clears the draft on save and removes it after saving', async () => {

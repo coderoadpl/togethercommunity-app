@@ -35,6 +35,10 @@ const plainStrings = (value: unknown): string[] => {
 };
 
 describe('i18n dictionaries', () => {
+  it.each(Object.entries(dictionaries))('uses the campaign-runs navigation label for the page heading in %s', (_locale, messages) => {
+    expect(messages.marketing.activity.title).toBe(messages.sections.marketingActivity);
+  });
+
   it.each([
     'team.admin_invited',
     'team.admin_activated',

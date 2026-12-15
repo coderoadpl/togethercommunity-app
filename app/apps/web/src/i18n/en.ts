@@ -4930,7 +4930,7 @@ export const en: Messages = {
       suppressed_written: 'Suppression recorded', unsubscribed: 'Unsubscribed',
     },
     activity: {
-      title: 'Send runs', description: 'Review scheduler runs that touched this workspace.',
+      title: 'Campaign runs', description: 'Review scheduler runs that touched this workspace.',
       loading: 'Loading send activity…', empty: 'No scheduler runs have touched this workspace yet.',
       noMatches: 'No scheduler runs match these filters.', runsLast24Hours: 'Runs — last 24 hours',
       sentLast24Hours: 'Sent — last 24 hours', failedLast24Hours: 'Failures — last 24 hours',

@@ -24,7 +24,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 
 import {
   EMAIL_SEND_SOURCE_KINDS,
@@ -532,7 +532,8 @@ const RenewControl = ({
 export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds; onBack: () => void }) => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const { searchStr } = useLocation();
+  const { pathname, searchStr, hash } = useLocation();
+  const navigate = useNavigate();
   const grantRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const grants = useQuery(actions.memberGrants(member.id));
@@ -548,9 +549,16 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
     if (new URLSearchParams(searchStr).get('grant') !== '1' || tab !== 'overview' || member.deletedAt !== null) return;
     const container = grantRef.current;
     if (container === null) return;
+    const target = container.querySelector<HTMLElement>('input, select, [role="combobox"], button');
+    if (target === null) return;
     container.scrollIntoView?.({ block: 'center' });
-    container.querySelector<HTMLElement>('input, select, [role="combobox"], button')?.focus();
-  }, [searchStr, tab, member.deletedAt]);
+    target.focus();
+    if (document.activeElement !== target) return;
+    const search = new URLSearchParams(searchStr);
+    search.delete('grant');
+    const query = search.toString();
+    void navigate({ href: `${pathname}${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`, replace: true });
+  }, [searchStr, tab, member.deletedAt, pathname, hash, navigate]);
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),
     enabled: tab === 'emails',

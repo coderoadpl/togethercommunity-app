@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import { en } from '../apps/web/src/i18n/en.js';
+import { pl } from '../apps/web/src/i18n/pl.js';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -15,6 +17,17 @@ it('documents the current settings and carrier destinations', () => {
   expect(shop).not.toContain('Settings → Shipping → Furgonetka');
   expect(shop).not.toContain('Settings → Shipping → InPost ShipX');
   expect(shop).not.toContain('connect the sandbox in **Settings → Shipping**');
+});
+
+it.each([en, pl])('keeps carrier credential guidance aligned with the navigation labels', (dictionary) => {
+  const destination = `${dictionary.sections.integrations} → ${dictionary.integrations.tabCarriers}`;
+  for (const message of [
+    dictionary.shipx.unavailableReasons.credentials_missing.sandbox,
+    dictionary.shipx.unavailableReasons.credentials_missing.production,
+    dictionary.shipx.failures.tokenRejected,
+  ]) {
+    expect(message).toContain(destination);
+  }
 });
 
 it('documents one analytics save and its partial-failure ordering', () => {

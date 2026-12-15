@@ -818,7 +818,8 @@ connection affects only the orders of its mode: the order view answers
 `environment` naming the connection, and create answers
 `integration_not_configured` with `details.state: 'setup_missing'` and the same
 `environment`. The order page then says which connection to save, for a
-test-mode order: connect the sandbox in **Integrations → Carriers → InPost ShipX**.
+test-mode order: connect the sandbox in **Integrations → Carriers → InPost ShipX**;
+for a live order, connect the production account in the same section.
 
 `composition.ts` passes no real client in deployments with
 `PAYMENT_PROVIDER=fake` (local development, the smoke gate and the end-to-end

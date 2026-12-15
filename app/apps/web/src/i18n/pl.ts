@@ -1723,7 +1723,7 @@ export const pl: Messages = {
     returnOriginsInvalid: 'Podaj najwyżej pięć różnych źródeł https, takich jak https://shop.example.test, bez ścieżki, zapytania, fragmentu, nazwy użytkownika i symboli wieloznacznych.',
     returnOriginsSave: 'Zapisz źródła sklepu',
     deliveryMethodLabel: 'Dostawa',
-    deliveryMethodHint: 'Wysyłka dodaje krok dostawy do zakupu. Sposoby dostawy ustawisz w Ustawieniach → Wysyłka.',
+    deliveryMethodHint: 'Wysyłka dodaje krok dostawy do zakupu. Sposoby dostawy ustawisz w sekcji Integracje → Przewoźnicy.',
     deliveryMethods: { pickup: 'Odbiór osobisty', shipping: 'Wysyłka paczką' },
     orderDeliveryHeading: 'Dostawa',
     orderRate: 'Sposób dostawy',
@@ -1839,8 +1839,8 @@ export const pl: Messages = {
     discardConfirm: 'Odrzuć i utwórz ponownie',
     unavailableReasons: {
       credentials_missing: {
-        sandbox: 'To zamówienie testowe: połącz sandbox InPost w Ustawieniach → Wysyłka, aby utworzyć tu przesyłkę.',
-        production: 'Połącz produkcyjne konto InPost w Ustawieniach → Wysyłka, aby utworzyć tu przesyłkę.',
+        sandbox: 'To zamówienie testowe: połącz sandbox InPost w sekcji Integracje → Przewoźnicy, aby utworzyć tu przesyłkę.',
+        production: 'Połącz produkcyjne konto InPost w sekcji Integracje → Przewoźnicy, aby utworzyć tu przesyłkę.',
       },
     },
     errorDetail: ({ detail }) => `InPost: ${detail}`,
@@ -1877,7 +1877,7 @@ export const pl: Messages = {
         no_carriers: 'Organizacja InPost nie ma umowy z żadnym przewoźnikiem.',
         carrier_unavailable: 'Organizacja InPost nie ma umowy na tę usługę.',
       },
-      tokenRejected: 'InPost odrzucił zapisany token ShipX. Zapisz nowy token w Ustawieniach → Wysyłka.',
+      tokenRejected: 'InPost odrzucił zapisany token ShipX. Zapisz nowy token w sekcji Integracje → Przewoźnicy.',
       rejectedStatus: ({ status }) => `InPost odrzucił żądanie (HTTP ${String(status)}).`,
     },
   },

@@ -3451,7 +3451,7 @@ export const pl: Messages = {
     rowActions: ({ email }) => `Działania dla ${email}`,
     selectedCount: ({ count }) => `Zaznaczono: ${count}`,
     clearSelection: 'Wyczyść zaznaczenie',
-    auditSettingsLink: 'Dziennik działań zespołu w Ustawieniach → Bezpieczeństwo',
+    auditSettingsLink: 'Ustawienia bezpieczeństwa →',
     bulkProgress: ({ done, total }) => `Przyznane dostępy: ${done} z ${total}`,
     bulkSkipped: ({ count }) => `Pominięto uczestników, którzy mają już ten produkt: ${count}`,
     bulkStopped: 'Zatrzymano na pierwszym błędzie. Przyznane dostępy pozostają; ponowienie obejmie tylko pozostałych uczestników.',

@@ -3402,7 +3402,7 @@ export const en: Messages = {
     rowActions: ({ email }) => `Actions for ${email}`,
     selectedCount: ({ count }) => `${count} selected`,
     clearSelection: 'Clear selection',
-    auditSettingsLink: 'Platform audit log in Settings → Security',
+    auditSettingsLink: 'Security settings →',
     bulkProgress: ({ done, total }) => `${done} of ${total} grants completed`,
     bulkSkipped: ({ count }) => `Skipped members who already have this product: ${count}`,
     bulkStopped: 'Stopped at the first failure. Completed grants are kept; retry resumes with the remaining members.',

@@ -18,6 +18,8 @@ const cases = [
     jobs: {
       'oss-hygiene-deterministic': { contents: 'read' },
       'oss-hygiene-ai': { contents: 'read' },
+      'oss-hygiene-plan': { contents: 'read' },
+      'oss-hygiene-parts': { contents: 'read' },
     },
   },
   {

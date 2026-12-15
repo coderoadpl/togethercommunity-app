@@ -16,6 +16,7 @@ import {
   orderFulfilmentDisplay,
   orderLabel,
   orderLineLabel,
+  orderShipmentAllowed,
   shipxServiceFor,
   staffRefundPreviewReadable,
   type OrderLine,
@@ -126,8 +127,8 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
   const inpostOrder = shipping != null && shipxServiceFor(shipping) !== null;
   const shipx = useQuery({ ...actions[canShip ? 'shipxRefreshedShipment' : 'shipxShipment'](orderId), enabled: inpostOrder });
   const furgonetka = useQuery({ ...actions.furgonetka.shipment(orderId), enabled: shipping?.carrier === 'furgonetka' });
-  const integratedDispatch = canShip && !impersonating && furgonetka.isSuccess
-    && furgonetka.data.state === 'bought' && furgonetka.data.trackingNumber != null && furgonetka.data.trackingState !== 'canceled';
+  const integratedDispatch = canShip && !impersonating && detail.data !== undefined && orderShipmentAllowed(detail.data.order).ok
+    && furgonetka.data?.state === 'bought' && furgonetka.data.trackingNumber != null && furgonetka.data.trackingState !== 'canceled';
   const shipxShipment = shipx.data?.shipment;
   const queriedLabel = orderLabel(shipxShipment);
   const detailLabel = detail.data?.order.label;
@@ -527,7 +528,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                     canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
-                    canShip={canShip && !integratedDispatch}
+                    canShip={canShip && !integratedDispatch && (shipping?.carrier !== 'furgonetka' || !furgonetka.isPending)}
                     pending={shipOrder.isPending}
                     error={shipOrder.isError ? localizePanelError(shipOrder.error, t) : null}
                     onShip={(input) => shipOrder.mutate({ orderId: order.id, ...input })}

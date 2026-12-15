@@ -68,6 +68,35 @@ afterEach(() => {
 });
 
 describe('sales fulfilment', () => {
+  it('waits for carrier data and keeps cached integrated dispatch after a refresh error', async () => {
+    const deliveryOrder = { ...order('o1', 'to_pack'), shipping: { ...shipping, carrier: 'furgonetka', pickupPoint: null, furgonetka: { serviceId: 301, companyId: 901, carrierCode: 'dpd', carrierLabel: 'DPD' } } };
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let fail = false;
+    let reads = 0;
+    server.use(
+      http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: deliveryOrder, invoice: null } })),
+      http.get('/api/orders/o1/furgonetka', async () => {
+        reads += 1;
+        await pending;
+        return fail ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })
+          : HttpResponse.json({ ok: true, data: { state: 'bought', packageId: '47001', format: 'pdf_a6', trackingNumber: 'TRACK001' } });
+      }),
+    );
+    const { queryClient } = await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
+    const delivery = await screen.findByTestId('order-delivery');
+    await waitFor(() => expect(reads).toBe(1));
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+    release();
+    expect(await within(delivery).findByRole('button', { name: en.furgonetkaOrder.markShipped })).toBeVisible();
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+    fail = true;
+    await queryClient.refetchQueries(actions.furgonetka.shipment('o1'));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(within(delivery).getByRole('button', { name: en.furgonetkaOrder.markShipped })).toBeVisible();
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+  });
+
   it.each(['unavailable', 'bought', 'awaiting_tracking', 'canceled'] as const)('keeps exactly one dispatch path for a %s Furgonetka shipment', async (state) => {
     const deliveryOrder = { ...order('o1', 'to_pack'), shipping: { ...shipping, carrier: 'furgonetka', pickupPoint: null, furgonetka: { serviceId: 301, companyId: 901, carrierCode: 'dpd', carrierLabel: 'DPD' } } };
     server.use(

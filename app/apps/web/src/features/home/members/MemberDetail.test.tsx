@@ -248,7 +248,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
   return { banBodies, grantBodies, revoked };
 };
 
-const renderMemberDetail = (value: MemberWithProductIds = member) => {
+const renderMemberDetail = (value: MemberWithProductIds = member, search = '') => {
   const rootRoute = createRootRoute();
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -257,12 +257,31 @@ const renderMemberDetail = (value: MemberWithProductIds = member) => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([detailRoute]),
-    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}`] }),
+    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}${search}`] }),
   });
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { router, ...renderWithProviders(<RouterProvider router={router} />) };
 };
 
 describe('MemberDetail', () => {
+  it('focuses the grant product when opened with the grant URL flag', async () => {
+    setup();
+    renderMemberDetail(member, '?grant=1');
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    await waitFor(() => expect(product).toHaveFocus());
+  });
+
+  it('focuses the grant form after switching from Emails and lets staff return to Emails', async () => {
+    setup();
+    const { router } = renderMemberDetail();
+    await userEvent.click(await screen.findByRole('tab', { name: en.members.emailsTab }));
+    await router.navigate({ to: '/panel/members/$memberId', params: { memberId: member.id }, search: { grant: 1 } });
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    await waitFor(() => expect(product).toHaveFocus());
+    await userEvent.click(screen.getByRole('tab', { name: en.members.emailsTab }));
+    expect(screen.getByRole('tab', { name: en.members.emailsTab })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument();
+  });
+
   it('localizes a redacted auth send in the timeline and leaves look-alike subjects alone', async () => {
     setup();
     const emailEvent = (id: string, source: string, subject: string, subjectRedacted?: true) => ({

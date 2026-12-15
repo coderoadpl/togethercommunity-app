@@ -542,11 +542,15 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   useEffect(() => {
     if (new URLSearchParams(searchStr).get('grant') !== '1' || member.deletedAt !== null) return;
     setTab('overview');
+  }, [searchStr, member.deletedAt]);
+
+  useEffect(() => {
+    if (new URLSearchParams(searchStr).get('grant') !== '1' || tab !== 'overview' || member.deletedAt !== null) return;
     const container = grantRef.current;
     if (container === null) return;
     container.scrollIntoView?.({ block: 'center' });
     container.querySelector<HTMLElement>('input, select, [role="combobox"], button')?.focus();
-  }, [searchStr, member.deletedAt]);
+  }, [searchStr, tab, member.deletedAt]);
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),
     enabled: tab === 'emails',

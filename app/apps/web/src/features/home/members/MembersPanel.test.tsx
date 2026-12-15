@@ -6,7 +6,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -191,6 +191,29 @@ describe('MembersPanel', () => {
     await waitFor(() => expect(received).toEqual(['member-1', 'member-2', 'member-2', 'member-3']));
     await waitFor(() => expect(screen.queryByTestId('members-bulk-bar')).not.toBeInTheDocument());
   });
+  it.each(['', '2026-08-01T12:00'])('skips existing product access in a mixed bulk grant with expiry %s', async (expiry) => {
+    const received: unknown[] = [];
+    server.use(
+      http.get('/api/members', () => listResponse(members.map((member) => member.id === 'member-1' ? { ...member, activeProductIds: ['product-0'] } : member))),
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const input = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(input);
+        return HttpResponse.json({ ok: true, data: { memberId: input.memberId, grantId: `grant-${input.memberId}`, renewed: false } });
+      }),
+    );
+    await renderPanel();
+    await userEvent.click(await screen.findByRole('checkbox', { name: en.members.selectPage }));
+    await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+    expect(screen.getByText('Skipped members who already have this product: 1')).toBeInTheDocument();
+    if (expiry) fireEvent.change(screen.getByLabelText(en.members.expiresOptional), { target: { value: expiry } });
+    await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+    await waitFor(() => expect(received).toHaveLength(2));
+    expect(received).toEqual(['member-3', 'member-2'].map((memberId) => ({ memberId, productId: 'product-0', expiresAt: expiry ? new Date(expiry).toISOString() : null })));
+  });
+
   beforeEach(() => {
     server.use(
       http.get('/api/members/erasure-requests', () =>

@@ -2829,6 +2829,7 @@ export interface Messages {
     clearSelection: string;
     auditSettingsLink: string;
     bulkProgress: (params: { done: number; total: number }) => string;
+    bulkSkipped: (params: { count: number }) => string;
     bulkStopped: string;
     accessTab: string;
     progressTab: string;

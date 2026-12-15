@@ -63,7 +63,8 @@ export const MembersPanel = () => {
   const [selected, setSelected] = useState<string[]>([]);
   const [grantTargets, setGrantTargets] = useState<string[] | undefined>();
   const [menu, setMenu] = useState<{ anchor: HTMLElement; member: MemberWithProductIds } | null>(null);
-  const openGrant = (targets?: string[]) => { setGrantTargets(targets); grantSearch.setOpen(true); };
+  const [bulkGrant, setBulkGrant] = useState(false);
+  const openGrant = (targets?: string[], bulk = false) => { setGrantTargets(targets); setBulkGrant(bulk); grantSearch.setOpen(true); };
   const [exporting, setExporting] = useState<MemberExportFormat | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -275,8 +276,8 @@ export const MembersPanel = () => {
         {menu?.member.deletedAt === null ? <MenuItem onClick={() => { if (menu) openGrant([menu.member.id]); setMenu(null); }}>{t.members.grantProduct}</MenuItem> : null}
         {menu?.member.deletedAt === null ? <MenuItem disabled={removeMember.isPending} onClick={() => { if (menu) setRemoving(menu.member); setMenu(null); }}>{t.members.remove}</MenuItem> : null}
       </Menu>
-      {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
-      {grantSearch.open ? <GrantAccessDrawer members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); }} /> : null}
+      {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected, true)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
+      {grantSearch.open ? <GrantAccessDrawer bulk={bulkGrant} members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); }} /> : null}
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}
       {failedSubscriptionIds.length > 0 ? (
         <Alert severity="warning" data-testid="member-remove-cancellation-warning">

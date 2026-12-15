@@ -32,9 +32,10 @@ export const useGrantSearch = () => {
   };
 };
 
-export const GrantAccessDrawer = ({ members, memberIds, onClose, onProcessed }: {
+export const GrantAccessDrawer = ({ members, memberIds, bulk = false, onClose, onProcessed }: {
   members: MemberWithProductIds[];
   memberIds?: string[];
+  bulk?: boolean;
   onClose: () => void;
   onProcessed?: (id: string) => void;
 }) => {
@@ -56,7 +57,10 @@ export const GrantAccessDrawer = ({ members, memberIds, onClose, onProcessed }: 
   const [finished, setFinished] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
   const targets = memberIds ?? (picked ? [picked.id] : []);
-  const remaining = targets.filter((id) => !completed.includes(id));
+  const skipped = bulk
+    ? targets.filter((id) => members.find((member) => member.id === id)?.activeProductIds.includes(productId))
+    : [];
+  const remaining = targets.filter((id) => !completed.includes(id) && !skipped.includes(id));
   const total = completed.length + remaining.length;
   const resetForAnother = () => {
     setPicked(null);
@@ -133,6 +137,7 @@ export const GrantAccessDrawer = ({ members, memberIds, onClose, onProcessed }: 
               </FormControl>
             </>}
             {running || completed.length > 0 ? <Stack spacing="0.5rem" role="status"><Typography>{t.members.bulkProgress({ done: completed.length, total })}</Typography><LinearProgress variant="determinate" value={total === 0 ? 0 : completed.length / total * 100} /></Stack> : null}
+            {skipped.length > 0 ? <Alert severity="info">{t.members.bulkSkipped({ count: skipped.length })}</Alert> : null}
             {failure !== null ? <Alert severity="error">{t.members.bulkStopped} {localizePanelError(failure, t)}</Alert> : null}
             <Stack direction="row" spacing="0.75rem">
               <Button type="submit" variant="contained" disabled={running || !products.isSuccess || !productId || remaining.length === 0}>{running ? t.members.granting : failure !== null ? t.common.retry : t.members.grant}</Button>

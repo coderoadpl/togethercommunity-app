@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import type { Browser } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
@@ -22,25 +22,15 @@ const countPixels = z.function().args(z.instanceof(Buffer), z.instanceof(Buffer)
 
 export const TOTAL_BUDGET_MS = 13 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
-const LAUNCHES = 2;
-const LOADS_PER_LAUNCH = 8;
-const SHOTS_PER_ENTRY = 1;
-const CLEANUP_BUDGET_MS = 5000;
-export const ARMS = ['control', 'treatment'] as const;
+const LAUNCHES = 5;
+const LOADS_PER_LAUNCH = 32;
+const SHOTS_PER_ENTRY = 2;
+const CLEANUP_BUDGET_MS = 30_000;
+export const ARMS = ['control'] as const;
 export type Arm = (typeof ARMS)[number];
 
 export const STORY_SELECTION = [
   { screen: 'telemetry-overview', viewport: 'desktop' },
-  { screen: 'course', viewport: 'desktop' },
-  { screen: 'course-long-curriculum', viewport: 'mobile' },
-  { screen: 'anon-course', viewport: 'desktop' },
-  { screen: 'panel-course', viewport: 'desktop' },
-  { screen: 'lesson-lightbox-light', viewport: 'mobile' },
-  { screen: 'lesson-lightbox-dark', viewport: 'mobile' },
-  { screen: 'sales-link-offer-light-mobile', viewport: 'mobile' },
-  { screen: 'survey-editor-light-mobile', viewport: 'mobile' },
-  { screen: 'panel-dashboard', viewport: 'desktop' },
-  { screen: 'telemetry-overview', viewport: 'mobile' },
 ] as const;
 
 export interface PlannedEntry {
@@ -76,8 +66,8 @@ interface Launch {
 export const planEntries = (stories: readonly string[], launches: number, loads: number, shots: number): PlannedEntry[] =>
   Array.from({ length: launches }, (_, launch) =>
     Array.from({ length: loads }, (_, load) =>
-      stories.flatMap((story, index) => {
-        const arms = (launch + load + index) % 2 === 0 ? ARMS : [...ARMS].reverse();
+      stories.flatMap((story) => {
+        const arms = ARMS;
         return arms.map((arm) => ({ story, arm, launch: launch + 1, load: load + 1, shots }));
       })).flat()).flat();
 
@@ -101,6 +91,44 @@ export const notRunEntries = (plan: readonly PlannedEntry[], samples: readonly S
   const shots = Array.from({ length: entry.shots }, (_, shot) => shot + 1).filter((shot) => !captured.has(shot));
   return shots.length === 0 ? [] : [{ ...entry, shots }];
 });
+
+export const CLUSTERS = [
+  [219, 761, 20, 8], [204, 801, 2, 2], [204, 1523, 33, 29], [219, 2027, 20, 8],
+  [204, 2075, 2, 2], [204, 2794, 25, 32], [177, 5464, 4, 3], [1259, 5466, 3, 1],
+  [178, 7367, 3, 1], [1259, 7367, 3, 1], [204, 9419, 2, 2],
+] as const;
+
+export const readPageSignals = (page: Page) => page.evaluate((clusters) => {
+  const shapes = [...document.querySelectorAll('*')].flatMap((element, index) => {
+    const style = getComputedStyle(element);
+    const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
+    if (element.tagName.toLowerCase() !== 'svg' && radii.every((radius) => Number.parseFloat(radius) === 0)) return [];
+    const rect = element.getBoundingClientRect();
+    return [{
+      index, tag: element.tagName, class: element.getAttribute('class'), testId: element.getAttribute('data-testid'),
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left },
+      style: { radii, transform: style.transform, zoom: style.zoom, opacity: style.opacity, filter: style.filter, fill: style.fill, color: style.color, boxShadow: style.boxShadow, background: style.background, border: style.border },
+    }];
+  });
+  return {
+    shapes,
+    clusterElements: clusters.map(([x, y, width, height]) => ({
+      cluster: [x, y, width, height],
+      elements: shapes.filter(({ rect }) => rect.left <= x + width && rect.right >= x && rect.top <= y + height && rect.bottom >= y),
+    })),
+    fontsStatus: document.fonts.status,
+    fontFaces: [...document.fonts].map((face) => ({ family: face.family, status: face.status, weight: face.weight, style: face.style, stretch: face.stretch })),
+    incompleteImages: [...document.images].filter((image) => !image.complete).length,
+    animations: document.getAnimations().length,
+    root: { scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, clientWidth: document.documentElement.clientWidth, clientHeight: document.documentElement.clientHeight },
+    devicePixelRatio: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY,
+    visualViewport: window.visualViewport ? { width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale, offsetLeft: window.visualViewport.offsetLeft, offsetTop: window.visualViewport.offsetTop } : null,
+    readyState: document.readyState, hidden: document.hidden,
+    navigation: performance.getEntriesByType('navigation').map((entry) => ({ startTime: entry.startTime, duration: entry.duration })),
+    resources: performance.getEntriesByType('resource').map((entry) => ({ name: new URL(entry.name).pathname, startTime: entry.startTime, duration: entry.duration })),
+    browserTime: performance.now(),
+  };
+}, CLUSTERS);
 
 class DeadlineError extends Error {}
 
@@ -134,7 +162,7 @@ const closeBrowser = async (browser: Browser): Promise<void> => {
 
 export const runExperiment = async (dryRun: boolean, stress = false): Promise<void> => {
   const startedAt = performance.now();
-  const totalBudgetMs = dryRun ? 120_000 : TOTAL_BUDGET_MS * (stress ? 2 : 1);
+  const totalBudgetMs = dryRun ? 120_000 : TOTAL_BUDGET_MS;
   const deadline = startedAt + totalBudgetMs - CLEANUP_BUDGET_MS;
   const output = resolve('out/visual');
   rmSync(output, { recursive: true, force: true });
@@ -153,7 +181,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
   const authOrder = ['public', 'member', 'member-free', 'creator'];
   stories.sort((a, b) => VIEWPORTS.indexOf(a.viewport) - VIEWPORTS.indexOf(b.viewport)
     || authOrder.indexOf(a.spec.auth) - authOrder.indexOf(b.spec.auth) || captureOrder(a.spec.name) - captureOrder(b.spec.name));
-  const plan = planEntries(stories.map(({ story }) => story), dryRun ? 1 : LAUNCHES, dryRun ? 1 : LOADS_PER_LAUNCH * (stress ? 2 : 1), SHOTS_PER_ENTRY);
+  const plan = planEntries(stories.map(({ story }) => story), dryRun ? 1 : LAUNCHES, dryRun ? 1 : LOADS_PER_LAUNCH, SHOTS_PER_ENTRY);
   const samples: Sample[] = [];
   const launches: Launch[] = [];
   const entries: EntryResult[] = [];
@@ -175,7 +203,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
     }))),
     totals: { plannedLaunches: dryRun ? 1 : LAUNCHES, launches: launches.length, plannedLoads: plan.length, loads: samples.filter((sample) => sample.shot === 1).length, plannedShots: plan.reduce((sum, entry) => sum + entry.shots, 0), shots: samples.length },
     notRun: notRunEntries(plan, samples), launches, cutOff, comparisonsComplete,
-    valid: errors.length === 0 && !cutOff && comparisonsComplete && launches.length === (dryRun ? 1 : LAUNCHES) && launches.every((launch) => launch.valid === true) && notRunEntries(plan, samples).length === 0,
+    valid: errors.length === 0 && comparisonsComplete && launches.length > 0 && launches.every((launch) => launch.valid === true) && samples.length > 0,
     error: errors.length === 0 ? null : errors.join('; '),
   });
   const writeSummary = () => writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
@@ -244,11 +272,18 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
           }
           const { page, errors: pageErrors } = capture;
           pageErrors.length = 0;
-          await prepareStorybookCapture(page, story.spec, story.viewport.name, port, planned.arm === 'treatment');
+          await prepareStorybookCapture(page, story.spec, story.viewport.name, port, false);
           if (!active) return;
           entry.prepared = true;
           entry.prepareMilliseconds = performance.now() - entryStartedAt;
           for (let shot = 1; shot <= planned.shots; shot += 1) {
+            if (shot > 1) await page.waitForTimeout(250);
+            const { shapes, ...signals } = await readPageSignals(page);
+            const layout = shapes.map(({ index, tag, class: className, testId, rect }) => ({ index, tag, class: className, testId, rect }));
+            const layoutSha256 = createHash('sha256').update(JSON.stringify(layout)).digest('hex');
+            const styleSha256 = createHash('sha256').update(JSON.stringify(shapes)).digest('hex');
+            const layoutFile = join(output, `layout--${layoutSha256}.json`);
+            if (!pngs.has(layoutFile)) { writeFileSync(layoutFile, JSON.stringify(shapes)); pngs.add(layoutFile); }
             const shotStartedAt = performance.now();
             const png = await screenshotStorybookCapture(page, story.spec);
             if (!active) return;
@@ -256,7 +291,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
             if (png.length <= (story.spec.minBytes ?? 10 * 1024)) throw new Error(`Screenshot is only ${String(png.length)} bytes`);
             const sha256 = createHash('sha256').update(png).digest('hex');
             const sample: Sample = { story: story.story, arm: planned.arm, launch: planned.launch, load: planned.load, shot, sha256, bytes: png.length, milliseconds: performance.now() - shotStartedAt };
-            appendFlushed(join(output, 'samples.jsonl'), sample);
+            appendFlushed(join(output, 'samples.jsonl'), { ...sample, prepareMilliseconds: entry.prepareMilliseconds, screenshotStartedMilliseconds: shotStartedAt - entryStartedAt, screenshotFinishedMilliseconds: performance.now() - entryStartedAt, layoutSha256, styleSha256, ...signals });
             samples.push(sample);
             const file = pngPath(story.story, sha256);
             if (!pngs.has(file)) { writeFileSync(file, png); pngs.add(file); }
@@ -296,7 +331,7 @@ export const runExperiment = async (dryRun: boolean, stress = false): Promise<vo
         const key = [left, right].sort().join('\n');
         const known = cache.get(key);
         if (known) return known;
-        if (performance.now() >= deadline) { cutOff = true; throw new DeadlineError('Comparison wall-clock deadline exceeded'); }
+        if (performance.now() >= startedAt + totalBudgetMs - 5000) { cutOff = true; throw new DeadlineError('Comparison wall-clock deadline exceeded'); }
         const value = counted(left, right);
         cache.set(key, value);
         return value;

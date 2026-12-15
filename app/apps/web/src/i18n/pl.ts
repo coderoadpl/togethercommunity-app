@@ -3618,7 +3618,7 @@ export const pl: Messages = {
     timelineEmail: ({ subject }) => format('Temat: {subject}', { subject }),
     timelineBan: ({ reason }) => format('Powód: {reason}', { reason }),
     timelineUnban: 'Uczestnik może ponownie pisać w społeczności.',
-    grantProduct: 'Przyznaj dostęp',
+    grantProduct: 'Przyznaj produkt',
     productLabel: 'Produkt',
     selectProduct: 'Wybierz produkt',
     expiresOptional: 'Wygasa (opcjonalnie)',

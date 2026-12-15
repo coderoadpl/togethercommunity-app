@@ -417,6 +417,20 @@ describe('IntegrationsPanel', () => {
     expect(screen.getByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.testPassed);
   });
 
+  it('uses inherited effective payment readiness without inventing local secrets', async () => {
+    server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, testConfigured: true, simulatedPaymentsEnabled: false,
+    } })));
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel();
+    for (const id of ['connection-stripe-live', 'connection-stripe-test']) {
+      const row = await screen.findByTestId(id);
+      await waitFor(() => expect(row).toHaveTextContent(en.integrations.notConfigured));
+      expect(row).not.toHaveTextContent(`${en.integrations.salesTask}: ${en.marketing.blocked}`);
+      expect(row).toHaveTextContent(en.integrations.readinessUnverified);
+    }
+  });
+
   it('does not present a legacy test key in the live slot as production configuration or a passed production test', async () => {
     window.history.replaceState(null, '', '/panel/integrations');
     renderPanel([

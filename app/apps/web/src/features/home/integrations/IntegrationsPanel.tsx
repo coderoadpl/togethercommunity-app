@@ -55,6 +55,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const t = useTranslations();
   const copy = t.integrations;
   const secrets = useQuery(actions.tenantSecrets);
+  const payment = useQuery(actions.publicPaymentConfig);
   const settings = useQuery(actions.tenantSettings);
   const email = useQuery(actions.marketingSesSettings);
   const telemetry = useQuery(actions.telemetryStore);
@@ -75,14 +76,15 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const production = copy.production;
   const test = copy.testEnvironment;
   const shared = copy.sharedEnvironment;
-  const rows: { id: string; section: ConnectionSection; name: string; environment: string; configured: boolean | null; configurationLabel?: string; tasks: string[]; testKeys: string[]; provider?: string; campaign?: boolean }[] = [
+  const rows: { id: string; section: ConnectionSection; name: string; environment: string; configured: boolean | null; salesConfigured?: boolean | null; configurationLabel?: string; tasks: string[]; testKeys: string[]; provider?: string; campaign?: boolean }[] = [
     {
       id: 'stripe-live', section: 'stripe', name: copy.tabStripe, environment: production,
+      salesConfigured: payment.data?.stripeConfigured ?? null,
       configured: secrets.data?.stripeMode === 'test' ? false : has('stripe.restrictedKey', 'stripe.webhookSecret'),
       ...(secrets.data?.stripeMode === 'test' ? { configurationLabel: copy.stripeLiveSlotTestKey } : {}),
       tasks: [copy.salesTask], testKeys: secrets.data?.stripeMode === 'test' ? [] : ['provider-test'], provider: 'payment',
     },
-    { id: 'stripe-test', section: 'stripe', name: copy.tabStripe, environment: test, configured: has('stripe.testRestrictedKey', 'stripe.testWebhookSecret'), tasks: [copy.salesTask], testKeys: [] },
+    { id: 'stripe-test', section: 'stripe', name: copy.tabStripe, environment: test, configured: has('stripe.testRestrictedKey', 'stripe.testWebhookSecret'), salesConfigured: payment.data?.testConfigured ?? null, tasks: [copy.salesTask], testKeys: [] },
     { id: 'email', section: 'email', name: copy.tabEmail, environment: shared, configured: transactionalConfigured, ...(email.isSuccess && !ownEmail ? { configurationLabel: t.marketing.poolTransport } : {}), tasks: [t.marketing.transactionalHeading], testKeys: ['provider-test'], provider: 'email', campaign: true },
     { id: 'storage', section: 'storage', name: copy.tabStorage, environment: shared, configured: has('s3.configuration'), tasks: [copy.filesTask], testKeys: ['provider-test'], provider: 'storage' },
     { id: 'video', section: 'video', name: copy.tabVideo, environment: shared, configured: settings.isSuccess ? has('bunny.apiKey') === null ? null : has('bunny.apiKey') === true && Boolean(settings.data.settings.bunnyStreamLibraryId) : null, tasks: [copy.videoTask], testKeys: ['bunny-test'] },
@@ -117,7 +119,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
             </Stack></TableCell>
             <TableCell>{lastTest === undefined ? copy.notTested : <Typography variant="body2" component="span" color={passed ? 'success.main' : 'error.main'}>{passed ? copy.testPassed : copy.sessionTestFailed}</Typography>}</TableCell>
             <TableCell><Stack spacing={0.5}>
-              {row.tasks.map((task) => <Typography key={task} variant="body2">{task}: {row.configured === false ? t.marketing.blocked : copy.readinessUnverified}</Typography>)}
+              {row.tasks.map((task) => <Typography key={task} variant="body2">{task}: {(row.salesConfigured === undefined ? row.configured : row.salesConfigured) === false ? t.marketing.blocked : copy.readinessUnverified}</Typography>)}
               {row.campaign ? <Typography variant="body2">{t.marketing.campaignsHeading}: {campaignReady === null ? copy.unknown : campaignReady ? t.marketing.ready : t.marketing.blocked}</Typography> : null}
             </Stack></TableCell>
           </TableRow>;

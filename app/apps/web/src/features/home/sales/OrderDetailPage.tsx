@@ -125,6 +125,9 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
   const shipping = detail.data?.order.shipping;
   const inpostOrder = shipping != null && shipxServiceFor(shipping) !== null;
   const shipx = useQuery({ ...actions[canShip ? 'shipxRefreshedShipment' : 'shipxShipment'](orderId), enabled: inpostOrder });
+  const furgonetka = useQuery({ ...actions.furgonetka.shipment(orderId), enabled: shipping?.carrier === 'furgonetka' });
+  const integratedDispatch = canShip && !impersonating && furgonetka.isSuccess
+    && furgonetka.data.state === 'bought' && furgonetka.data.trackingNumber != null && furgonetka.data.trackingState !== 'canceled';
   const shipxShipment = shipx.data?.shipment;
   const queriedLabel = orderLabel(shipxShipment);
   const detailLabel = detail.data?.order.label;
@@ -524,7 +527,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                     canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
-                    canShip={canShip && order.shipping.carrier !== 'furgonetka' && (shipxShipment == null || shipxShipment.status === SHIPX_STATUS_CANCELED || order.label != null)}
+                    canShip={canShip && !integratedDispatch}
                     pending={shipOrder.isPending}
                     error={shipOrder.isError ? localizePanelError(shipOrder.error, t) : null}
                     onShip={(input) => shipOrder.mutate({ orderId: order.id, ...input })}

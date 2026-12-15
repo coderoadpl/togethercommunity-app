@@ -123,6 +123,9 @@ const readMigrations = (migrationsFolder: string): Migration[] => {
   });
 };
 
+const timeoutBudget = (options?: MigrationPreflightOptions): MigrationPreflightOptions | undefined =>
+  options?.lockTimeoutMs !== undefined || options?.statementTimeoutMs !== undefined ? options : undefined;
+
 const waitingAtMost = async (
   client: pg.Client,
   waitMs: number,
@@ -142,12 +145,13 @@ const waitingAtMost = async (
       : "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     budget === undefined
       ? [`${String(waitMs)}ms`]
-      : [`${String(Math.min(waitMs, budget.lockTimeoutMs ?? waitMs))}ms`, previous.statement_timeout],
+      : [`${String(Math.min(waitMs, budget.lockTimeoutMs ?? waitMs))}ms`, budget.statementTimeoutMs === undefined ? '0' : previous.statement_timeout],
   );
   try {
     await client.query(query.text, query.values);
   } catch (error) {
-    if (budget !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
+    if ((lockNotAvailable(error) && budget?.lockTimeoutMs !== undefined && budget.lockTimeoutMs < waitMs)
+      || (queryCanceled(error) && budget?.statementTimeoutMs !== undefined)) {
       throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
     }
     if (lockNotAvailable(error)) throw new MigrationRefusal(refusal, { cause: error });
@@ -488,13 +492,14 @@ const serialized = async <T>(
       await applyBudget(client, options);
       await checkPreflight(client, migrations, options);
     }
-    await acquireRunLock(client, lockWaitMs, preflight?.options);
+    await acquireRunLock(client, lockWaitMs, timeoutBudget(preflight?.options));
     if (preflight !== undefined) await checkPreflight(client, preflight.migrations, preflight.options);
     const result = await work();
     await client.query('COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof MigrationRefusal) throw error;
     if (preflight !== undefined && (lockNotAvailable(error) || queryCanceled(error))) {
       throw new MigrationRefusal(BUDGET_REFUSAL, { cause: error });
     }
@@ -512,7 +517,7 @@ const prepareJournal = async (
   budget?: MigrationPreflightOptions,
 ): Promise<JournalStepResult> => {
   const tables = await journalTables(client);
-  const fencedLegacyJournal = tables.legacy && await fenceLegacyJournal(client, fenceLockWaitMs, budget);
+  const fencedLegacyJournal = tables.legacy && await fenceLegacyJournal(client, fenceLockWaitMs, timeoutBudget(budget));
   const copiedJournalRows = await ensureJournal(client, tables);
   if (tables.legacy) await refuseDivergedLegacyJournal(client, migrations);
   await refuseUntrackedSchema(client);

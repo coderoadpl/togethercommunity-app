@@ -171,7 +171,8 @@ describe('migration preflight', () => {
         const observations: unknown[][][] = [];
         const messages: string[] = [];
         try {
-          for (const options of [{}, { expectedDatabaseFingerprint: databaseIdentityFingerprint(url) ?? '' }]) {
+          for (const options of [{}, { expectedDatabaseFingerprint: databaseIdentityFingerprint(url) ?? '' },
+            { expectedRole: new URL(url).username }, { expectedPending: [] }]) {
             const statements: unknown[][] = [];
             const original: unknown = pg.Client.prototype.query;
             if (typeof original !== 'function') throw new Error('Missing pg query');
@@ -189,9 +190,24 @@ describe('migration preflight', () => {
             observations.push(statements);
           }
         } finally { await holder.query('ROLLBACK'); }
-        expect(observations[1]).toEqual(observations[0]);
-        expect(messages[1]).toBe(messages[0]);
+        for (const observed of observations.slice(1)) expect(observed).toEqual(observations[0]);
+        for (const message of messages.slice(1)) expect(message).toBe(messages[0]);
         expect(messages[0]).toContain('Another migration run held the migration lock');
+      });
+    });
+  });
+
+  it.each([50, 100, 200])('maps a lock budget of %i ms only when it is below the run-lock wait', async (lockTimeoutMs) => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query("select pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
+        const target = new URL(url);
+        target.searchParams.set('options', '-c statement_timeout=20ms');
+        try {
+          await expect(runMigrations({ connectionString: target.toString(), migrationsFolder: folderOf([]), lockWaitMs: 100, lockTimeoutMs }))
+            .rejects.toThrow(lockTimeoutMs < 100 ? 'timeout budget exceeded' : 'Another migration run held the migration lock');
+        } finally { await holder.query('ROLLBACK'); }
       });
     });
   });

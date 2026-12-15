@@ -105,7 +105,9 @@ const PanelNav = ({ onNavigate }: { onNavigate: (to: string) => void }) => {
   const { pathname } = useLocation();
   const openReports = useQuery(actions.reports({ status: 'open', limit: 1 }));
   const openDmReports = useQuery(actions.dmReports({ status: 'open', limit: 1 }));
-  const count = (openReports.data?.openCount ?? 0) + (openDmReports.data?.openCount ?? 0);
+  const count = openReports.isSuccess && openDmReports.isSuccess
+    ? openReports.data.openCount + openDmReports.data.openCount
+    : null;
   const failedQuery = openReports.isError ? openReports : openDmReports.isError ? openDmReports : null;
 
   return (
@@ -118,7 +120,7 @@ const PanelNav = ({ onNavigate }: { onNavigate: (to: string) => void }) => {
             aria-current={active ? 'page' : undefined} onClick={() => onNavigate(to)}>
             <ListItemIcon><Icon /></ListItemIcon>
             <ListItemText primary={label} />
-            {id === 'spaces' && count > 0 ? <NavCountBadge role="img" aria-label={t.reports.navBadge({ count })} data-testid="reports-open-count">{count}</NavCountBadge> : null}
+            {id === 'spaces' && count !== null && count > 0 ? <NavCountBadge role="img" aria-label={t.reports.navBadge({ count })} data-testid="reports-open-count">{count}</NavCountBadge> : null}
           </PanelNavItem>
         );
       })}

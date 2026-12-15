@@ -304,6 +304,57 @@ describe('Creator panel routing', () => {
     expect(screen.getByTestId('language-switcher')).toBeInTheDocument();
   });
 
+  it.each(['/api/reports', '/api/dm-reports'])('hides partial report counts while %s is pending', async (endpoint) => {
+    stubViewport(true);
+    commonHandlers();
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    server.use(http.get(endpoint, async () => {
+      await pending;
+      return HttpResponse.json({ ok: true, data: endpoint === '/api/reports'
+        ? { items: [], nextCursor: null, openCount: 3 }
+        : { reports: [], nextCursor: null, openCount: 2 } });
+    }));
+    const { queryClient } = await renderPanelAt('/panel/members');
+    const successfulQuery = endpoint === '/api/reports'
+      ? actions.dmReports({ status: 'open', limit: 1 })
+      : actions.reports({ status: 'open', limit: 1 });
+    try {
+      await waitFor(() => expect(queryClient.getQueryState(successfulQuery.queryKey)?.status).toBe('success'));
+      expect(screen.getByTestId('section-spaces')).toHaveAccessibleName(en.navigationGroups.community);
+      expect(screen.queryByTestId('reports-open-count')).not.toBeInTheDocument();
+    } finally {
+      release();
+    }
+    expect(await screen.findByTestId('reports-open-count')).toHaveAccessibleName(en.reports.navBadge({ count: 5 }));
+  });
+
+  it.each(['/api/reports', '/api/dm-reports'])('hides partial report counts when %s fails and restores the sum after retry', async (endpoint) => {
+    stubViewport(true);
+    commonHandlers();
+    let failing = true;
+    server.use(http.get(endpoint, () => failing
+      ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Report query failed' } }, { status: 500 })
+      : HttpResponse.json({ ok: true, data: endpoint === '/api/reports'
+        ? { items: [], nextCursor: null, openCount: 3 }
+        : { reports: [], nextCursor: null, openCount: 2 } })));
+    const { queryClient } = await renderPanelAt('/panel/members');
+    const navigation = within(await screen.findByRole('navigation', { name: en.sections.aria }));
+    const retry = await navigation.findByRole('button', { name: en.common.retry });
+    const successfulQuery = endpoint === '/api/reports'
+      ? actions.dmReports({ status: 'open', limit: 1 })
+      : actions.reports({ status: 'open', limit: 1 });
+    await waitFor(() => expect(queryClient.getQueryState(successfulQuery.queryKey)?.status).toBe('success'));
+    expect(screen.getByTestId('section-spaces')).toHaveAccessibleName(en.navigationGroups.community);
+    expect(screen.queryByTestId('reports-open-count')).not.toBeInTheDocument();
+    failing = false;
+    await userEvent.click(retry);
+    const badge = await screen.findByTestId('reports-open-count');
+    expect(badge).toHaveTextContent('5');
+    expect(badge).toHaveAccessibleName(en.reports.navBadge({ count: 5 }));
+    await waitFor(() => expect(navigation.queryByRole('button', { name: en.common.retry })).not.toBeInTheDocument());
+  });
+
   it('keeps Offer and Courses subroutes one click away', async () => {
     stubViewport(true);
     commonHandlers();

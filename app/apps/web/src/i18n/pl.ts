@@ -2051,7 +2051,7 @@ export const pl: Messages = {
   sales: {
     exportMenu: 'Eksport',
     invoiceActionConfirm: 'Ta operacja przekazuje fakturę do dostawcy fakturowania i może nadać jej numer fiskalny. Przed zatwierdzeniem sprawdź dane nabywcy.',
-    invoiceIssueConfirm: 'Ta operacja tworzy fakturę. Zależnie od ustawień przestrzeni faktura może czekać na osobne wysłanie do dostawcy fakturowania. Przed zatwierdzeniem sprawdź dane nabywcy.',
+    invoiceIssueConfirm: 'Ta operacja tworzy fakturę. Jeśli przestrzeń nie wstrzymuje faktur do osobnego wysłania, faktura jest od razu przekazywana do dostawcy fakturowania i może otrzymać numer fiskalny. Przed zatwierdzeniem sprawdź dane nabywcy.',
     exportFilterScope: 'Tylko zamówienia produkcyjne, według bieżących filtrów; zaznaczenie nie wpływa na eksport.',
     consumerSalesMenu: 'Sprzedaż konsumencka bez faktury (WEW)',
     consumerSalesMonth: 'Miesiąc',

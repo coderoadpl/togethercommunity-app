@@ -503,6 +503,7 @@ describe('controlled KSeF submission', () => {
     await renderOrderDetail(language);
     await userEvent.click(await screen.findByRole('button', { name: messages.sales.issueInvoice }));
     const confirmation = await screen.findByRole('dialog');
+    expect(en.sales.invoiceIssueConfirm).toBe('This creates an invoice. Unless the workspace holds invoices for separate submission, it is sent to the invoicing provider at once and may receive a fiscal number. Check the billing details before confirming.');
     expect(confirmation).toHaveTextContent(messages.sales.invoiceIssueConfirm);
     expect(confirmation).not.toHaveTextContent(messages.sales.invoiceActionConfirm);
     await userEvent.click(within(confirmation).getByRole('button', { name: messages.sales.issueInvoice }));

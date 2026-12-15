@@ -8,7 +8,7 @@ import type { MigrationPreflightOptions } from './migration-runner.js';
 import { uniqueTestDatabaseName } from './test-database-name.js';
 
 const { createHash } = process.getBuiltinModule('node:crypto');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } = process.getBuiltinModule('node:fs');
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, symlinkSync } = process.getBuiltinModule('node:fs');
 const { tmpdir } = process.getBuiltinModule('node:os');
 const { join } = process.getBuiltinModule('node:path');
 const { spawnSync } = process.getBuiltinModule('node:child_process');
@@ -94,6 +94,226 @@ afterAll(async () => {
 });
 
 describe('migration preflight', () => {
+  it.each(['lock_timeout', 'statement_timeout'])('keeps %s below the operator ceiling at chunk and journal boundaries', async (setting) => {
+    for (const assigned of ['40ms', '800ms', '0', 'DEFAULT']) {
+      await withDatabase(async (url) => {
+        const expected = assigned === '40ms' ? '40ms' : '500ms';
+        const check = `DO $$ BEGIN IF current_setting('${setting}') <> '${expected}' THEN RAISE EXCEPTION 'timeout ceiling changed'; END IF; END $$;`;
+        const source = { tag: first.tag, sql: `SET LOCAL ${setting} = ${assigned === 'DEFAULT' ? 'DEFAULT' : `'${assigned}'`};\n--> statement-breakpoint\n${check}` };
+        const original: unknown = pg.Client.prototype.query;
+        if (typeof original !== 'function') throw new Error('Missing pg query');
+        let journalChecked = false;
+        Reflect.set(pg.Client.prototype, 'query', async function checked(this: pg.Client, ...args: unknown[]): Promise<unknown> {
+          if (String(args[0]).startsWith('insert into public.__drizzle_migrations ("hash"')) {
+            await Reflect.apply(original, this, [check]);
+            journalChecked = true;
+          }
+          return Reflect.apply(original, this, args);
+        });
+        try {
+          await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([source]),
+            lockTimeoutMs: 500, statementTimeoutMs: 500 })).resolves.toMatchObject({ applied: 1 });
+          expect(journalChecked).toBe(true);
+        } finally { Reflect.set(pg.Client.prototype, 'query', original); }
+      });
+    }
+  });
+
+  it('refuses an unresolvable connection target without retaining its input or cause', async () => {
+    const marker = 'unparseable-password-marker';
+    const failure: unknown = await runMigrations({ connectionString: `postgres://user:${marker}@[invalid`,
+      migrationsFolder: folderOf([]), expectedDatabaseFingerprint: 'expected' }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(MigrationRefusal);
+    expect(failure).toMatchObject({ message: 'Migration preflight: connection target cannot be resolved' });
+    expect(failure).not.toHaveProperty('cause');
+    expect(failure).not.toHaveProperty('input');
+    expect(JSON.stringify(failure)).not.toContain(marker);
+    expect(String(failure)).not.toContain(marker);
+  });
+
+  it('accepts host-in-query CLI targets without exposing passwords on success or refusal', async () => {
+    await withDatabase(async (url) => {
+      const marker = 'host-query-password-marker';
+      await withClient(url, async (client) => {
+        await client.query(`ALTER ROLE ${pg.escapeIdentifier(reader)} PASSWORD ${pg.escapeLiteral(marker)}`);
+        await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${pg.escapeIdentifier(reader)}`);
+      });
+      const target = new URL(url);
+      const queryUrl = `postgres://${reader}:${marker}@/${target.pathname.slice(1)}?host=${target.hostname}&port=${target.port}`;
+      const root = mkdtempSync(join(tmpdir(), 'migration-cli-'));
+      folders.push(root);
+      symlinkSync(folderOf([]), join(root, 'drizzle'), 'dir');
+      const invoke = (role: string) => spawnSync(join(process.cwd(), 'node_modules/.bin/tsx'),
+        ['--tsconfig', join(process.cwd(), 'tsconfig.json'), join(process.cwd(), 'adapters/db/migrate.ts')], {
+          cwd: root, env: { ...process.env, DATABASE_URL: queryUrl,
+            MIGRATION_EXPECT_DATABASE_FINGERPRINT: databaseIdentityFingerprint(queryUrl) ?? '', MIGRATION_EXPECT_ROLE: role }, encoding: 'utf8',
+        });
+      try {
+        const success = invoke(reader);
+        expect(success.stdout + success.stderr).not.toContain(marker);
+        expect(success.stderr).toBe('');
+        expect(success.status).toBe(0);
+        const refused = invoke('different_role');
+        expect(refused.stdout + refused.stderr).not.toContain(marker);
+        expect(refused.stderr).toBe('Migration preflight: session role differs from expectation\n');
+        expect(refused.status).toBe(1);
+      } finally {
+        await withClient(url, async (client) => { await client.query(`ALTER ROLE ${pg.escapeIdentifier(reader)} PASSWORD ${pg.escapeLiteral(readerPassword)}`); });
+      }
+    });
+  });
+
+  it('keeps identity-only lock-wait statements and refusal identical to the default path', async () => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query("select pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
+        const observations: unknown[][][] = [];
+        const messages: string[] = [];
+        try {
+          for (const options of [{}, { expectedDatabaseFingerprint: databaseIdentityFingerprint(url) ?? '' }]) {
+            const statements: unknown[][] = [];
+            const original: unknown = pg.Client.prototype.query;
+            if (typeof original !== 'function') throw new Error('Missing pg query');
+            Reflect.set(pg.Client.prototype, 'query', function recorded(this: pg.Client, ...args: unknown[]): unknown {
+              if (String(args[0]).includes("set_config('lock_timeout'")) statements.push(args);
+              return Reflect.apply(original, this, args);
+            });
+            try {
+              await runMigrations({ connectionString: url, migrationsFolder: folderOf([]), lockWaitMs: 100, ...options });
+              throw new Error('Expected lock refusal');
+            } catch (error) {
+              if (!(error instanceof MigrationRefusal)) throw error;
+              messages.push(error.message);
+            } finally { Reflect.set(pg.Client.prototype, 'query', original); }
+            observations.push(statements);
+          }
+        } finally { await holder.query('ROLLBACK'); }
+        expect(observations[1]).toEqual(observations[0]);
+        expect(messages[1]).toBe(messages[0]);
+        expect(messages[0]).toContain('Another migration run held the migration lock');
+      });
+    });
+  });
+
+  it('lets the run-lock holder fence after another session completed its initial preflight reads', async () => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (holder) => {
+        await holder.query('CREATE SCHEMA drizzle');
+        await holder.query('CREATE TABLE drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)');
+        await holder.query('BEGIN');
+        await holder.query("SET LOCAL lock_timeout = '300ms'");
+        await holder.query("select pg_advisory_xact_lock(hashtextextended('together:migrations', 0))");
+        const original: unknown = pg.Client.prototype.query;
+        if (typeof original !== 'function') throw new Error('Missing pg query');
+        let fenced = false;
+        Reflect.set(pg.Client.prototype, 'query', async function coordinated(this: pg.Client, ...args: unknown[]): Promise<unknown> {
+          if (!fenced && String(args[0]).startsWith('select pg_advisory_xact_lock')) {
+            fenced = true;
+            await holder.query('ALTER TABLE drizzle.__drizzle_migrations ADD CONSTRAINT migration_journal_moved_to_public CHECK (false) NOT VALID');
+            await holder.query('COMMIT');
+          }
+          return Reflect.apply(original, this, args);
+        });
+        try {
+          await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([]), expectedPending: [], lockWaitMs: 1000 }))
+            .resolves.toMatchObject({ applied: 0 });
+          expect(fenced).toBe(true);
+        } finally {
+          Reflect.set(pg.Client.prototype, 'query', original);
+          await holder.query('ROLLBACK');
+        }
+      });
+    });
+  });
+
+  it('refuses an older writer committed during the fence wait without preparing the journal', async () => {
+    await withDatabase(async (url) => {
+      await withClient(url, async (writer) => {
+        await writer.query('CREATE SCHEMA drizzle');
+        await writer.query('CREATE TABLE drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)');
+        await writer.query('CREATE TABLE runner_probe (id integer)');
+        await writer.query('INSERT INTO drizzle.__drizzle_migrations (id, hash, created_at) VALUES (1, $1, 1)', [hashOf(first.sql)]);
+        await writer.query('BEGIN');
+        await writer.query('LOCK TABLE drizzle.__drizzle_migrations IN ROW EXCLUSIVE MODE');
+        const original: unknown = pg.Client.prototype.query;
+        if (typeof original !== 'function') throw new Error('Missing pg query');
+        let before: unknown;
+        let released = false;
+        Reflect.set(pg.Client.prototype, 'query', async function coordinated(this: pg.Client, ...args: unknown[]): Promise<unknown> {
+          if (!released && /^(?:ALTER TABLE|LOCK TABLE) drizzle\.__drizzle_migrations/u.test(String(args[0]))) {
+            released = true;
+            await writer.query('INSERT INTO drizzle.__drizzle_migrations (id, hash, created_at) VALUES (2, $1, 2)', [hashOf(second.sql)]);
+            await writer.query('COMMIT');
+            before = await snapshot(url);
+          }
+          return Reflect.apply(original, this, args);
+        });
+        try {
+          await expect(runMigrations({ connectionString: url, migrationsFolder: folderOf([first, second]), expectedPending: expectation([second]) }))
+            .rejects.toThrow('legacy journal changed after preflight');
+        } finally {
+          Reflect.set(pg.Client.prototype, 'query', original);
+          await writer.query('ROLLBACK');
+        }
+        expect(released).toBe(true);
+        expect(await snapshot(url)).toEqual(before);
+      });
+    });
+  });
+
+  it('refuses an owner with revoked journal INSERT before any write', async () => {
+    await withDatabase(async (url) => {
+      await runMigrations({ connectionString: url, migrationsFolder: folderOf([first]) });
+      await withClient(url, async (client) => {
+        for (const table of ['runner_probe', '__drizzle_migrations']) await client.query(`ALTER TABLE public.${table} OWNER TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`GRANT CREATE ON DATABASE ${pg.escapeIdentifier(new URL(url).pathname.slice(1))} TO ${pg.escapeIdentifier(reader)}`);
+        await client.query(`REVOKE INSERT ON public.__drizzle_migrations FROM ${pg.escapeIdentifier(reader)}`);
+      });
+      const restricted = new URL(url);
+      restricted.username = reader;
+      restricted.password = readerPassword;
+      await unchangedRefusal(url, () => runMigrations({ connectionString: restricted.toString(), migrationsFolder: folderOf([first, second]), expectedPending: expectation([second]) }),
+        'lacks migration ownership or CREATE privileges');
+    });
+  });
+
+  it('checks similarly named non-system schemas rather than treating underscore as a wildcard', () => {
+    const source = readFileSync('adapters/db/migration-runner.ts', 'utf8');
+    expect(source).not.toContain("n.nspname not like 'pg_%'");
+    expect(source.match(/not starts_with\(n\.nspname, 'pg_'\)/gu)).toHaveLength(2);
+    expect(source).toContain('has_sequence_privilege');
+  });
+
+  it('preserves safe PostgreSQL diagnostics and the original budget cause', async () => {
+    await withDatabase(async (url) => {
+      const failure: unknown = await runMigrations({ connectionString: url,
+        migrationsFolder: folderOf([{ tag: first.tag, sql: 'SELECT pg_sleep(1);' }]), statementTimeoutMs: 50 }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(MigrationRefusal);
+      expect(failure).toMatchObject({ cause: { code: '57014' } });
+      expect(String(failure)).toContain('database error 57014');
+    });
+  });
+
+  it('uses the content hash adapter rather than a crypto import bypass', () => {
+    const source = readFileSync('adapters/db/migration-preflight.test.ts', 'utf8');
+    expect(source).not.toContain("process.getBuiltinModule('node:" + "crypto')");
+    expect(source).toContain('createContentHash().sha256(sql)');
+  });
+
+  it('documents the opt-in boundary and configured-target identity limits', () => {
+    const source = readFileSync('docs/deployment-environments.md', 'utf8');
+    for (const text of ['default path', 'Only `MIGRATION_EXPECT_PENDING`', 'not verified server-side', 'pooler alias', 'chunk boundaries', 'before the journal insert', 'after the journal step has committed']) {
+      expect(source).toContain(text);
+    }
+  });
+
+  it('uses neutral migration preflight database and role prefixes', () => {
+    const source = readFileSync('adapters/db/migration-preflight.test.ts', 'utf8');
+    expect(source).not.toContain('together_' + 'day2_' + 'p1_');
+  });
+
   it('distinguishes two databases on one server with the same user before any journal write', async () => {
     await withDatabase(async (left) => {
       await withDatabase(async (right) => {

@@ -52,7 +52,7 @@ order after erasure.
   The order locks serialize erasure with dispatch; after erasure commits no
   queued conversion can send. New grants and dispatch also reject deleted members;
 - deletes the linked auth user's OAuth authorization requests, authorization
-  codes, access tokens, grants, and pairwise subjects in the current workspace;
+  codes, access tokens, grants, and per-workspace subject identifiers in the current workspace;
 - deletes all tenant-scoped `download_copies` for the member;
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the

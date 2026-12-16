@@ -263,9 +263,12 @@ const renderMemberDetail = (value: MemberWithProductIds = member, search = '') =
 };
 
 describe('MemberDetail', () => {
-  it('keeps the grant product focused and visible after consuming the grant URL flag', async () => {
+  it('keeps the grant product focused and visible after consuming the grant URL flag', async ({
+    onTestFinished,
+  }) => {
     setup();
     const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    onTestFinished(() => scrollTo.mockRestore());
     const { router } = renderMemberDetail(member, '?grant=1');
     const product = await screen.findByRole('combobox', { name: en.members.productLabel });
     await waitFor(() => expect(product).toHaveFocus());
@@ -273,12 +276,17 @@ describe('MemberDetail', () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
-  it('consumes the grant flag without losing other search parameters or the hash', async () => {
+  it('consumes the grant flag without losing other search parameters or the hash', async ({
+    onTestFinished,
+  }) => {
     setup();
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    onTestFinished(() => scrollIntoView.mockRestore());
     const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');
     const product = await screen.findByRole('combobox', { name: en.members.productLabel });
     await waitFor(() => expect(product).toHaveFocus());
     await waitFor(() => expect(router.state.location.searchStr).toBe('?source=palette'));
+    expect(scrollIntoView.mock.lastCall).toEqual([{ block: 'center' }]);
     expect(router.state.location.hash).toBe('grant-access');
     expect(router.history.length).toBe(1);
   });

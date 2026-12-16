@@ -24,18 +24,22 @@ Lesson player captures derive long text in the page story from the unchanged rec
 
 ## Rasterization pin
 
-Under the default launch on the CI runner, the browser drew the same small
-shapes with one of two antialiasing results, producing two different images of
-one settled page. The capture browser is therefore launched with the browser's
-`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
-in each of 12 measured launches on the CI runner.
+The capture browser runs with CPU rasterization and software compositing through
+`--disable-gpu`. With GPU rasterization, 10 of 503 repeated screenshots of one
+untouched, settled page had a second antialiasing result; each differing shot
+was isolated, and the next shot matched again. CPU rasterization produced 453
+of 453 byte-identical screenshots in the same experiments
+([CI run 49375237295](https://github.com/coderoadpl/togethercommunity-app/actions/runs/49375237295)
+and [CI run 49379221462](https://github.com/coderoadpl/togethercommunity-app/actions/runs/49379221462)).
+The earlier workaround pin was validated on 12 separate launches, a sample too
+small for an effect occurring in about 2% of screenshots.
 
-Goldens are recorded and compared under this workaround. Before the first
-screenshot, comparison and authoring read the browser's GPU workaround list and
-stop when `msaa_is_slow_2` is missing, so a browser version that drops or
-renames the workaround fails the job instead of comparing on an unpinned path.
-`measurements.json` records `driverBugWorkarounds` and `featureStatus`
-alongside `browserVersion`.
+Before the first screenshot, comparison and authoring read the browser's
+`featureStatus` and stop unless both `rasterization` and `gpu_compositing` are
+exactly `disabled_software`. A missing report or either missing status also
+stops capture, so browser changes cannot silently select an unpinned rendering
+path. `measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`; the workaround list is recorded, not asserted.
 
 ## Storybook
 
@@ -109,7 +113,7 @@ data grids finish sizing their content to their measured rows before screenshots
 Before a full-page Storybook capture, after those waits and after the screen's
 own settle step, the page is scrolled from the top down one visible height at a
 time to the bottom with a paint wait at each stop, then returned to its previous
-scroll position for a final paint wait right before the single screenshot;
+scroll position for a final paint wait right before the capture;
 viewport captures skip this pass. A full-page shot
 composites tiles that Chrome may have rasterised only off-screen, and repeated
 frames of one page on the CI runner differed in such regions (the disclosure
@@ -117,7 +121,12 @@ icons of the mobile sales-link offer, and on another capture a mobile survey
 editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
-retried. Panel stories load their shell
+retried. A full-page capture of a page taller than its viewport is taken as
+consecutive clips one viewport high, from the top down, and joined into one
+image: a single full-page shot of one such page had two renderings on the CI
+runner, depending on the time between the preparation and the shot, while the
+clips gave one result in every measured load. A clip of an unexpected size, or
+a page whose size changes while the clips are taken, fails the run. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 The course and long-curriculum captures repaint the notification bell and its
 badge once the unread count has settled, and other captures repaint the public
@@ -132,8 +141,9 @@ that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
 below 900 px. The telemetry overview story repaints its whole container for the
 same reason, because repeated runs left its alert icons and rounded card corners
-in one of two antialias states. Each repaint
-first waits for its target, so a selector that stops matching fails the capture
+in one of two antialias states. This container repaint predates software
+rasterization and is kept as harmless. Each repaint first waits for its target,
+so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
@@ -433,6 +443,7 @@ SHA-256 is that of the PNG committed under `tasks/visual-goldens/` by the named
 baseline commit. Each baseline commit changes PNG files only. All ten were
 recorded again when the rasterization pin was introduced (see Rasterization
 pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
+All goldens were recorded again when capture moved to software rasterization.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
 152.0.7977.82 and measured all 240 captures then in the catalogue. Their

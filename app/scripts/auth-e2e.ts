@@ -543,8 +543,8 @@ const completeOidcConsent = async (page: Page, authorizationUrl: string): Promis
 const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: string, clientId: string): Promise<void> => {
   const browser = await launchBrowser();
   const fixture = new pg.Client({ connectionString: databaseUrl });
-  await fixture.connect();
   try {
+    await fixture.connect();
     for (const [label, verified] of [['unverified', false], ['tenantless', true]] as const) {
       const id = crypto.randomUUID();
       await fixture.query('INSERT INTO "user" (id, name, email, email_verified) VALUES ($1, $2, $3, $4)',
@@ -563,6 +563,8 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
         const authorizationUrl = await oidcAuthorizationUrl(webBaseUrl, clientId);
         await page.goto(authorizationUrl, { waitUntil: 'networkidle' });
         await page.waitForURL((url) => url.pathname === '/login' && (url.searchParams.get('returnTo') ?? '').startsWith('/oauth/consent?'));
+        const returnTo = new URL(page.url()).searchParams.get('returnTo');
+        assert(returnTo !== null, 'Authorization did not preserve the consent return target');
         await signInWithPassword(page, mode === 'unverified' || mode === 'tenantless' ? `${mode}@example.test` : SMOKE_TENANT_CREATOR_EMAIL, DEMO_SEED_PASSWORD);
         if (mode === 'password') {
           await completeOidcConsent(page, authorizationUrl);
@@ -579,7 +581,14 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
             headers: { origin: webBaseUrl }, data: { decision: 'allow' },
           });
           assert(response.status() === 401, 'Impersonated session was accepted for consent');
-          await page.reload({ waitUntil: 'networkidle' });
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          const signInAgain = page.getByRole('link', { name: en.oauth.signInAgain, exact: true });
+          await signInAgain.waitFor({ state: 'visible', timeout: 15000 });
+          const href = await signInAgain.getAttribute('href');
+          assert(href !== null, 'Impersonated consent denial did not offer sign-in');
+          const signInTarget = new URL(href, webBaseUrl);
+          assert(signInTarget.origin === webBaseUrl && signInTarget.pathname === '/login'
+            && signInTarget.searchParams.get('returnTo') === returnTo, 'Impersonated consent denial lost the original return target');
           assert(await page.getByTestId('oauth-consent').count() === 0, 'Impersonated session still displayed consent');
         } else {
           await page.getByTestId('oauth-error').waitFor({ state: 'visible', timeout: 15000 });
@@ -587,7 +596,10 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
           assert((await page.getByRole('alert').textContent()) === 'access_denied', `${mode} account was not denied`);
           if (mode === 'tenantless') {
             assert(new URL(page.url()).pathname === '/oauth/consent', 'Tenantless sign-in did not follow its explicit return target');
-            await context.request.post(`${webBaseUrl}${BETTER_AUTH_SIGN_OUT_PATH}`, { headers: { origin: webBaseUrl }, data: {} });
+            const signedOut = await context.request.post(`${webBaseUrl}${BETTER_AUTH_SIGN_OUT_PATH}`, { headers: { origin: webBaseUrl }, data: {} });
+            assert(signedOut.ok(), 'Could not sign out the tenantless password session');
+            const beforeMagicLink = await context.request.get(`${webBaseUrl}${API_PATHS.me}`);
+            assert(beforeMagicLink.status() === 401, 'Tenantless password session remained authenticated before the magic link');
             await page.goto(`${webBaseUrl}/login?${new URLSearchParams({ returnTo: '/platform/sign-in-clients' })}`, { waitUntil: 'networkidle' });
             await requestMagicLink(page, 'tenantless@example.test');
             const link = page.getByTestId('open-magic-link');
@@ -596,6 +608,10 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
             assert(href !== null, 'Tenantless magic link did not reach the dev email sink');
             await page.goto(href, { waitUntil: 'networkidle' });
             await page.waitForURL((url) => url.pathname === '/platform/sign-in-clients', { timeout: 15000 });
+            const afterMagicLink = await context.request.get(`${webBaseUrl}${API_PATHS.me}`);
+            assert(afterMagicLink.status() === 200, 'Tenantless magic link did not create an authenticated session');
+            const me = z.object({ ok: z.literal(true), data: z.object({ email: z.string() }) }).parse(await afterMagicLink.json());
+            assert(me.data.email === 'tenantless@example.test', 'Tenantless magic link signed in the wrong account');
             assert(await page.getByTestId('oauth-consent').count() === 0, 'Tenantless verification displayed consent');
             console.log('auth-e2e: tenantless verified magic link follows platform sign-in-clients return target OK');
           }
@@ -603,7 +619,10 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
         console.log(`auth-e2e: OIDC ${mode} consent path OK`);
       } finally { await context.close(); }
     }
-  } finally { await fixture.end(); await browser.close(); }
+  } finally {
+    try { await fixture.end(); }
+    finally { await browser.close(); }
+  }
 };
 
 const runPasskeyPath = async (webBaseUrl: string, oidcBaseUrl: string, oidcClientId: string): Promise<void> => {
@@ -1128,9 +1147,6 @@ try {
         TMPDIR: process.env['TMPDIR'],
       } : {}),
       DATABASE_URL: e2eDatabaseUrl,
-      OIDC_PROVIDER: 'enabled',
-      OIDC_SIGNING_KEYS: JSON.stringify([await generateOidcSigningKey()]),
-      SIGN_IN_CLIENT_HOSTS: `${SMOKE_TENANT_ID}=client.example`,
       APP_BASE_URL: webBaseUrl,
       APP_BASE_DOMAIN: 'localhost',
       WEB_DIST_DIR: webDistPath,

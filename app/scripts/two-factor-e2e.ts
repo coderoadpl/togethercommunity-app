@@ -557,7 +557,14 @@ const runOidcMagicLinkJourney = async (browser: Browser, baseUrl: string, secret
         } else {
           await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
         }
-        await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'networkidle' });
+        await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'domcontentloaded' });
+        const signInAgain = page.getByRole('link', { name: en.oauth.signInAgain, exact: true });
+        await signInAgain.waitFor(visible);
+        const signInHref = await signInAgain.getAttribute('href');
+        assert(signInHref !== null, `${mode} TOTP consent denial did not offer sign-in`);
+        const signInTarget = new URL(signInHref, baseUrl);
+        assert(signInTarget.origin === baseUrl && signInTarget.pathname === '/login'
+          && signInTarget.searchParams.get('returnTo') === returnTo, `${mode} TOTP consent denial lost the original return target`);
         assert(await page.getByTestId('oauth-consent').count() === 0, `${mode} TOTP reached consent`);
         assert(!(await context.cookies()).some((cookie) => cookie.name.endsWith('.recent_authentication')), `${mode} TOTP issued recent authentication`);
         assert(await readSignedInEmail(context, baseUrl) === null, `${mode} TOTP left an authenticated session`);
@@ -610,9 +617,6 @@ try {
     entry: GOOGLE_FAKE_SERVER_ENTRY,
     env: {
       DATABASE_URL: e2eDatabaseUrl,
-      OIDC_PROVIDER: 'enabled',
-      OIDC_SIGNING_KEYS: JSON.stringify([await generateOidcSigningKey()]),
-      SIGN_IN_CLIENT_HOSTS: `${SMOKE_TENANT_ID}=client.example`,
       APP_BASE_URL: acmeBaseUrl,
       APP_BASE_DOMAIN: 'localhost',
       WEB_DIST_DIR: 'dist/web',

@@ -231,7 +231,11 @@ describe('shop manifest command boundary', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
     await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }))], 'https://preview.example.com');
     expect(fake.requests.length).toBeGreaterThan(0);
-    expect(fake.requests.filter((request) => !new URL(request.origin).hostname.endsWith('preview.example.com'))).toEqual([]);
+    const onEnvironmentHost = (origin: string) => {
+      const { hostname } = new URL(origin);
+      return hostname === 'preview.example.com' || hostname.endsWith('.preview.example.com');
+    };
+    expect(fake.requests.filter((request) => !onEnvironmentHost(request.origin))).toEqual([]);
   });
 
   it('refuses a single-tenant instance before any workspace request', async () => {

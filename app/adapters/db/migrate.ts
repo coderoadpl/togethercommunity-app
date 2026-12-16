@@ -1,7 +1,7 @@
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
 
 import { normalizeDatabaseConnectionString } from './client.js';
-import { MigrationRefusal, runMigrations } from './migration-runner.js';
+import { MigrationRefusal, migrationPreflightFromEnv, runMigrations } from './migration-runner.js';
 
 const connectionString =
   process.env['DATABASE_URL'] ??
@@ -15,6 +15,7 @@ try {
   const result = await runMigrations({
     connectionString: normalizeDatabaseConnectionString(connectionString),
     migrationsFolder: 'drizzle',
+    ...migrationPreflightFromEnv(process.env),
   });
   if (result.copiedJournalRows !== null) {
     console.log(

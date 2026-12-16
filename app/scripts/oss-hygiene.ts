@@ -240,8 +240,9 @@ export function decodeText(data: Buffer): { text: string; utf16: boolean } | und
   } catch { return undefined; }
 }
 
-function extractedText(data: Buffer): string {
+function extractedText(data: Buffer, includeWide = true): string {
   const ascii = data.toString('latin1').match(/[\x20-\x7e]{8,}/g) ?? [];
+  if (!includeWide) return ascii.join('\n');
   const wide: string[] = [];
   for (const offset of [0, 1]) {
     const value = data.subarray(offset, data.length - ((data.length - offset) % 2)).toString('utf16le');
@@ -282,7 +283,7 @@ function contentLines(root: string, sha: string, path: string, policy: Policy, s
   const content = (decoded?.text ?? extractedText(data)).split('\n');
   if (decoded?.utf16) {
     const decodedLines = new Set(content);
-    content.push(...new Set(extractedText(data).split('\n').filter((line) => !decodedLines.has(line))));
+    content.push(...new Set(extractedText(data, false).split('\n').filter((line) => !decodedLines.has(line))));
   }
   const result: TextLine[] = [{ path, line: 1, text: '', ...(decoded === undefined && !allowed ? { unscanned: true } : {}) }];
   content.forEach((value, index) => result.push({ path, line: index + 1, text: value, lockfile: isLock }));
@@ -327,6 +328,7 @@ function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): 
   const counts = new Map<string, number>();
   for (const line of previous) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
   return lines.filter((line) => {
+    if (line.unscanned) return true;
     const count = counts.get(line.text) ?? 0;
     if (count === 0) return true;
     counts.set(line.text, count - 1);
@@ -349,9 +351,15 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
     const changed = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to, '--']).toString().split('\0').filter(Boolean);
+    const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
+    const currentObjects = new Map(netDiff ? [] : treeEntries(root, to).map((entry) => [entry.path, entry.oid]));
+    const knownObjects = revisions.map((revision) => new Map(treeEntries(root, revision).map((entry) => [entry.path, entry.oid])));
     for (const path of changed) {
+      const oid = currentObjects.get(path);
+      if (oid !== undefined && knownObjects.some((objects) => objects.get(path) === oid)) continue;
       const fileSkipped = new Set<string>();
       const full = contentLines(root, to, path, policy, fileSkipped);
+      const opaque = full.some((line) => line.unscanned) || fileSkipped.has(`binary:${path}`);
       const rawPatch = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--text', '--unified=3', from, to, '--', path]);
       let patch = rawPatch.toString('utf8');
       const encoded = rawPatch.includes(0) || decodeText(rawPatch) === undefined;
@@ -368,19 +376,20 @@ export function collectDiff(root: string, base: string, head: string, prText = '
         additions.push(...full.filter((line) => line.unscanned));
       }
       if (!netDiff) {
-        for (const revision of new Set([baseSha, ...(parents.length > 1 ? parents : [])])) {
+        for (const revision of revisions) {
           const available = new Map<string, number>();
           for (const line of novelLines(full, contentLines(root, revision, path, policy, new Set<string>()))) {
             available.set(line.text, (available.get(line.text) ?? 0) + 1);
           }
           additions = additions.filter((line) => {
+            if (line.unscanned) return true;
             const count = available.get(line.text) ?? 0;
             if (count === 0) return false;
             available.set(line.text, count - 1);
             return true;
           });
         }
-        if (!additions.length) continue;
+        if (!additions.length && !opaque) continue;
       }
       paths.add(path);
       for (const item of fileSkipped) skipped.add(item);

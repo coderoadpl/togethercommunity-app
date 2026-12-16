@@ -275,6 +275,54 @@ describe('OSS hygiene Git data boundary', () => {
     expect(resolved.transient.some((patch) => patch.content.includes(reference))).toBe(true);
   });
 
+  it.each(['sample.txt', 'sample.png'])('retains a transient opaque replacement of %s without printable runs', (path) => {
+    const { root } = repository();
+    const original = 'Generic fixture\n';
+    const custom = { ...policy, binaryExtensions: ['.png'] };
+    writeFileSync(join(root, path), original);
+    const base = save(root, 'Initial text fixture');
+    writeFileSync(join(root, path), Buffer.from([255, 253, 128]));
+    save(root, 'Replace fixture');
+    writeFileSync(join(root, path), original);
+    const head = save(root, 'Restore fixture');
+    const change = collectDiff(root, base, head, '', custom);
+    const allowed = path.endsWith('.png');
+    expect(change.paths).toEqual([path]);
+    expect(change.skipped).toEqual([`${allowed ? 'binary' : 'unscanned'}:${path}`]);
+    expect(scanLines(change.lines, custom).map((finding) => finding.detector)).toEqual(allowed ? [] : ['unscanned-content']);
+    const policyPath = join(root, 'fixture-policy.json');
+    writeFileSync(policyPath, JSON.stringify(custom));
+    const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json', '--policy', policyPath], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+    expect(result.status, result.stderr).toBe(allowed ? 0 : 1);
+    expect(JSON.parse(result.stdout).skipped).toEqual(change.skipped);
+  });
+
+  it.each(['sample.txt', 'sample.png'])('excludes base opaque %s and counts an introduced parent version once', (path) => {
+    const { root } = repository();
+    const custom = { ...policy, binaryExtensions: ['.png'] };
+    run(root, ['checkout', '-b', 'base-fixture']);
+    run(root, ['checkout', '-b', 'feature-fixture']);
+    writeFileSync(join(root, 'feature.txt'), 'Generic feature\n');
+    const base = save(root, 'Add generic feature');
+    run(root, ['checkout', 'base-fixture']);
+    writeFileSync(join(root, path), Buffer.from([255, 253, 128]));
+    const opaque = save(root, 'Add opaque fixture');
+    run(root, ['checkout', 'feature-fixture']);
+    run(root, ['-c', 'user.name=Example', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-commit', opaque]);
+    const merged = save(root, 'Merge opaque fixture');
+    const imported = collectDiff(root, opaque, merged, '', custom);
+    expect(imported.skipped).toEqual([]);
+    expect(imported.paths).not.toContain(path);
+    expect(scanLines(imported.lines, custom)).toEqual([]);
+    writeFileSync(join(root, path), 'Generic replacement\n');
+    const head = save(root, 'Replace merged opaque fixture');
+    const inherited = collectDiff(root, base, head, '', custom);
+    const allowed = path.endsWith('.png');
+    expect(inherited.skipped).toEqual([`${allowed ? 'binary' : 'unscanned'}:${path}`]);
+    expect(scanLines(inherited.lines, custom).map((finding) => finding.detector)).toEqual(allowed ? [] : ['unscanned-content']);
+    expect(inherited.lines.filter((line) => line.unscanned)).toHaveLength(allowed ? 0 : 1);
+  });
+
   it('counts added occurrences relative to base rather than suppressing every equal line', () => {
     const { root } = repository();
     writeFileSync(join(root, 'sample.txt'), `${reference}\n`);
@@ -318,6 +366,31 @@ describe('OSS hygiene Git data boundary', () => {
     for (const change of [collectDiff(root, base, head), collectTree(root, head)]) {
       expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(['secret-reference']);
     }
+  });
+
+  it.each(['utf16le', 'utf16be'])('counts references once in genuine %s CRLF text', (encoding) => {
+    const { root, base } = repository();
+    const data = Buffer.from(`${reference}\r\n`, 'utf16le');
+    if (encoding === 'utf16be') data.swap16();
+    writeFileSync(join(root, 'encoded.txt'), Buffer.concat([Buffer.from(encoding === 'utf16be' ? [254, 255] : [255, 254]), data]));
+    const head = save(root, 'Add wide CRLF fixture');
+    for (const change of [collectDiff(root, base, head), collectTree(root, head)]) {
+      expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(['secret-reference']);
+    }
+  });
+
+  it('does not add a shifted reference when deleting a big-endian appendix and final newline', () => {
+    const { root } = repository();
+    const encoded = (text: string) => Buffer.concat([Buffer.from([254, 255]), Buffer.from(text, 'utf16le').swap16()]);
+    writeFileSync(join(root, 'encoded.txt'), encoded(`${reference}\nGeneric appendix\n`));
+    const base = save(root, 'Initial big-endian fixture');
+    writeFileSync(join(root, 'encoded.txt'), encoded(reference));
+    const head = save(root, 'Remove appendix');
+    const change = collectDiff(root, base, head);
+    expect(scanLines(change.lines, policy)).toEqual([]);
+    expect(change.lines.filter((line) => line.path === 'encoded.txt' && line.text !== '')).toEqual([]);
+    const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json'], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+    expect(result.status, result.stderr).toBe(0);
   });
 
   it.each(['utf16le', 'utf16be', 'utf16-no-bom', 'nul'])('scans %s text', (encoding) => {

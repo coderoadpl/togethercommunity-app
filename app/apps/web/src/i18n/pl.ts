@@ -342,7 +342,7 @@ export const pl: Messages = {
     upload: 'Dodaj plik',
     uploading: 'Przesyłanie…',
     storageMissing: 'Dodawanie plików wymaga skonfigurowanego magazynu plików. Skonfiguruj go w',
-    storageLink: 'Integracje → Magazyn plików (S3)',
+    storageLink: 'Integracje → Magazyn plików',
     invalidType: 'Wybierz obraz PNG, JPEG, WebP lub SVG. Favicon może być również plikiem ICO.',
     invalidRasterType: 'Wybierz obraz PNG, JPEG lub WebP.',
     remove: 'Usuń',
@@ -500,7 +500,7 @@ export const pl: Messages = {
     panelHintPlatformEmailPoolExhausted:
       'Skonfiguruj własnego dostawcę w sekcji Integracje → E-mail.',
     panelHintInvoiceExemptionBasisMissing:
-      'Otwórz Ustawienia → Firma → Automatyczne faktury i wskaż przepis, z którego korzystasz (np. art. 113 ust. 1).',
+      'Otwórz Ustawienia → Sprzedaż i faktury → Automatyczne faktury i wskaż przepis, z którego korzystasz (np. art. 113 ust. 1).',
     messageIntegrationUnavailable:
       'Usługa zewnętrzna jest chwilowo niedostępna. Spróbuj ponownie za chwilę.',
     messageRateLimited: 'Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.',

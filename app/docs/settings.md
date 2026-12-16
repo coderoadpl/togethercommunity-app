@@ -9,7 +9,7 @@ The existing public offer payload includes `tenant.signInNotice`; it contains
 public copy and must never hold private account or member information. Saving
 uses the tenant settings mutation and refreshes the public offer cache.
 
-Owners manage administrators in **Studio → Settings → Security → Team**. Adding an
+Owners manage administrators in **Studio → Settings → Team and security**. Adding an
 e-mail address creates a pending invitation and sends a sign-in link. Every valid
 address receives the same opaque confirmation, regardless of whether an account
 already exists or has a verified address. Pending invitations appear as

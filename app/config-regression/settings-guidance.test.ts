@@ -30,6 +30,24 @@ it.each([en, pl])('keeps carrier credential guidance aligned with the navigation
   }
 });
 
+it('documents the administrator list under its current settings destination', () => {
+  const settings = read('docs/settings.md');
+  expect(settings).toContain(`Settings → ${en.settingsNavigation.security}`);
+  expect(settings).not.toContain('Settings → Security → Team');
+});
+
+it.each([en, pl])('keeps panel error and storage guidance aligned with the navigation labels', (dictionary) => {
+  expect(dictionary.errors.panelHintInvoiceExemptionBasisMissing).toContain(
+    `${dictionary.sections.settings} → ${dictionary.settingsNavigation.salesInvoicing} → ${dictionary.billing.invoiceHeading}`,
+  );
+  const emailDestination = `${dictionary.sections.integrations} → ${dictionary.integrations.tabEmail}`;
+  expect(dictionary.errors.panelHintEmailSendingNotConfigured).toContain(emailDestination);
+  expect(dictionary.errors.panelHintPlatformEmailPoolExhausted).toContain(emailDestination);
+  expect(dictionary.imageAssets.storageLink).toBe(
+    `${dictionary.sections.integrations} → ${dictionary.integrations.tabStorage}`,
+  );
+});
+
 it('documents one analytics save and its partial-failure ordering', () => {
   const capi = read('docs/integrations/meta-capi.md');
   expect(capi).not.toContain('separate write-only token card');

@@ -336,7 +336,7 @@ export const en: Messages = {
     upload: 'Upload file',
     uploading: 'Uploading…',
     storageMissing: 'File upload requires tenant storage. Configure it under',
-    storageLink: 'Integrations → File storage (S3)',
+    storageLink: 'Integrations → Files',
     invalidType: 'Choose a PNG, JPEG, WebP, or SVG image. Favicons can also use ICO.',
     invalidRasterType: 'Choose a PNG, JPEG, or WebP image.',
     remove: 'Remove',
@@ -489,11 +489,11 @@ export const en: Messages = {
     messagePlatformEmailPoolExhausted: 'The starter sending pool is exhausted.',
     panelHintIntegrationNotConfigured: 'Fill in its details in the Integrations section.',
     panelHintIntegrationAuth: 'Check the key in the Integrations section.',
-    panelHintEmailSendingNotConfigured: 'Set the sender and provider in Integrations → E-mail.',
+    panelHintEmailSendingNotConfigured: 'Set the sender and provider in Integrations → Email.',
     panelHintPlatformEmailPoolExhausted:
-      'Configure your own provider in Integrations → E-mail.',
+      'Configure your own provider in Integrations → Email.',
     panelHintInvoiceExemptionBasisMissing:
-      'Open Settings → Company → Automatic invoices and enter the provision you rely on (for example art. 113 ust. 1).',
+      'Open Settings → Sales and invoicing → Automatic invoices and enter the provision you rely on (for example art. 113 ust. 1).',
     messageIntegrationUnavailable:
       'The external service is temporarily unavailable. Please try again in a moment.',
     messageRateLimited: 'Too many attempts. Please wait a moment before trying again.',

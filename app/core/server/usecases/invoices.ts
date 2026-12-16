@@ -331,7 +331,7 @@ interface KsefInvoiceConfiguration {
   credentials: Result<KsefCredentials, AppError>;
 }
 
-const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices');
+const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Sales and invoicing before issuing invoices');
 const ksefPreviewUnavailable = () => integrationNotConfigured('KSeF invoice preview is unavailable in this deployment');
 
 const ksefCheckFailure = (error: AppError, reason: 'incomplete_billing' | 'other' = 'other') => ({

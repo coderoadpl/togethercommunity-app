@@ -74,11 +74,11 @@ When the selected origin reports the `instance` object:
   the base domain. Any other origin, such as a custom workspace domain or an IP
   address, is refused before the first workspace request. `--base-domain` is not
   needed; when it is given, it must equal the reported base domain. For example
-  `https://acme.staging.togethercommunity.app`,
-  `https://start.staging.togethercommunity.app` and
-  `https://staging.togethercommunity.app` lead to
-  `https://studio.staging.togethercommunity.app` for the `studio` shop when that
-  instance reports the base domain `staging.togethercommunity.app`.
+  `https://acme.staging.example.com`,
+  `https://start.staging.example.com` and
+  `https://staging.example.com` lead to
+  `https://studio.staging.example.com` for the `studio` shop when that
+  instance reports the base domain `staging.example.com`.
 - Confirmation alone does not prove that a derived host belongs to the same
   instance: a provisioned slug, or a listed one, can equal a host label that a
   separate instance serves. Before the first request that carries the session

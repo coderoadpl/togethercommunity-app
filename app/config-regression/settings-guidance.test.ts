@@ -46,6 +46,21 @@ it.each([en, pl])('keeps panel error and storage guidance aligned with the navig
   expect(dictionary.imageAssets.storageLink).toBe(
     `${dictionary.sections.integrations} → ${dictionary.integrations.tabStorage}`,
   );
+  const invoicingDestination = `${dictionary.sections.integrations} → ${dictionary.integrations.tabInvoicing}`;
+  expect(dictionary.billing.ksefConfiguredInIntegrations).toContain(invoicingDestination);
+  expect(dictionary.billing.ksefOpenIntegrations).toContain(invoicingDestination);
+});
+
+it('names integration and invoice destinations in the docs by their current labels', () => {
+  const paymentDocs = ['docs/payments.md', 'docs/sales-links.md', 'docs/go-live-checklist.md'].map(read).join('\n');
+  expect(paymentDocs).toContain(`Integrations → ${en.integrations.tabStripe}`);
+  expect(paymentDocs).not.toContain('Integrations → Stripe');
+  const invoicing = read('docs/invoicing.md');
+  expect(invoicing).toContain(
+    `Settings → ${en.settingsNavigation.salesInvoicing} → ${en.billing.invoiceHeading}`,
+  );
+  expect(invoicing).not.toContain('Settings → Automatic invoices');
+  expect(invoicing).toContain(`Integrations → ${en.integrations.tabInvoicing} → KSeF`);
 });
 
 it('documents one analytics save and its partial-failure ordering', () => {

@@ -4251,8 +4251,8 @@ export const en: Messages = {
     configured: 'Configured',
     notConfigured: 'Not configured',
     ksefConfiguredInIntegrations:
-      'Configure the KSeF token and context NIP in Integrations → Invoicing.',
-    ksefOpenIntegrations: 'Open Integrations → Invoicing',
+      'Configure the KSeF token and context NIP in Integrations → Invoices.',
+    ksefOpenIntegrations: 'Open Integrations → Invoices',
     invoiceHeading: 'Automatic invoices',
     invoiceIntro: 'Choose iFirma or direct KSeF issuance after payment fulfillment.',
     autoIssue: 'Issue automatically after payment',

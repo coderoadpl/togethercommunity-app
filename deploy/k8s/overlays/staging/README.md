@@ -1,25 +1,25 @@
-# Isolated staging-1 preparation
+# staging-1 overlay
 
-This is an **offline workload slice**, not a deployment or a staging cutover.
-Use it only on the dedicated staging-1 cluster, in namespace `together`.
-The production overlay, Flux source, existing staging links and existing staging
-smoke remain unchanged. Do not point `STAGING_HOST` at this host yet.
-First deployment remains owner-only.
+This overlay runs Together on the dedicated staging-1 cluster, in namespace
+`together`, behind three public HTTPS hosts. It is not a staging cutover: the
+production overlay, Flux source, existing staging links and existing staging
+smoke remain unchanged. Do not point `STAGING_HOST` at these hosts yet.
 
-## What the slice contains
+## What the overlay contains
 
 - One app replica using the production Node entrypoint, schema gate and shutdown
   contract. `Recreate` avoids the production replica/surge budget; downtime is
   acceptable here. Background tickers and all inherited CronJobs stay stopped.
 - A fresh PostgreSQL 17 StatefulSet and a 2 GiB PVC. It has no import, restore,
-  seed, production connection or external database egress. The image digest is
-  deliberately unresolved, not a claim that a particular PostgreSQL image works.
+  seed, production connection or external database egress. The image is pinned
+  to the multi-architecture `postgres:17` index digest; the pin is not a claim
+  that its storage behaviour has been tested on this cluster.
 - A separate `migrate/` overlay, using the same staging app image digest but a
   separate migration Secret. It is not included in the workload bundle.
 - Default-deny networking with explicit allowances for cluster DNS and
-  same-namespace database clients. All Services are ClusterIP. This overlay
-  grants no application ingress and defines no public route or certificate.
-  The existing fleet ingress policy still allows traffic from this namespace and
+  same-namespace database clients. All Services are ClusterIP. One Ingress
+  publishes only the app port; the internal domain-check port stays
+  cluster-only. The existing fleet ingress policy still allows traffic from this namespace and
   `kube-system`; the overlay does not revoke those allowances. Verify effective
   connectivity before relying on these policies as an isolation boundary.
 - An opt-in build-only workflow, `build-staging-image.yml`, restricted to the
@@ -32,17 +32,20 @@ First deployment remains owner-only.
   links, or use a hosting/cluster/operator secret. This is build evidence, not
   production release signing or runtime acceptance.
 
-Both app-image pins and the PostgreSQL 17 pin intentionally use an all-zero digest.
-They cannot pull. Before any owner deployment, resolve the database image digest,
-verify its architecture/non-root UID and storage behavior, and replace both app
-pins with the **same** image digest from the build artifact. Verify the artifact
-SHA against the intended staging commit. Do not override `APP_COMMIT_SHA` at
-runtime: `/api/health` must attest the image build, not a manifest-supplied claim.
-Confirm anonymous GHCR pull availability or an approved staging-only read-only
-image pull path; no registry credentials are supplied here. No actual image was
-built or pulled as part of this local preparation.
+Both app-image pins use the digest from build-staging-image run 49380950572,
+built from staging commit `922123c6ca3a14f732afba28ad95ead9a35c8444`:
+`ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11`.
+The build pulled that digest and checked its revision label, runtime SHA and
+domain. The GHCR package answers an anonymous pull, so no registry credentials
+are supplied. The PostgreSQL 17 pin is the `public.ecr.aws` index digest
+`sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`,
+which includes `linux/amd64` for the x86_64 node. Its non-root UID 999 start and
+storage were verified at the first deployment. Replace both app
+pins together with the same digest from a later build artifact. Do not override
+`APP_COMMIT_SHA` at runtime: `/api/health` must attest the image build, not a
+manifest-supplied claim.
 
-## Budget, including a future HTTP-01 solver
+## Budget, including the HTTP-01 solver
 
 The fleet-managed namespace, quota and LimitRange must already exist and are
 not applied by this overlay. Namespace maximum: requests **500m / 512 MiB**,
@@ -54,19 +57,19 @@ currently requested.
 | App, including schema init maximum | 100m / 400m | 192 / 384 MiB |
 | PostgreSQL | 50m / 200m | 64 / 192 MiB |
 | One migration | 100m / 200m | 128 / 256 MiB |
-| Reserved future solver | 50m / 100m | 64 / 128 MiB |
-| Total | **300m / 900m** | **448 / 960 MiB** |
+| Mail sink | 10m / 100m | 32 / 64 MiB |
+| HTTP-01 solver, during issuance only | 50m / 100m | 64 / 128 MiB |
+| Total | **310m / 1000m** | **480 / 1024 MiB** |
 
-The solver reservation is arithmetic, not a cert-manager configuration. Its
-actual resources must be explicitly configured and checked before public TLS;
-LimitRange defaults are not evidence of cert-manager's effective resources.
-There is no capacity for a second app replica or simultaneous migration jobs.
-These are scheduling envelopes, not measured safe runtime limits. Migration
-memory, application startup and PostgreSQL load must be tested before exposure.
+The solver row is a reservation, not a cert-manager configuration; the first
+issuance for all three hosts fitted the quota with the app and PostgreSQL
+running. There is no capacity for a second app replica or simultaneous
+migration jobs. At the 400m app limit, startup takes about 40 seconds, inside
+the 120-second startup probe.
 
 ## Staging-only credentials and data
 
-There are no Secret values or provisioning commands in this slice. An owner
+There are no Secret values or provisioning commands in this overlay. An owner
 must provision new, random staging-only values through the approved path:
 
 - `together-staging-postgres`: `password` for initial local database bootstrap;
@@ -76,39 +79,41 @@ must provision new, random staging-only values through the approved path:
 - `together-staging-app-env`: `DATABASE_URL` for a separate least-privilege app
   role, `BETTER_AUTH_SECRET`, `SECRETS_MASTER_KEY` (32 random bytes, base64),
   `EMAIL_DISPATCH_SECRET`, `MARKETING_TICK_SECRET`, `CRON_SECRET`,
-  `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`.
+  `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`, `OPERATOR_SECRET`.
 
 Database role creation/grants are not implemented here. Do not use the bootstrap
 superuser for the application or copy production data, credentials or URLs.
 The app imports only named secret keys; unexpected keys cannot override routing
 or the image SHA. Do not provision the inherited `together-cron` Secret or
-unsuspend CronJobs in this slice. Mail points to an intentionally unavailable
-loopback SMTP endpoint and has no external egress; mail smoke cannot pass yet.
+unsuspend CronJobs here. Mail goes to `together-staging-mail-sink`, a pinned
+Mailpit on SMTP port 1025. The overlay grants SMTP egress only to the app, but
+the fleet ingress policy above still admits this namespace and `kube-system`
+to the sink. It has no egress and delivers nothing; it keeps at most 200 messages in an `emptyDir`, lost on
+restart. Its web view listens on loopback only; reach it with a port-forward to
+the pod.
 
-There is no automatic fixture seeding. Required password references do **not**
-prove that stored accounts lack the public demo password. Before enabling any
-public login, implement and run a fail-closed account/password verification for
-all seeded accounts (including Studio), use persisted non-demo fixture passwords
-on every reseed path, and invalidate old sessions. An empty fresh database is
-not a seeded end-to-end staging environment. Do not expose login to inspect it.
+There is no automatic fixture seeding. The only seed path is the smoke-tenant
+reseed route, `POST /api/internal/reseed-acme`, which requires
+`OPERATOR_SECRET` in the scheduler operator header, seeds only the synthetic
+`acme` workspace and uses the configured non-demo smoke passwords. Call it
+through a loopback port-forward to `svc/together-app`.
 
-## Public ingress and smoke are a separate step
+## Public hosts and TLS
 
-The planned exact host is `together.51-91-58-195.sslip.io`. With the current
-`APP_BASE_DOMAIN`, it is the base host, not the seeded `acme` tenant. The actual
-resolver returns no tenant there without an explicit tenant header or a domain
-mapping; browser flows and generated links do not acquire that header. The
-normal tenant/platform hosts would be `acme.together.51-91-58-195.sslip.io` and
-`start.together.51-91-58-195.sslip.io`. This slice does not serve or certify them.
-Do not silently remove tenant assertions, switch single-tenant mode or claim the
-single planned host passes the existing staging smoke.
+The Ingress serves exactly three hosts, all on the app port:
 
-A follow-up must settle real host routing and every required exact TLS host,
-then validate ACME **HTTP-01 with the staging issuer first**, followed by the
-trusted issuer, for the exact planned host. Neither HTTP-01 nor this slice
-provides wildcard TLS; wildcard DNS is not a solution to that separate problem.
-No public ingress enablement manifest is included until these prerequisites,
-credential checks, solver budget and runtime checks are resolved.
+- `together.51-91-58-195.sslip.io`, the base host;
+- `acme.together.51-91-58-195.sslip.io`, the seeded tenant;
+- `start.together.51-91-58-195.sslip.io`, the platform host.
+
+Certificates come from cert-manager over ACME HTTP-01 through the
+`letsencrypt` ClusterIssuer, into the `together-app-tls` Secret. Issuance was
+first validated for the same three hosts with `letsencrypt-staging`. HTTP-01
+gives no wildcard certificate, so a new tenant host needs its own rule and TLS
+entry. The `togethercommunity.app` staging hosts keep pointing at the existing
+staging environment until a deliberate cutover.
+
+## Smoke is a separate step
 
 Before opting in a new CI route, isolate it from the Vercel bypass secret, reject
 arbitrary dispatch origins and credential-bearing redirects, provide dedicated
@@ -134,8 +139,6 @@ Targeted contracts require local `kubectl` (Kustomize only) and `jq`:
 pnpm --dir app exec vitest run config-regression/staging-kubernetes.test.ts config-regression/staging-smoke-workflow.test.ts config-regression/kubernetes-environment.test.ts config-regression/k3s-release.test.ts --maxWorkers=1
 ```
 
-After owner-only workload deployment becomes separately ready, initial HTTP
-verification must stay behind an authenticated, loopback-only port-forward and
-send **no credentials**, testing only health/live, readiness, build SHA and
-observed fingerprint. That is not public ingress or full smoke acceptance.
-No deployment command is ready until the unresolved prerequisites above are met.
+After a deployment, check `/api/health` on each public host: HTTP 200 over a
+verified certificate, the expected build commit, database up and schema
+current. That is not full smoke acceptance.

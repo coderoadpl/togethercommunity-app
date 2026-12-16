@@ -2,12 +2,13 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../base/together/app
+  - ingress.yaml
 components:
   - ../../../components/suspend-app-crons
 images:
   - name: ghcr.io/coderoadpl/togethercommunity-app
     newName: ghcr.io/coderoadpl/togethercommunity-app-staging
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    digest: sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11
 configMapGenerator:
   - name: together-site-config
     namespace: together
@@ -21,8 +22,8 @@ configMapGenerator:
       - KSEF_ENVIRONMENT=test
       - EMAIL_PROVIDER=smtp
       - EMAIL_FROM=staging@togethercommunity.app
-      - SMTP_HOST=127.0.0.1
-      - SMTP_PORT=9
+      - SMTP_HOST=together-staging-mail-sink
+      - SMTP_PORT=1025
       - AUTH_TRUSTED_PROXY_HEADER=direct
 patches:
   - path: deployment.yaml

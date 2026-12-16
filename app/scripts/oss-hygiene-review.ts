@@ -77,51 +77,57 @@ function splitPatch(patch: Patch, limit: number): Patch[] {
   return pieces;
 }
 
+function indexedPart(part: ReviewPart, index: number, total: number): ReviewPart {
+  const listing = part.files.map((file) => `${file.name}\t${String(bytes(file.content))} bytes`).join('\n');
+  const content = `Part ${String(index + 1)} of ${String(total)}\nRead every file listed below completely.\n${listing}\n\nPart paths (JSON strings):\n${part.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
+  return { ...part, files: [{ name: 'index.txt', content }, ...part.files] };
+}
+
 export function partitionChange(change: Change): ReviewPart[] {
+  const emptyPart = (): ReviewPart => ({ files: [{ name: 'transient-additions.patch', content: '\n' }], paths: [] });
   const parts: ReviewPart[] = [{ files: [
     { name: 'commit-messages.txt', content: change.messages + '\n' },
     { name: 'pull-request.txt', content: change.pullRequest + '\n' },
     { name: 'skipped.txt', content: change.skipped.join('\n') + '\n' },
-  ], paths: change.paths }];
-  const budget = INPUT_BYTE_CAP - 12_000;
-  const size = (part: ReviewPart) => part.files.reduce((sum, file) => sum + bytes(file.content), 0);
-  if (size(parts[0] ?? { files: [], paths: [] }) > budget) throw new Error('Review metadata exceeds the bounded input size.');
+    { name: 'change-paths.txt', content: change.paths.map((path) => JSON.stringify(path)).join('\n') + '\n' },
+    ...emptyPart().files,
+  ], paths: [] }];
+  const size = (part: ReviewPart) => indexedPart(part, parts.length - 1, MAX_PARTS).files.reduce((sum, file) => sum + bytes(file.content), 0);
+  if (parts.some((part) => size(part) > INPUT_BYTE_CAP)) throw new Error('Review metadata exceeds the bounded input size.');
   const chunks = [
-    ...change.patches.flatMap((patch) => splitPatch(patch, budget - bytes(JSON.stringify(patch.path)) - 20).map((piece) => ({ ...piece, transient: false }))),
-    ...change.transient.flatMap((patch) => splitPatch(patch, budget - bytes(JSON.stringify(patch.path)) - 20).map((piece) => ({ ...piece, transient: true }))),
+    ...change.patches.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: false }))),
+    ...change.transient.flatMap((patch) => splitPatch(patch, INPUT_BYTE_CAP).map((piece) => ({ ...piece, transient: true }))),
   ];
   let sequence = 0;
   while (chunks.length) {
     const chunk = chunks.shift();
     if (chunk === undefined) throw new Error('Missing chunk');
-    let part = parts.at(-1);
+    const part = parts.at(-1);
     if (part === undefined) throw new Error('Missing part');
-    const label = `Path: ${JSON.stringify(chunk.path)}\n`;
-    const room = budget - size(part) - bytes(label);
-    if (bytes(chunk.content) > room) {
+    const candidate: ReviewPart = { files: part.files.map((file) => ({ ...file })), paths: [...new Set([...part.paths, chunk.path])] };
+    const content = `Path: ${JSON.stringify(chunk.path)}\n${chunk.content}`;
+    if (chunk.transient) {
+      const existing = candidate.files.find((file) => file.name === 'transient-additions.patch');
+      if (existing === undefined) throw new Error('Missing transient file');
+      existing.content += content;
+    } else candidate.files.push({ name: `patches/${String(sequence + 1).padStart(4, '0')}.patch`, content });
+    const overflow = size(candidate) - INPUT_BYTE_CAP;
+    if (overflow > 0) {
+      const room = bytes(chunk.content) - overflow;
       if (room >= 2000) {
         chunks.unshift(...splitPatch(chunk, room).map((piece) => ({ ...piece, transient: chunk.transient })));
         continue;
       }
-      part = { files: [], paths: change.paths }; parts.push(part);
+      if (!part.paths.length && parts.length > 1) throw new Error('Review manifest exceeds the bounded input size.');
+      parts.push(emptyPart());
+      if (parts.length > MAX_PARTS) throw new Error('OSS hygiene AI input exceeds eight parts; maintainer review is required.');
+      chunks.unshift(chunk);
+      continue;
     }
-    if (parts.length > MAX_PARTS) throw new Error('OSS hygiene AI input exceeds eight parts; maintainer review is required.');
+    parts[parts.length - 1] = candidate;
     sequence += 1;
-    const content = label + chunk.content;
-    if (chunk.transient) {
-      const existing = part.files.find((file) => file.name === 'transient-additions.patch');
-      if (existing) existing.content += content;
-      else part.files.push({ name: 'transient-additions.patch', content });
-    } else part.files.push({ name: `patches/${String(sequence).padStart(4, '0')}.patch`, content });
   }
-  for (const [index, part] of parts.entries()) {
-    if (!part.files.some((file) => file.name === 'transient-additions.patch')) part.files.push({ name: 'transient-additions.patch', content: '\n' });
-    const listing = part.files.map((file) => `${file.name}\t${String(bytes(file.content))} bytes`).join('\n');
-    const content = `Part ${String(index + 1)} of ${String(parts.length)}\nRead every file listed below completely.\n${listing}\n\nChange paths (JSON strings):\n${change.paths.map((path) => JSON.stringify(path)).join('\n')}\n`;
-    part.files.unshift({ name: 'index.txt', content });
-    if (size(part) > INPUT_BYTE_CAP) throw new Error('Review manifest exceeds the bounded input size.');
-  }
-  return parts;
+  return parts.map((part, index) => indexedPart(part, index, parts.length));
 }
 
 export function allPartsPassed(outcomes: readonly string[], expected: number): boolean {
@@ -129,14 +135,12 @@ export function allPartsPassed(outcomes: readonly string[], expected: number): b
     && outcomes.length === expected && outcomes.every((outcome) => outcome === 'pass');
 }
 
-export function aiDisposition(event: unknown, eventName: string, repository: string, openPr = false): 'evaluate' | 'fork' | 'metadata-only' | 'open-pr' | 'outside-repository' {
+export function aiDisposition(event: unknown, eventName: string, repository: string, openPr = false): 'evaluate' | 'fork' | 'open-pr' | 'outside-repository' {
   if (!record(event)) throw new Error('Invalid event');
   if (eventName === 'pull_request_target') {
     const pr = event.pull_request;
     if (!record(pr) || !record(pr.head) || !record(pr.head.repo) || !record(pr.base) || !record(pr.base.repo)) throw new Error('Invalid pull request');
     if (pr.head.repo.full_name !== pr.base.repo.full_name) return 'fork';
-    const changes = record(event.changes) ? event.changes : {};
-    if (event.action === 'edited' && !('title' in changes) && !('body' in changes)) return 'metadata-only';
     return 'evaluate';
   }
   if (repository !== 'coderoadpl/togethercommunity-app') return 'outside-repository';
@@ -177,13 +181,14 @@ function prepare(): void {
   const root = process.cwd();
   if (!process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP is required');
   const directory = join(process.env.RUNNER_TEMP, 'oss-hygiene-input');
-  const parts = partitionChange(changeInput());
+  const change = changeInput();
+  const parts = partitionChange(change);
   const index = Number(process.env.PART) - 1;
   const part = parts[index];
   if (part === undefined || !Number.isSafeInteger(index) || parts.length !== Number(process.env.PART_COUNT)) throw new Error('Invalid part');
   mkdirSync(join(directory, 'patches'), { recursive: true });
   for (const file of part.files) writeFileSync(join(directory, file.name), file.content);
-  writeFileSync(join(process.env.RUNNER_TEMP, 'oss-hygiene-manifest.json'), JSON.stringify(part.paths));
+  writeFileSync(join(process.env.RUNNER_TEMP, 'oss-hygiene-manifest.json'), JSON.stringify(change.paths));
   const hook = join(root, '.github', 'scripts', 'review-tool-policy.sh');
   const settings = join(process.env.RUNNER_TEMP, 'oss-hygiene-settings.json');
   writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `bash ${JSON.stringify(hook)}` }] }] } }));

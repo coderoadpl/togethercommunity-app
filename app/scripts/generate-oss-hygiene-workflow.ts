@@ -276,6 +276,7 @@ ${slots.map((slot) => `          OUTCOME_${String(slot)}: ${expression(`steps.cl
           MODE: \${{ needs.oss-hygiene-plan.outputs.mode }}
           COUNT: \${{ needs.oss-hygiene-plan.outputs.count }}
           PARTS_RESULT: \${{ needs.oss-hygiene-parts.result }}
+          EVENT_NAME: \${{ github.event_name }}
         run: |
           test "$PLAN_RESULT" = success
           test "$PLANNED" = true
@@ -283,7 +284,8 @@ ${slots.map((slot) => `          OUTCOME_${String(slot)}: ${expression(`steps.cl
             evaluate)
               [[ "$COUNT" =~ ^[1-8]$ ]] && test "$PARTS_RESULT" = success
               ;;
-            metadata-only|open-pr|outside-repository)
+            open-pr|outside-repository)
+              test "$EVENT_NAME" = push
               test "$PARTS_RESULT" = skipped
               printf '%s\\n' 'OSS hygiene AI: no model evaluation for this event.'
               ;;

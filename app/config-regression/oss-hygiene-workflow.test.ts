@@ -100,9 +100,8 @@ describe('independent OSS hygiene workflow', () => {
     const scan = workflow.jobs['oss-hygiene-deterministic']?.steps.find((entry) => entry.id === 'scan');
     expect(scan?.env?.OSS_HYGIENE_PRIVATE_TERMS).toContain('github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name');
     expect(aiDisposition(event(false), 'pull_request_target', 'example/product')).toBe('fork');
-    expect(aiDisposition(event(true, {}, 'edited'), 'pull_request_target', 'example/product')).toBe('metadata-only');
-    expect(aiDisposition(event(true, { base: {} }, 'edited'), 'pull_request_target', 'example/product')).toBe('metadata-only');
-    for (const field of ['title', 'body']) expect(aiDisposition(event(true, { [field]: {} }, 'edited'), 'pull_request_target', 'example/product')).toBe('evaluate');
+    expect(aiDisposition(event(true, {}, 'edited'), 'pull_request_target', 'example/product')).toBe('evaluate');
+    for (const field of ['base', 'title', 'body']) expect(aiDisposition(event(true, { [field]: {} }, 'edited'), 'pull_request_target', 'example/product')).toBe('evaluate');
     expect(aiDisposition({}, 'push', 'coderoadpl/togethercommunity-app', true)).toBe('open-pr');
     expect(aiDisposition({}, 'push', 'coderoadpl/togethercommunity-app', false)).toBe('evaluate');
     expect(aiDisposition({}, 'push', 'example/fork')).toBe('outside-repository');
@@ -117,7 +116,7 @@ describe('independent OSS hygiene workflow', () => {
     expect(parts?.strategy).toEqual({ 'fail-fast': false, 'max-parallel': 2, matrix: '${{ fromJSON(needs.oss-hygiene-plan.outputs.matrix) }}' });
     expect(parts?.steps.at(-1)?.run).toContain('test "$VERDICT" = pass');
     const gate = workflow.jobs['oss-hygiene-ai']?.steps[0]?.run ?? '';
-    const env = { PLAN_RESULT: 'success', PLANNED: 'true', MODE: 'evaluate', COUNT: '5', PARTS_RESULT: 'success' };
+    const env = { PLAN_RESULT: 'success', PLANNED: 'true', MODE: 'evaluate', COUNT: '5', PARTS_RESULT: 'success', EVENT_NAME: 'pull_request_target' };
     expect(runShell(gate, env).status).toBe(0);
     for (const state of ['failure', 'cancelled', 'skipped', '']) {
       expect(runShell(gate, { ...env, PARTS_RESULT: state }).status).not.toBe(0);
@@ -129,7 +128,27 @@ describe('independent OSS hygiene workflow', () => {
     const fork = runShell(gate, { ...env, MODE: 'fork', PARTS_RESULT: 'skipped' });
     expect(fork.status).toBe(1);
     expect(fork.stdout.trim()).toBe('OSS hygiene AI: a maintainer must import this change onto a branch of this repository.');
-    for (const mode of ['metadata-only', 'open-pr', 'outside-repository']) expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'skipped' }).status).toBe(0);
+    expect(workflow.jobs['oss-hygiene-ai']?.steps[0]?.env?.EVENT_NAME).toBe('${{ github.event_name }}');
+    for (const mode of ['metadata-only', 'open-pr', 'outside-repository']) {
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'skipped' }).status).not.toBe(0);
+    }
+    for (const mode of ['open-pr', 'outside-repository']) {
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'skipped', EVENT_NAME: 'push' }).status).toBe(0);
+    }
+  });
+
+  it('requires evaluated replacement parts after synchronize is cancelled by an edited base', () => {
+    const gate = workflow.jobs['oss-hygiene-ai']?.steps[0]?.run ?? '';
+    const sequence = [event(true, {}, 'synchronize'), event(true, { base: {} }, 'edited')];
+    const env = { PLAN_RESULT: 'success', PLANNED: 'true', COUNT: '2', EVENT_NAME: 'pull_request_target' };
+    for (const delivery of sequence) {
+      const mode = aiDisposition(delivery, 'pull_request_target', 'example/product');
+      expect(mode).toBe('evaluate');
+      for (const state of ['cancelled', 'skipped', 'failure', '']) {
+        expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: state }).status).not.toBe(0);
+      }
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'success' }).status).toBe(0);
+    }
   });
 
   it('uses the seven-slot ladder in each part without publishing model text', () => {
@@ -211,6 +230,27 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     expect(allPartsPassed(outcomes, parts.length)).toBe(false);
     expect(allPartsPassed(outcomes.slice(0, -1), parts.length)).toBe(false);
     expect(partitionChange(change)).toEqual(parts);
+  });
+
+  it('charges real per-part indexes for 650 kB across 200 paths and keeps change path validation', () => {
+    const change = changeFixture(Array.from({ length: 200 }, (_, index) => ({
+      path: `docs/ordinary-contribution-file-${String(index).padStart(3, '0')}.txt`,
+      content: `diff --git a b\n@@ -0,0 +1,190 @@\n${'+generic content\n'.repeat(190)}`,
+    })));
+    expect(change.patches.reduce((sum, patch) => sum + Buffer.byteLength(patch.content), 0)).toBeGreaterThanOrEqual(650_000);
+    const parts = partitionChange(change);
+    expect(parts.length).toBeLessThanOrEqual(8);
+    expect(parts.flatMap((part) => part.files).filter((file) => file.name === 'change-paths.txt')).toHaveLength(1);
+    expect(parts[0]?.files.find((file) => file.name === 'change-paths.txt')?.content).toBe(change.paths.map((path) => JSON.stringify(path)).join('\n') + '\n');
+    for (const part of parts) {
+      expect(part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0)).toBeLessThanOrEqual(INPUT_BYTE_CAP);
+      const index = part.files[0]?.content ?? '';
+      for (const path of change.paths) expect(index.includes(JSON.stringify(path))).toBe(part.paths.includes(path));
+      expect(part.paths.length).toBeLessThan(change.paths.length);
+    }
+    const valid = change.paths.at(-1) ?? '';
+    const verdict = JSON.stringify({ findings: [{ path: valid, kind: 'credential' }, { path: 'unrelated.txt', kind: 'credential' }] });
+    expect(safeVerdictReport(verdict, change.paths)).toBe(`credential: ${valid}\ncredential: &lt;unverified-path&gt;`);
   });
 
   it('splits oversized per-path hunks and fails closed above eight parts', () => {

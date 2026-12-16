@@ -153,8 +153,10 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
     expect(name).toHaveValue(failure === 'empty name' ? '' : 'Changed name');
     expect(posts).toBe(failure === 'empty name' ? 0 : 1);
-    if (failure === 'empty name') await waitFor(() => expect(name).toHaveFocus());
-    else expect(screen.getByRole('alert')).toBeVisible();
+    if (failure === 'empty name') {
+      await waitFor(() => expect(name).toHaveFocus());
+      expect(screen.getByRole('alert')).toHaveTextContent(en.common.requiredField);
+    } else expect(screen.getByRole('alert')).toBeVisible();
   });
 
   it('uploads an attachment directly to storage and completes the lesson record', async () => {

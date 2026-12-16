@@ -591,7 +591,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   };
   const save = async (navigateAfter = true): Promise<boolean> => {
     if (pending) return false;
-    if (name.trim().length === 0) { navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
+    if (name.trim().length === 0) { setValidationError(t.common.requiredField); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     if (lesson !== null && (!modules.isSuccess || !references.isSuccess)) { setValidationError(t.studioEditor.usageUnavailable); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     setValidationError(null);
     const parsed = parseBlocks(blocks, t);

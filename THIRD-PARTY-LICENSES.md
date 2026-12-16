@@ -92,8 +92,8 @@ under GPL and LGPL terms, loaded as unmodified, separately packaged shared
 libraries. The extension approved in the same review covers the unmodified CA
 certificate bundle from `ca-certificates` (Mozilla certificate data, MPL-2.0),
 with its copyright notice and exact source version, and the Debian licence
-texts from `base-files`. The record holds the approved SHA, review link, date,
-full scope and conditions. Any other copyleft dependency, including any AGPL
+texts from `base-files`. The record lists the permitted libraries and their
+notice obligations. Any other copyleft dependency, including any AGPL
 library, needs a new dated decision.
 
 The image recipe specifies the following runtime inventory, which does not

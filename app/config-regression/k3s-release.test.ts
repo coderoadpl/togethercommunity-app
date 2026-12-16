@@ -364,6 +364,7 @@ describe('K3s release artifacts', () => {
     expect(licenses).toContain('**Backup image / system libraries (approved 2026-12-14).**');
     expect(licenses).toContain('[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) records the owner-approved exception for its closed list of Debian system libraries under GPL and LGPL terms, loaded as unmodified, separately packaged shared libraries.');
     expect(licenses).toContain('The extension approved in the same review covers the unmodified CA certificate bundle from `ca-certificates` (Mozilla certificate data, MPL-2.0), with its copyright notice and exact source version, and the Debian licence texts from `base-files`.');
+    expect(licenses).toContain('The record lists the permitted libraries and their notice obligations.');
     expect(licenses).not.toContain('libvips is the one copyleft entry');
     const closedList = decision.split('This repository narrows the exception to this closed')[1]?.split('- The notices in the image')[0];
     expect(closedList).toBeDefined();

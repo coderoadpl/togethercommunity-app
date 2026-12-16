@@ -534,9 +534,7 @@ Member removal cancels Stripe subscriptions before pseudonymization in
 [`core/server/usecases/members.ts`](../core/server/usecases/members.ts). The
 Stripe adapter performs immediate provider cancellation and treats missing or
 already canceled subscriptions as settled
-([`adapters/payment/stripe.ts`](../adapters/payment/stripe.ts)). The retention
-and retry behavior is documented in
-[`docs/member-erasure.md`](member-erasure.md).
+([`adapters/payment/stripe.ts`](../adapters/payment/stripe.ts)).
 
 Cancellation failures do not block erasure. The response includes
 `subscriptionCancellations`, the server logs failures with the

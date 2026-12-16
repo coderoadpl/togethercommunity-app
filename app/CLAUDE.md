@@ -92,6 +92,7 @@ changed by #450 and re-recorded in #452.
 
 Operators of a hosted instance keep environment-specific instructions in an
 untracked `CLAUDE.local.md` at the repository root.
+Monitors alert only through the [alert gate](docs/runtime-checks.md#alert-gate-algorithm).
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 

@@ -16,3 +16,4 @@ app/coverage/
 .vercel
 .env*
 .git-commit-msg.txt
+CLAUDE.local.md

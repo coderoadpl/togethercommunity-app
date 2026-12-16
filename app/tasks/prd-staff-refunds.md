@@ -355,9 +355,10 @@ guard against refunding more than the charge.
 
 ## Success metrics
 
-- Refund two synthetic paid, unshipped provider-test orders from Studio: both end
-  `succeeded`, read `refunded`, leave the packing list, return stock and produce
-  the expected buyer e-mail in a controlled test transport.
+- Refund two synthetic paid, unshipped provider-test orders from Studio: prove the
+  provider refund call and state transitions; both end `succeeded`, read `refunded`
+  and leave the packing list, with no stock change and no buyer message. Controlled
+  application-level fixtures separately cover stock return and the buyer e-mail.
 - No duplicate refund in the provider's dashboard for any test of FR-5.
 
 ## Decisions taken for the owner

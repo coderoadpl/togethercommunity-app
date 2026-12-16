@@ -473,7 +473,10 @@ By default the Node server runs the in-process tickers outside test mode.
 Set `NODE_BACKGROUND_TICKERS_ENABLED=false` when your deployment uses CronJobs
 instead, and ensure the scheduler is active. Tickers cannot replace all scheduled
 HTTP calls: those also drain notification fan-out and purge rate-limit windows,
-and three endpoints have no ticker at all.
+and three endpoints have no ticker at all. The packaged base sets
+`NODE_BACKGROUND_TICKERS_ENABLED=false`, and the bundled overlays include
+`suspend-app-crons`, which suspends every CronJob. Enable one scheduler before
+scheduled work runs: remove that component or set `suspend: false` on the CronJobs.
 
 ## Routing
 

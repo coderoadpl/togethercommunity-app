@@ -181,6 +181,11 @@ missing variable. Always inspect skip reasons alongside a green result.
 
 ## Purchase end-to-end on a deployed host
 
+Set `PURCHASE_E2E_ENVIRONMENT=staging|production` explicitly; the runner does not
+infer the mode from the URL. Staging also requires
+`VERCEL_AUTOMATION_BYPASS_SECRET` for protection bypass, forwarded only to the
+independently validated staging origin.
+
 Run `pnpm run e2e:purchase:remote` only against a synthetic fixture. Explicitly
 set `PURCHASE_E2E_BASE_URL` to the production or staging fixture origin under
 the fixed platform domain defined in `scripts/purchase-e2e.ts`. The runner

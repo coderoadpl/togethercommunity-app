@@ -81,7 +81,10 @@ BLOCKING rules; report an introduced violation even when ordinary tests pass:
    tenant BYO secrets, secure origins/cookies and environment isolation. Review
    jobs receive only their own review credentials and a scoped GitHub token,
    never deployment, database, smoke or alert credentials. AI PASS does not
-   authorize deployment or bypass an operator's release safeguards.
+   authorize deployment or bypass an operator's release safeguards. Existing deployment,
+   smoke, alert and release credentials stay in the jobs that hold them; a change
+   that grants one to another job, or exposes a hosting or production database
+   credential to CI or agents, is BLOCKING.
 6. Migrations: Drizzle history under app/drizzle is append-only. New SQL requires
    its matching meta/_journal.json entry, unique contiguous four-digit prefix,
    matching tag/idx and strictly increasing when; preserve existing SQL bytes,

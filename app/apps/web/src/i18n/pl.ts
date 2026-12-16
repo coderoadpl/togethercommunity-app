@@ -4347,14 +4347,12 @@ export const pl: Messages = {
   publicAccess: {
     heading: 'Dostęp publiczny',
     intro:
-      'Zdecyduj, co zobaczą odwiedzający bez logowania: które kursy są widoczne publicznie i która z publicznych przestrzeni otwiera stronę główną. Publiczny podgląd pojedynczej przestrzeni włączysz w jej ustawieniach.',
+      'Wybierz, która z publicznych przestrzeni otwiera stronę główną dla odwiedzających bez logowania, i sprawdź, które kursy są widoczne publicznie. Widoczność kursu zmienisz w edytorze kursu. Publiczny podgląd pojedynczej przestrzeni włączysz w jej ustawieniach.',
     homeSpaceLabel: 'Przestrzeń startowa dla odwiedzających',
     homeSpaceUnset: 'Brak',
     homeSpaceHint:
       'Do wyboru są tylko aktywne przestrzenie widoczne publicznie. Bez przestrzeni startowej odwiedzający zobaczą same kafelki.',
     coursesHeading: 'Kursy widoczne publicznie',
-    coursesHint:
-      'Zaznaczone kursy zobaczą odwiedzający bez logowania. Lekcje pozostają zablokowane do zakupu.',
     coursesEmpty: 'Nie masz jeszcze żadnego kursu.',
     coursesLoading: 'Ładowanie kursów…',
     save: 'Zapisz dostęp publiczny',

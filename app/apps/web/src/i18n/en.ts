@@ -4290,14 +4290,12 @@ export const en: Messages = {
   publicAccess: {
     heading: 'Public access',
     intro:
-      'Choose what anonymous visitors see before signing in: which courses are publicly visible and which public space opens your home page. Public read-only access for a single space is switched on in that space’s own settings.',
+      'Choose which public space opens your home page for visitors who are not signed in, and see which courses are publicly visible. Course visibility is changed on each course. Public read-only access for a single space is switched on in that space’s own settings.',
     homeSpaceLabel: 'Home space for visitors',
     homeSpaceUnset: 'None',
     homeSpaceHint:
       'Only active publicly readable spaces can be picked. Without one, visitors land on the tiles alone.',
     coursesHeading: 'Publicly visible courses',
-    coursesHint:
-      'Checked courses show up for visitors who are not signed in. Lessons stay locked until purchase.',
     coursesEmpty: 'You have no courses yet.',
     coursesLoading: 'Loading courses…',
     save: 'Save public access',
@@ -4475,7 +4473,7 @@ export const en: Messages = {
     temporary: 'Temporary (302)',
     originImport: 'Import',
     originManual: 'Manual',
-    locked: 'Source protected',
+    locked: 'Locked source',
     neverHit: 'Never',
     lockedLabel: 'Lock source path',
     lockedHint: 'A locked source path can be retargeted, but it cannot be deleted.',

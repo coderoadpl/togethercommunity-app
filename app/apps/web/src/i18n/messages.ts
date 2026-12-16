@@ -3592,7 +3592,6 @@ export interface Messages {
     homeSpaceUnset: string;
     homeSpaceHint: string;
     coursesHeading: string;
-    coursesHint: string;
     coursesEmpty: string;
     coursesLoading: string;
     save: string;

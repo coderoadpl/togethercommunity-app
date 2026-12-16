@@ -202,7 +202,7 @@ when a Polish label exists, such as klucz ograniczony (restricted key).
 
 | Concept | English | Polish |
 |---|---|---|
-| Telemetry integration tab | Statistics | Statystyki |
+| Telemetry connection in Integrations | Campaign statistics store | Magazyn statystyk kampanii |
 | Customer-controlled analytics database | Statistics store | Magazyn statystyk |
 | MongoDB connection URI | Connection string | Ciąg połączenia |
 | Outbound platform networking | Outbound IP address | Wychodzący adres IP |

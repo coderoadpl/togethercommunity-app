@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
-export const NO_INSET = '0px';
+const NO_INSET = '0px';
 
 interface BottomInsetValue {
   inset: string;

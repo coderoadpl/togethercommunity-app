@@ -39,6 +39,12 @@ describe('i18n dictionaries', () => {
     expect(messages.marketing.activity.title).toBe(messages.sections.marketingActivity);
   });
 
+  it('describes archived contacts without claiming list assignment', () => {
+    expect(en.directory.contactArchived).toBe('This address is archived and was not restored.');
+  });
+  it('names both legal settings destinations', () => {
+    expect(en.directory.legalSettingsLink).toBe('Terms and privacy policy →');
+  });
   it.each([
     'team.admin_invited',
     'team.admin_activated',

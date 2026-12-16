@@ -1221,6 +1221,22 @@ export interface Messages {
     revenue30Days: string;
     activeSubscriptions: string;
     orders30Days: string;
+    quickActions: string;
+    createProduct: string;
+    createCampaign: string;
+    createSalesLink: string;
+    todo: string;
+    toPack: string;
+    invoiceRequests: string;
+    contentReports: string;
+    decisions: string;
+    heldInvoices: string;
+    heldDerived: string;
+    atLeast: (params: { count: number }) => string;
+    scanLimited: string;
+    scanUnstable: (params: { count: number }) => string;
+    queueFailed: string;
+    scanFailed: string;
   };
   onboarding: {
     title: string;
@@ -2819,6 +2835,21 @@ export interface Messages {
     allLessons: string;
   };
   members: {
+    noAccess: string;
+    grantAnother: string;
+    grantComplete: string;
+    selectPage: string;
+    selectMember: (params: { email: string }) => string;
+    rowActions: (params: { email: string }) => string;
+    selectedCount: (params: { count: number }) => string;
+    clearSelection: string;
+    auditSettingsLink: string;
+    bulkProgress: (params: { done: number; total: number }) => string;
+    bulkSkipped: (params: { count: number }) => string;
+    bulkStopped: string;
+    accessTab: string;
+    progressTab: string;
+    copiesTab: string;
     heading: string;
     add: string;
     adding: string;
@@ -3905,6 +3936,17 @@ export interface Messages {
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {
+    importMenu: string;
+    importOrderHint: string;
+    addContact: string;
+    noList: string;
+    addContactConsentHint: string;
+    contactInvalid: string;
+    contactSavedListFailed: string;
+    contactUnchanged: string;
+    contactArchived: string;
+    legalScopeHint: string;
+    legalSettingsLink: string;
     activeConsent: string;
     activeGrant: string;
     loadCounts: string;

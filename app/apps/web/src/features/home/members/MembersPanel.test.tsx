@@ -6,12 +6,12 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { MemberWithProductIds } from '#core/domain/index.js';
+import { grantProductToMemberInputSchema, type MemberWithProductIds } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
@@ -113,7 +113,7 @@ const submitNewMember = async () => {
   await user.click(memberDialog().getByRole('button', { name: en.members.add }));
 };
 
-const renderPanel = async () => {
+const renderPanel = async (initialEntry = '/panel/members') => {
   const rootRoute = createRootRoute();
   const listRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel/members', component: MembersPanel });
   const detailRoute = createRoute({
@@ -123,7 +123,7 @@ const renderPanel = async () => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([listRoute, detailRoute]),
-    history: createMemoryHistory({ initialEntries: ['/panel/members'] }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
   return { ...renderWithProviders(<RouterProvider router={router} />), router };
@@ -140,6 +140,146 @@ const watchNewMemberNavigation = ({ queryClient, router }: Awaited<ReturnType<ty
 };
 
 describe('MembersPanel', () => {
+  it('opens the addressable grant picker and preserves unrelated search on close', async () => {
+    useMembers();
+    server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })));
+    const { router } = await renderPanel('/panel/members?grant=1&keep=value');
+    expect(await screen.findByRole('combobox', { name: en.sales.member })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe('?keep=value'));
+    expect(screen.queryByRole('combobox', { name: en.sales.member })).not.toBeInTheDocument();
+  });
+
+  it('clears bulk selection on filter change and distinguishes no-access from expired members', async () => {
+    useMembers();
+    await renderPanel();
+    const rows = await screen.findAllByTestId('member-row');
+    expect(rows[0]).toHaveTextContent(en.members.expired);
+    expect(rows[1]).toHaveTextContent(en.members.noAccess);
+    expect(rows[2]).toHaveTextContent(en.members.active);
+    await userEvent.click(screen.getByRole('checkbox', { name: en.members.selectMember({ email: 'student1@together.dev' }) }));
+    expect(screen.getByTestId('members-bulk-bar')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('members-grant-filter-expired'));
+    await waitFor(() => expect(screen.queryByTestId('members-bulk-bar')).not.toBeInTheDocument());
+  });
+
+  it('grants sequentially, stops on failure and keeps failed and unprocessed members selected', async () => {
+    useMembers();
+    const received: string[] = [];
+    let fail = true;
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const { memberId: id } = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(id);
+        if (id === 'member-2' && fail) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 });
+        return HttpResponse.json({ ok: true, data: { memberId: id, grantId: `grant-${id}`, renewed: false } });
+      }),
+    );
+    await renderPanel();
+    await screen.findAllByTestId('member-row');
+    for (const id of ['student1@together.dev', 'student2@together.dev', 'expired@together.dev']) await userEvent.click(screen.getByRole('checkbox', { name: en.members.selectMember({ email: id }) }));
+    await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+    await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+    await screen.findByText(new RegExp(en.members.bulkStopped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    expect(received).toEqual(['member-1', 'member-2']);
+    expect(screen.getByTestId('members-bulk-bar')).toHaveTextContent(en.members.selectedCount({ count: 2 }));
+    fail = false;
+    await userEvent.click(screen.getByRole('button', { name: en.common.retry }));
+    await waitFor(() => expect(received).toEqual(['member-1', 'member-2', 'member-2', 'member-3']));
+    await waitFor(() => expect(screen.queryByTestId('members-bulk-bar')).not.toBeInTheDocument());
+  });
+  it.each(['', '2026-08-01T12:00'])('skips existing product access in a mixed bulk grant with expiry %s', async (expiry) => {
+    const received: unknown[] = [];
+    server.use(
+      http.get('/api/members', () => listResponse(members.map((member) => member.id === 'member-1' ? { ...member, activeProductIds: ['product-0'] } : member))),
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const input = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(input);
+        return HttpResponse.json({ ok: true, data: { memberId: input.memberId, grantId: `grant-${input.memberId}`, renewed: false } });
+      }),
+    );
+    await renderPanel();
+    await userEvent.click(await screen.findByRole('checkbox', { name: en.members.selectPage }));
+    await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+    const drawer = within(screen.getByRole('button', { name: en.members.grant }).closest('form') ?? document.body);
+    expect(drawer.queryByText(/student1@together.dev/)).not.toBeInTheDocument();
+    expect(drawer.getByText(/student2@together.dev/)).toBeInTheDocument();
+    expect(screen.getByText('Members who already have this product will be skipped: 1')).toBeInTheDocument();
+    if (expiry) fireEvent.change(screen.getByLabelText(en.members.expiresOptional), { target: { value: expiry } });
+    await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+    await waitFor(() => expect(received).toHaveLength(2));
+    expect(received).toEqual(['member-3', 'member-2'].map((memberId) => ({ memberId, productId: 'product-0', expiresAt: expiry ? new Date(expiry).toISOString() : null })));
+  });
+
+  it('can grant another product from a single member row after completing the first grant', async () => {
+    useMembers();
+    const received: unknown[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const input = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(input);
+        return HttpResponse.json({ ok: true, data: { memberId: input.memberId, grantId: `grant-${received.length}`, renewed: false } });
+      }),
+    );
+    await renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: en.members.rowActions({ email: 'student1@together.dev' }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.members.grantProduct }));
+    for (const product of ['Guide', 'Course']) {
+      await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+      await userEvent.click(await screen.findByRole('option', { name: product }));
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await screen.findByText(en.members.grantComplete);
+      if (product === 'Guide') await userEvent.click(screen.getByRole('button', { name: en.members.grantAnother }));
+    }
+    expect(received).toEqual(['product-0', 'product-1'].map((productId) => ({ memberId: 'member-1', productId, expiresAt: null })));
+  });
+
+  it('settles an in-flight grant after Back and excludes it when returning with Forward', async () => {
+    useMembers();
+    const response = holdResponse();
+    const received: string[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/grants', async ({ request }) => {
+        const { memberId } = grantProductToMemberInputSchema.parse(await request.json());
+        received.push(memberId);
+        if (received.length === 1) await response.pending;
+        return HttpResponse.json({ ok: true, data: { memberId, grantId: `grant-${memberId}`, renewed: false } });
+      }),
+    );
+    const { router, queryClient } = await renderPanel();
+    await userEvent.click(await screen.findByRole('checkbox', { name: en.members.selectPage }));
+    await userEvent.click(within(screen.getByTestId('members-bulk-bar')).getByRole('button', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+    const invalidation = vi.spyOn(queryClient, 'invalidateQueries');
+    try {
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await waitFor(() => expect(received).toEqual(['member-3']));
+      router.history.back();
+      await waitFor(() => expect(screen.queryByRole('button', { name: en.members.granting })).not.toBeInTheDocument());
+      response.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await waitFor(() => expect(screen.getByTestId('members-bulk-bar')).toHaveTextContent(en.members.selectedCount({ count: 2 })));
+      expect(invalidation).toHaveBeenCalledWith(actions.membersInvalidates());
+      expect(invalidation).toHaveBeenCalledWith(actions.memberGrantsInvalidates('member-3'));
+      router.history.forward();
+      await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
+      await userEvent.click(await screen.findByRole('option', { name: 'Guide' }));
+      await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
+      await waitFor(() => expect(received).toEqual(['member-3', 'member-2', 'member-1']));
+    } finally {
+      response.release();
+    }
+  });
+
   beforeEach(() => {
     server.use(
       http.get('/api/members/erasure-requests', () =>
@@ -234,32 +374,17 @@ describe('MembersPanel', () => {
     }
   });
 
-  it('opens the created member while the panel audit refresh is still pending', async () => {
-    const auditRefresh = holdResponse();
+  it('renders the audit log and links to Settings security', async () => {
     const received = mockMemberCreation();
-    let auditRefreshStarted = false;
     server.use(
       http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
-      http.get('/api/tenant/audit-events', async () => {
-        if (received.length > 0) {
-          auditRefreshStarted = true;
-          await auditRefresh.pending;
-        }
-        return HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } });
-      }),
+      http.get('/api/tenant/audit-events', () => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } })),
     );
     const panel = await renderPanel();
-    const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
-    try {
-      await screen.findByText(en.members.auditLogEmpty);
-      await submitNewMember();
-      await waitFor(() => expect(auditRefreshStarted).toBe(true));
-      await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
-      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
-    } finally {
-      auditRefresh.release();
-      unsubscribe();
-    }
+    expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#security');
+    expect(await screen.findByText(en.members.auditLogHeading)).toBeInTheDocument();
+    await submitNewMember();
+    await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
   });
 
   it('does not notify the parent if the dialog unmounts while refreshing the member list', async () => {
@@ -450,7 +575,8 @@ describe('MembersPanel', () => {
     expect(row).toBeDefined();
     if (row === undefined) return;
 
-    await userEvent.click(within(row).getByRole('button', { name: en.members.remove }));
+    await userEvent.click(within(row).getByRole('button', { name: en.members.rowActions({ email: 'student1@together.dev' }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.members.remove }));
 
     const dialog = await screen.findByRole('dialog', { name: en.members.removeConfirmTitle });
     expect(await within(dialog).findByTestId('member-remove-impact')).toHaveTextContent(

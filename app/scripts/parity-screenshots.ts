@@ -589,7 +589,7 @@ const captureCreatorPanel = async (
   await page.getByTestId('section-members').click();
   const memberRow = page.getByTestId('member-row').filter({ hasText: fixture.grantsMemberEmail }).first();
   await memberRow.waitFor({ state: 'visible', timeout: 20000 });
-  await memberRow.getByRole('button', { name: 'Manage' }).click();
+  await memberRow.getByRole('link').first().click();
   await page.getByRole('heading', { name: 'Granted products' }).waitFor({ state: 'visible', timeout: 20000 });
   const grantRows = page.getByTestId('grant-row');
   await grantRows.first().waitFor({ state: 'visible', timeout: 20000 });

@@ -27,7 +27,7 @@ const integrationFake = (workspace = 'acme') => {
   const endpoints: Array<{ url: string; secret: string }> = [];
   const configureStripe = vi.fn<ApiClient['configureStripe']>(async (input) => {
     const parsed = configureStripeInputSchema.parse(input);
-    const url = `https://${workspace}.togethercommunity.app/api/stripe/webhook?mode=${parsed.mode}`;
+    const url = `https://${workspace}.example.com/api/stripe/webhook?mode=${parsed.mode}`;
     endpoints.push({ url, secret: `signing-secret-${workspace}-${endpoints.length}` });
     fake.state.secretKeys = parsed.mode === 'test'
       ? ['stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId']
@@ -132,7 +132,7 @@ describe('manifest integrations', () => {
     const operator = { provisionOperatorTenant: vi.fn<ApiClient['provisionOperatorTenant']>(async () => err(forbidden())) };
     const input = { ...manifest, company: { integrations, settings: { invoiceSellerName: 'Acme' } }, shops: [
       { workspace: 'acme', products: [] },
-      { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@togethercommunity.app' } }, integrations: { stripe: { restrictedKeyEnv: 'SHOP_STRIPE_MISSING_KEY', mode: 'test' } }, products: [] },
+      { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@example.com' } }, integrations: { stripe: { restrictedKeyEnv: 'SHOP_STRIPE_MISSING_KEY', mode: 'test' } }, products: [] },
     ] };
     const result = await applyManifest(input, (workspace) => workspace === 'acme' ? acme.api : studio.api, undefined, { integrations: true, environment, operator });
     expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('SHOP_STRIPE_MISSING_KEY'), details: { applied: [] } } });
@@ -301,7 +301,7 @@ describe('manifest integrations', () => {
       }
     });
 
-    const sender = { company: null, email: 'shipping@togethercommunity.app', phone: '123456789', street: 'Example Street', buildingNumber: '1', city: 'Example City', postCode: '00-001' };
+    const sender = { company: null, email: 'shipping@example.com', phone: '123456789', street: 'Example Street', buildingNumber: '1', city: 'Example City', postCode: '00-001' };
     it.each([
       ['an inline settings value', { company: { settings: { inpostGeowidgetToken: 'rk_live_private-fixture' } } }, ['company', 'settings', 'inpostGeowidgetToken']],
       ['a carrier sender field', { company: { integrations: { shipx: { sender: { ...sender, name: 'rk_test_private-fixture' } } } } }, ['company', 'integrations', 'shipx', 'sender', 'name']],

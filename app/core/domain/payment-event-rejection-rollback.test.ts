@@ -60,7 +60,7 @@ describe('the unrecorded payment alert as the previous release reads it', () => 
   ] as const)('parses and renders the %s alert of %s unchanged', (language, tenantName, checkoutSessionId, reasonMessage) => {
     const message = paymentEventRejectedEmail(language, {
       tenantName, eventId: 'evt_1', checkoutSessionId, reasonCode: 'validation', reasonMessage,
-      firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.togethercommunity.app/panel/sales',
+      firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.example.com/panel/sales',
     });
     const expected = message.subject.length > 200 ? { ...message, subject: `${message.subject.slice(0, 199)}…` } : message;
     expect(previousRender(prerenderedTransactionalPayload(message))).toStrictEqual({ success: true, data: expected });

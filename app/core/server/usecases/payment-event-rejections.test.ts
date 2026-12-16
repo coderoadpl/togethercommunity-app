@@ -61,7 +61,7 @@ const paidCheckout = (overrides: Partial<PaymentWebhookEvent> = {}, paymentStatu
   livemode: true,
   mode: 'live',
   checkoutSession: {
-    email: 'buyer@togethercommunity.app',
+    email: 'buyer@example.com',
     paymentStatus,
     subscriptionId: null,
     paymentIntentId: 'pi_paid',
@@ -93,8 +93,8 @@ const setup = (options: {
     paymentRefunds: { findOrderByProviderObjectIds: findOrder },
     tenantAccess: {
       listStaffForTenant: async (tenantId) => tenantId === tenant.id ? options.staff ?? [
-        { userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'pl' },
-        { userId: 'admin-1', email: 'admin@togethercommunity.app', staffRole: 'admin', language: 'en' },
+        { userId: 'owner-1', email: 'owner@example.com', staffRole: 'owner', language: 'pl' },
+        { userId: 'admin-1', email: 'admin@example.com', staffRole: 'admin', language: 'en' },
       ] : [],
     },
     tenants: {
@@ -104,8 +104,8 @@ const setup = (options: {
       }),
     },
     tenantDomains: { listByTenant: async () => [] },
-    appBaseUrl: 'https://togethercommunity.app',
-    baseDomain: 'togethercommunity.app',
+    appBaseUrl: 'https://example.com',
+    baseDomain: 'example.com',
     singleTenantMode: false,
     emailOutbox: {
       enqueue: async (input) => {
@@ -150,8 +150,8 @@ describe('recordStripeWebhookOutcome', () => {
       `[payment-webhook-rejected] tenant=${tenant.id} event=evt_paid type=checkout.session.completed reason=validation`,
     );
     expect([...outbox.values()].map((input) => [input.id, input.to])).toEqual([
-      [alertId('owner@togethercommunity.app'), 'owner@togethercommunity.app'],
-      [alertId('admin@togethercommunity.app'), 'admin@togethercommunity.app'],
+      [alertId('owner@example.com'), 'owner@example.com'],
+      [alertId('admin@example.com'), 'admin@example.com'],
     ]);
     const [queued] = [...outbox.values()];
     expect(queued).toMatchObject({ tenantId: tenant.id, onConflict: 'keep-existing', sourceApp: 'payment-event-rejections', tenantTransportRequired: false });
@@ -162,13 +162,13 @@ describe('recordStripeWebhookOutcome', () => {
       reasonCode: 'validation',
       reasonMessage: 'Checkout snapshot not found',
       firstSeenAt: '2026-11-20T10:00:00.000Z',
-      studioUrl: 'https://acme.togethercommunity.app/panel/sales',
+      studioUrl: 'https://acme.example.com/panel/sales',
     });
     expect(queued?.payload).toStrictEqual(prerenderedTransactionalPayload(message));
     expect(renderEmailOutboxPayload(queued?.payload).data).toStrictEqual(message);
     expect(paymentEventRejectedEmail('en', {
       tenantName: 'Acme', eventId: 'evt_paid', checkoutSessionId: 'cs_paid', reasonCode: 'validation',
-      reasonMessage: 'Checkout snapshot not found', firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.togethercommunity.app/panel/sales',
+      reasonMessage: 'Checkout snapshot not found', firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.example.com/panel/sales',
     })).toStrictEqual(renderEmailOutboxPayload([...outbox.values()][1]?.payload).data);
     expect(dispatchEmail).toHaveBeenCalledTimes(1);
   });
@@ -189,8 +189,8 @@ describe('recordStripeWebhookOutcome', () => {
 
   it('a retry after a successful first queue adds no second e-mail', async () => {
     const { deps, outbox, dispatchEmail, advance } = setup({ staff: [
-      { userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: null },
-      { userId: 'owner-2', email: 'second-owner@togethercommunity.app', staffRole: 'owner', language: 'en' },
+      { userId: 'owner-1', email: 'owner@example.com', staffRole: 'owner', language: null },
+      { userId: 'owner-2', email: 'second-owner@example.com', staffRole: 'owner', language: 'en' },
     ] });
     const enqueue = vi.spyOn(deps.emailOutbox, 'enqueue');
 
@@ -201,13 +201,13 @@ describe('recordStripeWebhookOutcome', () => {
 
     expect(enqueue).toHaveBeenCalledTimes(8);
     expect(new Set(enqueue.mock.calls.map(([input]) => input.id))).toEqual(new Set([
-      alertId('owner@togethercommunity.app'),
-      alertId('second-owner@togethercommunity.app'),
+      alertId('owner@example.com'),
+      alertId('second-owner@example.com'),
     ]));
     expect(dispatchEmail).toHaveBeenCalledTimes(4);
     expect([...outbox.values()].map((input) => [input.id, input.to])).toEqual([
-      [alertId('owner@togethercommunity.app'), 'owner@togethercommunity.app'],
-      [alertId('second-owner@togethercommunity.app'), 'second-owner@togethercommunity.app'],
+      [alertId('owner@example.com'), 'owner@example.com'],
+      [alertId('second-owner@example.com'), 'second-owner@example.com'],
     ]);
     expect(enqueue.mock.calls.every(([input]) => input.onConflict === 'keep-existing')).toBe(true);
   });
@@ -231,8 +231,8 @@ describe('recordStripeWebhookOutcome', () => {
 
     expect([...store.rows.values()]).toMatchObject([{ eventId: 'evt_paid', attempts: 2 }]);
     expect([...outbox.values()].map((input) => [input.id, input.to])).toEqual([
-      [alertId('owner@togethercommunity.app'), 'owner@togethercommunity.app'],
-      [alertId('admin@togethercommunity.app'), 'admin@togethercommunity.app'],
+      [alertId('owner@example.com'), 'owner@example.com'],
+      [alertId('admin@example.com'), 'admin@example.com'],
     ]);
     expect(dispatchEmail).toHaveBeenCalledTimes(1);
   });
@@ -255,40 +255,40 @@ describe('recordStripeWebhookOutcome', () => {
 
     expect([...store.rows.values()]).toMatchObject([{ eventId: 'evt_paid', attempts: 2 }]);
     expect([...outbox.values()].map((input) => input.id)).toEqual([
-      alertId('owner@togethercommunity.app'),
-      alertId('admin@togethercommunity.app'),
+      alertId('owner@example.com'),
+      alertId('admin@example.com'),
     ]);
     expect(dispatchEmail).toHaveBeenCalledTimes(1);
   });
 
   it('sends the alert to the workspace support address when one is set', async () => {
-    const { deps, outbox } = setup({ supportEmail: 'support@togethercommunity.app' });
+    const { deps, outbox } = setup({ supportEmail: 'support@example.com' });
 
     await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
 
     expect([...outbox.values()].map((input) => [input.id, input.to, input.payload])).toEqual([
-      [alertId('support@togethercommunity.app'), 'support@togethercommunity.app', prerenderedTransactionalPayload(paymentEventRejectedEmail('pl', {
+      [alertId('support@example.com'), 'support@example.com', prerenderedTransactionalPayload(paymentEventRejectedEmail('pl', {
         tenantName: 'Acme', eventId: 'evt_paid', checkoutSessionId: 'cs_paid', reasonCode: 'validation',
-        reasonMessage: 'Checkout snapshot not found', firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.togethercommunity.app/panel/sales',
+        reasonMessage: 'Checkout snapshot not found', firstSeenAt: '2026-11-20T10:00:00.000Z', studioUrl: 'https://acme.example.com/panel/sales',
       }))],
     ]);
   });
 
   it('reaches the admins of a workspace without a direct owner, once per address', async () => {
     const { deps, outbox } = setup({ staff: [
-      { userId: 'admin-1', email: 'admin@togethercommunity.app', staffRole: 'admin', language: 'en' },
-      { userId: 'admin-2', email: 'admin@togethercommunity.app', staffRole: 'admin', language: 'pl' },
-      { userId: 'admin-3', email: 'second-admin@togethercommunity.app', staffRole: 'admin', language: null },
+      { userId: 'admin-1', email: 'admin@example.com', staffRole: 'admin', language: 'en' },
+      { userId: 'admin-2', email: 'admin@example.com', staffRole: 'admin', language: 'pl' },
+      { userId: 'admin-3', email: 'second-admin@example.com', staffRole: 'admin', language: null },
     ] });
 
     await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
 
-    expect([...outbox.values()].map((input) => input.to)).toEqual(['admin@togethercommunity.app', 'second-admin@togethercommunity.app']);
+    expect([...outbox.values()].map((input) => input.to)).toEqual(['admin@example.com', 'second-admin@example.com']);
   });
 
   it('a retry that lists the staff in another order fills only the address the first queue missed', async () => {
-    const owner = { userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'pl' } as const;
-    const admin = { userId: 'admin-1', email: 'admin@togethercommunity.app', staffRole: 'admin', language: 'en' } as const;
+    const owner = { userId: 'owner-1', email: 'owner@example.com', staffRole: 'owner', language: 'pl' } as const;
+    const admin = { userId: 'admin-1', email: 'admin@example.com', staffRole: 'admin', language: 'en' } as const;
     const { deps, outbox, advance } = setup({ staff: [owner, admin] });
     const enqueue = deps.emailOutbox.enqueue;
     deps.emailOutbox.enqueue = async (input) => input.to === admin.email ? err(internal('outbox unavailable')) : enqueue(input);
@@ -303,9 +303,9 @@ describe('recordStripeWebhookOutcome', () => {
   });
 
   it('a staff member added between deliveries gets one e-mail and the others no second', async () => {
-    const owner = { userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'pl' } as const;
-    const admin = { userId: 'admin-1', email: 'admin@togethercommunity.app', staffRole: 'admin', language: 'en' } as const;
-    const added = { userId: 'admin-2', email: 'new-admin@togethercommunity.app', staffRole: 'admin', language: null } as const;
+    const owner = { userId: 'owner-1', email: 'owner@example.com', staffRole: 'owner', language: 'pl' } as const;
+    const admin = { userId: 'admin-1', email: 'admin@example.com', staffRole: 'admin', language: 'en' } as const;
+    const added = { userId: 'admin-2', email: 'new-admin@example.com', staffRole: 'admin', language: null } as const;
     const { deps, outbox, advance } = setup({ staff: [owner, admin] });
 
     await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
@@ -361,16 +361,16 @@ describe('recordStripeWebhookOutcome', () => {
   it('keeps the infrastructure detail of an internal failure out of the record and the e-mail', async () => {
     const { deps, store, outbox } = setup();
 
-    await recordStripeWebhookOutcome(tenant, paidCheckout(), err(internal('Payment fulfillment failed: duplicate key buyer@togethercommunity.app')), deps);
+    await recordStripeWebhookOutcome(tenant, paidCheckout(), err(internal('Payment fulfillment failed: duplicate key buyer@example.com')), deps);
 
     expect([...store.rows.values()]).toMatchObject([{ reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly' }]);
-    expect(JSON.stringify([...outbox.values()])).not.toContain('buyer@togethercommunity.app');
+    expect(JSON.stringify([...outbox.values()])).not.toContain('buyer@example.com');
   });
 
   it.each<[string, AppError, string]>([
-    ['an interpolated not-found message', notFound('No published product "buyer@togethercommunity.app" in this tenant'), 'A record the payment refers to was not found'],
-    ['an unknown validation message', validation('Unexpected value buyer@togethercommunity.app'), 'The payment did not pass validation'],
-    ['a message of another code', appError('integration_unavailable', 'Provider said buyer@togethercommunity.app'), 'The payment could not be processed'],
+    ['an interpolated not-found message', notFound('No published product "buyer@example.com" in this tenant'), 'A record the payment refers to was not found'],
+    ['an unknown validation message', validation('Unexpected value buyer@example.com'), 'The payment did not pass validation'],
+    ['a message of another code', appError('integration_unavailable', 'Provider said buyer@example.com'), 'The payment could not be processed'],
   ])('stores and mails a fixed reason for %s', async (_label, error, reason) => {
     const { deps, store, outbox } = setup();
 
@@ -378,7 +378,7 @@ describe('recordStripeWebhookOutcome', () => {
 
     expect([...store.rows.values()]).toMatchObject([{ reasonCode: error.code, reasonMessage: reason }]);
     expect([...outbox.values()].map((input) => renderEmailOutboxPayload(input.payload).data?.text)).toStrictEqual([expect.stringContaining(reason), expect.stringContaining(reason)]);
-    expect(JSON.stringify([...store.rows.values(), ...outbox.values()])).not.toContain('buyer@togethercommunity.app');
+    expect(JSON.stringify([...store.rows.values(), ...outbox.values()])).not.toContain('buyer@example.com');
   });
 
   it.each<[string, PaymentWebhookEvent, Outcome]>([
@@ -450,7 +450,7 @@ describe('recordStripeWebhookOutcome', () => {
 
 const identity = (staffRole: StaffRole | null, tenantId = tenant.id): Identity => ({
   userId: 'user-1',
-  email: 'staff@togethercommunity.app',
+  email: 'staff@example.com',
   name: 'Staff',
   emailVerified: true,
   tenantAccess: staffRole === null ? 'member' : 'staff',

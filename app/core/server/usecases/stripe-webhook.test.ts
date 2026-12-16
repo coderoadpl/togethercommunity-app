@@ -4427,7 +4427,7 @@ describe('an old-API sales-link delivery that arrives after its stock hold', () 
       metadata: {
         attribution: null, tenantId: tenantA.id, productId: 'product-course', priceId: null, memberEmail: null, language: 'pl',
         checkoutConsentCaptureId: null, couponCheckoutSessionId: null, directCheckout: true,
-        termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+        termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
         checkoutSnapshotId: snapshotId, salesLinkId: 'link-book-bundle',
       },
     },

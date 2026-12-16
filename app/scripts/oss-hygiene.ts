@@ -117,6 +117,7 @@ const lockManifest = (path: string) => {
   const manifest = manifests[parts.pop() ?? ''];
   return manifest === undefined ? undefined : [...parts, manifest].join('/');
 };
+const locatorProtocols = new Set(['npm', 'workspace', 'file', 'link', 'patch', 'portal', 'catalog', 'http', 'https', 'ssh', 'git']);
 const masked = (value: string) => `${value.slice(0, 4)}…`;
 const credentialType = (value: string) => {
   if (value.includes('PRIVATE KEY')) return 'private-key';
@@ -171,7 +172,8 @@ export function scanLines(lines: readonly TextLine[], policy: Policy, privateTer
         const prefix = source.text.slice(0, match.index);
         if (detector === 'home-path' && match[0].startsWith('/home/')
           && (/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i.test(prefix)
-            || /\b(?:route|href|to|path)\s*[:=]\s*["'`]$/i.test(prefix)
+            || /\b(?:route|href|to)\s*[:=]\s*["'`]$/i.test(prefix)
+            || (!/\.ya?ml$/i.test(source.path) && /\bpath\s*:\s*["'`]$/.test(prefix))
             || /\brouter\.(?:get|post|put|patch|delete|head|options|all|use)\(\s*["'`]$/i.test(prefix))) continue;
         add(source, detector, match[0]);
       }
@@ -181,7 +183,8 @@ export function scanLines(lines: readonly TextLine[], policy: Policy, privateTer
       try { return new URL(url[0]).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return '<invalid-host>'; }
     });
     hosts.push(...[...source.text.matchAll(/\b[\w.-]+@(\[[a-f0-9:]+\]|[a-z0-9.-]+):[^\s"'<>`]+/gi)]
-      .map((match) => (match[1] ?? '').toLowerCase().replace(/^\[|\]$/g, '')));
+      .map((match) => (match[1] ?? '').toLowerCase().replace(/^\[|\]$/g, ''))
+      .filter((host) => !locatorProtocols.has(host)));
     if (source.lockfile) {
       for (const host of hosts) {
         if (!(policy.registryHosts ?? []).includes(host)) add(source, 'registry-host', host);
@@ -190,7 +193,7 @@ export function scanLines(lines: readonly TextLine[], policy: Policy, privateTer
     const addressText = source.text
       .replace(/(<(?:path|glyph)\b[^>]*\bd\s*=\s*)["'][^"']*["']/g, '$1""')
       .replace(/(["'`])([^"'`]*)\1/g, (quoted: string, _quote: string, value: string) =>
-        /^[MmLlHhVvCcSsQqTtAaZz][MmLlHhVvCcSsQqTtAaZz\d\s.,+\-eE]*$/.test(value)
+        /^[Mm][MmLlHhVvCcSsQqTtAaZz\d\s.,+\-eE]*$/.test(value)
           && (value.match(/[MmLlHhVvCcSsQqTtAaZz]/g)?.length ?? 0) >= 2 ? '""' : quoted);
     const ipv4Text = source.lockfile ? (hosts.join(' ') + ' ' + (/\b(?:host|hostname)["']?\s*[:=]/i.test(addressText) ? addressText : '')) : addressText;
     for (const match of ipv4Text.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)/g)) {

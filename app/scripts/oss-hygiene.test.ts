@@ -14,6 +14,7 @@ const publicAddress = ip([9, 8, 7, 6]);
 const sharedAddress = ip([100, 70, 1, 2]);
 const endpoint = `${ip([9, 8, 7, 6])}.sslip.io`;
 const reference = ['op:/', 'synthetic-vault', 'synthetic-item', 'field'].join('/');
+const syntheticHome = ['', 'home', 'synthetic-person'].join('/');
 const scan = (text: string, path = 'example.txt', custom = policy, terms = '') =>
   scanLines(text.split('\n').map((line, index) => ({ path, line: index + 1, text: line })), custom, terms);
 
@@ -128,6 +129,26 @@ describe('OSS hygiene regression inputs', () => {
     expect(findings.map((finding) => finding.detector)).toEqual(['home-path']);
     expect(scan(`GET ${home}`).map((finding) => finding.detector)).toEqual(['home-path']);
     expect(scan(`const href = "${home}"`).map((finding) => finding.detector)).toEqual(['home-path']);
+  });
+
+  it.each([
+    [`export PATH="${syntheticHome}/bin:$PATH"`, 'environment.sh'],
+    [`const path = "${syntheticHome}/data"`, 'example.ts'],
+    [`path: "${syntheticHome}/data"`, 'manifest.yaml'],
+    [`path: "${syntheticHome}/data"`, 'manifest.yml'],
+    [`PATH: "${syntheticHome}/data"`, 'example.ts'],
+  ])('reports filesystem assignments %s in %s', (text, path) => {
+    expect(scan(text, path).map((finding) => finding.detector)).toEqual(['home-path']);
+  });
+
+  it('preserves lowercase TypeScript path fields and existing route assignments', () => {
+    for (const text of ['{ path: "/home/settings/profile" }', 'router.get("/home/settings/profile", handler)', 'const href = "/home/settings/profile"', '{ to: "/home/settings/profile" }']) {
+      expect(scan(text, 'routes.ts')).toEqual([]);
+    }
+  });
+
+  it.each(['at', 'the'])('keeps quoted %s address prose visible', (prefix) => {
+    expect(scan(`"${prefix} ${sharedAddress}"`).map((finding) => finding.detector)).toEqual(['shared-ipv4']);
   });
 
   it('keeps addresses in quoted prose and records while accepting complete path data', () => {
@@ -347,6 +368,21 @@ describe('OSS hygiene Git data boundary', () => {
     expect(findings.filter((finding) => finding.detector === 'ipv4')).toHaveLength(1);
     expect(findings.map((finding) => finding.detector)).toEqual(expect.arrayContaining(['registry-host', 'secret-reference']));
     expect(change.patches.map((patch) => patch.content).join('\n')).toContain('registry.npmjs.org');
+  });
+
+  it('does not parse package-manager locators as lockfile network hosts', () => {
+    const { root, base } = repository();
+    const custom = { ...policy, registryHosts: ['registry.npmjs.org'] };
+    writeFileSync(join(root, 'package.json'), '{}');
+    const descriptors = ['npm:^1.2.3', 'workspace:*', 'file:../package', 'link:../package', 'patch:package.patch', 'portal:../package', 'catalog:default'];
+    writeFileSync(join(root, 'yarn.lock'), descriptors.map((descriptor) => `"synthetic-package@${descriptor}":\n  resolution: "synthetic-package@${descriptor.replace('^', '')}"`).join('\n') + '\n"synthetic-package@https://registry.npmjs.org/package":\n');
+    const head = save(root, 'Add locator fixtures');
+    const change = collectDiff(root, base, head, '', custom);
+    expect(change.skipped).toEqual([]);
+    expect(change.lines.some((line) => line.path === 'yarn.lock' && line.lockfile)).toBe(true);
+    expect(scanLines(change.lines, custom)).toEqual([]);
+    const findings = scanLines([{ path: 'yarn.lock', line: 1, text: 'synthetic-package@https://registry.npmjs.org/package', lockfile: true }], policy);
+    expect(findings.map((finding) => [finding.detector, finding.evidence])).toEqual([['registry-host', 'regi…']]);
   });
 
   it('scans PR title and real body lines including tab boundaries', () => {

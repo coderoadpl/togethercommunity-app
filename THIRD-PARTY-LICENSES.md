@@ -1110,8 +1110,8 @@ invoices can be checked locally.
 - [safe-regex@2.1.1](https://github.com/davisjam/safe-regex) - MIT
 - [saxes@6.0.0](https://github.com/lddubeau/saxes#readme) - ISC
 - [scheduler@0.27.0](https://react.dev/) - MIT
-- [semver@6.3.1](https://github.com/npm/node-semver#readme) - ISC
-- [semver@7.8.5](https://github.com/npm/node-semver#readme) - ISC
+- [semver@6.3.2](https://github.com/npm/node-semver#readme) - ISC
+- [semver@7.8.6](https://github.com/npm/node-semver#readme) - ISC
 - [seroval-plugins@1.6.12](https://github.com/lxsmnsyc/seroval/tree/main/packages/plugins) - MIT
 - [seroval@1.6.12](https://github.com/lxsmnsyc/seroval/tree/main/packages/seroval) - MIT
 - [set-blocking@2.0.0](https://github.com/yargs/set-blocking#readme) - ISC

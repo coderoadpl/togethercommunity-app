@@ -55,7 +55,7 @@ export const IntegrationsPanel = () => {
   };
 
   return (
-    <PanelPage title={t.integrations.heading} description={t.integrations.intro}>
+    <PanelPage width="studio" title={t.integrations.heading} description={t.integrations.intro}>
       <Tabs
         value={section}
         onChange={changeSection}

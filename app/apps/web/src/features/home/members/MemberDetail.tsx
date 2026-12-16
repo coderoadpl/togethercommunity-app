@@ -1,5 +1,5 @@
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Box,
   Button,
@@ -24,7 +24,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 
 import {
   EMAIL_SEND_SOURCE_KINDS,
@@ -532,10 +532,38 @@ const RenewControl = ({
 export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds; onBack: () => void }) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  const { pathname, searchStr, hash } = useLocation();
+  const navigate = useNavigate();
+  const grantRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const grants = useQuery(actions.memberGrants(member.id));
   const [mode, setMode] = useState<'all' | 'live' | 'test'>('all');
   const [tab, setTab] = useState<'overview' | 'emails'>('overview');
+
+  useEffect(() => {
+    if (new URLSearchParams(searchStr).get('grant') !== '1' || member.deletedAt !== null) return;
+    setTab('overview');
+  }, [searchStr, member.deletedAt]);
+
+  useEffect(() => {
+    if (new URLSearchParams(searchStr).get('grant') !== '1' || tab !== 'overview' || member.deletedAt !== null) return;
+    const container = grantRef.current;
+    if (container === null) return;
+    const target = container.querySelector<HTMLElement>('input, select, [role="combobox"], button');
+    if (target === null) return;
+    container.scrollIntoView?.({ block: 'center' });
+    target.focus();
+    if (document.activeElement !== target) return;
+    const search = new URLSearchParams(searchStr);
+    search.delete('grant');
+    const query = search.toString();
+    void navigate({
+      href: `${pathname}${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`,
+      replace: true,
+      resetScroll: false,
+      hashScrollIntoView: false,
+    });
+  }, [searchStr, tab, member.deletedAt, pathname, hash, navigate]);
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),
     enabled: tab === 'emails',
@@ -652,7 +680,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
 
           {member.deletedAt === null ? (
             <>
-              <GrantForm memberId={member.id} onGranted={refresh} />
+              <Box id="grant-access" ref={grantRef}><GrantForm memberId={member.id} onGranted={refresh} /></Box>
               <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
             </>
           ) : (

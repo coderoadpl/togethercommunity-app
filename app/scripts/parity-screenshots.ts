@@ -559,7 +559,7 @@ const captureCreatorPanel = async (
   await shoot(page, '12-panel-course-editor.png');
 
   await page.getByRole('link', { name: '← All courses' }).click();
-  await page.getByTestId('section-lessons').click();
+  await page.getByRole('tab', { name: 'Lesson library' }).click();
   const lessonRow = page.getByTestId('lesson-row').filter({ hasText: fixture.mediaLessonName }).first();
   await lessonRow.waitFor({ state: 'visible', timeout: 20000 });
   await lessonRow.getByRole('button', { name: 'Edit' }).click();

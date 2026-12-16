@@ -1,3 +1,4 @@
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   Button,
@@ -311,8 +312,17 @@ export const RedirectsPanel = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<TenantRedirect | null>(null);
+  const { searchStr } = useLocation();
+  const navigate = useNavigate();
+  const openNew = new URLSearchParams(searchStr).get('new') === '1';
+  const [addingState, setAddingState] = useState(false);
+  const adding = openNew || addingState;
+  const setAdding = (next: boolean) => {
+    setAddingState(next);
+    if (openNew) void navigate({ to: '/panel/settings/redirects', search: {}, replace: true });
+  };
+  const [editingState, setEditing] = useState<TenantRedirect | null>(null);
+  const editing = openNew ? null : editingState;
   const [pending, setPending] = useState<TenantRedirect | null>(null);
   const debouncedSearch = useDebouncedValue(search);
   const remove = useMutation(actions.deleteTenantRedirect);
@@ -342,6 +352,7 @@ export const RedirectsPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.redirects.title}
       description={t.redirects.description}
       backTo={<PanelBackLink to="/panel/settings">{t.redirects.backToSettings}</PanelBackLink>}

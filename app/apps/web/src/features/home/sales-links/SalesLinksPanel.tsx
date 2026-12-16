@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { Alert, Button, Chip, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SalesLink } from '#core/domain/index.js';
@@ -21,13 +22,21 @@ export const SalesLinksPanel = () => {
   const create = useMutation(actions.salesLinks.create);
   const update = useMutation(actions.salesLinks.update);
   const remove = useMutation(actions.salesLinks.remove);
-  const [editing, setEditing] = useState<SalesLink | null | undefined>();
+  const { searchStr } = useLocation();
+  const navigate = useNavigate();
+  const openNew = new URLSearchParams(searchStr).get('new') === '1';
+  const [editingState, setEditingState] = useState<SalesLink | null | undefined>();
+  const editing = openNew ? null : editingState;
+  const setEditing = (next: SalesLink | null | undefined) => {
+    setEditingState(next);
+    if (openNew) void navigate({ to: '/panel/products/sales-links', search: {}, replace: true });
+  };
   const [deleting, setDeleting] = useState<SalesLink>();
   const busy = create.isPending || update.isPending || remove.isPending;
   const mutationError = create.error ?? update.error ?? remove.error;
   const refresh = () => queryClient.invalidateQueries(actions.salesLinks.invalidates(tenant.id));
   const origin = routing.data?.routing.canonicalOrigin ?? window.location.origin;
-  return <PanelPage title={t.salesLinks.heading} backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>} action={editing === undefined ? <Button variant="contained" onClick={() => setEditing(null)}>{t.salesLinks.create}</Button> : undefined}>
+  return <PanelPage width="studio" title={t.salesLinks.heading} backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>} action={editing === undefined ? <Button variant="contained" onClick={() => setEditing(null)}>{t.salesLinks.create}</Button> : undefined}>
     {mutationError === null ? null : <Alert severity="error">{localizePanelError(mutationError, t)}</Alert>}
     {list.isPending || products.isPending ? <StatusView state={{ kind: 'loading', label: t.common.loading }} /> : list.isError || products.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(list.error ?? products.error, t), retry: { label: t.common.retry, onRetry: () => { void list.refetch(); void products.refetch(); } } }} /> : editing !== undefined ? <SalesLinkEditor key={editing?.id ?? 'new'} salesLink={editing} products={products.data.products} pending={busy} onCancel={() => setEditing(undefined)} onSave={(input) => {
       const operation = editing === null ? create.mutateAsync(input) : update.mutateAsync({ ...input, id: editing.id, expectedRevision: editing.revision });

@@ -103,7 +103,7 @@ export const ContactsPanel = () => {
   const filtered = hasFilters(query);
   const empty = contacts.data?.contacts.length === 0;
   const emptyDirectory = empty && !filtered;
-  return <PanelPage title={t.directory.contactsTitle} description={t.directory.contactsDescription} action={<DirectoryActions><Button onClick={() => void navigate({ to: "/panel/marketing/contacts/import", search: { kind: 'suppressions' } })}>{t.directory.suppressionImport}</Button><Button component={Link} to="/panel/marketing/contacts/import" variant="contained">{t.directory.importTitle}</Button></DirectoryActions>}>
+  return <PanelPage width="studio" title={t.directory.contactsTitle} description={t.directory.contactsDescription} action={<DirectoryActions><Button onClick={() => void navigate({ to: "/panel/marketing/contacts/import", search: { kind: 'suppressions' } })}>{t.directory.suppressionImport}</Button><Button component={Link} to="/panel/marketing/contacts/import" variant="contained">{t.directory.importTitle}</Button></DirectoryActions>}>
     <SectionCard title={t.directory.contactsSectionTitle}>
         {emptyDirectory ? null : <FilterGrid>
           <FormControl fullWidth sx={{ minWidth: 0 }}><FormLabel htmlFor="contacts-search-input">{t.directory.searchLabel}</FormLabel><SearchField id="contacts-search-input" fullWidth value={query.search ?? ''} onChange={(search) => change({ search })} label={t.directory.searchLabel} placeholder={t.directory.search} testId="contacts-search" /><FormHelperText>{t.directory.searchHint}</FormHelperText></FormControl>

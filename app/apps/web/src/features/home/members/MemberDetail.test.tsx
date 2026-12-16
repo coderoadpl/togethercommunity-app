@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type {
   EmailSendProjection,
@@ -248,7 +248,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
   return { banBodies, grantBodies, revoked };
 };
 
-const renderMemberDetail = (value: MemberWithProductIds = member) => {
+const renderMemberDetail = (value: MemberWithProductIds = member, search = '') => {
   const rootRoute = createRootRoute();
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -257,12 +257,68 @@ const renderMemberDetail = (value: MemberWithProductIds = member) => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([detailRoute]),
-    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}`] }),
+    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}${search}`] }),
   });
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { router, ...renderWithProviders(<RouterProvider router={router} />) };
 };
 
 describe('MemberDetail', () => {
+  it('keeps the grant product focused and visible after consuming the grant URL flag', async ({
+    onTestFinished,
+  }) => {
+    setup();
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    onTestFinished(() => scrollTo.mockRestore());
+    const { router } = renderMemberDetail(member, '?grant=1');
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    await waitFor(() => expect(product).toHaveFocus());
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('consumes the grant flag without losing other search parameters or the hash', async ({
+    onTestFinished,
+  }) => {
+    setup();
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    onTestFinished(() => scrollIntoView.mockRestore());
+    const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    await waitFor(() => expect(product).toHaveFocus());
+    await waitFor(() => expect(router.state.location.searchStr).toBe('?source=palette'));
+    expect(scrollIntoView.mock.lastCall).toEqual([{ block: 'center' }]);
+    expect(router.state.location.hash).toBe('grant-access');
+    expect(router.history.length).toBe(1);
+  });
+
+  it('does not refocus the grant form on a manual return to Overview', async () => {
+    setup();
+    const { router } = renderMemberDetail();
+    await userEvent.click(await screen.findByRole('tab', { name: en.members.emailsTab }));
+    await router.navigate({ to: '/panel/members/$memberId', params: { memberId: member.id }, search: { grant: 1 } });
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    await waitFor(() => expect(product).toHaveFocus());
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    await userEvent.click(screen.getByRole('tab', { name: en.members.emailsTab }));
+    expect(screen.getByRole('tab', { name: en.members.emailsTab })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument();
+    const overview = screen.getByRole('tab', { name: en.members.overviewTab });
+    await userEvent.click(overview);
+    expect(await screen.findByRole('combobox', { name: en.members.productLabel })).not.toHaveFocus();
+    expect(overview).toHaveFocus();
+  });
+
+  it('focuses the grant form again for a second invocation from Emails', async () => {
+    setup();
+    const { router } = renderMemberDetail();
+    for (let invocation = 0; invocation < 2; invocation += 1) {
+      await userEvent.click(await screen.findByRole('tab', { name: en.members.emailsTab }));
+      await router.navigate({ to: '/panel/members/$memberId', params: { memberId: member.id }, search: { grant: 1 } });
+      const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+      await waitFor(() => expect(product).toHaveFocus());
+    }
+  });
+
   it('localizes a redacted auth send in the timeline and leaves look-alike subjects alone', async () => {
     setup();
     const emailEvent = (id: string, source: string, subject: string, subjectRedacted?: true) => ({

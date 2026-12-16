@@ -1208,7 +1208,7 @@ describe('recent authentication after-hooks during sign-in', () => {
       : outcome === 'failed' ? { error: 'verification_failed' }
         : outcome === 'mismatched session' ? { session: { id: 'other-session' } }
           : outcome === 'mismatched user' ? { token: session.token, user: { id: 'other-user' } }
-            : { session: { id: 42 }, token: '', user: {} };
+            : factor === 'passkey' ? { session: { id: 42 } } : { token: '', user: { id: account.id } };
     expect(hook.matcher({ path })).toBe(true);
     const result = z.object({ headers: z.instanceof(Headers) }).parse(await hook.handler({
       path,
@@ -1222,7 +1222,7 @@ describe('recent authentication after-hooks during sign-in', () => {
       expect(/; HttpOnly(?:;|$)/u.test(cookie)).toBe(true);
       expect(/; Secure(?:;|$)/u.test(cookie)).toBe(true);
       expect(/; SameSite=Lax(?:;|$)/iu.test(cookie)).toBe(true);
-      expect(cookie.includes('Max-Age=900')).toBe(true);
+      expect(/;\s*Max-Age=900(?:;|$)/u.test(cookie)).toBe(true);
       const proof = cookie.split(';')[0]?.split('=')[1];
       expect(readSessionAuthentication({ id: session.id, createdAt: session.createdAt, twoFactorEnabled: true },
         proof === undefined ? undefined : decodeURIComponent(proof), context.secret, new Date().toISOString())).not.toBeNull();

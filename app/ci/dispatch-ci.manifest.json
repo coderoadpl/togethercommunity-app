@@ -8,6 +8,7 @@
     { "id": "telemetry-mongodb", "mode": "advisory" },
     { "id": "visual", "mode": "required" },
     { "id": "smoke", "mode": "required" },
+    { "id": "backup-image", "mode": "required" },
     {
       "id": "e2e",
       "mode": "required",

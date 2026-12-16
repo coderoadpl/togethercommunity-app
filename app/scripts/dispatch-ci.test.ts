@@ -300,6 +300,18 @@ const apiDetails: RunDetails = {
 };
 
 describe('dispatch-ci gate', () => {
+  it.each(['success', 'failure', 'cancelled', 'skipped'] as const)('gates the committed backup image result: %s', (result) => {
+    const committed = loadManifest();
+    const planned = planDispatch(committed, { event: 'pull_request', branch: 'staging' });
+    const needsRaw = JSON.stringify(Object.fromEntries([
+      [committed.planJob, { result: 'success' }],
+      ...planned.jobs.map((job) => [job.id, { result: job.id === 'backup-image' ? result : 'success' }]),
+    ]));
+    const verdict = decideGate({ planJob: committed.planJob, needsRaw, planRaw: JSON.stringify(planned), details: null });
+    expect(verdict.green).toBe(result === 'success');
+    if (result !== 'success') expect(verdict.headline).toContain('backup-image');
+  });
+
   it.each([
     ['every planned job passed', needs({}), true,
       'dispatch-ci: GREEN — 3 planned job(s) matched the plan for pull_request on staging'],

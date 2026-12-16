@@ -67,9 +67,19 @@ certificate bundle and Debian licence texts extension. The repository holds a
 runner and an image recipe, not scheduled cluster jobs. The decision approves
 these exceptions, not any commit, merge or deployment.
 
+The required `backup-image` CI job runs `pnpm run backup:image:check` before
+release: it builds and loads the final `linux/amd64` image without publishing,
+checks its exported runtime files, approved package names, licences and non-root
+working directory, and runs all four programs offline. A separate build must
+reject a removed approved library entry at the existing guard. These checks do
+not pin runtime package versions or verify source archives.
+
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
-with `app/` as the build context. No release workflow publishes or signs it yet;
-reference the image you built by digest in the deployment. Run it with exactly
+with `app/` as the build context. The production release workflow builds the
+`linux/amd64` image, publishes it to `ghcr.io/coderoadpl/togethercommunity-app-backup`,
+and uses Cosign to sign it by digest and verify the signature against the
+GitHub Actions OIDC issuer and the release workflow identity on `main`;
+reference the published image by its signed digest in the deployment. Run it with exactly
 one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
 sets UID/GID `65532:65532`. In the pod spec, set the container's
 `readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,

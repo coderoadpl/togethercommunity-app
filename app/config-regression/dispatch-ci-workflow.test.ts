@@ -152,6 +152,35 @@ describe('dispatch-ci workflow binding', () => {
     });
   });
 
+  it('builds and checks the backup image with bounded read-only CI access', () => {
+    const backup = job('backup-image');
+    expect(Object.keys(backup).sort()).toEqual(['needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'defaults', 'steps'].sort());
+    expect(backup['runs-on']).toBe('ubuntu-24.04');
+    expect(backup['timeout-minutes']).toBe(45);
+    expect(backup.permissions).toEqual({ contents: 'read' });
+    expect(backup.defaults?.run['working-directory']).toBe('app');
+    expect(backup.steps.map((step) => step.uses?.split('@')[0] ?? step.run)).toEqual([
+      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node', 'docker/setup-buildx-action',
+      'pnpm install --frozen-lockfile', 'pnpm run backup:image:check',
+    ]);
+    expect(backup.steps[0]?.with?.['persist-credentials']).toBe(false);
+    expect(backup.steps[1]?.with).toEqual({ package_json_file: 'app/package.json' });
+    expect(backup.steps[2]?.with).toEqual({ 'node-version': 24, cache: 'pnpm', 'cache-dependency-path': 'app/pnpm-lock.yaml' });
+    for (const step of backup.steps) {
+      expect(step['timeout-minutes']).toBeGreaterThan(0);
+      expect(step['timeout-minutes']).toBeLessThanOrEqual(30);
+      expect(step.if).toBeUndefined();
+      expect(step['continue-on-error']).toBeUndefined();
+      if (step.uses !== undefined) expect(step.uses).toMatch(pinned);
+    }
+    expect(JSON.stringify(backup)).not.toContain('secrets.');
+    expect(packageJson.scripts['backup:image:check']).toBe('tsx scripts/backup-image-ci.ts');
+    expect(manifest.jobs.find((entry) => entry.id === 'backup-image')).toEqual({
+      id: 'backup-image', mode: 'required', matrix: null,
+      runOn: { events: ['pull_request', 'push'], branches: ['staging', 'main'] },
+    });
+  });
+
   it('marks a job advisory in the manifest exactly when ci.yml lets it continue on error', () => {
     const advisory = manifest.jobs.filter((entry) => entry.mode === 'advisory').map((entry) => entry.id);
     const continueOnError = Object.entries(ci.jobs)

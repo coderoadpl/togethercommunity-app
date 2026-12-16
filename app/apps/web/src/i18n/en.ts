@@ -2030,6 +2030,8 @@ export const en: Messages = {
     heldScanIncomplete: 'Could not check all orders. Results are incomplete.',
     heldScanLoading: 'Checking invoiced orders… The count is not final.',
     bulkNotReady: 'Every selected order must have a held invoice with complete billing details.',
+    returnToBatch: 'Return to batch',
+    returnToBatchHint: 'Save or copy any note and close the inspector before returning to the batch.',
     bulkProgress: ({ sent, total }) => format('Sent {sent} of {total}', { sent, total }),
     bulkStopped: ({ id }) => format('Submission stopped at order {id}. Unsent orders remain selected.', { id }),
     selectedCount: ({ count }) => format('Selected: {count}', { count }),

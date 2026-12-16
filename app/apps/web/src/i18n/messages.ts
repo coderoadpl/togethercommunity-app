@@ -1634,6 +1634,8 @@ export interface Messages {
     heldScanIncomplete: string;
     heldScanLoading: string;
     bulkNotReady: string;
+    returnToBatch: string;
+    returnToBatchHint: string;
     bulkProgress: (values: { sent: number; total: number }) => string;
     bulkStopped: (values: { id: string }) => string;
     selectedCount: (values: { count: number }) => string;

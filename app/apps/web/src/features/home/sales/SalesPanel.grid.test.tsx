@@ -949,6 +949,51 @@ describe('order inspector', () => {
     expect(await screen.findByRole('heading', { name: /Buyer 1 · Workshop ·/u })).toBeVisible();
   });
 
+  it.each([false, true])('preserves a note opened during a delayed batch failure after page change=%s', async (changePage) => {
+    const user = userEvent.setup();
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width:1208px)', media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
+    const held = order('batch', { invoice: heldInvoice('batch') });
+    const other = order('other');
+    serve(null, [held, other], 50, [other]);
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let started = false;
+    server.use(
+      http.get('/api/orders/other', () => HttpResponse.json({ ok: true, data: { order: other, invoice: null } })),
+      http.get('/api/orders/other/timeline', () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } })),
+      http.post('/api/orders/batch/invoice/send', async () => { started = true; await pending; return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Send failed' } }, { status: 500 }); }),
+    );
+    await render();
+    await user.click(await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: batch` }));
+    await user.click(within(screen.getByTestId('sales-bulk-bar')).getByRole('button', { name: en.sales.sendSelectedToKsef }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(started).toBe(true));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    if (changePage) {
+      await user.click(screen.getByRole('button', { name: 'Go to next page' }));
+      await waitFor(() => expect(screen.queryByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: batch` })).not.toBeInTheDocument());
+    }
+    await user.click(within(screen.getAllByTestId('sales-row').at(-1) ?? document.body).getByRole('link', { name: /20 Nov 2026/u }));
+    const inspector = await screen.findByTestId('order-inspector');
+    await user.click(await within(inspector).findByText(en.buyerTimeline.title, { selector: 'summary' }));
+    const note = await within(inspector).findByLabelText(en.buyerTimeline.noteBody);
+    await user.type(note, 'Call this buyer tomorrow');
+    release();
+    expect(await screen.findByText(en.sales.bulkStopped({ id: 'batch' }))).toBeVisible();
+    expect(screen.getByTestId('order-inspector')).toBe(inspector);
+    expect(note).toHaveValue('Call this buyer tomorrow');
+    if (changePage) {
+      expect(screen.getByText('26–50 of 50')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Return to batch' })).toBeDisabled();
+      await user.clear(note);
+      await user.click(within(inspector).getByRole('button', { name: en.common.close }));
+      await user.click(screen.getByRole('button', { name: 'Return to batch' }));
+      expect(await screen.findByText('1–25 of 50')).toBeInTheDocument();
+      expect(await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: batch` })).toBeChecked();
+      await waitFor(() => expect(within(screen.getByTestId('sales-bulk-bar')).getByRole('button', { name: en.sales.sendSelectedToKsef })).toBeEnabled());
+    }
+  });
+
   it('restores unsent batch selections after a page change during sending', async () => {
     const user = userEvent.setup();
     const heldRows = ['first', 'second', 'third'].map((id) => order(id, { invoice: heldInvoice(id) }));

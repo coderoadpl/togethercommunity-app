@@ -145,6 +145,7 @@ export const SalesPanel = () => {
   const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
   const [consumerOpen, setConsumerOpen] = useState(false);
   const [batch, setBatch] = useState<{ sent: number; total: number; failedId: string | null } | null>(null);
+  const [batchReturn, setBatchReturn] = useState<{ page: number; ids: string[]; query: string } | null>(null);
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const urlSearch = validateOrdersSearch(useSearch({ strict: false }));
   const schema = ordersLayoutSchema(narrow);
@@ -190,6 +191,9 @@ export const SalesPanel = () => {
   const sort = orderSort(layout);
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
   const inspectorQuery = JSON.stringify({ heldView, listFilters });
+  const batchQuery = JSON.stringify({ inspectorQuery, search: urlSearchText });
+  const currentBatchView = useRef({ page, inspectorId, query: batchQuery });
+  useEffect(() => { currentBatchView.current = { page, inspectorId, query: batchQuery }; }, [page, inspectorId, batchQuery]);
   const [previousInspectorQuery, setPreviousInspectorQuery] = useState({ query: inspectorQuery, hydrated: saved.hydrated });
   if (previousInspectorQuery.query !== inspectorQuery || previousInspectorQuery.hydrated !== saved.hydrated) {
     setPreviousInspectorQuery({ query: inspectorQuery, hydrated: saved.hydrated });
@@ -241,6 +245,7 @@ export const SalesPanel = () => {
   });
   const sendSelected = async (orderIds: string[]) => {
     const batchPage = page;
+    setBatchReturn(null);
     setSendingSelected(true);
     setBatch({ sent: 0, total: orderIds.length, failedId: null });
     try {
@@ -250,9 +255,14 @@ export const SalesPanel = () => {
           setBatch({ sent: index + 1, total: orderIds.length, failedId: null });
         } catch {
           setBatch({ sent: index, total: orderIds.length, failedId: orderId });
-          setSelected(orderIds.slice(index));
-          setPage(batchPage);
-          selectInspector(null);
+          const current = currentBatchView.current;
+          if (current.query === batchQuery) {
+            const ids = orderIds.slice(index);
+            setSelected(ids);
+            if (current.page !== batchPage && current.inspectorId !== null) {
+              setBatchReturn({ page: batchPage, ids, query: batchQuery });
+            } else setPage(batchPage);
+          }
           break;
         }
       }
@@ -735,9 +745,11 @@ export const SalesPanel = () => {
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography>{t.sales.selectedCount({ count: selected.length })}</Typography>
           <Button variant="contained" disabled={sending || searchPending || listLoading || !selectionReady} onClick={() => setSendConfirmation({ ids: selectedHeld, bulk: true })}>{t.sales.sendSelectedToKsef}</Button>
-          <Button disabled={sending || (selected.length === 0 && batch === null)} onClick={() => { setSelected([]); setBatch(null); }}>{t.dataGrid.clearAll}</Button>
+          <Button disabled={sending || (selected.length === 0 && batch === null)} onClick={() => { setSelected([]); setBatch(null); setBatchReturn(null); }}>{t.dataGrid.clearAll}</Button>
+          {batchReturn?.query === batchQuery ? <Button disabled={inspectorId !== null || sending || searchPending} onClick={() => { setPage(batchReturn.page); setSelected(batchReturn.ids); setBatchReturn(null); }}>{t.sales.returnToBatch}</Button> : null}
         </Stack>
         {selected.length > 0 && !selectionReady ? <Typography variant="caption">{t.sales.bulkNotReady}</Typography> : null}
+        {batchReturn?.query === batchQuery && inspectorId !== null ? <Typography variant="caption">{t.sales.returnToBatchHint}</Typography> : null}
         {batch === null ? null : <Typography role="status">{t.sales.bulkProgress(batch)}</Typography>}
         {batch?.failedId == null ? null : <Alert severity="error">{t.sales.bulkStopped({ id: batch.failedId })}</Alert>}
       </Paper> : null}

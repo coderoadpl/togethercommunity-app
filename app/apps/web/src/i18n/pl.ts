@@ -2071,6 +2071,8 @@ export const pl: Messages = {
     heldScanIncomplete: 'Nie udało się sprawdzić wszystkich zamówień. Wyniki są niepełne.',
     heldScanLoading: 'Sprawdzanie zamówień z fakturą… Liczba nie jest ostateczna.',
     bulkNotReady: 'Każde zaznaczone zamówienie musi mieć fakturę oczekującą na wysłanie i kompletne dane nabywcy.',
+    returnToBatch: 'Wróć do partii',
+    returnToBatchHint: 'Zapisz lub skopiuj notatkę i zamknij szczegóły zamówienia przed powrotem do partii.',
     bulkProgress: ({ sent, total }) => format('Wysłano {sent} z {total}', { sent, total }),
     bulkStopped: ({ id }) => format('Wysyłka zatrzymana na zamówieniu {id}. Niewysłane pozycje nadal są zaznaczone.', { id }),
     selectedCount: ({ count }) => format('Zaznaczono: {count}', { count }),

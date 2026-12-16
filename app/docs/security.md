@@ -1844,9 +1844,8 @@ pnpm --silent run cli --api-url https://platform.example operator secrets finger
 ```
 
 Verify a deployment against your secret store with
-[`scripts/secrets-verify.ts`](../scripts/secrets-verify.ts). Select independent
-`<vault>/<item>` references for each deployment; templates use
-`op://<vault>/<item>/<field>` and do not prescribe item names or field inventory.
+[`scripts/secrets-verify.ts`](../scripts/secrets-verify.ts). Replace the item names in each template with your own independent
+`<vault>/<item>` references for each deployment, retaining the required fields.
 
 - [Production example](../scripts/secrets-verify.production.env.example): map
   `SECRET_FINGERPRINT_READ_SECRET`, `SECRET_FINGERPRINT_BASE_URL` and the

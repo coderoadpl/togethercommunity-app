@@ -39,7 +39,7 @@ at `http://localhost:48980`.
 
 Open **http://studio.localhost:48730** and **http://acme.localhost:48730** —
 sign in as `creator@together.dev` / `demo-password-15` on studio, or
-`smoke-creator@example.com` / `demo-password-15` on acme.
+`kontakt+smoke-creator@togethercommunity.app` / `demo-password-15` on acme.
 Each tenant domain opens the panel with its own isolated courses, products and
 members; branding (logo, accent color) is per tenant too — in the seed only
 `akademia` is branded. Note:
@@ -60,7 +60,7 @@ progress, then re-runs the seed. Other tenants are untouched.
 | Tenant | Subdomain | Owner |
 | --- | --- | --- |
 | Studio Demo | http://studio.localhost:48730 | `creator@together.dev` |
-| Acme Courses | http://acme.localhost:48730 | `smoke-creator@example.com` |
+| Acme Courses | http://acme.localhost:48730 | `kontakt+smoke-creator@togethercommunity.app` |
 | Akademia Samouka | http://akademia.localhost:48730 | `creator3@together.dev` |
 
 **Courses**
@@ -138,7 +138,7 @@ See [Member lessons](docs/member-lessons.md) for reading and enlarging lesson im
 See [Reading lesson text](docs/lessons.md) for the centred column, collapsible text, and browser preference.
 
 ```bash
-pnpm --silent run cli login --email smoke-creator@example.com --password demo-password-15
+pnpm --silent run cli login --email kontakt+smoke-creator@togethercommunity.app --password demo-password-15
 pnpm --silent run cli tenant list
 pnpm --silent run cli tenant switch acme
 pnpm --silent run cli product list

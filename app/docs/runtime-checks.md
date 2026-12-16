@@ -181,14 +181,12 @@ missing variable. Always inspect skip reasons alongside a green result.
 
 ## Purchase end-to-end on a deployed host
 
-Run `pnpm run e2e:purchase:remote` only against a synthetic fixture. Set
-`PURCHASE_E2E_PLATFORM_DOMAIN=example.com` and explicitly set
-`PURCHASE_E2E_BASE_URL=https://acme.example.com` for production mode or
-`https://acme.staging.example.com` for staging mode. The configured domain is
-validated independently of the untrusted target URL and health response. Origins
-must be canonical HTTPS with no credentials, port, path, query, hash, trailing
-slash or redirect. Both modes pin `PRODUCTION_DATABASE_FINGERPRINT`: production
-must match it and staging must differ. Health checks run before credentials.
+Run `pnpm run e2e:purchase:remote` only against a synthetic fixture. Explicitly
+set `PURCHASE_E2E_BASE_URL` to the production or staging fixture origin under
+the fixed platform domain defined in `scripts/purchase-e2e.ts`. The runner
+validates the target independently of its health response and refuses redirects.
+Both modes pin `PRODUCTION_DATABASE_FINGERPRINT`: production must match it and
+staging must differ. Health checks run before credentials.
 
 Production uses `PURCHASE_E2E_PRODUCTION_SHOP_KEY`,
 `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` and
@@ -309,16 +307,12 @@ and `GET`/`POST /v1/payment_pages/{id}[/confirm]`.
 ## The smoke tenant
 
 The fixed synthetic fixture is `tenant-acme`, slug `acme`, name `Acme Courses`.
-Its creator is `smoke-creator@example.com`, and its member is
-`smoke-member@example.com` with access to `product-acme-course` (`Acme Course`).
+Its creator is `kontakt+smoke-creator@togethercommunity.app`, and its member is
+`kontakt+smoke-member@togethercommunity.app` with access to `product-acme-course` (`Acme Course`).
 The passwordless member is `student2@together.dev`; course `course-acme` has one
 module and one lesson. These are synthetic identities, not operator mailboxes.
 
-`DEMO_BUNNY_LIBRARY_ID` and `DEMO_BUNNY_VIDEO_ID` are an optional validated pair.
-With neither configured the demo lesson keeps its HTML sample and omits video;
-a partial pair fails preparation before database writes. Supply both when remote
-smoke requires Bunny playback: missing media must fail fixture preparation, not
-silently skip `lesson-playback`. In production, seed preparation requires
+In production, seed preparation requires
 non-demo `SMOKE_MEMBER_PASSWORD` and `SMOKE_CREATOR_PASSWORD`.
 
 ### What is hidden
@@ -447,8 +441,8 @@ Alongside those refusals, note what the run rewrites beyond the tenant: the wipe
 is tenant-scoped, but the re-seed is not entirely. `user` and `account` carry no
 tenant column, so re-creating the fixture resets the password and timestamps of
 the global rows of both smoke accounts,
-`smoke-creator@example.com` and
-`smoke-member@example.com`. Both are synthetic fixture addresses
+`kontakt+smoke-creator@togethercommunity.app` and
+`kontakt+smoke-member@togethercommunity.app`. Both are synthetic fixture addresses
 the guard allow-lists, so no real person's credential is in reach — but the run
 is "only `tenant-acme`" in the tenant-scoped tables, not in the auth tables.
 

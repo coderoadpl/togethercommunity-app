@@ -17,7 +17,7 @@ permissions; changing workspace settings requires the owner role.
 For a disposable, locally seeded development environment:
 
 ```bash
-pnpm --silent run cli --api-url http://localhost:48730 login --email smoke-creator@example.com --password demo-password-15
+pnpm --silent run cli --api-url http://localhost:48730 login --email kontakt+smoke-creator@togethercommunity.app --password demo-password-15
 pnpm --silent run cli --api-url http://localhost:48730 --tenant acme whoami
 ```
 

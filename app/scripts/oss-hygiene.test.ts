@@ -114,11 +114,49 @@ describe('OSS hygiene regression inputs', () => {
   it.each([
     'import x from "../features/home/proposals/a.js"', 'GET /home/settings/profile',
     'const route = "/home/settings/profile"',
+    'router.get("/home/settings/profile", handler)', '{ path: "/home/settings/profile" }',
     ...['vscode', 'linuxbrew', 'pwuser', 'ubuntu', 'codespace', 'root', 'runner'].map((user) => `/home/${user}/work/`),
     `path: 'M12 2c-2.72 0-3.06.01-4.12.06'`, 'Release 1.2.3.4 is available',
     `const version = '1.2.3.4'`,
   ])('accepts reproduced ordinary text %s', (value) => {
     expect(scan(value)).toEqual([]);
+  });
+
+  it('classifies home paths per match and never exempts a user directory as a route', () => {
+    const home = ['', 'Users', 'synthetic-person', 'work', ''].join('/');
+    const findings = scan(`const route = "/home/settings/profile"; const directory = "${home}"`);
+    expect(findings.map((finding) => finding.detector)).toEqual(['home-path']);
+    expect(scan(`GET ${home}`).map((finding) => finding.detector)).toEqual(['home-path']);
+    expect(scan(`const href = "${home}"`).map((finding) => finding.detector)).toEqual(['home-path']);
+  });
+
+  it('keeps addresses in quoted prose and records while accepting complete path data', () => {
+    for (const text of [`"A test endpoint is ${publicAddress}."`, `"A ${publicAddress}"`]) {
+      expect(scan(text).map((finding) => finding.detector)).toEqual(['ipv4']);
+    }
+    const address = ['2606', '4700', '4700', '', '1111'].join(':');
+    expect(scan(`"A test endpoint is ${address}."`).map((finding) => finding.detector)).toEqual(['ipv6']);
+    const path = 'app/apps/web/src/branding-social.tsx';
+    expect(scan(readFileSync(join(import.meta.dirname, '../apps/web/src/branding-social.tsx'), 'utf8'), path)).toEqual([]);
+    expect(scan(`path: 'M12 2c-2.72 0-3.06.01-4.12.06'`)).toEqual([]);
+    expect(scan(`<glyph d="${publicAddress}"/>`)).toEqual([]);
+  });
+
+  it('extracts lockfile network hosts independently of transport, userinfo and port', () => {
+    const custom = { ...policy, registryHosts: ['registry.npmjs.org'] };
+    for (const transport of ['git+ssh', 'ssh', 'git', 'git+https']) {
+      for (const host of ['packages.example.org', publicAddress]) {
+        const findings = scanLines([{ path: 'package-lock.json', line: 1, text: `resolved: ${transport}://git@${host}:2222/package.git`, lockfile: true }], custom);
+        expect(findings.map((finding) => finding.detector)).toContain('registry-host');
+        expect(findings.some((finding) => finding.detector === 'ipv4')).toBe(host === publicAddress);
+      }
+    }
+    for (const host of ['packages.example.org', publicAddress]) {
+      const findings = scanLines([{ path: 'package-lock.json', line: 1, text: `resolved: git@${host}:package.git`, lockfile: true }], custom);
+      expect(findings.map((finding) => finding.detector)).toContain('registry-host');
+      expect(findings.some((finding) => finding.detector === 'ipv4')).toBe(host === publicAddress);
+    }
+    expect(scanLines([{ path: 'package-lock.json', line: 1, text: 'resolved: https://registry.npmjs.org/package', lockfile: true }], custom)).toEqual([]);
   });
 
   it('scopes existing four-part version test exceptions to their fixture paths', () => {
@@ -185,6 +223,80 @@ describe('OSS hygiene Git data boundary', () => {
     expect(combined.transient.some((patch) => patch.content.includes(reference))).toBe(true);
     expect(scanLines(collectDiff(root, base, first).lines, policy).some((finding) => finding.detector === 'secret-reference')).toBe(true);
     expect(scanLines(collectDiff(root, first, second).lines, policy)).toEqual([]);
+  });
+
+  it('does not import base content through a merge and retains merge-only additions', () => {
+    const { root, base: initial } = repository();
+    run(root, ['checkout', '-b', 'base-fixture']);
+    run(root, ['checkout', '-b', 'feature-fixture']);
+    writeFileSync(join(root, 'feature.txt'), 'Generic feature\n');
+    save(root, 'Add generic feature');
+    run(root, ['checkout', 'base-fixture']);
+    writeFileSync(join(root, 'base-only.txt'), `${reference}\n`);
+    const base = save(root, 'Add base fixture');
+    run(root, ['checkout', 'feature-fixture']);
+    run(root, ['-c', 'user.name=Example', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-commit', base]);
+    const merged = save(root, 'Merge base fixture');
+    const change = collectDiff(root, base, merged);
+    expect(scanLines(change.lines, policy)).toEqual([]);
+    expect(change.transient).toEqual([]);
+    expect(change.paths).not.toContain('base-only.txt');
+    run(root, ['checkout', '-b', 'resolution-fixture', initial]);
+    writeFileSync(join(root, 'resolution.txt'), 'Generic resolution\n');
+    save(root, 'Add generic resolution');
+    run(root, ['-c', 'user.name=Example', '-c', 'user.email=user@example.com', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-commit', base]);
+    writeFileSync(join(root, 'resolution.txt'), `${reference}\n`);
+    save(root, 'Resolve merge fixture');
+    writeFileSync(join(root, 'resolution.txt'), 'Generic resolution\n');
+    const head = save(root, 'Remove resolution fixture');
+    const resolved = collectDiff(root, base, head);
+    expect(scanLines(resolved.lines, policy).map((finding) => [finding.path, finding.detector])).toEqual([['resolution.txt', 'secret-reference']]);
+    expect(resolved.transient.some((patch) => patch.content.includes(reference))).toBe(true);
+  });
+
+  it('counts added occurrences relative to base rather than suppressing every equal line', () => {
+    const { root } = repository();
+    writeFileSync(join(root, 'sample.txt'), `${reference}\n`);
+    const base = save(root, 'Initial counted fixture');
+    writeFileSync(join(root, 'sample.txt'), `${reference}\n${reference}\n`);
+    save(root, 'Add counted fixture');
+    writeFileSync(join(root, 'sample.txt'), `${reference}\n`);
+    const head = save(root, 'Remove counted fixture');
+    const change = collectDiff(root, base, head);
+    expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(['secret-reference']);
+    expect(change.transient).toHaveLength(1);
+  });
+
+  it('scans raw printable strings behind a UTF-16 BOM in diff and tree CLI modes', () => {
+    const { root, base } = repository();
+    const value = `${reference} ${publicAddress} ${['', 'Users', 'synthetic-person', 'work', ''].join('/')}\n`;
+    const ascii = Buffer.from(value.length % 2 ? value + ' ' : value);
+    const data = Buffer.concat([Buffer.from([255, 254]), ascii]);
+    writeFileSync(join(root, 'encoded.txt'), data);
+    const head = save(root, 'Add BOM fixture');
+    const change = collectDiff(root, base, head);
+    for (const collected of [change, collectTree(root, head)]) {
+      expect(scanLines(collected.lines, policy).map((finding) => finding.detector)).toEqual(expect.arrayContaining(['secret-reference', 'ipv4', 'home-path']));
+    }
+    const aiInput = change.patches.map((patch) => patch.content).join('\n');
+    expect(aiInput).toContain(reference);
+    expect(aiInput).toContain(new TextDecoder('utf-16le').decode(data));
+    for (const args of [['--diff', base, head], ['--tree', head]]) {
+      const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), ...args, '--json'], { cwd: root, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(JSON.parse(result.stdout).findings.map((finding: { detector: string }) => finding.detector)).toEqual(expect.arrayContaining(['secret-reference', 'ipv4', 'home-path']));
+    }
+  });
+
+  it.each(['utf16le', 'utf16be'])('deduplicates decoded and extracted findings for genuine %s text', (encoding) => {
+    const { root, base } = repository();
+    const data = Buffer.from(`${reference}\n`, 'utf16le');
+    if (encoding === 'utf16be') data.swap16();
+    writeFileSync(join(root, 'encoded.txt'), Buffer.concat([Buffer.from(encoding === 'utf16be' ? [254, 255] : [255, 254]), data]));
+    const head = save(root, 'Add wide fixture');
+    for (const change of [collectDiff(root, base, head), collectTree(root, head)]) {
+      expect(scanLines(change.lines, policy).map((finding) => finding.detector)).toEqual(['secret-reference']);
+    }
   });
 
   it.each(['utf16le', 'utf16be', 'utf16-no-bom', 'nul'])('scans %s text', (encoding) => {

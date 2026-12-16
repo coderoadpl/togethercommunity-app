@@ -168,24 +168,31 @@ export function scanLines(lines: readonly TextLine[], policy: Policy, privateTer
       const hints = indicators[detector];
       if (hints !== undefined && !hints.some((hint) => lowerText.includes(hint.toLowerCase()))) continue;
       for (const match of source.text.matchAll(shape)) {
-        if (detector === 'home-path' && (/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i.test(source.text.slice(0, match.index))
-          || /\b(?:route|href|to)\s*[:=]\s*["'`]\/home\//i.test(source.text))) continue;
+        const prefix = source.text.slice(0, match.index);
+        if (detector === 'home-path' && match[0].startsWith('/home/')
+          && (/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i.test(prefix)
+            || /\b(?:route|href|to|path)\s*[:=]\s*["'`]$/i.test(prefix)
+            || /\brouter\.(?:get|post|put|patch|delete|head|options|all|use)\(\s*["'`]$/i.test(prefix))) continue;
         add(source, detector, match[0]);
       }
     }
     if (privateMatches.has(index + 1)) add(source, 'private-term', '');
-    const urls = [...source.text.matchAll(/https?:\/\/([^\s/"'<>]+)/gi)];
+    const hosts = [...source.text.matchAll(/\b(?:https?|ssh|git(?:\+(?:https?|ssh))?):\/\/[^\s/"'<>`]+/gi)].map((url) => {
+      try { return new URL(url[0]).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return '<invalid-host>'; }
+    });
+    hosts.push(...[...source.text.matchAll(/\b[\w.-]+@(\[[a-f0-9:]+\]|[a-z0-9.-]+):[^\s"'<>`]+/gi)]
+      .map((match) => (match[1] ?? '').toLowerCase().replace(/^\[|\]$/g, '')));
     if (source.lockfile) {
-      for (const url of urls) {
-        let host = '';
-        try { host = new URL(url[0]).hostname.toLowerCase(); } catch { host = '<invalid-host>'; }
+      for (const host of hosts) {
         if (!(policy.registryHosts ?? []).includes(host)) add(source, 'registry-host', host);
       }
     }
     const addressText = source.text
       .replace(/(<(?:path|glyph)\b[^>]*\bd\s*=\s*)["'][^"']*["']/g, '$1""')
-      .replace(/["'`][MmLlHhVvCcSsQqTtAaZz][\d\s.,+\-][^"'`]*["'`]/g, '""');
-    const ipv4Text = source.lockfile ? (urls.map((url) => url[0]).join(' ') + (/\b(?:host|hostname)["']?\s*[:=]/i.test(addressText) ? addressText : '')) : addressText;
+      .replace(/(["'`])([^"'`]*)\1/g, (quoted: string, _quote: string, value: string) =>
+        /^[MmLlHhVvCcSsQqTtAaZz][MmLlHhVvCcSsQqTtAaZz\d\s.,+\-eE]*$/.test(value)
+          && (value.match(/[MmLlHhVvCcSsQqTtAaZz]/g)?.length ?? 0) >= 2 ? '""' : quoted);
+    const ipv4Text = source.lockfile ? (hosts.join(' ') + ' ' + (/\b(?:host|hostname)["']?\s*[:=]/i.test(addressText) ? addressText : '')) : addressText;
     for (const match of ipv4Text.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)/g)) {
       const prefix = ipv4Text.slice(Math.max(0, (match.index ?? 0) - 60), match.index);
       if (/(?:\brelease\s+["']?|\bv|\b(?:Chrome|Chromium|Firefox|Safari|Edg|OPR)\/)$/i.test(prefix)) continue;
@@ -214,7 +221,7 @@ export function commit(root: string, ref: string): string {
   return git(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).toString().trim();
 }
 
-export function decodeText(data: Buffer): string | undefined {
+export function decodeText(data: Buffer): { text: string; utf16: boolean } | undefined {
   const le = data[0] === 255 && data[1] === 254;
   const be = data[0] === 254 && data[1] === 255;
   const pairs = Math.floor(data.length / 2);
@@ -226,7 +233,7 @@ export function decodeText(data: Buffer): string | undefined {
   }
   const utf16 = le || be || (pairs >= 4 && Math.max(odd, even) / pairs > 0.6 && Math.min(odd, even) / pairs < 0.1);
   try {
-    return new TextDecoder(utf16 ? (be || even > odd ? 'utf-16be' : 'utf-16le') : 'utf-8', { fatal: true }).decode(data);
+    return { text: new TextDecoder(utf16 ? (be || even > odd ? 'utf-16be' : 'utf-16le') : 'utf-8', { fatal: true }).decode(data), utf16 };
   } catch { return undefined; }
 }
 
@@ -269,9 +276,13 @@ function contentLines(root: string, sha: string, path: string, policy: Policy, s
   const decoded = decodeText(data);
   const allowed = (policy.binaryExtensions ?? []).some((extension) => path.toLowerCase().endsWith(extension));
   if (decoded === undefined) skipped.add(`${allowed ? 'binary' : 'unscanned'}:${path}`);
-  const content = decoded ?? extractedText(data);
+  const content = (decoded?.text ?? extractedText(data)).split('\n');
+  if (decoded?.utf16) {
+    const decodedLines = new Set(content);
+    content.push(...new Set(extractedText(data).split('\n').filter((line) => !decodedLines.has(line))));
+  }
   const result: TextLine[] = [{ path, line: 1, text: '', ...(decoded === undefined && !allowed ? { unscanned: true } : {}) }];
-  content.split('\n').forEach((value, index) => result.push({ path, line: index + 1, text: value, lockfile: isLock }));
+  content.forEach((value, index) => result.push({ path, line: index + 1, text: value, lockfile: isLock }));
   return result;
 }
 
@@ -309,6 +320,17 @@ function patchAdditions(path: string, patch: string): TextLine[] {
   return lines;
 }
 
+function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): TextLine[] {
+  const counts = new Map<string, number>();
+  for (const line of previous) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
+  return lines.filter((line) => {
+    const count = counts.get(line.text) ?? 0;
+    if (count === 0) return true;
+    counts.set(line.text, count - 1);
+    return false;
+  });
+}
+
 export function collectDiff(root: string, base: string, head: string, prText = '', policy: Policy = defaultPolicy): Change {
   const baseSha = commit(root, base);
   const headSha = commit(root, head);
@@ -322,28 +344,19 @@ export function collectDiff(root: string, base: string, head: string, prText = '
     const key = JSON.stringify([line.path, line.text, line.unscanned ?? false, line.lockfile ?? false]);
     if (!seen.has(key)) { seen.add(key); change.lines.push(line); }
   };
-  const range = (from: string, to: string, netDiff: boolean) => {
+  const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
     const changed = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to, '--']).toString().split('\0').filter(Boolean);
     for (const path of changed) {
-      paths.add(path);
-      const full = contentLines(root, to, path, policy, skipped);
-      add({ path, line: 1, text: '' });
+      const fileSkipped = new Set<string>();
+      const full = contentLines(root, to, path, policy, fileSkipped);
       const rawPatch = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--text', '--unified=3', from, to, '--', path]);
       let patch = rawPatch.toString('utf8');
       const encoded = rawPatch.includes(0) || decodeText(rawPatch) === undefined;
       let additions: TextLine[];
       if (encoded) {
         additions = full;
-        if (!full.some((line) => line.unscanned) && !skipped.has(`binary:${path}`)) {
-          const previous = contentLines(root, from, path, policy, new Set<string>());
-          const counts = new Map<string, number>();
-          for (const line of previous) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
-          additions = full.filter((line) => {
-            const count = counts.get(line.text) ?? 0;
-            if (count === 0) return true;
-            counts.set(line.text, count - 1);
-            return false;
-          });
+        if (!full.some((line) => line.unscanned) && !fileSkipped.has(`binary:${path}`)) {
+          additions = novelLines(full, contentLines(root, from, path, policy, new Set<string>()));
         }
         patch = `diff --git ${JSON.stringify(path)} ${JSON.stringify(path)}\n@@ decoded additions @@\n${additions.filter((line) => line.text).map((line) => `+${line.text}`).join('\n')}\n`;
       } else {
@@ -351,6 +364,24 @@ export function collectDiff(root: string, base: string, head: string, prText = '
         additions = patchAdditions(path, patch).map((line) => ({ ...line, lockfile: byNumber.get(line.line)?.lockfile ?? false }));
         additions.push(...full.filter((line) => line.unscanned));
       }
+      if (!netDiff) {
+        for (const revision of new Set([baseSha, ...(parents.length > 1 ? parents : [])])) {
+          const available = new Map<string, number>();
+          for (const line of novelLines(full, contentLines(root, revision, path, policy, new Set<string>()))) {
+            available.set(line.text, (available.get(line.text) ?? 0) + 1);
+          }
+          additions = additions.filter((line) => {
+            const count = available.get(line.text) ?? 0;
+            if (count === 0) return false;
+            available.set(line.text, count - 1);
+            return true;
+          });
+        }
+        if (!additions.length) continue;
+      }
+      paths.add(path);
+      for (const item of fileSkipped) skipped.add(item);
+      add({ path, line: 1, text: '' });
       if (netDiff) {
         change.patches.push({ path, content: patch });
         for (const line of additions) net.add(JSON.stringify([path, line.text]));
@@ -371,7 +402,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   const emptyTree = git(root, ['hash-object', '-t', 'tree', '--stdin'], '').toString().trim();
   for (const sha of commits) {
     const parents = git(root, ['rev-list', '--parents', '-n', '1', sha]).toString().trim().split(' ');
-    range(parents[1] ?? emptyTree, sha, false);
+    range(parents[1] ?? emptyTree, sha, false, parents.slice(1));
     change.messages += git(root, ['show', '-s', '--format=%B', sha]).toString() + '\n';
   }
   change.pullRequest = pullRequestText(prText);

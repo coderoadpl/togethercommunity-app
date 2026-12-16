@@ -315,7 +315,7 @@ The fixed synthetic fixture is `tenant-acme`, slug `acme`, name `Acme Courses`.
 Its creator is `kontakt+smoke-creator@togethercommunity.app`, and its member is
 `kontakt+smoke-member@togethercommunity.app` with access to `product-acme-course` (`Acme Course`).
 The passwordless member is `student2@together.dev`; course `course-acme` has one
-module and one lesson. These are synthetic identities, not operator mailboxes.
+module and one lesson. These are dedicated fixture accounts.
 
 In production, seed preparation requires
 non-demo `SMOKE_MEMBER_PASSWORD` and `SMOKE_CREATOR_PASSWORD`.
@@ -447,7 +447,7 @@ is tenant-scoped, but the re-seed is not entirely. `user` and `account` carry no
 tenant column, so re-creating the fixture resets the password and timestamps of
 the global rows of both smoke accounts,
 `kontakt+smoke-creator@togethercommunity.app` and
-`kontakt+smoke-member@togethercommunity.app`. Both are synthetic fixture addresses
+`kontakt+smoke-member@togethercommunity.app`. Both are dedicated fixture addresses
 the guard allow-lists, so no real person's credential is in reach — but the run
 is "only `tenant-acme`" in the tenant-scoped tables, not in the auth tables.
 

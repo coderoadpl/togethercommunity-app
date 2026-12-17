@@ -25,7 +25,7 @@ export const SalesLinksPanel = () => {
   const { searchStr } = useLocation();
   const search = new URLSearchParams(searchStr);
   const navigate = useNavigate();
-  const fromUrl = search.get('new') === '1';
+  const fromUrl = search.get('new') === '1' || search.get('new') === '"1"';
   const initialProductId = search.get('product') ?? undefined;
   const [editing, setEditing] = useState<SalesLink | null | undefined>();
   const currentEditing = fromUrl ? null : editing;

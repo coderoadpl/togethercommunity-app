@@ -2285,9 +2285,16 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_1\tcs_1');
   });
 
-  it('says so when every payment was recorded', async () => {
+  it('labels source refusals by mode without describing them as paid orders', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'conflict',
+      reasonMessage: 'Payment event in test mode arrived on a route that is not the active payment source' }] }));
     await run('orders', 'rejected-payments');
-    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no payments that could not be recorded');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tEvent received at an inactive payment source (test mode)\tevt_1\tcs_1');
+  });
+
+  it('says so when no rejected event remains open', async () => {
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');
   });
 
   it('rejects a limit that is not a positive integer before calling the API', async () => {

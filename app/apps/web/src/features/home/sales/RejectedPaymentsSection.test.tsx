@@ -2,8 +2,12 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { PaymentEventRejection } from '#core/domain/index.js';
+import { stripeSourceRefusalReason, type PaymentEventRejection } from '#core/domain/index.js';
 
+import { LanguageProvider } from '../../../i18n/index.js';
+import { en } from '../../../i18n/en.js';
+import { pl } from '../../../i18n/pl.js';
+import { languagePreference } from '../../../theme-mode.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
@@ -25,6 +29,33 @@ const reply = (rejections: PaymentEventRejection[]) =>
   server.use(http.get('*/api/orders/rejected-payments', () => HttpResponse.json({ ok: true, data: { rejections } })));
 
 describe('RejectedPaymentsSection', () => {
+  it.each(['en', 'pl'] as const)('distinguishes source refusals from ordinary rows in %s without changing ordinary markup', async (language) => {
+    const t = language === 'pl' ? pl : en;
+    languagePreference.save(language);
+    reply([rejection, { ...rejection, eventId: 'evt_refused', ...stripeSourceRefusalReason('test') }]);
+    const rendered = renderWithProviders(<LanguageProvider><RejectedPaymentsSection /></LanguageProvider>);
+    const section = await screen.findByTestId('rejected-payments');
+    expect(within(section).getByText(t.sales.rejectedPaymentsHint)).toBeVisible();
+    expect(within(section).getByText(t.sales.sourceRefusalsHint)).toBeVisible();
+    expect(within(section).getByText(t.sales.sourceRefusalReason({ mode: 'test' }))).toBeVisible();
+    const ordinary = within(section).getAllByTestId('rejected-payment-row')[0]?.outerHTML;
+    rendered.unmount();
+    reply([rejection]);
+    renderWithProviders(<LanguageProvider><RejectedPaymentsSection /></LanguageProvider>);
+    const ordinarySection = await screen.findByTestId('rejected-payments');
+    expect(within(ordinarySection).getByText(t.sales.rejectedPaymentsHint)).toBeVisible();
+    expect(within(ordinarySection).queryByText(t.sales.sourceRefusalsHint)).toBeNull();
+    expect(within(ordinarySection).getByTestId('rejected-payment-row').outerHTML).toBe(ordinary);
+  });
+
+  it('does not describe source-only events as paid checkouts or promise provider retries', async () => {
+    reply([{ ...rejection, ...stripeSourceRefusalReason('live') }]);
+    renderWithProviders(<RejectedPaymentsSection />);
+    const section = await screen.findByTestId('rejected-payments');
+    expect(within(section).queryByText(en.sales.rejectedPaymentsHint)).toBeNull();
+    expect(within(section).getByText(en.sales.sourceRefusalsHint)).toBeVisible();
+  });
+
   it('lists each payment that could not be recorded with its reason, sightings, attempts and ids', async () => {
     reply([rejection, { ...rejection, eventId: 'evt_2', checkoutSessionId: null, attempts: 1, reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly' }]);
 

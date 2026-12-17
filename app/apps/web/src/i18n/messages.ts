@@ -1790,6 +1790,8 @@ export interface Messages {
     openMemberAccount: (params: { member: string }) => string;
     rejectedPaymentsHeading: string;
     rejectedPaymentsHint: string;
+    sourceRefusalReason: (params: { mode: 'live' | 'test' }) => string;
+    sourceRefusalsHint: string;
     rejectedPaymentsReason: string;
     rejectedPaymentsFirstSeen: string;
     rejectedPaymentsLastSeen: string;

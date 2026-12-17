@@ -1186,7 +1186,7 @@ grace after a same-account-proven return, with matching credentials and link.
 An unambiguous handled source refusal is saved before acknowledging delivery
 (or returns 500 if saving fails), without staff e-mail. Owners and admins can
 read open rows with `orders rejected-payments` or in the existing Studio Sales
-alert. A proper copy that later processes the event closes its row. All refusal
+alert. The command lists payment events, not only paid checkouts, and labels source refusals by mode. Compare them with the provider dashboard and resend the only copy to the active source address; acknowledged inactive deliveries do not retry by themselves. A proper copy that later processes the event closes its row. There is no manual dismissal command. All refusal
 rows, even resolved or test-mode source refusals, conservatively count as live
 provider objects when switching. See
 [Switching the payment source](payments.md#switching-the-payment-source) for

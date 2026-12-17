@@ -94,7 +94,7 @@ import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { inheritedConfigurationNotice, paymentSourceChangeText, withPaymentSourceReason, workspacePaymentSourcesText } from './payment-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
-import { emit, orderStatusLabel, terminalSafeText } from './output.js';
+import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
@@ -2379,7 +2379,7 @@ ordersCommand
 
 ordersCommand
   .command('rejected-payments')
-  .description('List payments Stripe reported as paid that the webhook could not record as an order')
+  .description('List rejected payment events, including deliveries to an inactive payment source')
   .option('--limit <n>')
   .action(
     withInput(z.tuple([rejectedPaymentsOptionsSchema]), async (ctx, [options]) => {
@@ -2388,9 +2388,9 @@ ordersCommand
         ctx.json,
         (data) =>
           data.rejections.length === 0
-            ? 'no payments that could not be recorded'
+            ? 'no rejected payment events'
             : data.rejections
-                .map((row) => `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${row.reasonCode}: ${row.reasonMessage}\t${row.eventId}\t${row.checkoutSessionId ?? '-'}`)
+                .map(paymentEventRejectionLine)
                 .join('\n'),
       );
     }),

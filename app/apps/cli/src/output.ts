@@ -1,12 +1,18 @@
 import { z } from 'zod';
 
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
-import { isLabelledCharacterAt, REFUSED_HTML_NAME, type AppError, type Result } from '#core/domain/index.js';
+import { isLabelledCharacterAt, parseStripeSourceRefusal, REFUSED_HTML_NAME, type PaymentEventRejection, type AppError, type Result } from '#core/domain/index.js';
 
 export const orderStatusLabel = (order: { status: string; cancelReason?: string | null | undefined; refundJobStatus?: string | null | undefined }): string => {
   if (order.cancelReason == null) return order.status;
   const refund = order.refundJobStatus == null ? '' : `, refund ${order.refundJobStatus}`;
   return `${order.status} (cancelled: ${order.cancelReason}${refund})`;
+};
+
+export const paymentEventRejectionLine = (row: PaymentEventRejection): string => {
+  const mode = parseStripeSourceRefusal(row);
+  const reason = mode === null ? `${row.reasonCode}: ${row.reasonMessage}` : `Event received at an inactive payment source (${mode} mode)`;
+  return `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${reason}\t${row.eventId}\t${row.checkoutSessionId ?? '-'}`;
 };
 
 const SPOOFING_RANGES: ReadonlyArray<readonly [number, number]> = [

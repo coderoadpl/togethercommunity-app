@@ -2159,6 +2159,8 @@ export const en: Messages = {
     openMemberAccount: ({ member }) => format('{member}: open the member account', { member }),
     rejectedPaymentsHeading: 'Payments that could not be recorded',
     rejectedPaymentsHint: 'Stripe reports these payments as paid, but no order was recorded. Stripe retries each delivery for up to three days. Do not refund or ask the buyer to pay again before support has checked it.',
+    sourceRefusalReason: ({ mode }) => format('Event received at an inactive payment source ({mode} mode)', { mode }),
+    sourceRefusalsHint: 'These events reached an address that is not the active payment source. Stripe will not resend them by itself. Compare each event with the Stripe dashboard and resend it to the active source address if this was the only copy. The row closes automatically when the same event is processed.',
     rejectedPaymentsReason: 'Reason',
     rejectedPaymentsFirstSeen: 'First seen',
     rejectedPaymentsLastSeen: 'Last seen',

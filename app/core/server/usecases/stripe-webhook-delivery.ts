@@ -1,4 +1,4 @@
-import { appError, err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
+import { appError, err, internal, notFound, ok, stripeSourceRefusalReason, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
 import { safeLogMessage } from '../log-safety.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
@@ -47,8 +47,7 @@ const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhook
       await tx.paymentEventRejections.recordSourceRefusal(tenantId, {
         eventId: event.id, eventType: event.type,
         checkoutSessionId: event.checkoutSession === null ? null : event.objectId,
-        reasonCode: 'conflict',
-        reasonMessage: `Payment event in ${mode} mode arrived on a route that is not the active payment source`,
+        ...stripeSourceRefusalReason(mode),
         seenAt: deps.clock.nowIso(),
       }, mode);
     }, state.organizationId ?? undefined);

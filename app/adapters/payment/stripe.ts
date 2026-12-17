@@ -1048,7 +1048,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           input.webhookSecret,
         );
       } catch (cause) {
-        return err(asDiagnostic('Stripe webhook signature verification failed', cause));
+        return err(asDiagnostic('Stripe webhook signature verification failed', withoutCredential(cause, input.webhookSecret)));
       }
       const ownership = stripeWebhookOwnershipSchema.safeParse(event.data.object);
       if (!ownership.success) return err(validation('Stripe event ownership metadata is invalid'));

@@ -52,6 +52,7 @@ export const emailTransportSmtpSettings = (bundle: EmailTransportBundle): {
   const secure = emailTransportSecret(bundle, 'smtp.secure');
   if (!host.ok || !port.ok || !user.ok || !password.ok || !secure.ok) return null;
   if (bundle.source === 'organization' && [host.value, user.value, password.value].some((value) => value.trim() === '')) return null;
+  if (bundle.source === 'organization' && !/^[0-9]+$/.test(port.value)) return null;
   const portNumber = Number(port.value);
   if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65_535) return null;
   if (secure.value !== 'true' && secure.value !== 'false') return null;

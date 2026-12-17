@@ -23,6 +23,10 @@ describe('email transport bundle', () => {
         .toMatchObject({ smtpConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
     }
     expect(emailTransportStatus({ source, settings, secrets: smtp })).toMatchObject({ smtpConfigured: true, emailSendingConfigured: true });
+    for (const value of ['0x1d1', '5e2']) {
+      expect(emailTransportStatus({ source, settings, secrets: { ...smtp, 'smtp.port': ok(value) } }))
+        .toMatchObject({ smtpConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
+    }
     for (const value of [err(integrationUnavailable('Unreadable')), ok(' ')]) {
       expect(emailTransportStatus({ source, settings, secrets: { 'resend.apiKey': value } }))
         .toMatchObject({ resendConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });

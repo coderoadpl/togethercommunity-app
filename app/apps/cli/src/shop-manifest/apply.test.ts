@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { forbidden } from '#core/domain/index.js';
+import { shopManifestSchema } from '#core/domain/shop-manifest.js';
 import { applyManifest } from './apply.js';
 import { planManifest } from './plan.js';
 import { createManifestFake, existingPrice, existingProduct, existingStock, manifestFixture } from './fake-client.js';
@@ -11,6 +12,20 @@ const creationWrites = [
 ];
 
 describe('shop apply', () => {
+  it('round-trips coupon-gated rates through manifest apply, staff reads and an idempotent second apply', async () => {
+    const { api, state } = createManifestFake();
+    const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const manifest = shopManifestSchema.parse({ version: 1, shops: [{ workspace: 'acme', settings: { shippingRates: [rate] }, products: [] }] });
+    expect(await applyManifest(manifest, () => api)).toMatchObject({ ok: true });
+    const read = await api.getTenantSettings();
+    if (!read.ok) throw new Error('Expected staff settings');
+    expect(read.value.settings.shippingRates).toEqual([rate]);
+    const roundTrip = shopManifestSchema.parse({ version: 1, shops: [{ workspace: 'acme', settings: { shippingRates: read.value.settings.shippingRates }, products: [] }] });
+    state.requests.length = 0;
+    expect(await applyManifest(roundTrip, () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(writes(state.requests)).toEqual([]);
+  });
+
   it('performs the plan in order and makes the second run entirely unchanged', async () => {
     const { api, state } = createManifestFake();
     const plan = await planManifest(manifestFixture, () => api);

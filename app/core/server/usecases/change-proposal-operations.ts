@@ -845,6 +845,7 @@ const salesLinkDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropos
 
 const settingsDeps = (scope: ChangeProposalTransactionScope, verifiedFurgonetkaBindings: FurgonetkaServiceCheck | undefined) => ({
   verifiedFurgonetkaBindings,
+  coupons: scope.repositories.coupons,
   tenants: scope.repositories.tenants,
   spaces: scope.repositories.spaces,
   products: scope.repositories.products,

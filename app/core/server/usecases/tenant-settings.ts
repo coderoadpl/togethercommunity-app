@@ -17,7 +17,7 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
-import type { ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -33,6 +33,7 @@ export interface TenantSettingsDeps {
 }
 
 export interface TenantSettingsWriteDeps {
+  coupons?: Pick<CouponRepository, 'findById'> | undefined;
   furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
   verifiedFurgonetkaBindings?: FurgonetkaServiceCheck | undefined;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
@@ -106,6 +107,11 @@ export const updateTenantSettings = async (
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
   const shippingRates = parsed.data.shippingRates;
+  const couponIds = new Set(shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []));
+  for (const id of couponIds) {
+    const coupon = await deps.coupons?.findById(tenant.value, id);
+    if (coupon == null || coupon.tenantId !== tenant.value) return err(validation('Every unlocking coupon must belong to this workspace'));
+  }
   let verifiedBindings = deps.verifiedFurgonetkaBindings;
   if (verifiedBindings === undefined && shippingRates !== undefined && newFurgonetkaRateBindings(shippingRates).length > 0) {
     const current = await deps.tenants.findSettings(tenant.value);

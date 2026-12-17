@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { shopSettingsSchema, type Identity, type TenantSettings } from '#core/domain/index.js';
+import { buildCouponCreation, couponCreateInputSchema, shippingRateSchema, shippingRatesSchema, shopSettingsSchema, type Identity, type TenantSettings } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
@@ -94,6 +94,23 @@ const harness = () => {
 };
 
 describe('shop settings use-cases', () => {
+  it('round-trips coupon gates through management-key reads and writes with workspace ownership checks', async () => {
+    const h = harness();
+    const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
+    const deps = { ...h.deps, coupons: { findById: async (tenantId: string, id: string) => tenantId === coupon.tenantId && id === coupon.id ? coupon : null } };
+    const gated = shippingRateSchema.parse({ id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [coupon.id] });
+    const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
+    expect(await updateShopSettings(ctx, { shippingRates: [gated] }, deps)).toMatchObject({ ok: true });
+    const read = await getShopSettings(ctx, deps);
+    if (!read.ok) throw new Error('Expected shop settings');
+    expect(await updateShopSettings(ctx, { shippingRates: shippingRatesSchema.parse(read.value.shippingRates) }, deps)).toMatchObject({ ok: true, value: { shippingRates: [gated] } });
+    expect(await updateShopSettings(ctx, { shippingRates: [{ ...gated, unlockedByCouponIds: ['foreign-coupon'] }] }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.writes).toHaveLength(2);
+    const { unlockedByCouponIds: removed, ...publicRate } = gated;
+    expect(removed).toEqual([coupon.id]);
+    expect(await updateShopSettings(ctx, { shippingRates: [publicRate] }, deps)).toMatchObject({ ok: true, value: { shippingRates: [publicRate] } });
+  });
+
   it('projects only the allow-listed fields', async () => {
     const { deps } = harness();
     const result = await getShopSettings(keyCtx(['tenant:settings:read']), deps);

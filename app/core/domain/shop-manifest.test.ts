@@ -33,6 +33,17 @@ describe('shop manifest v1', () => {
     expect(shopManifestSchema.safeParse(input).success).toBe(false);
   });
 
+  it('round-trips coupon gates through strict manifest settings and list replacement diffs', () => {
+    const rate = { id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const parsed = shopManifestSchema.parse({ ...manifest, company: { settings: { shippingRates: [rate] } } });
+    const readBack = shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)));
+    const settings = effectiveShopSettings(readBack.company?.settings, undefined);
+    expect(settings.shippingRates).toEqual([{ ...rate, vatRatePercent: 23 }]);
+    expect(diffShopSettings(settings, { shippingRates: settings.shippingRates }).changes).toEqual({});
+    const publicRate = { id: rate.id, label: rate.label, amountCents: rate.amountCents, carrier: 'other', pickupPoint: 'none', active: rate.active, vatRatePercent: 23 } as const;
+    expect(diffShopSettings({ shippingRates: [publicRate] }, settings).changes).toEqual({ shippingRates: [publicRate] });
+  });
+
   it('keeps a shipping threshold when applying manifest settings', () => {
     const rate = { id: 'courier', label: 'Courier', amountCents: 1000, freeFromCents: 9900, carrier: 'other', pickupPoint: 'none', active: true };
     const input = { ...manifest, company: { settings: { shippingRates: [rate] } } };

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { err, shippingRateSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
 
 import type { SpaceRepository } from '../ports.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
@@ -188,6 +188,30 @@ describe('updateTenantSettings', () => {
   });
   const inpost = shippingRateSchema.parse({ id: 'locker', label: 'Locker', amountCents: 1000, active: true, carrier: 'inpost', pickupPoint: 'inpost_locker' });
   const carrierUnavailable = validation('Carrier directory unavailable');
+  const unlockingCoupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
+
+  it('round-trips coupon gates through staff settings and removes them only on an explicit list replacement', async () => {
+    const gated = { ...inpost, unlockedByCouponIds: [unlockingCoupon.id] };
+    const tenants = tenantsReading({ ...settings, shippingRates: [gated] });
+    const read = await getTenantSettings({ identity: identity('admin') }, { ...deps, tenants });
+    if (!read.ok) throw new Error('Expected settings');
+    const coupons = { findById: vi.fn(async () => unlockingCoupon) };
+    const saved = await updateTenantSettings(adminCtx, { shippingRates: shippingRatesSchema.parse(read.value.settings.shippingRates) }, { ...deps, tenants, coupons });
+    expect(saved).toMatchObject({ ok: true, value: { shippingRates: [gated] } });
+    expect(coupons.findById).toHaveBeenCalledWith('tenant-1', unlockingCoupon.id);
+    expect(await updateTenantSettings(adminCtx, { shippingRates: [inpost] }, { ...deps, tenants, coupons }))
+      .toMatchObject({ ok: true, value: { shippingRates: [inpost] } });
+  });
+
+  it.each(['missing', 'foreign', 'unconfigured'] as const)('rejects a %s unlocking coupon before changing settings', async (kind) => {
+    const changeSettings = vi.fn(deps.tenants.changeSettings);
+    const coupons = kind === 'unconfigured' ? undefined : { findById: async () => kind === 'missing' ? null : { ...unlockingCoupon, tenantId: 'another-workspace' } };
+    const result = await updateTenantSettings(adminCtx, { shippingRates: [{ ...inpost, unlockedByCouponIds: [unlockingCoupon.id] }] }, {
+      ...deps, tenants: { ...deps.tenants, changeSettings }, coupons,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(changeSettings).not.toHaveBeenCalled();
+  });
 
   it('saves the InPost price and widget token without revalidating an unchanged broker binding', async () => {
     const service = vi.fn(async () => err(carrierUnavailable));

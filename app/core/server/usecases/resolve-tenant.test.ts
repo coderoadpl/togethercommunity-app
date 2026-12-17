@@ -303,17 +303,17 @@ describe('resolveTenant', () => {
   });
 
   it('returns the no-tenant platform result on the derived start host', async () => {
-    const result = await resolveTenant('START.TOGETHERCOMMUNITY.APP:443', 'acme', {
+    const result = await resolveTenant('START.EXAMPLE.COM:443', 'acme', {
       tenantDomains: createInMemoryTenantDomainRepository([tenantDomainFixture({
         id: 'domain-acme',
         tenantId: acme.id,
-        domain: 'start.togethercommunity.app',
+        domain: 'start.example.com',
         kind: 'custom',
         verified: true,
       })]),
       tenants: fakeTenants([acme]),
-      baseDomain: 'togethercommunity.app',
-      platformHost: 'start.togethercommunity.app',
+      baseDomain: 'example.com',
+      platformHost: 'start.example.com',
       singleTenantMode: false,
     });
 
@@ -321,11 +321,11 @@ describe('resolveTenant', () => {
   });
 
   it('keeps tenant subdomain resolution unchanged beside the platform host', async () => {
-    const result = await resolveTenant('acme.togethercommunity.app', null, {
+    const result = await resolveTenant('acme.example.com', null, {
       tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
-      baseDomain: 'togethercommunity.app',
-      platformHost: 'start.togethercommunity.app',
+      baseDomain: 'example.com',
+      platformHost: 'start.example.com',
       singleTenantMode: false,
     });
 
@@ -336,11 +336,11 @@ describe('resolveTenant', () => {
   });
 
   it('keeps the staging base host as a no-tenant platform surface', async () => {
-    const result = await resolveTenant('staging.togethercommunity.app', null, {
+    const result = await resolveTenant('staging.example.com', null, {
       tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
-      baseDomain: 'staging.togethercommunity.app',
-      platformHost: 'start.staging.togethercommunity.app',
+      baseDomain: 'staging.example.com',
+      platformHost: 'start.staging.example.com',
       singleTenantMode: false,
     });
 

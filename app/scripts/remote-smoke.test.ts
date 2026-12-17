@@ -20,8 +20,8 @@ import {
 } from './remote-smoke.js';
 
 const SHA = 'abc123';
-const PRODUCTION_FINGERPRINT = '4ef296aa90bd';
-const STAGING_FINGERPRINT = 'a71c3d05e9f2';
+const PRODUCTION_FINGERPRINT = '0123456789ab';
+const STAGING_FINGERPRINT = 'ba9876543210';
 
 const healthPayload = (overrides: Record<string, unknown> = {}) => ({
   ok: true,

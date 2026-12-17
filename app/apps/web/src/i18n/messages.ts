@@ -693,6 +693,7 @@ export interface Messages {
   };
   reports: {
     heading: string;
+    navBadge: (params: { count: number }) => string;
     loading: string;
     empty: string;
     statusOpen: string;
@@ -1220,6 +1221,22 @@ export interface Messages {
     revenue30Days: string;
     activeSubscriptions: string;
     orders30Days: string;
+    quickActions: string;
+    createProduct: string;
+    createCampaign: string;
+    createSalesLink: string;
+    todo: string;
+    toPack: string;
+    invoiceRequests: string;
+    contentReports: string;
+    decisions: string;
+    heldInvoices: string;
+    heldDerived: string;
+    atLeast: (params: { count: number }) => string;
+    scanLimited: string;
+    scanUnstable: (params: { count: number }) => string;
+    queueFailed: string;
+    scanFailed: string;
   };
   onboarding: {
     title: string;
@@ -1565,6 +1582,9 @@ export interface Messages {
     soldOut: string;
   };
   analyticsSettings: {
+    dependentHint: string;
+    tokenSavedSettingsFailed: string;
+    missingRequirements: string;
     metaPixelId: string;
     metaPixelIdHint: string;
     heading: string;
@@ -1579,6 +1599,12 @@ export interface Messages {
     loadWithoutConsentHint: string;
   };
   settingsNavigation: {
+    salesInvoicing: string;
+    addresses: string;
+    legalSplit: string;
+    courseVisibility: string;
+    coursePublic: string;
+    coursePrivate: string;
     aria: string;
     company: string;
     legal: string;
@@ -1989,7 +2015,21 @@ export interface Messages {
     hint: string;
     startCta: string;
   };
+  commandPalette: {
+    trigger: string;
+    placeholder: string;
+    results: string;
+    empty: string;
+    keyboardHint: string;
+    createCampaign: string;
+    createCoupon: string;
+    createRedirect: string;
+  };
   panel: {
+    marketingNavigation: string;
+    marketingFormsGroup: string;
+    marketingLegalGroup: string;
+    sectionNavigation: string;
     navigation: string;
     openNavigation: string;
     closeNavigation: string;
@@ -2266,6 +2306,36 @@ export interface Messages {
     pause: string;
   };
   integrations: {
+    tabConnections: string;
+    tabCarriers: string;
+    connection: string;
+    environment: string;
+    production: string;
+    testEnvironment: string;
+    sharedEnvironment: string;
+    configuration: string;
+    lastTest: string;
+    readiness: string;
+    notTested: string;
+    testPassed: string;
+    sessionTestFailed: string;
+    unknown: string;
+    readinessUnverified: string;
+    connectionHonesty: string;
+    backConnections: string;
+    salesTask: string;
+    filesTask: string;
+    videoTask: string;
+    invoiceTask: string;
+    labelsTask: string;
+    proposalsLink: string;
+    invoicingSplit: string;
+    telemetrySplit: string;
+    carriersSplit: string;
+    sellerIdentityInvoice: string;
+    sellerIdentityEmail: string;
+    sellerIdentityShipx: string;
+    sellerIdentityFurgonetka: string;
     heading: string;
     intro: string;
     tabsAria: string;
@@ -2838,6 +2908,21 @@ export interface Messages {
     allLessons: string;
   };
   members: {
+    noAccess: string;
+    grantAnother: string;
+    grantComplete: string;
+    selectPage: string;
+    selectMember: (params: { email: string }) => string;
+    rowActions: (params: { email: string }) => string;
+    selectedCount: (params: { count: number }) => string;
+    clearSelection: string;
+    auditSettingsLink: string;
+    bulkProgress: (params: { done: number; total: number }) => string;
+    bulkSkipped: (params: { count: number }) => string;
+    bulkStopped: string;
+    accessTab: string;
+    progressTab: string;
+    copiesTab: string;
     heading: string;
     add: string;
     adding: string;
@@ -3587,7 +3672,6 @@ export interface Messages {
     homeSpaceUnset: string;
     homeSpaceHint: string;
     coursesHeading: string;
-    coursesHint: string;
     coursesEmpty: string;
     coursesLoading: string;
     save: string;
@@ -3719,6 +3803,7 @@ export interface Messages {
     redirectsManage: string;
   };
   redirects: {
+    shortPrintLink: string;
     title: string;
     description: string;
     loading: string;
@@ -3924,6 +4009,17 @@ export interface Messages {
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {
+    importMenu: string;
+    importOrderHint: string;
+    addContact: string;
+    noList: string;
+    addContactConsentHint: string;
+    contactInvalid: string;
+    contactSavedListFailed: string;
+    contactUnchanged: string;
+    contactArchived: string;
+    legalScopeHint: string;
+    legalSettingsLink: string;
     activeConsent: string;
     activeGrant: string;
     loadCounts: string;
@@ -4137,6 +4233,17 @@ export interface Messages {
     contactsSectionTitle: string;
   };
   marketing: {
+    transactionalHeading: string;
+    campaignsHeading: string;
+    authTransportNotice: string;
+    transportPriority: string;
+    inUse: string;
+    ownSes: string;
+    ownSmtp: string;
+    ownResend: string;
+    poolTransport: string;
+    ownSesRequired: string;
+    sendsLink: string;
     contactProgress: (input: { candidates: number; skipped: number; queued: number; unresolved: number }) => string;
     campaignProgress: (input: { candidates: number; sent: number; waiting: number; skipped: number; failed: number }) => string;
     contactAudience: string;

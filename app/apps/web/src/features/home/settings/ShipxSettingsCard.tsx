@@ -190,6 +190,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         {SHIPX_COURIER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
       </TextField>
       <Typography variant="subtitle2" component="h3">{t.shipx.senderHeading}</Typography>
+      <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityShipx}</Typography>
       <Typography variant="body2" color="text.secondary" data-testid="shipx-sender-hint">{t.shipx.senderHint}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>
         {SENDER_FIELDS.map((field) => (

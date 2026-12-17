@@ -129,7 +129,7 @@ const emailSends: EmailSendProjection[] = [
   },
 ];
 
-const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
+const setup = (sends = emailSends, modes: ('live' | 'test')[] = ['live']): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
   const banBodies: unknown[] = [];
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
@@ -158,7 +158,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
           memberName: member.displayName,
           productTitle: 'Full Course',
           couponCode: null,
-        }],
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
         activeSubscriptions: [{
           id: 'subscription-1',
           tenantId: 't1',
@@ -176,7 +176,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
           createdAt: '1998-07-08T10:00:00.000Z',
           updatedAt: '1998-07-08T10:00:00.000Z',
           productTitle: 'Full Course',
-        }],
+        }].flatMap((item) => modes.map((mode, index) => ({ ...item, id: index === 0 ? item.id : `${item.id}-${mode}`, mode }))),
       },
     })),
     http.get('/api/members/:memberId/timeline', () => HttpResponse.json({
@@ -248,7 +248,7 @@ const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown
   return { banBodies, grantBodies, revoked };
 };
 
-const renderMemberDetail = (value: MemberWithProductIds = member) => {
+const renderMemberDetail = (value: MemberWithProductIds = member, search = '') => {
   const rootRoute = createRootRoute();
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -257,12 +257,53 @@ const renderMemberDetail = (value: MemberWithProductIds = member) => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([detailRoute]),
-    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}`] }),
+    history: createMemoryHistory({ initialEntries: [`/panel/members/${value.id}${search}`] }),
   });
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { router, ...renderWithProviders(<RouterProvider router={router} />) };
 };
 
 describe('MemberDetail', () => {
+  it('opens the grant drawer from the grant URL flag and keeps the other search parameters and the hash', async () => {
+    setup();
+    const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');
+    const drawer = await screen.findByRole('presentation');
+    expect(await within(drawer).findByRole('combobox', { name: en.members.productLabel })).toBeInTheDocument();
+    expect(within(drawer).getByText(member.email)).toBeInTheDocument();
+    expect(router.state.location.searchStr).toBe('?grant=1&source=palette');
+    expect(router.state.location.hash).toBe('grant-access');
+  });
+
+  it('removes only the grant flag when the grant drawer is closed', async () => {
+    setup();
+    const { router } = renderMemberDetail(member, '?grant=1&source=palette#grant-access');
+    const drawer = await screen.findByRole('presentation');
+    await userEvent.click(await within(drawer).findByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe('?source=palette'));
+    expect(router.state.location.hash).toBe('grant-access');
+    expect(router.history.length).toBe(1);
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument());
+  });
+
+  it('keeps the grant drawer closed for a removed member', async () => {
+    setup();
+    renderMemberDetail({ ...member, deletedAt: '1998-07-10T10:00:00.000Z' }, '?grant=1');
+    expect(await screen.findByText(en.members.deletedBadge)).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument();
+  });
+
+  it('opens the grant drawer again for a second invocation from Emails', async () => {
+    setup();
+    const { router } = renderMemberDetail();
+    for (let invocation = 0; invocation < 2; invocation += 1) {
+      await userEvent.click(await screen.findByRole('tab', { name: en.members.emailsTab }));
+      await router.navigate({ to: '/panel/members/$memberId', params: { memberId: member.id }, search: { grant: 1 } });
+      const drawer = await screen.findByRole('presentation');
+      expect(await within(drawer).findByRole('combobox', { name: en.members.productLabel })).toBeInTheDocument();
+      await userEvent.click(within(drawer).getByRole('button', { name: en.common.cancel }));
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: en.members.productLabel })).not.toBeInTheDocument());
+    }
+  });
+
   it('localizes a redacted auth send in the timeline and leaves look-alike subjects alone', async () => {
     setup();
     const emailEvent = (id: string, source: string, subject: string, subjectRedacted?: true) => ({
@@ -287,12 +328,22 @@ describe('MemberDetail', () => {
     );
     renderMemberDetail();
 
+    await userEvent.click(await screen.findByRole('tab', { name: en.members.timelineHeading }));
     const rows = await screen.findAllByTestId('member-timeline-row');
     expect(rows[0]).toHaveTextContent(
       en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.authMagicLink }),
     );
     expect(rows[1]).toHaveTextContent(en.members.timelineEmail({ subject: 'auth-magic-link' }));
     expect(rows[2]).toHaveTextContent(en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.orderShipped }));
+  });
+
+  it('labels test purchases and subscriptions in the mixed-mode rail', async () => {
+    setup(emailSends, ['live', 'test']);
+    renderMemberDetail();
+    const rail = await screen.findByRole('complementary');
+    await waitFor(() => expect(within(rail).getAllByText(en.sales.testChip)).toHaveLength(2));
+    expect(within(rail).getByRole('link', { name: (name) => name.includes(en.sales.testChip) })).toHaveAttribute('href', '/panel/sales/order-1-test');
+    expect(within(rail).getAllByRole('link').find((link) => link.getAttribute('href') === '/panel/sales/order-1')).not.toHaveTextContent(en.sales.testChip);
   });
 
   it('shows the complete 360 overview from account through commerce and domain events', async () => {
@@ -310,10 +361,13 @@ describe('MemberDetail', () => {
     expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(
       en.members.subscriptionStatuses.active,
     );
+    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('tab', { name: en.members.timelineHeading }));
     expect(await screen.findByTestId('member-timeline-row')).toHaveTextContent(
       en.members.timelineEventLabels.purchase,
     );
     expect(screen.getByTestId('member-timeline-row')).toHaveTextContent('Full Course');
+    await userEvent.click(screen.getByRole('tab', { name: en.members.progressTab }));
     const learningRow = await screen.findByTestId('learning-summary-row');
     expect(learningRow).toHaveTextContent('JavaScript Foundations');
     expect(learningRow).toHaveTextContent(en.members.lessonsProgress({ completed: 1, total: 4 }));
@@ -321,7 +375,7 @@ describe('MemberDetail', () => {
     expect(learningRow).toHaveTextContent('Variables');
     expect(learningRow.querySelector('time'))
       .toHaveAttribute('datetime', '1998-07-09T10:00:00.000Z');
-    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
+    expect(screen.queryByTestId('grant-row')).not.toBeInTheDocument();
   });
 
   it('keeps grant and renew controls available for an active member', async () => {
@@ -351,7 +405,7 @@ describe('MemberDetail', () => {
     setup();
     renderMemberDetail();
 
-    expect(await screen.findAllByText('Full Course')).toHaveLength(3);
+    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
     expect(screen.getAllByTestId('grant-row')).toHaveLength(2);
     const [activeGrant, expiredGrant] = screen.getAllByTestId('grant-row');
     expect(activeGrant).toHaveTextContent(en.members.active);
@@ -420,16 +474,21 @@ describe('MemberDetail', () => {
     ]);
   });
 
-  it('grants a product with the right mutation payload', async () => {
+  it('grants a product with the right mutation payload and offers granting another', async () => {
     const { grantBodies } = setup();
     renderMemberDetail();
 
+    await userEvent.click(await screen.findByRole('button', { name: en.members.grantProduct }));
     await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'New Workshop' }));
     await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
 
     await waitFor(() => expect(grantBodies).toHaveLength(1));
     expect(grantBodies[0]).toEqual({ memberId: 'member-1', productId: 'p3', expiresAt: null });
+    expect(await screen.findByText(en.members.grantComplete)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.members.grantAnother })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.common.close }));
+    await waitFor(() => expect(screen.queryByText(en.members.grantComplete)).not.toBeInTheDocument());
   });
 
   it('revokes a grant through the confirmation dialog', async () => {
@@ -449,7 +508,8 @@ describe('MemberDetail', () => {
     const { banBodies } = setup();
     renderMemberDetail();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.members.ban }));
+    await userEvent.click(await screen.findByRole('button', { name: en.members.colActions }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.members.ban }));
     const dialog = await screen.findByRole('dialog', { name: en.members.ban });
     await userEvent.type(
       within(dialog).getByRole('textbox', { name: en.members.banReasonLabel }),

@@ -11,9 +11,9 @@ type PortInput = Parameters<PaymentProvider['createCheckoutSession']>[0];
 const now = '2026-11-18T10:00:00.000Z';
 const tenant: Tenant = { id: 'tenant-a', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 const stripeTerms = {
-  termsUrl: 'https://acme.togethercommunity.app/terms',
-  privacyUrl: 'https://acme.togethercommunity.app/privacy',
-  termsAcceptanceMessage: 'I accept the [Terms](https://acme.togethercommunity.app/terms) and the [Privacy policy](https://acme.togethercommunity.app/privacy).',
+  termsUrl: 'https://acme.example.com/terms',
+  privacyUrl: 'https://acme.example.com/privacy',
+  termsAcceptanceMessage: 'I accept the [Terms](https://acme.example.com/terms) and the [Privacy policy](https://acme.example.com/privacy).',
 };
 
 const course: Product = {
@@ -73,7 +73,7 @@ const harness = (options: { coupon?: Coupon; priceCents?: number } = {}) => {
     const parsed = checkoutSessionInputSchema.parse(input);
     const selection = await validateCheckoutSelection(tenant.id, parsed, deps);
     if (!selection.ok) return selection;
-    return startCheckoutSession(tenant, 'https://acme.togethercommunity.app', parsed, selection.value, deps, 'capture-1', undefined, terms ?? undefined);
+    return startCheckoutSession(tenant, 'https://acme.example.com', parsed, selection.value, deps, 'capture-1', undefined, terms ?? undefined);
   };
   return { calls, couponSessions, start };
 };

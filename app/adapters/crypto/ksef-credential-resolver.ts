@@ -16,7 +16,7 @@ export const createKsefCredentialResolver = (
       secrets.resolve(tenantId, mode === 'test' ? 'ksef.test.contextNip' : 'ksef.contextNip'),
     ]);
     if (!token.ok || !contextNip.ok) {
-      return err(integrationNotConfigured('Save the KSeF token and context NIP in Integrations → Invoicing'));
+      return err(integrationNotConfigured('Save the KSeF token and context NIP in Integrations → Invoices'));
     }
     const parsedNip = nipSchema.safeParse(contextNip.value);
     if (!parsedNip.success) return err(validation('The KSeF context NIP is invalid'));

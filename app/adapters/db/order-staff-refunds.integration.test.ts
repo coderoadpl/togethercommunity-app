@@ -160,8 +160,8 @@ const harness = (input: { steps?: RefundProviderStep[]; pageSize?: number } = {}
     clock: { nowIso: () => now },
     logger,
     dispatchEmail: () => undefined,
-    appBaseUrl: 'https://togethercommunity.app',
-    baseDomain: 'togethercommunity.app',
+    appBaseUrl: 'https://example.com',
+    baseDomain: 'example.com',
     singleTenantMode: false,
   };
   const refund = (orderId: string, body: Record<string, unknown>, ctx: Ctx = staff('tenant-a')) => createStaffRefund(ctx, orderId, body, deps);
@@ -185,7 +185,7 @@ const buyerEmails = () => database.db.select({ id: emailOutbox.id, to: emailOutb
   .where(like(emailOutbox.id, 'order-refund-issued:%')).orderBy(asc(emailOutbox.id));
 
 const noticeMessage = (amountCents: number) => orderRefundIssuedEmail('pl', {
-  tenantName: 'Acme', orderId: 'order-1', amountCents, currency: 'PLN', shopUrl: 'https://acme.togethercommunity.app/',
+  tenantName: 'Acme', orderId: 'order-1', amountCents, currency: 'PLN', shopUrl: 'https://acme.example.com/',
 });
 
 const noticeSubject = (amountCents: number): string => noticeMessage(amountCents).subject;
@@ -1607,11 +1607,11 @@ describe('staff refunds against a real database', () => {
     ]);
     const rendered = (language: string) => staffRefundAlertEmail(language, {
       tenantName: 'Acme', alert: 'failed', orderId: 'order-1', amountCents: 1000, currency: 'PLN', mayHaveRefunded: false, reason: null, restocked: false, removedFromPackingList: false,
-      diagnostic: 'Refund declined', orderUrl: 'https://acme.togethercommunity.app/panel/sales/order-1',
+      diagnostic: 'Refund declined', orderUrl: 'https://acme.example.com/panel/sales/order-1',
     });
     expect(rows.map((row) => row.payload)).toStrictEqual([{ kind: 'm2m-transactional', ...rendered('en') }, { kind: 'm2m-transactional', ...rendered('pl') }]);
     expect(rendered('pl').text).not.toBe(rendered('en').text);
-    expect(textOf(rows[0]?.payload)).toBe('A staff member asked to refund PLN\u00a010.00 of order order-1.\nThe refund failed and is no longer retried. Nothing was refunded by this request. Refund PLN\u00a010.00 again from the order page by entering that amount as a partial refund, not the whole remainder, or refund at most PLN\u00a010.00 by hand in the Stripe Dashboard.\nLast error: Refund declined\nhttps://acme.togethercommunity.app/panel/sales/order-1');
+    expect(textOf(rows[0]?.payload)).toBe('A staff member asked to refund PLN\u00a010.00 of order order-1.\nThe refund failed and is no longer retried. Nothing was refunded by this request. Refund PLN\u00a010.00 again from the order page by entering that amount as a partial refund, not the whole remainder, or refund at most PLN\u00a010.00 by hand in the Stripe Dashboard.\nLast error: Refund declined\nhttps://acme.example.com/panel/sales/order-1');
   });
 
   it('names in the staff alert the amount of a full refund the provider refused and says nothing was refunded', async () => {

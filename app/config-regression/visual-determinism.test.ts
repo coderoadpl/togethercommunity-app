@@ -15,6 +15,10 @@ const storybookCapture = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'storybook-capture.ts'),
   'utf8',
 );
+const clipCapture = readFileSync(
+  join(import.meta.dirname, '..', 'scripts', 'storybook-clip-capture.ts'),
+  'utf8',
+);
 const requestPolicy = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'visual-request-policy.ts'),
   'utf8',
@@ -85,7 +89,7 @@ describe('visual regression determinism', () => {
     expect(browserSetup).not.toMatch(/attempt|retry/iu);
   });
 
-  it('brings a full-page document on-screen right before its single shot and leaves viewport shots alone', () => {
+  it('brings a full-page document on-screen right before its capture and leaves viewport shots alone', () => {
     const pass = browserSetup.slice(browserSetup.indexOf('export const rasterizeFullDocument'), browserSetup.indexOf('export const settlePage'));
     expect(pass).toContain('const bottom = Math.max(0, scrollHeight - clientHeight);');
     expect(pass).toContain('length: Math.ceil(bottom / clientHeight) + 1 }, (_, index) => Math.min(bottom, index * clientHeight))');
@@ -95,14 +99,41 @@ describe('visual regression determinism', () => {
     expect(pass).not.toMatch(/attempt|retry|screenshot/iu);
     const settled = storybookCapture.indexOf('await spec.settled(page);');
     const scrollPass = storybookCapture.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
-    const shot = storybookCapture.indexOf('await page.screenshot(');
+    const shot = storybookCapture.indexOf('await captureScreenshot(page, {');
     expect(settled).toBeGreaterThan(-1);
     expect(scrollPass).toBeGreaterThan(settled);
     expect(shot).toBeGreaterThan(scrollPass);
     expect(storybookCapture.slice(scrollPass, shot)).toMatch(/^if \(spec\.fullPage\) await rasterizeFullDocument\(page\);\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+$/u);
-    expect(storybookCapture.match(/page\.screenshot\(/gu)).toHaveLength(1);
-    expect(storybookCapture).toContain('fullPage: spec.fullPage ?? false, animations');
+    expect(storybookCapture.match(/captureScreenshot\(page, /gu)).toHaveLength(1);
+    expect(storybookCapture).not.toContain('page.screenshot(');
+    expect(storybookCapture).toContain('fullPage: spec.fullPage ?? false, mask');
     expect(storybookCapture.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
+    expect(clipCapture.match(/page\.screenshot\(/gu)).toHaveLength(3);
+    expect(clipCapture).toContain("await page.screenshot({ path: options.path, fullPage: options.fullPage, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });");
+    expect(clipCapture).toContain("await page.screenshot({ fullPage: false, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });");
+    expect(clipCapture).toContain("await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: first.height }, animations: 'allow', caret: 'initial', scale: 'css', mask: options.mask });");
+    expect(clipCapture).toContain('const bounds = clipBounds(size.width, size.height, viewport.height);');
+    expect(clipCapture).toContain('for (const clip of bounds.slice(1)) {');
+    const firstBand = clipCapture.indexOf('const firstPng = await page.screenshot(');
+    const afterFirst = clipCapture.indexOf('const afterFirst = await measurePage(page);');
+    const freeze = clipCapture.indexOf('const restore = await freezePositionedElements(page);');
+    expect(firstBand).toBeGreaterThan(-1);
+    expect(afterFirst).toBeGreaterThan(firstBand);
+    expect(freeze).toBeGreaterThan(afterFirst);
+    expect(clipCapture).toContain('validateClip(firstDecoded, { ...first, width: viewport.width });');
+    expect(clipCapture).toContain('size.width !== afterFirst.width || size.height !== afterFirst.height');
+    expect(clipCapture).toContain("window.scrollTo({ left: 0, top: y, behavior: 'instant' });");
+    expect(clipCapture).toContain('await waitForPaint(page);');
+    expect(clipCapture).toContain('top: clip.y - scrollY, width: clip.width, height: clip.height');
+    expect(clipCapture).toContain('await freezePositionedElements(page)');
+    expect(clipCapture).toContain('await restore.evaluate((update) => update(false));');
+    expect(clipCapture).toContain('if (!documentScroll) continue;');
+    expect(clipCapture).not.toMatch(/setProperty\('(position|z-index)'/u);
+    expect(clipCapture).toContain('await restore.evaluate((reset) => reset());');
+    expect(clipCapture).toContain('assertContentBands(bounds, clips, await measureContent(page));');
+    expect(clipCapture).toContain("error.name = 'ContentlessCaptureBandError'");
+    expect(clipCapture).toContain("error.name = 'UnsupportedCaptureLayoutError'");
+    expect(clipCapture).not.toMatch(/attempt|retry|rasterizeFullDocument/iu);
     expect(harness).not.toContain('rasterizeFullDocument');
     expect(harness).not.toContain('fullPage');
   });

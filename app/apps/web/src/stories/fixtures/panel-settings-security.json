@@ -481,6 +481,13 @@
         }
       }
     },
+    "tenantAuditEvents:[{}]": {
+      "ok": true,
+      "value": {
+        "events": [],
+        "nextCursor": null
+      }
+    },
     "unreadNotificationCount:[]": {
       "ok": true,
       "value": {

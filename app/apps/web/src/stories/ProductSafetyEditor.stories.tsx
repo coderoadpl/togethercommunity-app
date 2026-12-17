@@ -9,11 +9,11 @@ import { withSurveyPreview } from './page-decorators.js';
 const outsideEu = complianceDraftFrom({
   manufacturerName: 'Example Lamp Works',
   manufacturerAddress: '1 Example Road, Example City, Norway',
-  manufacturerEmail: 'safety@lamps.togethercommunity.app',
+  manufacturerEmail: 'safety@lamps.example.com',
   manufacturerOutsideEu: true,
   responsiblePersonName: 'Example EU Representative',
   responsiblePersonAddress: 'Example Street 1, 00-001 Warsaw, Poland',
-  responsiblePersonEmail: 'eu-rep@studio.togethercommunity.app',
+  responsiblePersonEmail: 'eu-rep@studio.example.com',
   modelIdentifier: 'LAMP-2',
   safetyWarnings: 'Keep away from water.',
 });
@@ -21,7 +21,7 @@ const outsideEu = complianceDraftFrom({
 const inEu = complianceDraftFrom({
   manufacturerName: 'Example Workshop',
   manufacturerAddress: 'Example Street 1, 00-001 Warsaw, Poland',
-  manufacturerEmail: 'safety@studio.togethercommunity.app',
+  manufacturerEmail: 'safety@studio.example.com',
   manufacturerOutsideEu: false,
   modelIdentifier: 'STAND-1',
   safetyWarnings: 'Keep away from open flame.',

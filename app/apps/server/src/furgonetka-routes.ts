@@ -40,7 +40,7 @@ export const registerFurgonetkaRoutes = (app: Hono<AppVars>, deps: FurgonetkaSet
     return body.success ? respond(await startFurgonetkaOAuth(ctxOf(c), browser, body.data.slot, body.data.replaceCompany === true, deps)) : invalidSlot();
   });
   app.get(paths.callback, async (c) => {
-    const redirect = (status: string) => c.redirect(`/panel/settings?furgonetka=${status}#shipping`, 303);
+    const redirect = (status: string) => c.redirect(`/panel/integrations?furgonetka=${status}#carriers`, 303);
     if (deps === undefined) return redirect('failed');
     const browser = furgonetkaBrowserFor(c, false);
     if (browser === null || c.req.url.length > 8192) return redirect('failed');

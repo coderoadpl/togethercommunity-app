@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 
+import { shippingRatesSchema } from '#core/domain/index.js';
 import { createShopManagementClient } from './http.js';
 
 const { createServer } = process.getBuiltinModule('node:http');
@@ -310,6 +311,20 @@ const shopSettings = {
 };
 
 describe('shop management client settings calls', () => {
+  it('round-trips coupon gates through the management SDK without stripping them from requests or responses', async () => {
+    const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const bodies: unknown[] = [];
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl: async (_input, init) => {
+      if (typeof init?.body === 'string') bodies.push(JSON.parse(init.body));
+      return Response.json({ ok: true, data: { settings: { ...shopSettings, shippingRates: [rate] } } });
+    } });
+    const read = await client.getSettings();
+    if (!read.ok) throw new Error('Expected shop settings');
+    expect(read.value.settings.shippingRates).toEqual([rate]);
+    expect(await client.updateSettings({ shippingRates: shippingRatesSchema.parse(read.value.settings.shippingRates) })).toMatchObject({ ok: true, value: { settings: { shippingRates: [rate] } } });
+    expect(bodies).toEqual([{ shippingRates: [rate] }]);
+  });
+
   it('reads and writes settings and uploads a branding image with the key on the API calls only', async () => {
     const seen: { method: string; url: URL; headers: Headers; body: unknown }[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {

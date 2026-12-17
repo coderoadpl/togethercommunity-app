@@ -507,6 +507,11 @@ describe('stripeCouponParams', () => {
     stripePromotionCodeId: null,
   };
 
+  it('mirrors a one-minor-unit amount or one-percent discount without scaling or a zero-discount coupon kind', () => {
+    expect(stripeCouponParams({ ...input, kind: 'amount', value: 1 })).toMatchObject({ amount_off: 1, currency: 'pln' });
+    expect(stripeCouponParams({ ...input, kind: 'percent', value: 1 })).toMatchObject({ percent_off: 1 });
+  });
+
   it('maps first invoice percentage discounts to once', () => {
     expect(stripeCouponParams(input)).toMatchObject({ duration: 'once', percent_off: 25 });
   });

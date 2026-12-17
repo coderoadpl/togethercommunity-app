@@ -47,21 +47,17 @@ export const applyStripeWebhookDelivery = async (
   const event = enriched.value;
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
-      const recorded = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
-        if (admission.mode === 'test' && event.livemode === false) {
+      await recordStripeWebhookOutcome(tenant, event, outcome, deps, (operation) =>
+        deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders })));
+      if (admission.mode === 'test' && event.livemode === false) {
+        await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
             id: deps.ids.nextId(), tenantId: tenant.id, key: 'stripe.testLastEventAt',
             ...admission.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
           });
-        }
-        let emailsQueued = false;
-        await recordStripeWebhookOutcome(tenant, event, outcome, {
-          ...deps, ...tx, ...tx.tenantReaders, dispatchEmail: () => { emailsQueued = true; },
         });
-        return emailsQueued;
-      });
-      if (recorded) deps.dispatchEmail();
+      }
     } catch {
       deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
     }

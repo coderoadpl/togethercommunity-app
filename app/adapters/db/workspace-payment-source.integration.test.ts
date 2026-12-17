@@ -269,6 +269,40 @@ describe('workspace payment source repository', () => {
     });
   });
 
+  it('keeps a paid checkout rejection committed when the staff outbox throws and counts the retry', async () => {
+    const h = await harness();
+    const { db } = h.target;
+    const base = createLegacyCheckoutHarness();
+    const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+    const enqueue = vi.fn(async () => { throw new Error('Outbox unavailable'); });
+    const deps = {
+      ...base.webhookDeps,
+      tenantAccess: { listStaffForTenant: async () => [{ userId: h.workspaceOwner, email: 'owner@example.test', staffRole: 'owner' as const, language: null }] },
+      emailOutbox: { ...base.webhookDeps.emailOutbox, enqueue },
+      paymentEventRejections: createPaymentEventRejectionRepository(db),
+    };
+    const event: PaymentWebhookEvent = {
+      id: 'evt_rejected_checkout', type: 'checkout.session.completed', objectId: 'cs_rejected', mode: 'live', livemode: true,
+      checkoutSession: { email: 'buyer@example.test', subscriptionId: null, paymentStatus: 'paid', metadata: {
+        tenantId: h.tenantId, productId: null, priceId: null, memberEmail: null, language: null,
+      } },
+    };
+    const source = createStripeWebhookSourcePort(db);
+    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto: crypto,
+      stripeWebhookSource: { ...source, run: (tenantId, mode, operation, organizationId) => source.run(tenantId, mode, (tx) => {
+        if (tx.tenantReaders === undefined) throw new Error('Missing transaction readers');
+        return operation({ ...tx, emailOutbox: { ...tx.emailOutbox, enqueue },
+          tenantReaders: { ...tx.tenantReaders, tenantAccess: deps.tenantAccess } });
+      }, organizationId) } };
+    for (const attempts of [1, 2]) {
+      expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id)))
+        .toMatchObject([{ eventId: event.id, attempts, resolvedAt: null }]);
+    }
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(base.errors).toContain(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
+  });
+
   describe('webhook source grace', () => {
     const directions = ['organization', 'workspace'] as const;
     const credentials = ['organization key', 'organization endpoint', 'workspace key', 'workspace signing secret', 'workspace endpoint id'] as const;

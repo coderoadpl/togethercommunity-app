@@ -1418,9 +1418,10 @@ marker that operators can search for or attach a log-drain alert to:
 `[payment-webhook-rejected] tenant=<id> event=<id> type=<type> reason=<code>`.
 After the row is written, an outbox that refuses the staff e-mail logs
 `... staff e-mail not queued ...`; the next delivery of the event queues it
-again. The row, its resolution, the staff e-mail and the test receipt are
-written in one transaction. When one of these writes throws, none of them is
-kept and both webhook endpoints log
+again. The rejection record or its resolution commits before the staff
+notification is attempted; a recipient lookup or outbox failure cannot roll
+that record back. The test receipt is written separately. A failure is logged
+by both webhook endpoints as
 `[stripe-webhook] could not record outcome tenant=<id> event=<id>` without the
 error. A refusal still makes Stripe retry, and the retry records the row again.
 After an acceptance Stripe does not retry, so a failed resolution is not

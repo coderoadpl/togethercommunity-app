@@ -118,6 +118,10 @@ const prepareProof = async (
     if (!holdsOwnCredential(evidence)) return ok(false);
     if (workspaceKey === null || endpointId === null) return err(refusal('workspace_payments_unconfigured'));
   } else {
+    const freshRefusal = await deps.workspacePaymentSources.freshSwitchRefusal(workspace.tenantId, mode,
+      minutesBefore(deps.clock.nowIso(), CHECKOUT_IN_FLIGHT_WINDOW_MINUTES));
+    if (freshRefusal === null) return ok(false);
+    if (freshRefusal === 'checkout_in_progress') return err(refusal(freshRefusal));
     if (!workspaceReady(deps.secretCrypto, state, mode) || workspaceKey === null || endpointId === null) {
       return err(refusal('workspace_payments_unconfigured'));
     }

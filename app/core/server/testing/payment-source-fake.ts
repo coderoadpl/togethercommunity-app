@@ -14,6 +14,7 @@ const unlinkedMode: WorkspacePaymentModeSnapshot = {
 };
 
 export const unlinkedWorkspacePaymentSources: WorkspacePaymentSourceRepository = {
+  freshSwitchRefusal: async () => null,
   read: async () => ({ workspaceSlug: null, organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
   readInOrganization: async () => null,
   change: async (_tenantId, input) => ({ status: input.source === 'workspace' ? 'unchanged' : 'not_in_organization' }),

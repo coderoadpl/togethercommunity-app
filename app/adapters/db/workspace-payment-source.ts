@@ -207,6 +207,7 @@ export const lockWorkspacePaymentMode = (
 export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspacePaymentSourceRepository => {
   const waitMs = lockWaitMs(options.lockWaitMs);
   return {
+    freshSwitchRefusal: (tenantId, mode, since) => freshSwitchRefusal(db, tenantId, mode, since),
     read: (tenantId) => db.transaction(async (tx) => snapshotOf(tx, tenantId, await workspaceOf(tx, tenantId)), SNAPSHOT),
     readInOrganization: (tenantId, organizationId) => db.transaction(async (tx) => {
       const workspace = await workspaceOf(tx, tenantId);
@@ -253,7 +254,10 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
           updatedAt: at, updatedByUserId: input.actor.userId,
         });
       } else {
-        if (!input.sameAccountProven) return { status: 'configuration_changed' } as const;
+        if (!input.sameAccountProven) {
+          const refusal = await freshSwitchRefusal(tx, tenantId, input.mode, input.checkoutInFlightSince);
+          if (refusal !== null) return { status: refusal } as const;
+        }
         await tx.delete(tenantConfigSources).where(sourceRow(tenantId, input.mode));
       }
       const group = paymentGroupOfStripeMode(input.mode);

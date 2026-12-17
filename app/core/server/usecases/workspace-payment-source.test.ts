@@ -55,6 +55,7 @@ const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
     ...snapshot,
   };
   const repository: WorkspacePaymentSourceRepository = {
+    freshSwitchRefusal: async () => 'provider_objects_present',
     read: async (tenantId) => { events.push(`read:${tenantId}`); return state; },
     readInOrganization: async (tenantId, organizationId) => {
       events.push(`read:${tenantId}:${organizationId}`);
@@ -184,6 +185,17 @@ describe('organization-side payment source switch', () => {
 
 describe('workspace-side payment source switch', () => {
   const inherited = { modes: { live: mode(ownConfiguration(), 'organization'), test: mode({}, 'workspace', 'test') } };
+
+  it.each(['organization', 'workspace'] as const)('returns to an empty workspace source from the %s side without provider proof', async (side) => {
+    const h = harness({ modes: { live: mode({}, 'organization'), test: mode({}, 'workspace', 'test') } });
+    h.deps.workspacePaymentSources.freshSwitchRefusal = async () => null;
+    const result = side === 'workspace'
+      ? await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps)
+      : await switchOrganizationWorkspacePaymentSource(octx(), switchInput('workspace'), h.deps);
+    expect(result).toEqual(ok({ changed: true }));
+    expect(h.proofs).toEqual([]);
+    expect(h.changes[0]).toMatchObject({ sameAccountProven: false, source: 'workspace' });
+  });
 
   it('lets a direct owner switch back through the proof', async () => {
     const h = harness(inherited);

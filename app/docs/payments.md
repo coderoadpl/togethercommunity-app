@@ -1171,14 +1171,13 @@ of the payment source reader). Otherwise the answer is `conflict` with
   answered `conflict` with `workspace_payments_unconfigured`. The workspace's own
   rows are neither changed nor deleted.
 
-**Back to the workspace** needs the workspace's own key of that mode and its
-own signing secret to decrypt, its endpoint id to be stored
-(`workspace_payments_unconfigured` otherwise), a usable organization key of
-that mode (`organization_payments_unconfigured` otherwise) and the same-account
-proof above. There is no way back for a workspace without its own configuration
-on the same account: it first configures its own Stripe on that account with
-`stripe configure`, which stays allowed while it inherits, and then switches
-back.
+**Back to the workspace** needs no same-account proof when the same fresh-switch
+check finds no provider objects of that mode and no recent session-less checkout.
+This also permits returning to an unconfigured workspace. With provider objects,
+it needs the workspace's own key and signing secret to decrypt, a readable
+endpoint id, a usable organization key of that mode and the same-account proof
+above. If needed, first run `stripe configure` on that account; it stays allowed
+while the workspace inherits.
 
 An unreachable provider, a provider error other than the classified missing
 endpoint, or a malformed successful response to the proof yields
@@ -1208,9 +1207,9 @@ with those the decision was made on; any difference
 answers `conflict` with `configuration_changed`. A request whose snapshot showed
 the requested source in force made no proof and no readiness check, so it never
 reaches the decision. A decision without a proof that finds an own credential of
-the mode, or a way back without a proof, answers `configuration_changed` as
-well. A fresh switch checks for payment objects and recent session-less
-snapshots inside this transaction. If the switch can proceed, it samples the
+the mode when switching to the organization answers `configuration_changed`.
+An unproven switch in either direction checks for payment objects and recent
+session-less snapshots inside this transaction. If the switch can proceed, it samples the
 database clock under the lock. The logical switch time starts at that sample;
 if it would not be later than the previous switch for this workspace and mode,
 it is set to one millisecond after that switch. Both audit entries use the
@@ -1252,8 +1251,8 @@ grant commits. Every other workspace adopts as before.
 
 - No workspace-wide gate around checkout, coupons and adoption. Webhook
   application and switching use a lock scoped to one workspace and mode.
-- No way back without the workspace's own configuration on the same account,
-  and no move of a workspace between different accounts.
+- No move of provider objects between different accounts. A workspace without
+  provider objects can return without configuring the same account.
 - No Studio screen and no translation string.
 - Adoption cursors are not redacted; adoption is refused instead.
 - A workspace configuration that uses the organization's own key is not refused.
@@ -1329,13 +1328,14 @@ inheriting workspace then stay undelivered until Stripe stops retrying (for up
 to three days in live mode and three times over a few hours in a sandbox,
 according to Stripe's [webhook documentation](https://docs.stripe.com/webhooks)).
 Before such a retreat every inheriting workspace is switched back, which needs
-its own configuration on the same account, or the retreat is not made. Check
+its own configuration on the same account when provider objects exist, or the
+retreat is not made. Check
 the provider's delivery log and reconcile outstanding deliveries before the
 retreat, as for a key replacement.
 
 ### Known limitations
 
-- Switching back needs both keys to reach the workspace's own endpoint. If that
+- Switching back with provider objects needs both keys to reach the workspace's own endpoint. If that
   endpoint was deleted at the provider, the workspace runs `stripe configure`
   again on the same account first.
 - The proof shows that both keys reach the same account now. It does not show

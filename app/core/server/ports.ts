@@ -3440,6 +3440,7 @@ export interface WorkspacePaymentSourceChange {
 }
 
 export interface WorkspacePaymentSourceRepository {
+  freshSwitchRefusal(tenantId: string, mode: StripeMode, since: string): Promise<'provider_objects_present' | 'checkout_in_progress' | null>;
   read(tenantId: string): Promise<WorkspacePaymentSnapshot>;
   readInOrganization(tenantId: string, organizationId: string): Promise<WorkspacePaymentSnapshot | null>;
   change(tenantId: string, input: WorkspacePaymentSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspacePaymentSourceRefusal>;

@@ -466,7 +466,7 @@ describe('workspace payment source repository', () => {
   });
 
   describe('switching to the organization', () => {
-    it('switches a fresh workspace with both audit rows, repeats without writing and back through the proof', async () => {
+    it('switches an empty workspace in both directions without provider proof and repeats without writing', async () => {
       const h = await harness();
       await h.configureOrganization('live');
       expect(await h.switchTo('organization')).toEqual(changed);
@@ -487,8 +487,9 @@ describe('workspace payment source repository', () => {
       expect(after.tenantAudits[0]?.at).toBe(after.organizationAudits[0]?.at);
       expect(await h.switchTo('organization')).toEqual(unchanged);
       expect(await h.state()).toEqual(after);
-      expect(await h.switchTo('workspace')).toEqual(conflict('workspace_payments_unconfigured'));
-      expect(await h.state()).toEqual(after);
+      expect(await h.switchTo('workspace')).toEqual(changed);
+      expect(h.proofs).toEqual([]);
+      expect((await h.state()).sources).toEqual([]);
       const rows = JSON.stringify(after);
       expect(rows).not.toMatch(/rk_|whsec_|we_/);
     });
@@ -723,6 +724,19 @@ describe('workspace payment source repository', () => {
       }
     });
 
+    it.each(cases)('requires proof on restore for %s in the affected modes', async (_name, arrange, blocked, reason = 'provider_objects_present') => {
+      const h = await harness();
+      for (const mode of MODES) await h.inherit(mode);
+      await arrange(h);
+      for (const mode of MODES) {
+        const result = await h.restore(mode);
+        expect(result).toEqual(blocked.includes(mode)
+          ? conflict(reason === 'checkout_in_progress' ? reason : 'workspace_payments_unconfigured')
+          : changed);
+      }
+      expect(h.proofs).toEqual([]);
+    });
+
     it('ignores a fresh session-less checkout snapshot in another workspace', async () => {
       const h = await harness();
       const other = await harness();
@@ -759,6 +773,7 @@ describe('workspace payment source repository', () => {
       const h = await harness(defaultTarget(), { status: 'suspended' });
       await h.configureOrganization('live');
       await h.inherit('live');
+      await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_existing', type: 'invoice.paid', objectId: 'in_existing', processedAt: at });
       expect(await h.restore()).toEqual(conflict('workspace_payments_unconfigured'));
       await h.configureWorkspace('live');
       expect(await h.restore()).toEqual(changed);
@@ -853,7 +868,10 @@ describe('workspace payment source repository', () => {
           const h = await harness();
           await h.configureOrganization('live');
           await h.configureWorkspace('live');
-          if (direction === 'workspace') await h.inherit('live');
+          if (direction === 'workspace') {
+            await h.inherit('live');
+            await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_existing', type: 'invoice.paid', objectId: 'in_existing', processedAt: at });
+          }
           const before = await h.state();
           const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
             checkWorkspaceWebhookEndpoint: async () => { await replace(h); return ok({ accessible: true }); },
@@ -882,7 +900,7 @@ describe('workspace payment source repository', () => {
       expect(result).toEqual(conflict('configuration_changed'));
       const after = await h.state();
       expect(after.sources).toEqual([]);
-      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: true, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: false, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     });
 
     it('refuses a request whose snapshot showed the workspace in force after a switch to the organization committed', async () => {

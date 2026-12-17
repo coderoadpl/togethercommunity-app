@@ -2,6 +2,10 @@ import { Hono } from 'hono';
 import { signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
+import { createPaymentRefundRepository } from '#adapters/db/repositories.js';
+import { organizations, tenants, members, products, orders } from '#adapters/db/schema.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { err, internal, memberSubscriptionSchema, ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
@@ -110,16 +114,29 @@ describe('organization Stripe webhook route', () => {
     const t = setup();
     t.readSource.mockResolvedValue({ organizationId: 'org-1', source: 'workspace', credentialDigest: 'digest', observedAt: at,
       latestSwitch: { id: 'return', organizationId: 'org-1', at, change: { to: 'workspace', sameAccountProof: false } } });
-    t.findOwners.mockResolvedValue([legacyTenant.id]);
-    expect(await t.deliver(invoice())).toEqual(ignored);
-    expect(t.rejections).toMatchObject([{ eventId: 'evt_invoice_paid', eventType: 'invoice.paid', reasonCode: 'conflict' }]);
-    expect(t.claim).not.toHaveBeenCalled();
-    expect(t.clientFactory).not.toHaveBeenCalled();
-    expect(t.upsert).not.toHaveBeenCalled();
-    t.findOwners.mockResolvedValue([legacyTenant.id, 'other']);
-    expect(await t.deliver(invoice())).toEqual(ignored);
-    expect(t.rejections).toHaveLength(1);
-  });
+    const database = await createTestDatabase('together_inactive_owner_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+    try {
+      await database.db.insert(organizations).values({ id: 'org-1', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
+      const addOwner = async (tenantId: string) => {
+        await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', organizationId: 'org-1', createdAt: at });
+        await database.db.insert(members).values({ id: 'buyer', tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+        await database.db.insert(products).values({ id: 'course', tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+        await database.db.insert(orders).values({ id: `order-${tenantId}`, tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+          status: 'paid', provider: 'stripe', providerObjectIds: { invoice: 'in_paid' }, amountCents: 4900, currency: 'PLN', createdAt: at });
+      };
+      await addOwner(legacyTenant.id);
+      t.findOwners.mockImplementation(createOrganizationStripeWebhookReader(database.db).findOwners);
+      t.deps.paymentRefunds = createPaymentRefundRepository(database.db);
+      expect(await t.deliver(invoice())).toEqual(ignored);
+      expect(t.rejections).toMatchObject([{ eventId: 'evt_invoice_paid', eventType: 'invoice.paid', reasonCode: 'conflict' }]);
+      expect(t.claim).not.toHaveBeenCalled();
+      expect(t.clientFactory).not.toHaveBeenCalled();
+      expect(t.upsert).not.toHaveBeenCalled();
+      await addOwner('other');
+      expect(await t.deliver(invoice())).toEqual(ignored);
+      expect(t.rejections).toHaveLength(1);
+    } finally { await database.close(); }
+  }, 60_000);
 
   it('fulfills a signed current-secret event once with the existing fulfillment and duplicate rule', async () => {
     const t = setup();
@@ -226,7 +243,7 @@ describe('organization Stripe webhook route', () => {
     expect(await t.deliver({ id: 'evt_subscription', type: 'customer.subscription.updated', livemode: true,
       data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } }))
       .toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
-    expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' }, expect.any(Function));
+    expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' });
     expect(t.readSource).toHaveBeenCalledWith(legacyTenant.id, 'live', 'org-1');
     expect(update).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ id: 'local-subscription', status: 'canceled' }));
     expect(t.h.errors).not.toContain('[organization-stripe-webhook] owner-conflict');
@@ -236,14 +253,14 @@ describe('organization Stripe webhook route', () => {
     { owners: [], tenantId: null },
     { owners: [legacyTenant.id], tenantId: legacyTenant.id },
     { owners: [legacyTenant.id, 'other'], tenantId: null },
-  ])('looks up all invoice references and verifies again only for one eligible owner: $owners', async ({ owners, tenantId }) => {
+  ])('looks up all invoice references and verifies again only for one linked owner: $owners', async ({ owners, tenantId }) => {
     const t = setup();
     t.findOwners.mockResolvedValue(owners);
     const verify = vi.spyOn(t.provider, 'verifyWebhookEvent');
     expect(await t.deliver(invoice())).toEqual(ignored);
     expect(t.findOwners).toHaveBeenCalledExactlyOnceWith('org-1', 'live', {
       invoice: 'in_paid', subscription: 'sub_existing', paymentIntent: 'pi_paid', charge: 'ch_paid',
-    }, expect.any(Function));
+    });
     expect(verify.mock.calls.map(([input]) => input.tenantId)).toEqual(tenantId === null ? [null] : [null, tenantId]);
   });
 

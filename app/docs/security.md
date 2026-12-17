@@ -634,8 +634,11 @@ rechecks scope their SQL to that organization and accept its current source or
 valid organization-route grace after a return to the workspace. Without
 workspace metadata, stored ownership supplies candidates only from this
 organization and mode; at most two are taken and exactly one must remain.
-Source eligibility is then checked for that one workspace, and a handled
-refusal can be recorded for it. An unresolved event is acknowledged
+The current source is then checked for that workspace, and a handled refusal
+can be recorded for it. Selection precedes admission; only the previous owner
+inside valid grace is admitted despite an inactive current source. A source-inactive
+workspace receives `200` with `processed: false`; failure to save its refusal
+returns a server error so Stripe retries. An unresolved event is acknowledged
 without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit

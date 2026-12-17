@@ -825,15 +825,15 @@ installation's `/api/webhooks/stripe-organization/:organizationId` address
 (with `?mode=test` for test), not the id of the old endpoint; this
 application's API and CLI do not return endpoint ids.
 An event may be left out only when it belongs to no workspace that is linked
-to this organization and inherits this mode's payment group. An event of a
+to this organization. An event of a
 workspace that inherited this mode's payment group when Stripe created the
 event but has since switched back is not left out: resend it to that
 workspace's own endpoint on the same Stripe account instead. An event with a
 workspace id in the metadata of its object or of any object nested in it
 belongs to that workspace; an event without one, such as a dispute, belongs
-to a workspace that stores its subscription, customer, invoice, payment,
-charge or checkout session, or that will store one of them once another
-recorded or listed event is applied. A payment taken by another system on
+to a workspace that stores its subscription, invoice, payment intent, charge
+or checkout session in this mode. A customer id alone does not establish
+ownership. A payment taken by another system on
 the same Stripe account may be left out when neither applies to it. When it
 is unclear whether an event that the application does not reflect may be
 left out, resend it: an event that resolves to no linked workspace
@@ -900,17 +900,20 @@ applied follows the same
 [payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
 including grace after switching back. Without workspace metadata, a stored
 subscription takes precedence over customer ownership, as on the workspace route.
-The organization route looks for other stored references only when no linked
-workspace stores the subscription.
+The organization route selects linked candidates before source admission; it
+looks for other stored references only when no linked workspace stores the
+subscription. Selection does not filter candidates by their payment source.
 Zero or multiple stored owners, or unlinked or conflicting metadata,
 receive `200` with `processed: false` and write nothing for a workspace.
 For multiple stored owners the route logs
 `[organization-stripe-webhook] owner-conflict` once. A single linked workspace
 whose payment source does not admit this route also receives `200` with
-`processed: false`, and the refusal can be recorded for that workspace. If a resolved workspace
-exists but is inactive, the route returns the same fixed `404 Not found` as
-the workspace webhook. It neither claims the event nor writes or records
-anything for that workspace, so a later delivery can still be processed.
+`processed: false`, and a positively owned handled refusal is recorded for
+that workspace. The previous owner admitted by valid grace is the one exception
+to the current-source rule. A failure to record the refusal is a server error,
+so Stripe retries. Source refusal precedes the workspace status check. If source
+admission succeeds but the workspace itself is inactive, the route returns the
+fixed `404 Not found` without claiming or recording the event.
 
 An event resolved to an active workspace passes through the existing fulfillment, ownership,
 mode, duplicate and refusal-recording rules. Invoice enrichment uses the
@@ -922,8 +925,9 @@ loading the slot or a rejected verification promise reaches the server's error
 seam as an internal error, as on the workspace webhook route.
 Configuration and removal do not treat an unparsable slot as empty; they fail.
 Resolved refusals use a fixed response message per code, including in the
-route's response telemetry. A failed write of a refusal or a test receipt is
-only logged and does not change the answer. Signature and ownership inspection
+route's response telemetry. A failed source-refusal write returns a server
+error so Stripe retries. A failed ordinary refusal, resolution or test-receipt
+write after fulfillment is logged and does not change the answer. Signature and ownership inspection
 performs no provider lookup. Confirming full refund coverage may read the provider's
 refund list after signature verification, but only for an active workspace and
 after the endpoint passes locked payment-source admission. The organization route records a test last-event
@@ -1190,7 +1194,9 @@ This also permits returning to an unconfigured workspace. With provider objects,
 it needs the workspace's own key and signing secret to decrypt, a readable
 endpoint id, a usable organization key of that mode and the same-account proof
 above. If needed, first run `stripe configure` on that account; it stays allowed
-while the workspace inherits.
+while the workspace inherits. Provider objects take precedence over a pending
+checkout in refusal answers: proof is required when both exist; waiting for a
+checkout applies when the pending checkout is the only blocker.
 
 An unreachable provider, a provider error other than the classified missing
 endpoint, or a malformed successful response to the proof yields

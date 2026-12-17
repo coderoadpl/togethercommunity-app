@@ -1527,7 +1527,7 @@ export interface StripeWebhookSourcePort {
 
 export interface OrganizationStripeWebhookReader {
   isLinked(tenantId: string, organizationId: string): Promise<boolean>;
-  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1], eligible: (tenantId: string) => Promise<boolean>): Promise<string[]>;
+  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
 }
 
 export interface StripeTermsCollection {

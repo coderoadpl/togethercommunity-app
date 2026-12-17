@@ -159,6 +159,28 @@
         "openCount": 1
       }
     },
+    "listTenants:[]": {
+      "ok": true,
+      "value": {
+        "canCreateTenant": true,
+        "dataResetEnvironment": null,
+        "memberTenants": [],
+        "tenants": [
+          {
+            "source": "direct",
+            "staffRole": "owner",
+            "tenant": {
+              "contentVersion": 1,
+              "id": "tenant-studio",
+              "name": "Studio Demo",
+              "plan": "self_hosted",
+              "slug": "studio",
+              "status": "active"
+            }
+          }
+        ]
+      }
+    },
     "listTenantTeam:[]": {
       "ok": true,
       "value": {

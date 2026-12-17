@@ -21,6 +21,7 @@ import type {
 export interface SanitizeStagingSecretsDeps extends DeploymentResetMarkers {
   secrets: TenantSecretScanPort;
   sanitizeFurgonetka?(): Promise<void>;
+  sanitizeOAuth2(): Promise<void>;
 
   secretCrypto: SecretCrypto;
   platformAudit: PlatformAuditRepository;
@@ -93,6 +94,7 @@ export const sanitizeStagingSecrets = async (
       }
     }
     await deps.sanitizeFurgonetka?.();
+    await deps.sanitizeOAuth2();
 
     const durationMs = elapsed();
     await audit('succeeded', describeCounts(stored.length, removed), durationMs);

@@ -21,6 +21,7 @@ export const CAPABILITIES = [
   'account:session:self-revoke',
   'development:inspect',
   'development:mutate',
+  'platform:sign-in-client:activate',
   'platform:data:reset',
   'enrollment:create',
   'subscriptions:read',
@@ -191,6 +192,7 @@ export type CapabilityMatrix = Record<Principal, readonly Capability[]>;
 
 const VERIFIED_EMAIL_CAPABILITIES: readonly Capability[] = [
   'tenant:create',
+  'platform:sign-in-client:activate',
   'platform:data:reset',
   'proposal:decide',
   'order:refund',
@@ -379,7 +381,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
     'marketing:consent:write',
     'marketing:message:read',
   ],
-  'platform-owner': ['platform:data:reset'],
+  'platform-owner': ['platform:data:reset', 'platform:sign-in-client:activate'],
   'report-api-key': ['report:read'],
   'api-key': [
     'marketing:contact:read',

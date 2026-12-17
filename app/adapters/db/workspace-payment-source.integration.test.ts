@@ -476,7 +476,10 @@ describe('workspace payment source repository', () => {
       }
     });
 
-    it('applies a delivery on the own route when the workspace is unlinked after admission', async () => {
+    it.each([
+      { scenario: 'applies a delivery on the own route when the workspace is unlinked after admission', failSettlement: false },
+      { scenario: 'returns the settlement error on the own route when the workspace is unlinked after admission', failSettlement: true },
+    ])('$scenario', async ({ failSettlement }) => {
       const h = await harness();
       const { db, url } = h.target;
       const mode = 'test';
@@ -505,6 +508,9 @@ describe('workspace payment source repository', () => {
         const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, secretCrypto: crypto,
           stripeWebhookSource: {
             ...realSource,
+            recheckAndRun: (id, stripeMode, admits, operation, organizationId) => realSource.recheckAndRun(id, stripeMode, admits, (tx) => operation({
+              ...tx, paymentTransaction: failSettlement ? { run: async () => err(validation('Refund settlement unavailable')) } : tx.paymentTransaction,
+            }), organizationId),
             inspect: async (tenantId, stripeMode, decide) => {
               const result = await realSource.inspect(tenantId, stripeMode, decide);
               expect(result).not.toBeNull();
@@ -514,10 +520,12 @@ describe('workspace payment source repository', () => {
             },
           },
         };
-        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: true }));
+        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(failSettlement
+          ? err(validation('Refund settlement unavailable')) : ok({ received: true, processed: true }));
         expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
-        expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id)))
-          .toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
+        const claims = await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id));
+        if (failSettlement) expect(claims).toEqual([]);
+        else expect(claims).toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
       } finally {
         await second.end();
       }

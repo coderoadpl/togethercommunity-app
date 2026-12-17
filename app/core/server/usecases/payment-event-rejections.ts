@@ -15,7 +15,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import { safeLogMessage } from '../log-safety.js';
+import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
 import type {
   Clock,
   EmailOutboxRepository,
@@ -119,7 +119,7 @@ const notifyStaff = async (
       onConflict: 'keep-existing',
     });
     if (queued.ok) queuedAny = true;
-    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${rejection.eventId} error=${queued.error.code}`);
+    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${webhookLogIdentifier(rejection.eventId)} error=${queued.error.code}`);
   }
   return queuedAny;
 };
@@ -149,7 +149,7 @@ const recordOutcome = async (
   if (error.code === 'conflict') return;
   const checkoutSessionId = event.objectId;
   if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) return;
-  deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${event.id} type=${event.type} reason=${error.code}`);
+  deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} type=${webhookLogIdentifier(event.type, 'type')} reason=${error.code}`);
   const rejection = await deps.paymentEventRejections.record(tenant.id, {
     eventId: event.id,
     eventType: event.type,
@@ -177,7 +177,7 @@ export const recordStripeWebhookOutcome = async (
   try {
     if (await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
   } catch {
-    deps.logger.error(safeLogMessage(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${event.id}`));
+    deps.logger.error(safeLogMessage(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${webhookLogIdentifier(event.id)}`));
   }
 };
 

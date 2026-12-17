@@ -1,6 +1,6 @@
 import { appError, err, internal, notFound, ok, stripeSourceRefusalReason, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
-import { safeLogMessage } from '../log-safety.js';
+import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, HANDLED_EVENT_TYPES, validateStoredStripeWebhookTenant, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -32,8 +32,8 @@ const ownsRefusedStripeEvent = async (tenantId: string, event: PaymentWebhookEve
 
 const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhookEvent, admission: StripeWebhookAdmission, deps: StripeWebhookDeps & PaymentEventRejectionDeps, organizationId?: string): Promise<DeliveryOutcome> => {
   const { endpoint, mode } = admission;
-  const eventId = /^[A-Za-z0-9_]{1,128}$/.test(event.id) ? event.id : 'invalid';
-  const eventType = /^[A-Za-z0-9._-]{1,128}$/.test(event.type) ? event.type : 'invalid';
+  const eventId = webhookLogIdentifier(event.id);
+  const eventType = webhookLogIdentifier(event.type, 'type');
   deps.logger.error(safeLogMessage(endpoint.kind === 'workspace'
     ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode} event=${eventId} type=${eventType}`
     : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode} event=${eventId} type=${eventType}`));
@@ -107,7 +107,7 @@ export const applyStripeWebhookDelivery = async (
         if (!receipt.admitted) sourceDetached = true;
       }
     } catch {
-      deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
+      deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${webhookLogIdentifier(event.id)}`));
     }
   };
   const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard, () => { consumed = true; }).catch(async (cause: unknown) => {

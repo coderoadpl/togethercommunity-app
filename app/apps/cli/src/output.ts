@@ -12,7 +12,7 @@ export const orderStatusLabel = (order: { status: string; cancelReason?: string 
 export const paymentEventRejectionLine = (row: PaymentEventRejection): string => {
   const mode = parseStripeSourceRefusal(row);
   const reason = mode === null ? `${row.reasonCode}: ${row.reasonMessage}` : `Event received at an inactive payment source (${mode} mode)`;
-  return `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${reason}\t${row.eventId}\t${row.checkoutSessionId ?? '-'}`;
+  return `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${reason}\t${terminalSafeText(row.eventId)}\t${terminalSafeText(row.checkoutSessionId ?? '-')}`;
 };
 
 const SPOOFING_RANGES: ReadonlyArray<readonly [number, number]> = [

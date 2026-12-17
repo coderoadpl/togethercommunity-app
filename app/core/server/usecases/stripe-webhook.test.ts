@@ -3163,7 +3163,7 @@ it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when o
   expect(baseline.h.errors).toEqual([]);
   const { h, event, upsert, deliver } = await setup(true);
   expect(await deliver()).toEqual(expected);
-  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=${event.id}`]);
+  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=invalid`]);
   expect(h.orders.filter((order) => order.mode === 'test')).toEqual([expect.objectContaining({ status: 'paid' })]);
   expect(h.events.has(`test:${event.id}`)).toBe(true);
   expect(await deliver()).toEqual(ok({ received: true, processed: false }));
@@ -3199,7 +3199,7 @@ it.each(['lock', 'record'] as const)('keeps the refused delivery answer when out
   if (failure === 'record') record.mockRejectedValueOnce(new Error('Refusal write details'));
   expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(expected);
   expect(record).toHaveBeenCalledTimes(failure === 'record' ? 2 : 1);
-  expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=${event.id}`);
+  expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=invalid`);
 });
 
 describe('checkout stock commit in the payment webhook', () => {

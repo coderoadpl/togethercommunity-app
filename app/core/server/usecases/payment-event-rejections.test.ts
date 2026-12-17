@@ -130,6 +130,19 @@ type Outcome = Result<{ processed: boolean }, AppError>;
 const refused: Outcome = err(validation('Checkout snapshot not found'));
 
 describe('recordStripeWebhookOutcome', () => {
+  it('limits event identifiers in rejection and notification markers without changing the stored identifier', async () => {
+    const { deps, store, logger } = setup();
+    deps.emailOutbox.enqueue = async () => { throw new Error('Queue unavailable'); };
+    const eventId = 'evt_line\nbreak\u001b';
+    await recordStripeWebhookOutcome(tenant, paidCheckout({ id: eventId }), refused, deps);
+    expect([...store.rows.values()]).toMatchObject([{ eventId }]);
+    expect(logger.error.mock.calls.map(([message]) => message)).toEqual([
+      `[payment-webhook-rejected] tenant=${tenant.id} event=invalid type=checkout.session.completed reason=validation`,
+      `[stripe-webhook] could not notify staff tenant=${tenant.id} event=invalid`,
+    ]);
+    for (const [message] of logger.error.mock.calls) expect(message.split('\n')).toHaveLength(1);
+  });
+
   it('records a refused paid checkout session, logs the operator marker and e-mails the workspace staff', async () => {
     const { deps, store, outbox, logger, dispatchEmail } = setup();
 

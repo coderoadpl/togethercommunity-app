@@ -2292,6 +2292,12 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tEvent received at an inactive payment source (test mode)\tevt_1\tcs_1');
   });
 
+  it('prints control-bearing event and session identifiers on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, eventId: 'evt_line\nbreak', checkoutSessionId: 'cs_control\u001b' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_line\\u000abreak\tcs_control\\u001b');
+  });
+
   it('says so when no rejected event remains open', async () => {
     await run('orders', 'rejected-payments');
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');

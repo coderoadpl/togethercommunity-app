@@ -471,6 +471,9 @@ const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
   });
 };
 
+const withoutCredential = (cause: unknown, credential: string): string =>
+  (cause instanceof Error ? cause.message : String(cause)).replaceAll(credential, '[credential]');
+
 const PROBE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 // Several times every published minimum charge, including after conversion to the account's settlement currency.
@@ -876,7 +879,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         }
         return ok({ webhookEndpointId: endpoint.id, webhookSecret: endpoint.secret });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected webhook registration', cause));
+        return err(asDiagnostic('Stripe rejected webhook registration', withoutCredential(cause, input.restrictedKey)));
       }
     },
     deleteWebhookEndpoint: async (input) => {
@@ -884,7 +887,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await createClient(input.restrictedKey).webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected webhook cleanup', cause));
+        return err(asDiagnostic('Stripe rejected webhook cleanup', withoutCredential(cause, input.restrictedKey)));
       }
     },
     test: async (input) => {
@@ -955,7 +958,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
           return err(stripeTermsUrlMissing());
         }
-        return err(asDiagnostic('Stripe rejected the checkout request', cause));
+        return err(asDiagnostic('Stripe rejected the checkout request', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     expireCheckoutSession: async (input, credential) => {
@@ -965,7 +968,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await client.value.checkout.sessions.expire(input.sessionId);
         return ok({ expired: true });
       } catch (cause) {
-        return err(asDiagnostic('Stripe could not expire the session', cause));
+        return err(asDiagnostic('Stripe could not expire the session', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     cancelSubscription: async (input, credential) => {
@@ -982,7 +985,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (stripeCancelAlreadySettled(cause)) {
           return ok({ canceled: true, alreadySettled: true });
         }
-        return err(asDiagnostic('Stripe could not cancel the subscription', cause));
+        return err(asDiagnostic('Stripe could not cancel the subscription', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     createRefund: async (input) => {

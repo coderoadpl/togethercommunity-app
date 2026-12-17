@@ -9,7 +9,7 @@ import { withPage } from '../page-decorators.js';
 const recordedOffer = checkout.calls['publicOffer:["product-studio-course-101"]'].value;
 const recordedProduct = recordedOffer.products[0];
 const recordedPaymentConfig = checkout.calls['publicPaymentConfig:[]'].value;
-const tenant = { ...recordedOffer.tenant, legal: { termsUrl: 'https://studio.togethercommunity.app/terms', privacyUrl: 'https://studio.togethercommunity.app/privacy' } };
+const tenant = { ...recordedOffer.tenant, legal: { termsUrl: 'https://studio.example.com/terms', privacyUrl: 'https://studio.example.com/privacy' } };
 const shippingRates = [
   { id: 'locker', label: 'InPost parcel locker', amountCents: 0, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 3 } },
   { id: 'courier', label: 'InPost courier', amountCents: 1000, carrier: 'inpost', pickupPoint: 'none', deliveryEstimateDays: { min: 1, max: 3 } },

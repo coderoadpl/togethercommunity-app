@@ -59,7 +59,7 @@ export const SurveysPanel = () => {
   const refresh = () => queryClient.invalidateQueries(actions.surveys.invalidates(tenant.id));
   const mutationError = create.error ?? update.error ?? remove.error;
   const origin = routing.data?.routing.canonicalOrigin ?? window.location.origin;
-  return <PanelPage title={t.surveys.title} description={t.surveys.description} action={<Button variant="contained" onClick={() => { setEditing(null); setSelected(undefined); }}>{t.surveys.create}</Button>}>
+  return <PanelPage width="studio" title={t.surveys.title} description={t.surveys.description} action={<Button variant="contained" onClick={() => { setEditing(null); setSelected(undefined); }}>{t.surveys.create}</Button>}>
     {mutationError === null ? null : <Alert severity="error">{localizeError(mutationError, t)}</Alert>}
     {editing === undefined && selected === undefined ? null : <Button sx={{ alignSelf: 'flex-start' }} onClick={() => { setEditing(undefined); setSelected(undefined); }}>{t.surveys.back}</Button>}
     {editing === undefined ? null : <SurveyEditor key={editing?.id ?? 'new'} survey={editing} branding={<TenantLogo />} pending={busy} onCancel={() => setEditing(undefined)} onSave={(input) => { const mutation = editing === null ? create.mutateAsync(input) : update.mutateAsync({ ...input, id: editing.id, expectedRevision: editing.revision }); void mutation.then(async ({ survey }) => { await refresh(); setEditing(undefined); setSelected(survey); }).catch(() => undefined); }} />}

@@ -76,11 +76,11 @@ export const runFurgonetkaSmoke = async ({ url, databaseUrl, productId, productC
     assert(`${callback.origin}${callback.pathname}` === settings.redirectUri, 'fake OAuth tried to leave the callback origin');
     const finish = () => request(`${callback.pathname}${callback.search}`);
     const connected = await finish();
-    assert(connected.status === 303 && connected.headers.get('location') === '/panel/settings?furgonetka=connected#shipping'
+    assert(connected.status === 303 && connected.headers.get('location') === '/panel/integrations?furgonetka=connected#carriers'
       && connected.headers.get('cache-control')?.includes('no-store') && connected.headers.get('referrer-policy') === 'no-referrer',
     `OAuth callback failed or returned unsafe headers for ${slot} (HTTP ${connected.status})`);
     const replay = await finish();
-    assert(replay.status === 303 && replay.headers.get('location') === '/panel/settings?furgonetka=failed#shipping', 'OAuth callback replay succeeded');
+    assert(replay.status === 303 && replay.headers.get('location') === '/panel/integrations?furgonetka=failed#carriers', 'OAuth callback replay succeeded');
     return cliOk(furgonetkaContracts.services.output, await cli(['tenant', 'furgonetka-services', '--slot', slot], 'owner'), `list ${slot} services`);
   };
   const [sandboxPoint, sandboxDoor] = await listServices('sandbox');

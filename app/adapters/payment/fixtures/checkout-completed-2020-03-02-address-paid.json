@@ -11,7 +11,7 @@
       "amount_subtotal": 8800,
       "amount_total": 9519,
       "billing_address_collection": null,
-      "cancel_url": "https://studio.togethercommunity.app/offer/book-bundle?status=cancelled",
+      "cancel_url": "https://studio.example.com/offer/book-bundle?status=cancelled",
       "client_reference_id": null,
       "consent": { "promotions": null, "terms_of_service": "accepted" },
       "consent_collection": { "promotions": "none", "terms_of_service": "required" },
@@ -67,7 +67,7 @@
       "status": "complete",
       "submit_type": null,
       "subscription": null,
-      "success_url": "https://studio.togethercommunity.app/offer/book-bundle?status=success",
+      "success_url": "https://studio.example.com/offer/book-bundle?status=success",
       "total_details": { "amount_discount": 880, "amount_shipping": 1599, "amount_tax": 0 },
       "url": null
     }

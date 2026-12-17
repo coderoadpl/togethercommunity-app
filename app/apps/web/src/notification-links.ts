@@ -143,7 +143,7 @@ export const useNotificationNavigation = () => {
     } else if (target.kind === 'change-proposals') {
       void navigate({ to: '/panel/proposals' });
     } else if (target.kind === 'tenant-domains') {
-      void navigate({ to: '/panel/settings', hash: 'company' });
+      void navigate({ to: '/panel/settings', hash: 'addresses' });
     } else if (target.kind === 'space-event') {
       void navigate({
         to: '/community/$spaceId/events/$eventId',

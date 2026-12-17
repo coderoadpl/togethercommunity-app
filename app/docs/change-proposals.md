@@ -1190,32 +1190,26 @@ unique index carries the de-duplication.
 ## Owner panel
 
 The workspace owner reviews and decides proposals on one page,
-`/panel/proposals`, reached from **Proposals** in the Offer group of the panel
-navigation and from the bell notification of kind `change-proposal`. The
-address always works for the owner, whether or not the workspace has
-proposals. The navigation entry is shown to the owner when the
-[summary](#routes) says the workspace has proposals (`hasProposals`, any status,
-a decided or expired one included), and while the page itself is open; a
-workspace that has never received a proposal shows no entry. Its badge shows
-the number of pending changes and appears only when something is pending. The
-panel remembers the last `hasProposals` answer per workspace in the browser
-(`together-has-proposals-<workspace id>` in local storage) and renders the
-entry from it until the summary answers and when the summary fails, so the
-entry does not appear late and shift the navigation on every page view; when
-storage is unavailable the entry follows the summary alone. An admin never sees
-the entry; one who opens the address sees an "owner only" page, and the panel
-never sends them the owner routes. When the notification stream delivers a
-`notification` frame of kind `change-proposal`, the panel refreshes the pending
-summary and the proposal lists, so the entry appears when the first proposal
-arrives. When the stream is unavailable and the bell falls back to polling, the
-summary is polled at the same 30-second interval, and a change in its counts
-refreshes the proposal lists.
+`/panel/proposals`, reached from **Proposals** on **Overview** when the
+[summary](#routes) reports `pending > 0`. Its badge shows the number of pending
+changes. Owner-only links on **Integrations** and **Settings**, the **command palette**,
+and the bell notification of kind `change-proposal` also reach this page,
+whether or not proposals are pending. The address always works for the owner.
+There is no separate proposals sidebar entry or browser-memory visibility rule.
+An admin never sees these links; one who opens the address sees an "owner only"
+page, and the panel never sends them the owner routes. When the notification
+stream delivers a `notification` frame of kind `change-proposal`, the panel
+refreshes the pending summary and the proposal lists, so the Overview link
+appears when the first pending proposal arrives. When the stream is unavailable
+and the bell falls back to polling, the summary is polled at the same 30-second
+interval, and a change in its counts refreshes the proposal lists.
 
 The page follows the server's gate. An owner whose e-mail is not verified sees
 "verify your e-mail to decide" with a link to the account page, and an owner
 viewing the community as a member sees "leave the member view"; neither gets a
-Retry that cannot succeed, and the summary is not requested for either, so
-their navigation entry follows the remembered answer alone.
+Retry that cannot succeed, and no new summary is requested for either. The
+Integrations, Settings and command palette entry points remain available to
+owners.
 
 **Waiting for you** lists the pending proposals oldest first: one card per
 group and one card per single proposal. A card names the change in plain words

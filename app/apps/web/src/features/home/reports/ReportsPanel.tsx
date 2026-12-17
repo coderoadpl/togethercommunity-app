@@ -261,7 +261,7 @@ const PostReportsSection = () => {
 export const ReportsPanel = () => {
   const t = useTranslations();
   return (
-    <PanelPage title={t.reports.heading}>
+    <PanelPage width="studio" title={t.reports.heading}>
       <PostReportsSection />
       <DmReportsSection />
     </PanelPage>

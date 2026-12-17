@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { Alert, Button, Chip, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SalesLink } from '#core/domain/index.js';
@@ -22,10 +22,11 @@ export const SalesLinksPanel = () => {
   const create = useMutation(actions.salesLinks.create);
   const update = useMutation(actions.salesLinks.update);
   const remove = useMutation(actions.salesLinks.remove);
-  const search = useSearch({ strict: false });
+  const { searchStr } = useLocation();
+  const search = new URLSearchParams(searchStr);
   const navigate = useNavigate();
-  const fromUrl = 'new' in search && (search.new === 1 || search.new === '1');
-  const initialProductId = 'product' in search && typeof search.product === 'string' ? search.product : undefined;
+  const fromUrl = search.get('new') === '1';
+  const initialProductId = search.get('product') ?? undefined;
   const [editing, setEditing] = useState<SalesLink | null | undefined>();
   const currentEditing = fromUrl ? null : editing;
   const closeEditor = () => { setEditing(undefined); if (fromUrl) void navigate({ to: '/panel/products/sales-links', search: {}, replace: true }); };
@@ -34,7 +35,7 @@ export const SalesLinksPanel = () => {
   const mutationError = create.error ?? update.error ?? remove.error;
   const refresh = () => queryClient.invalidateQueries(actions.salesLinks.invalidates(tenant.id));
   const origin = routing.data?.routing.canonicalOrigin ?? window.location.origin;
-  return <PanelPage title={t.salesLinks.heading} backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>} action={currentEditing === undefined ? <Button variant="contained" onClick={() => setEditing(null)}>{t.salesLinks.create}</Button> : undefined}>
+  return <PanelPage width="studio" title={t.salesLinks.heading} backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>} action={currentEditing === undefined ? <Button variant="contained" onClick={() => setEditing(null)}>{t.salesLinks.create}</Button> : undefined}>
     {mutationError === null ? null : <Alert severity="error">{localizePanelError(mutationError, t)}</Alert>}
     {list.isPending || products.isPending ? <StatusView state={{ kind: 'loading', label: t.common.loading }} /> : list.isError || products.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(list.error ?? products.error, t), retry: { label: t.common.retry, onRetry: () => { void list.refetch(); void products.refetch(); } } }} /> : currentEditing !== undefined ? <SalesLinkEditor key={currentEditing?.id ?? 'new'} salesLink={currentEditing} initialProductId={initialProductId} products={products.data.products} pending={busy} onCancel={closeEditor} onSave={(input) => {
       const operation = currentEditing === null ? create.mutateAsync(input) : update.mutateAsync({ ...input, id: currentEditing.id, expectedRevision: currentEditing.revision });

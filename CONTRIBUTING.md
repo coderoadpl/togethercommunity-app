@@ -51,6 +51,12 @@ Do not submit code, assets, or other material that you do not have the right to
 contribute. Identify any third-party material and its license in the pull
 request.
 
+## Public contribution hygiene
+
+Keep instance-specific deployment information outside the product repository.
+The independent deterministic and AI checks, reserved example values, local scan
+commands and exception process are described in [Public contribution hygiene](app/docs/oss-hygiene.md).
+
 ## Pull request expectations
 
 Pull requests should be small enough to review, include tests appropriate to

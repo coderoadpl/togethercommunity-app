@@ -138,6 +138,7 @@ export const CoursesListPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.sections.courses}
       action={<Button component={Link} to="/panel/courses/new" variant="contained">+ {t.common.add}</Button>}
     >

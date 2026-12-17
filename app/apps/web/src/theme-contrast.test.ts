@@ -62,7 +62,7 @@ describe('Together theme contrast', () => {
     });
     expect(light.primaryActive).toBe('#3B3936');
     expect(dark.primaryActive).toBe('#C9CCD0');
-    expect(light.focusRing).toBe('#E8682A');
+    expect(light.focusRing).toBe(light.emberCta?.active);
     expect(dark.focusRing).toBe('#E8682A');
     expect(light.emberCta).toEqual({
       main: '#E8682A',
@@ -178,6 +178,20 @@ describe('member surface foundation', () => {
 });
 
 describe('studio surface foundation', () => {
+  it.each(SCHEMES)('uses an AA-safe %s outline and a 2px focus ring with offset', (scheme) => {
+    const theme = themeFor(scheme);
+    const border = theme.borderInput ?? '';
+    expect(border).toBe(theme.palette.text.secondary);
+    expect(contrastRatio(border, theme.palette.background.paper)).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(border, theme.palette.background.default)).toBeGreaterThanOrEqual(3);
+    expect(rootStyleOf(theme, 'MuiOutlinedInput')).toMatchObject({
+      '&.Mui-focused': { outline: `2px solid ${theme.focusRing}`, outlineOffset: 2 },
+    });
+    expect(rootStyleOf(theme, 'MuiButton')).toMatchObject({
+      '&:focus-visible': { outline: `2px solid ${theme.focusRing}`, outlineOffset: 2 },
+    });
+  });
+
   it.each(SCHEMES)('keeps the %s creator page off the member palette', (scheme) => {
     const theme = themeFor(scheme);
     expect(theme.palette.background.default).not.toBe(MEMBER_BACKGROUND[scheme]);
@@ -187,7 +201,7 @@ describe('studio surface foundation', () => {
   it.each(SCHEMES)('perceives the %s studio input outline against surface and page', (scheme) => {
     const theme = themeFor(scheme);
     const border = theme.borderInput ?? '';
-    expect(border).toBe(BORDER_INPUT[scheme]);
+    expect(border).toBe(theme.palette.text.secondary);
     expect(contrastRatio(border, theme.palette.background.paper)).toBeGreaterThanOrEqual(3);
     expect(contrastRatio(border, theme.palette.background.default)).toBeGreaterThanOrEqual(3);
   });

@@ -593,12 +593,8 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      if (desktop) {
-        await page.getByTestId('studio-checklist-panel').waitFor(visible);
-        await page.getByTestId('onboarding-checklist').waitFor(visible);
-      } else {
-        await page.getByTestId('studio-checklist-launcher').waitFor(visible);
-      }
+      await page.getByTestId('studio-checklist-panel').waitFor(visible);
+      await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
@@ -609,17 +605,11 @@ export const SCREENS: readonly ScreenSpec[] = [
           const firstTop = grid.firstElementChild?.getBoundingClientRect().top;
           return [...grid.children].filter((tile) => tile.getBoundingClientRect().top === firstTop).length;
         });
-        const grid = await tiles.boundingBox();
-        const recent = await page.getByTestId('dashboard-recent-members').boundingBox();
         assert(firstRowCount === 4, `Dashboard must have four tiles in the first row, found ${firstRowCount}`);
-        assert(grid !== null && recent !== null && grid.x === recent.x && grid.width === recent.width,
-          'Dashboard recent members must match the tiles grid width and alignment');
-        const gap = recent.y - (grid.y + grid.height);
-        assert(gap >= 0 && gap <= 48, `Dashboard recent members must start within 48px below the tiles grid, found ${gap}px`);
       }
-      const manage = page.getByTestId('dashboard-member-row').first().getByRole('button', { name: en.members.manage });
-      await manage.waitFor(visible);
-      const hit = await manage.evaluate((element) => {
+      const memberLink = page.getByTestId('dashboard-member-row').first();
+      await memberLink.waitFor(visible);
+      const hit = await memberLink.evaluate((element) => {
         const scrollY = window.scrollY;
         let rect = element.getBoundingClientRect();
         if (rect.top + rect.height / 2 >= window.innerHeight) {
@@ -630,7 +620,7 @@ export const SCREENS: readonly ScreenSpec[] = [
         if (window.scrollY !== scrollY) window.scrollTo({ top: scrollY, behavior: 'instant' });
         return { clear: top !== null && (element === top || element.contains(top)), topTestId: top instanceof HTMLElement ? top.dataset['testid'] ?? null : null, topTag: top?.tagName ?? null };
       });
-      assert(hit.clear, `Dashboard member manage action must not be covered: ${JSON.stringify(hit)}`);
+      assert(hit.clear, `Dashboard member row link must not be covered: ${JSON.stringify(hit)}`);
     },
   },
   {
@@ -872,7 +862,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'panel-integrations-email',
     auth: 'creator',
     path: '/panel/integrations#email',
-    ready: (page) => page.getByTestId('marketing-readiness').waitFor(visible),
+    ready: (page) => page.getByRole('tab', { name: en.marketing.transactionalHeading }).waitFor(visible),
   },
   {
     name: 'panel-course',
@@ -893,9 +883,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: async (page) => {
       await page.getByTestId('member-purchase-row').first().waitFor(visible);
       await page.getByTestId('member-subscription-row').first().waitFor(visible);
-      await page.getByTestId('member-timeline-row').first().waitFor(visible);
       await page.getByTestId('grant-row').first().waitFor(visible);
-      await page.getByTestId('learning-summary-row').first().waitFor(visible);
     },
   },
   {

@@ -8,6 +8,9 @@ import {
   FormHelperText,
   FormLabel,
   MenuItem,
+  Link,
+  Chip,
+  useMediaQuery,
   OutlinedInput,
   Select,
   Stack,
@@ -17,7 +20,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link as RouterLink, Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   DEFAULT_LANGUAGE,
   languageOrDefault,
@@ -29,7 +32,7 @@ import type {
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { EmailVerificationStatus } from '../../../components/ui/EmailVerificationStatus.js';
-import { useToast, useToastError, useToastOutcome } from '../../../components/ui/Toast.js';
+import { useToast, useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import {
   BUILD_SHA,
@@ -41,16 +44,14 @@ import { usePanelContext } from '../panel-context.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 import { ShippingSettingsPanel } from './ShippingSettingsPanel.js';
 import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
-import { FurgonetkaSettingsCard } from './FurgonetkaSettingsCard.js';
-
-import { ShipxSettingsCard } from './ShipxSettingsCard.js';
+import { TenantAuditLogSection } from '../members/TenantAuditLogSection.js';
 import { TeamSettingsPanel } from './TeamSettingsPanel.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
-type SettingsSection = 'company' | 'legal' | 'brand' | 'analytics' | 'shipping' | 'security' | 'diagnostics';
+type SettingsSection = 'platform' | 'brand' | 'sales-invoicing' | 'shipping' | 'legal' | 'analytics' | 'addresses' | 'security' | 'diagnostics';
 
 const settingsSectionFromHash = (hash: string): SettingsSection => {
   switch (hash.replace(/^#/, '')) {
@@ -70,13 +71,18 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
     case 'diagnostics':
     case 'build':
       return 'diagnostics';
+    case 'sales-invoicing':
+    case 'invoice':
+      return 'sales-invoicing';
+    case 'addresses':
+    case 'domains':
+      return 'addresses';
+    case 'platform':
     case 'company':
     case 'support':
     case 'public-access':
-    case 'invoice':
-    case 'domains':
     default:
-      return 'company';
+      return 'platform';
   }
 };
 
@@ -335,9 +341,7 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
   const spaces = useQuery(actions.staffSpaces);
   const courses = useQuery(actions.courses);
   const updateSettings = useMutation(actions.updateTenantSettings);
-  const updateCourse = useMutation(actions.updateCourse);
   const [homeSpaceDraft, setHomeSpaceDraft] = useState<string | null>(null);
-  const [courseDrafts, setCourseDrafts] = useState<Record<string, boolean>>({});
   const [saved, setSaved] = useState(false);
 
   const publicSpaces = (spaces.data?.spaces ?? []).filter(
@@ -347,20 +351,13 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
   const homeSpaceId = homeSpaceDraft ?? storedHomeSpaceId;
   const homeSpaceValue = publicSpaces.some((space) => space.id === homeSpaceId) ? homeSpaceId : '';
   const courseList = courses.data?.courses ?? [];
-  const publiclyVisible = (course: { id: string; publiclyVisible: boolean }) =>
-    courseDrafts[course.id] ?? course.publiclyVisible;
-  const changedCourses = courseList.filter(
-    (course) => publiclyVisible(course) !== course.publiclyVisible,
-  );
-
-  const pending = updateSettings.isPending || updateCourse.isPending;
+  const pending = updateSettings.isPending;
   const loaded = settings.isSuccess && spaces.isSuccess;
   useToastOutcome(
     saved,
     t.publicAccess.saved,
     updateSettings.error === null ? null : localizePanelError(updateSettings.error, t),
   );
-  useToastError(updateCourse.error === null ? null : localizePanelError(updateCourse.error, t));
 
   const submit = async () => {
     setSaved(false);
@@ -369,9 +366,6 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
         await updateSettings.mutateAsync({
           defaultHomeSpaceId: homeSpaceDraft === '' ? null : homeSpaceDraft,
         });
-      }
-      for (const course of changedCourses) {
-        await updateCourse.mutateAsync({ id: course.id, publiclyVisible: publiclyVisible(course) });
       }
     } catch {
       return;
@@ -382,7 +376,6 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
       queryClient.invalidateQueries(actions.publicOfferInvalidates()),
     ]);
     setHomeSpaceDraft(null);
-    setCourseDrafts({});
     setSaved(true);
   };
 
@@ -439,25 +432,13 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
           <Typography variant="body2" color="text.secondary">{t.publicAccess.coursesEmpty}</Typography>
         ) : (
           courseList.map((course) => (
-            <FormControlLabel
-              key={course.id}
-              control={(
-                <Switch
-                  checked={publiclyVisible(course)}
-                  disabled={!canEdit || pending}
-                  slotProps={{ input: { 'aria-label': course.name } }}
-                  data-testid={`public-course-${course.id}`}
-                  onChange={(event) => {
-                    setSaved(false);
-                    setCourseDrafts((current) => ({ ...current, [course.id]: event.target.checked }));
-                  }}
-                />
-              )}
-              label={course.name}
-            />
+            <Stack key={course.id} direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', py: 1 }}>
+              <Link href={`/panel/courses/${encodeURIComponent(course.id)}`}>{course.name}</Link>
+              <Chip size="small" variant="outlined" label={course.publiclyVisible ? t.settingsNavigation.coursePublic : t.settingsNavigation.coursePrivate} />
+            </Stack>
           ))
         )}
-        <FormHelperText>{t.publicAccess.coursesHint}</FormHelperText>
+        <FormHelperText>{t.settingsNavigation.courseVisibility}</FormHelperText>
       </FormControl>
       <FormHelperText data-testid="public-access-status">
         {pending ? t.publicAccess.saving : ' '}
@@ -502,7 +483,7 @@ const DirectMessagesPanel = ({ canEdit }: { canEdit: boolean }) => {
         label={t.directMessages.toggleLabel}
       />
       <FormHelperText data-testid="direct-messages-status">
-        {updateSettings.isPending ? t.common.saving : ' '}
+        {updateSettings.isPending ? t.common.saving : updateSettings.isSuccess ? t.common.saved : ' '}
       </FormHelperText>
     </SectionCard>
   );
@@ -546,6 +527,7 @@ const VideoPlaybackPanel = ({ canEdit }: { canEdit: boolean }) => {
         label={t.videoPlayback.overrideLabel}
       />
       <FormHelperText>{t.videoPlayback.overrideHint}</FormHelperText>
+      <FormHelperText role="status">{updateSettings.isPending ? t.common.saving : updateSettings.isSuccess ? t.common.saved : ' '}</FormHelperText>
       {updateSettings.isError ? <Alert severity="error">{localizePanelError(updateSettings.error, t)}</Alert> : null}
     </SectionCard>
   );
@@ -613,10 +595,11 @@ export const SettingsPanel = () => {
   const t = useTranslations();
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
+  const rail = useMediaQuery('(min-width:1440px)');
   const canEdit = tenant.staffRole === 'owner';
 
   const changeSection = (_event: SyntheticEvent, value: SettingsSection) => {
-    void navigate({ hash: value, replace: true });
+    void navigate({ hash: value });
   };
 
   if (isRetiredBillingHash(hash)) {
@@ -627,6 +610,7 @@ export const SettingsPanel = () => {
 
   return (
     <PanelPage title={t.sections.settings}>
+      <Stack direction={rail ? 'row' : 'column'} spacing={3} sx={{ minWidth: 0 }}>
       <Tabs
         value={section}
         onChange={changeSection}
@@ -634,19 +618,22 @@ export const SettingsPanel = () => {
         variant="scrollable"
         scrollButtons="auto"
         allowScrollButtonsMobile
-        sx={{ '& .MuiTabs-scrollButtons.Mui-disabled': { width: 0, minWidth: 0, opacity: 0 } }}
+        orientation={rail ? 'vertical' : 'horizontal'}
+        sx={{ width: rail ? 220 : '100%', flexShrink: 0, '& .MuiTab-root': { alignItems: rail ? 'flex-start' : 'center' } }}
       >
-        <Tab id="settings-tab-company" aria-controls="settings-panel-company" value="company" label={t.settingsNavigation.company} />
-        <Tab id="settings-tab-legal" aria-controls="settings-panel-legal" value="legal" label={t.settingsNavigation.legal} />
+        <Tab id="settings-tab-platform" aria-controls="settings-panel-platform" value="platform" label={t.settingsNavigation.company} />
         <Tab id="settings-tab-brand" aria-controls="settings-panel-brand" value="brand" label={t.settingsNavigation.brand} />
-        <Tab id="settings-tab-analytics" aria-controls="settings-panel-analytics" value="analytics" label={t.analyticsSettings.heading} />
+        <Tab id="settings-tab-sales-invoicing" aria-controls="settings-panel-sales-invoicing" value="sales-invoicing" label={t.settingsNavigation.salesInvoicing} />
         <Tab id="settings-tab-shipping" aria-controls="settings-panel-shipping" value="shipping" label={t.shipping.settingsHeading} />
+        <Tab id="settings-tab-legal" aria-controls="settings-panel-legal" value="legal" label={t.settingsNavigation.legal} />
+        <Tab id="settings-tab-analytics" aria-controls="settings-panel-analytics" value="analytics" label={t.analyticsSettings.heading} />
+        <Tab id="settings-tab-addresses" aria-controls="settings-panel-addresses" value="addresses" label={t.settingsNavigation.addresses} />
         <Tab id="settings-tab-security" aria-controls="settings-panel-security" value="security" label={t.settingsNavigation.security} />
         <Tab id="settings-tab-diagnostics" aria-controls="settings-panel-diagnostics" value="diagnostics" label={t.settingsNavigation.diagnostics} />
       </Tabs>
-
-      {section === 'company' ? (
-        <Stack id="settings-panel-company" role="tabpanel" aria-labelledby="settings-tab-company" useFlexGap spacing="1.5rem">
+      <Box sx={{ flex: 1, minWidth: 0, maxWidth: 760 }}>
+      {section === 'platform' ? (
+        <Stack id="settings-panel-platform" role="tabpanel" aria-labelledby="settings-tab-platform" useFlexGap spacing="1.5rem">
           <Box id="sign-in" sx={{ scrollMarginTop: '1rem' }}>
             <SignInNoticeSettingsPanel canEdit={canEdit} />
           </Box>
@@ -665,9 +652,17 @@ export const SettingsPanel = () => {
           <Box id="video-playback" sx={{ scrollMarginTop: '1rem' }}>
             <VideoPlaybackPanel canEdit={canEdit} />
           </Box>
-          <Box id="invoice" sx={{ scrollMarginTop: '1rem' }}>
-            <InvoiceSettingsPanel canEdit={canEdit} />
-          </Box>
+        </Stack>
+      ) : null}
+      {section === 'sales-invoicing' ? (
+        <Stack id="settings-panel-sales-invoicing" role="tabpanel" aria-labelledby="settings-tab-sales-invoicing" spacing={3}>
+          <Link component={RouterLink} to="/panel/integrations" hash="invoicing">{t.integrations.invoicingSplit}</Link>
+          <InvoiceSettingsPanel canEdit={canEdit} />
+          <CheckoutReturnSettingsCard canEdit={canEdit} />
+        </Stack>
+      ) : null}
+      {section === 'addresses' ? (
+        <Stack id="settings-panel-addresses" role="tabpanel" aria-labelledby="settings-tab-addresses" spacing={3}>
           <Box id="domains" sx={{ scrollMarginTop: '1rem' }}>
             <TenantDomainsPanel canEdit={canEdit} />
           </Box>
@@ -675,7 +670,7 @@ export const SettingsPanel = () => {
       ) : null}
       {section === 'legal' ? (
         <Box id="settings-panel-legal" role="tabpanel" aria-labelledby="settings-tab-legal">
-          <LegalSettingsPanel canEdit={canEdit} />
+          <Stack spacing={3}><LegalSettingsPanel canEdit={canEdit} /><Link component={RouterLink} to="/panel/marketing/documents">{t.settingsNavigation.legalSplit}</Link></Stack>
         </Box>
       ) : null}
       {section === 'brand' ? (
@@ -691,10 +686,9 @@ export const SettingsPanel = () => {
       {section === 'shipping' ? (
         <Stack id="settings-panel-shipping" role="tabpanel" aria-labelledby="settings-tab-shipping" useFlexGap spacing="1.5rem">
           <ShippingSettingsPanel canEdit={canEdit} />
-          <ShipxSettingsCard canEdit={canEdit} />
-          <FurgonetkaSettingsCard canEdit={canEdit} />
-
-          <CheckoutReturnSettingsCard canEdit={canEdit} />
+          <SectionCard title={t.integrations.tabCarriers} description={t.integrations.carriersSplit}>
+            <Link component={RouterLink} to="/panel/integrations" hash="carriers">{t.integrations.tabCarriers} →</Link>
+          </SectionCard>
         </Stack>
       ) : null}
       {section === 'security' ? (
@@ -704,6 +698,7 @@ export const SettingsPanel = () => {
             <EmailVerificationPanel />
           </Box>
           <SecurityPanel />
+          {tenant.staffRole === 'owner' || tenant.staffRole === 'admin' ? <TenantAuditLogSection /> : null}
         </Stack>
       ) : null}
       {section === 'diagnostics' ? (
@@ -711,6 +706,8 @@ export const SettingsPanel = () => {
           <BuildInfoPanel />
         </Box>
       ) : null}
+      </Box>
+      </Stack>
     </PanelPage>
   );
 };

@@ -1,1 +1,1 @@
-export { StudioChecklistDock, StudioChecklistPanel } from './StudioChecklistDock.js';
+export { StudioChecklistPanel } from './StudioChecklistDock.js';

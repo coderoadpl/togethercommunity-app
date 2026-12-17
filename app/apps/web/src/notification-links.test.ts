@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }));
 
 import type { Notification } from '#core/domain/index.js';
 
 import { en } from './i18n/en.js';
-import { notificationSnippet, notificationSnippetParts, notificationTarget, notificationTitle } from './notification-links.js';
+import { notificationSnippet, notificationSnippetParts, notificationTarget, notificationTitle, useNotificationNavigation } from './notification-links.js';
 
 const notification = (input: {
   kind: Notification['kind'];
@@ -33,6 +37,12 @@ const notification = (input: {
   sourceKey: null,
   readAt: null,
   createdAt: '2026-08-15T08:00:00.000Z',
+});
+
+it.each(['tenant-domain-verified', 'tenant-domain-error'] as const)('opens addresses from %s', (kind) => {
+  const { result } = renderHook(() => useNotificationNavigation());
+  result.current(notificationTarget(notification({ kind, contextKind: 'space', contextId: 's1', courseId: null })));
+  expect(navigate).toHaveBeenLastCalledWith({ to: '/panel/settings', hash: 'addresses' });
 });
 
 describe('notificationTarget', () => {

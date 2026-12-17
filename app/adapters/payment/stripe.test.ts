@@ -257,7 +257,7 @@ describe('configureWebhook', () => {
     const secrets = createTenantSecretRepositoryFake();
     const configure = async (tenantId: string, slot: 'live' | 'test') => {
       const result = await configureStripe({ identity: {
-        userId: 'owner-1', email: 'owner@togethercommunity.app', name: 'Owner', emailVerified: true,
+        userId: 'owner-1', email: 'owner@example.com', name: 'Owner', emailVerified: true,
         tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: tenantId, staffRole: 'owner',
         memberId: null, image: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null,
         memberLanguage: null, memberVideoAutoplay: false,
@@ -269,7 +269,7 @@ describe('configureWebhook', () => {
         },
         ids: { nextId: () => `secret-${++sequence}` },
         clock: { nowIso: () => '2026-10-01T12:00:00.000Z' },
-        appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+        appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false,
       });
       if (!result.ok) throw new Error(result.error.message);
       const endpoint = registered.find((candidate) => candidate.url === result.value.webhookUrl);
@@ -2203,7 +2203,7 @@ const lockerDelivery = { name: 'Test Buyer', phone: '+48500100200', address: { l
 const addressDelivery = { name: 'Test Buyer', phone: '+48500100300', address: { line1: 'Market Square 1', line2: 'Flat 2', postalCode: '31-001', city: 'Cracow', country: 'PL', state: null } };
 const lockerSession = {
   email: 'test.buyer@example.com', termsAccepted: true, paymentStatus: 'paid', amountTotalCents: 8800, discountTotalCents: 0, shippingCostCents: 0, shipping: lockerDelivery,
-  metadata: { tenantId: 'tenant-a', productId: 'product-course', salesLinkId: 'link-book-bundle', directCheckout: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy' },
+  metadata: { tenantId: 'tenant-a', productId: 'product-course', salesLinkId: 'link-book-bundle', directCheckout: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy' },
 };
 const addressSession = {
   email: 'test.buyer@example.com', termsAccepted: true, paymentStatus: 'paid', amountTotalCents: 9519, discountTotalCents: 880, shippingCostCents: 1599, shipping: addressDelivery,

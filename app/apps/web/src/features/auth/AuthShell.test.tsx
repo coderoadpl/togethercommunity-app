@@ -14,7 +14,7 @@ import { applyBranding } from '../../theme-branding.js';
 import { ThemeModeProvider } from '../../theme-mode.js';
 import { AuthShell } from './AuthShell.js';
 
-const TENANT_HOST = 'akademia.togethercommunity.app';
+const TENANT_HOST = 'akademia.example.com';
 
 const DOWNLOAD_PRODUCT = {
   id: 'product-1',
@@ -122,7 +122,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('AuthShell', () => {
   it('carries exactly one language switch, next to the colour-scheme control', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
 
     await renderShell(TENANT_HOST);
@@ -134,7 +134,7 @@ describe('AuthShell', () => {
   });
 
   it('exposes the header and footer as their own landmarks beside the content', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
 
     await renderShell(TENANT_HOST);
@@ -148,7 +148,7 @@ describe('AuthShell', () => {
   });
 
   it('signs the tenant footer with the full Together wordmark for the active scheme', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
     window.localStorage.setItem('together-color-scheme', 'light');
 
@@ -170,7 +170,7 @@ describe('AuthShell', () => {
   });
 
   it('lists only the public destinations the tenant actually has', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer({ legal: { termsUrl: 'https://example.test/terms', privacyUrl: null } });
     stubNavigation({ defaultHomeSpaceId: null, courseIds: ['course-1'] });
 
@@ -186,7 +186,7 @@ describe('AuthShell', () => {
   });
 
   it('puts the public navigation row before the final Together line', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
     stubNavigation({ defaultHomeSpaceId: 'space-1', courseIds: ['course-1'] });
 
@@ -212,7 +212,7 @@ describe('AuthShell', () => {
   });
 
   it('drops the Courses entry when the catalogue prompt already links to the courses', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
     stubNavigation({ defaultHomeSpaceId: null, courseIds: ['course-1'] });
 
@@ -224,7 +224,7 @@ describe('AuthShell', () => {
   });
 
   it('keeps the Courses entry while the tenant name for the catalogue prompt is unknown', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     server.use(http.get('*/api/public/offer', () => HttpResponse.json(
       { ok: false, error: { code: 'unavailable', message: 'down' } },
       { status: 503 },
@@ -238,10 +238,10 @@ describe('AuthShell', () => {
   });
 
   it('places a colophon after the Together line', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     const rootRoute = createRootRoute({
       component: () => (
-        <AuthShell hostname="togethercommunity.app" colophon={<span data-testid="colophon">v1</span>}>
+        <AuthShell hostname="example.com" colophon={<span data-testid="colophon">v1</span>}>
           <h1>Sign in</h1>
         </AuthShell>
       ),
@@ -262,7 +262,7 @@ describe('AuthShell', () => {
   });
 
   it('omits the navigation row when a download is all the tenant publishes', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer({ withDownload: true });
     stubNavigation({ defaultHomeSpaceId: null, courseIds: [] });
 
@@ -273,7 +273,7 @@ describe('AuthShell', () => {
   });
 
   it('underlines the footer links so they read as links beside the prose', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer({ legal: { termsUrl: 'https://example.test/terms', privacyUrl: null } });
     stubNavigation({ defaultHomeSpaceId: null, courseIds: ['course-1'] });
 
@@ -284,7 +284,7 @@ describe('AuthShell', () => {
   });
 
   it('lights the corner glow only for a tenant that supplied an accent', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer();
 
     const unbranded = await renderShell(TENANT_HOST);
@@ -296,7 +296,7 @@ describe('AuthShell', () => {
   });
 
   it('orders the footer: catalogue prompt, support prompt, legal links, public nav, Together mark', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer({
       legal: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' },
       support: { url: 'https://example.test/help' },
@@ -326,7 +326,7 @@ describe('AuthShell', () => {
   });
 
   it('keeps the support prompt without a catalogue the tenant does not publish', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     stubOffer({ support: { url: 'https://example.test/help' } });
     stubNavigation({ defaultHomeSpaceId: 'space-1', courseIds: [] });
 
@@ -341,9 +341,9 @@ describe('AuthShell', () => {
   });
 
   it('gives the header brand logo an explicit height so the platform wordmark renders', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    await renderShell('togethercommunity.app');
+    await renderShell('example.com');
 
     const logo = screen.getByTestId('auth-brand').querySelector('img');
     expect(logo).toHaveAttribute('alt', en.common.appName);
@@ -352,7 +352,7 @@ describe('AuthShell', () => {
   });
 
   it('reduces the platform surface footer to the Together wordmark alone', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     let offerCalls = 0;
     let navigationCalls = 0;
     server.use(
@@ -366,7 +366,7 @@ describe('AuthShell', () => {
       }),
     );
 
-    await renderShell('togethercommunity.app');
+    await renderShell('example.com');
 
     expect(screen.getByTestId('auth-together-logo')).toBeInTheDocument();
     expect(screen.queryByTestId('auth-footer-links')).not.toBeInTheDocument();

@@ -109,6 +109,8 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         </Button>
       )}
     >
+      <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityInvoice}</Typography>
+      {updateSettings.isSuccess ? <Typography role="status" variant="body2" color="success.main">{t.common.saved}</Typography> : null}
       <FormControlLabel
         control={(
           <Checkbox

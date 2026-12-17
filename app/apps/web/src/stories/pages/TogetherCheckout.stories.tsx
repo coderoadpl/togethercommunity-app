@@ -112,11 +112,11 @@ const outsideEuCompliance = {
   ...compliance,
   manufacturerName: 'Example Lamp Works',
   manufacturerAddress: '1 Example Road, Toronto ON M5V 2T6, Canada',
-  manufacturerEmail: 'safety@lamps.togethercommunity.app',
+  manufacturerEmail: 'safety@lamps.example.com',
   manufacturerOutsideEu: true,
   responsiblePersonName: 'Studio Workshop EU Representative',
   responsiblePersonAddress: 'Example Street 1, 00-001 Warsaw, Poland',
-  responsiblePersonEmail: 'eu-rep@studio.togethercommunity.app',
+  responsiblePersonEmail: 'eu-rep@studio.example.com',
 };
 const safetyOutsideEuFixture = safetyFixture('together-checkout-safety-outside-eu', { compliance: outsideEuCompliance });
 const cartSafetyOutsideEuFixture = cartFixtureFor('together-cart-checkout-safety-outside-eu', { ...stand, coverUrl: standCover, compliance: outsideEuCompliance }, { shippingRates });
@@ -192,7 +192,7 @@ const otherManufacturer = {
   ...compliance,
   manufacturerName: 'Akademia Press',
   manufacturerAddress: 'Sample Avenue 12, 30-002 Cracow',
-  manufacturerEmail: 'safety@akademia.togethercommunity.app',
+  manufacturerEmail: 'safety@akademia.example.com',
   modelIdentifier: 'BOOK-2',
   safetyWarnings: 'Not suitable for children under 3 years.',
   safetyWarningsHtml: '<p>Not suitable for children under 3 years.</p>',

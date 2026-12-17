@@ -18,7 +18,7 @@ type Harness = ReturnType<typeof createLegacyCheckoutHarness>;
 const harness = () => {
   const h = createLegacyCheckoutHarness({ stock: createStockRepository(database.db), checkoutSnapshots: createCheckoutSnapshotRepository(database.db) });
   h.captures.set('capture-1', {
-    termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+    termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
     selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: '2026-11-15T10:00:00.000Z', confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
   });
   return h;
@@ -67,7 +67,7 @@ const bundleEvent = completed({
 const directEvent = completed({
   ...sessionBase, customerName: 'Buyer Company', customerCountry: 'PL', termsAccepted: true, amountTotalCents: 8400,
   billing: { nip: '5260250274', companyName: 'Buyer Company', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
-  metadata: { attribution: null, tenantId: 'tenant-a', directCheckout: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy', productId: 'course-1', priceId: null, memberEmail: null, language: 'pl', checkoutConsentCaptureId: null, couponCheckoutSessionId: null, checkoutSnapshotId: 'checkout-id-1', salesLinkId: 'link-1', productIds: '["course-1","poster-1"]' },
+  metadata: { attribution: null, tenantId: 'tenant-a', directCheckout: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy', productId: 'course-1', priceId: null, memberEmail: null, language: 'pl', checkoutConsentCaptureId: null, couponCheckoutSessionId: null, checkoutSnapshotId: 'checkout-id-1', salesLinkId: 'link-1', productIds: '["course-1","poster-1"]' },
 });
 
 const state = async () => {

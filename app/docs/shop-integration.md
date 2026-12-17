@@ -196,7 +196,7 @@ in lower case and the default port `443` is dropped; the same origin twice, an
 accepted, as for the sales-link cancel return address. Supplying the field
 replaces the whole list; `[]` removes every origin. The CLI form is
 `tenant settings-set --checkout-return-origins 'https://shop.example.test,https://www.shop.example.test'`,
-and an empty string clears the list. Studio shows it under Settings → Shipping,
+and an empty string clears the list. Studio shows it under Settings → Sales and invoicing,
 "Return to your shop".
 
 ## 4. Create a draft physical product, its cover and its gallery

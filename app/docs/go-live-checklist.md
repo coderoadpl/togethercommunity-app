@@ -91,7 +91,7 @@ fake adapter remains available outside production for local and staging use.
 **OWNER ACTION:** Set `PAYMENT_PROVIDER=stripe` for the Production environment
 in the Vercel project settings.
 
-Open **Integrations → Stripe** and save an `rk_live_…` restricted key with write
+Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
 Endpoints, and Charges and Refunds (`charge_write`). The refund permission lets
 Together return the payment automatically when an order is cancelled because the
@@ -350,7 +350,7 @@ the only way to confirm the actual member, grant, paid order and fulfillment
 e-mail. Steps b, c, e, f and g depend on Stripe test clocks and decline/dispute
 test cards that do not exist in live mode, so they are not repeated live.
 
-Save the restricted key through **Integrations → Stripe** or `stripe configure`.
+Save the restricted key through **Integrations → Payments** or `stripe configure`.
 Confirm that the panel shows the expected test/live badge and that Stripe
 contains the generated tenant endpoint on the tenant platform host. If Stripe
 already contains a manually registered endpoint on another URL, update that URL

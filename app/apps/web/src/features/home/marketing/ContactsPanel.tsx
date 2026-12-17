@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Box, Button, Chip, FormControl, FormHelperText, FormLabel, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, FormControl, FormHelperText, FormLabel, Menu, MenuItem, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 
 import type { MarketingContactListQuery, MarketingContactView } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
@@ -12,6 +12,8 @@ import { useLanguage, useTranslations, type Messages } from '../../../i18n/index
 import { formatDateTime } from '../../../lib/format.js';
 import { usePanelContext } from '../panel-context.js';
 import { DirectoryActions, DirectoryError, DirectoryField, DirectoryListSelect, DirectoryPagination, DirectorySelect, directoryTokens, suppressionLabel } from './DirectoryFields.js';
+
+import { AddContactDialog } from './AddContactDialog.js';
 
 const DirectoryTableLink = styled(Link)(({ theme }) => ({
   color: theme.palette.text.primary,
@@ -82,9 +84,10 @@ const FilterGrid = ({ children }: { children: ReactNode }) => (
 export const ContactsPanel = () => {
   const t = useTranslations();
   const { tenant } = usePanelContext();
-  const navigate = useNavigate();
   const [query, setQuery] = useState<MarketingContactListQuery>({ limit: 50, archived: false });
   const [tags, setTags] = useState('');
+  const [importAnchor, setImportAnchor] = useState<HTMLElement | null>(null);
+  const [adding, setAdding] = useState(false);
   const [defaultConsentApplied, setDefaultConsentApplied] = useState(false);
   const definitions = useQuery(actions.marketingConsents);
   const activeDefinitions = (definitions.data?.definitions ?? []).filter((item) => item.status === 'active' && item.kind === 'optional_marketing');
@@ -103,7 +106,13 @@ export const ContactsPanel = () => {
   const filtered = hasFilters(query);
   const empty = contacts.data?.contacts.length === 0;
   const emptyDirectory = empty && !filtered;
-  return <PanelPage title={t.directory.contactsTitle} description={t.directory.contactsDescription} action={<DirectoryActions><Button onClick={() => void navigate({ to: "/panel/marketing/contacts/import", search: { kind: 'suppressions' } })}>{t.directory.suppressionImport}</Button><Button component={Link} to="/panel/marketing/contacts/import" variant="contained">{t.directory.importTitle}</Button></DirectoryActions>}>
+  return <PanelPage width="studio" title={t.directory.contactsTitle} description={t.directory.contactsDescription} action={<DirectoryActions><Button aria-haspopup="menu" aria-expanded={importAnchor !== null} onClick={(event) => setImportAnchor(event.currentTarget)}>{t.directory.importMenu}</Button><Button variant="contained" onClick={() => setAdding(true)}>{t.directory.addContact}</Button></DirectoryActions>}>
+    <Alert severity="info">{t.directory.importOrderHint}</Alert>
+    <Menu anchorEl={importAnchor} open={importAnchor !== null} onClose={() => setImportAnchor(null)}>
+      <MenuItem component={Link} to="/panel/marketing/contacts/import?kind=suppressions" onClick={() => setImportAnchor(null)}>1. {t.directory.suppressionImport}</MenuItem>
+      <MenuItem component={Link} to="/panel/marketing/contacts/import" onClick={() => setImportAnchor(null)}>2. {t.directory.importTitle}</MenuItem>
+    </Menu>
+    {adding ? <AddContactDialog onClose={() => setAdding(false)} /> : null}
     <SectionCard title={t.directory.contactsSectionTitle}>
         {emptyDirectory ? null : <FilterGrid>
           <FormControl fullWidth sx={{ minWidth: 0 }}><FormLabel htmlFor="contacts-search-input">{t.directory.searchLabel}</FormLabel><SearchField id="contacts-search-input" fullWidth value={query.search ?? ''} onChange={(search) => change({ search })} label={t.directory.searchLabel} placeholder={t.directory.search} testId="contacts-search" /><FormHelperText>{t.directory.searchHint}</FormHelperText></FormControl>

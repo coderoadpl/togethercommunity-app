@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -209,7 +208,7 @@ describe('switching the payment source end to end', () => {
     const event = await checkout(tenantId, 'retry-buyer@example.test');
     const [snapshot] = await snapshotsOf(tenantId);
     if (snapshot === undefined) throw new Error('Missing checkout snapshot fixture');
-    await database.db.delete(checkoutSnapshots).where(eq(checkoutSnapshots.id, snapshot.id));
+    await database.db.execute("DELETE FROM checkout_snapshots WHERE tenant_id = 'retry-source'");
     const rejections = () => database.db.query.paymentEventRejections.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
     const claims = () => database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
     const grants = () => database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });

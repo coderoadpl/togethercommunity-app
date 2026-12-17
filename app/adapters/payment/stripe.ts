@@ -1112,13 +1112,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           const refund = await confirmChargeRefund(charge.data, event, input);
           if (refund === 'source_refused') return ok({ ...bareEvent, providerLookupRefused: true });
           return ok({
-          ...bareEvent,
-          adjustment: {
-            chargeId: charge.data.id,
-            paymentIntentId: idOrNull(charge.data.payment_intent),
-            invoiceId: idOrNull(charge.data.invoice),
-            refund,
-          },
+            ...bareEvent,
+            adjustment: {
+              chargeId: charge.data.id,
+              paymentIntentId: idOrNull(charge.data.payment_intent),
+              invoiceId: idOrNull(charge.data.invoice),
+              refund,
+            },
           });
         }
       }

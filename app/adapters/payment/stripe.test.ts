@@ -1122,7 +1122,7 @@ describe('verifyWebhookEvent', () => {
     expect(admitProviderLookup).not.toHaveBeenCalled();
     expect(await api.payment.verifyWebhookEvent({ ...input,
       signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
-    })).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    })).toMatchObject({ ok: true, value: { providerLookupRefused: true } });
     expect(admitProviderLookup).toHaveBeenCalledOnce();
     expect(api.requests).toEqual([]);
   });

@@ -283,7 +283,7 @@ describe('workspace payment source repository', () => {
       paymentEventRejections: createPaymentEventRejectionRepository(db),
     };
     const event: PaymentWebhookEvent = {
-      id: 'evt_rejected_checkout', type: 'checkout.session.completed', objectId: 'cs_rejected', mode: 'live', livemode: true,
+      id: 'evt_rejected_checkout', type: 'checkout.session.completed', objectId: null, mode: 'live', livemode: true,
       checkoutSession: { email: 'buyer@example.test', subscriptionId: null, paymentStatus: 'paid', metadata: {
         tenantId: h.tenantId, productId: null, priceId: null, memberEmail: null, language: null,
       } },
@@ -700,7 +700,7 @@ describe('workspace payment source repository', () => {
           checkoutSessionId: 'cs_refused', reasonCode: 'not_found', reasonMessage: 'Refused', firstSeenAt: at, lastSeenAt: at });
       }, ['live']],
       ['a checkout consent capture of a provider session', async (h) => {
-        await h.target.db.execute(sql`insert into checkout_consent_captures (id, tenant_id, capture, created_at) values (${'stripe:cs_consent'}, ${h.tenantId}, '{}'::jsonb, ${at})`);
+        await h.target.db.execute(sql`insert into checkout_consent_captures (id, tenant_id, capture, created_at) values (${`stripe:cs_consent_${h.tenantId}`}, ${h.tenantId}, '{}'::jsonb, ${at})`);
       }, both],
       ['an adopted subscription event', async (h) => {
         const memberId = await member(h);
@@ -825,7 +825,7 @@ describe('workspace payment source repository', () => {
         await h.configureWorkspace('live');
         let calls = 0;
         const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
-      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
+          checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
           checkWorkspaceWebhookEndpoint: async () => {
             if (calls++ !== failing) return ok({ accessible: true });
             return outcome === 'error' ? err(validation('rk_live_private')) : ok({ accessible: false });
@@ -846,7 +846,7 @@ describe('workspace payment source repository', () => {
       await h.configureWorkspace('live');
       let calls = 0;
       const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
-      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
+        checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
         checkWorkspaceWebhookEndpoint: async () => {
           if (calls++ !== failing) return ok({ accessible: true });
           throw new Error('adapter defect');
@@ -877,7 +877,7 @@ describe('workspace payment source repository', () => {
           }
           const before = await h.state();
           const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
-      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
+          checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
             checkWorkspaceWebhookEndpoint: async () => { await replace(h); return ok({ accessible: true }); },
           };
           expect(await h.switchTo(direction, 'live', { payment })).toEqual(conflict('configuration_changed'));

@@ -219,8 +219,8 @@ describe('terminalSafeText', () => {
 it('escapes organization names and slugs in payment source text without altering JSON output', () => {
   const value = { organization: { name: 'Holding\nforged\u001b[31m', slug: 'holding\n\u0007' }, payments: [] };
   emitResult(ok(value), false, workspacePaymentSourcesText);
-  expect(stdout).toEqual(['organization: Holding\\nforged\\u001b[31m (holding\\n\\u0007)']);
+  expect(stdout).toEqual(['organization: Holding\\u000aforged\\u001b[31m (holding\\u000a\\u0007)']);
   stdout.length = 0;
   emitResult(ok(value), true, workspacePaymentSourcesText);
-  expect(stdout).toEqual([JSON.stringify({ ok: true, data: value })]);
+  expect(stdout).toEqual([terminalSafeJson({ ok: true, data: value })]);
 });

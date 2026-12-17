@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
+  checkoutSnapshots, coupons, members, orders, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets, user,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -191,6 +191,42 @@ const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
 
 
 describe('switching the payment source end to end', () => {
+  it.each(['workspace', 'organization'] as const)('records only positively owned events on the inactive %s route without provider lookups', async (route) => {
+    const tenantId = `ownership-${route}`;
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', organizationId: 'org-1', createdAt: at });
+    await database.db.insert(products).values({ id: tenantId, tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+    expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
+    if (route === 'organization') expect(await switchSource(tenantId, 'workspace')).toMatchObject({ status: 200 });
+    await configureWorkspaceWebhook(tenantId);
+    const foreignId = `foreign-${route}`;
+    await database.db.insert(tenants).values({ id: foreignId, slug: foreignId, name: 'Other workspace', createdAt: at });
+    await database.db.insert(products).values({ id: foreignId, tenantId: foreignId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+    await database.db.insert(user).values({ id: tenantId, email: `${tenantId}@example.test`, name: 'Buyer' });
+    for (const owner of [tenantId, foreignId]) {
+      const memberId = `${tenantId}-${owner}`;
+      await database.db.insert(members).values({ id: memberId, tenantId: owner, userId: tenantId,
+        email: `${tenantId}@example.test`, externalCustomerIds: owner === tenantId ? { stripe: `cus_${tenantId}` } : {}, createdAt: at });
+      await database.db.insert(orders).values({ id: memberId, tenantId: owner, memberId, productId: owner,
+        kind: 'one_time', status: 'paid', amountCents: 4900, currency: 'PLN', provider: 'stripe',
+        providerObjectIds: { charge: `ch_${memberId}`, paymentIntent: `pi_${memberId}`, invoice: `in_${memberId}` }, createdAt: at });
+    }
+    const callCount = calls.length;
+    const raw = (id: string, type: string, object: unknown) => JSON.stringify({ id, type, livemode: true, data: { object } });
+    expect(await deliver(route, tenantId, raw(`evt_unknown_${route}`, 'customer.subscription.deleted', {
+      id: `sub_unknown_${route}`, customer: `cus_${tenantId}`, status: 'canceled',
+    }))).toEqual(processed(false));
+    const refund = (owner: string) => raw(`evt_refund_${tenantId}_${owner}`, 'charge.refunded', {
+      id: `ch_${tenantId}-${owner}`, customer: `cus_${tenantId}`, payment_intent: `pi_${tenantId}-${owner}`,
+      invoice: `in_${tenantId}-${owner}`, amount: 4900, amount_refunded: 4900, refunded: true,
+    });
+    expect(await deliver(route, tenantId, refund(foreignId))).toEqual(processed(false));
+    expect(await rejectionsOf(tenantId)).toEqual([]);
+    expect(await deliver(route, tenantId, refund(tenantId))).toEqual(processed(false));
+    expect(await rejectionsOf(tenantId)).toEqual([expect.objectContaining({ eventId: `evt_refund_${tenantId}_${tenantId}`, resolvedAt: null })]);
+    expect(calls).toHaveLength(callCount);
+    calls.length = 0;
+  });
+
   it('lets a fresh workspace take payments through the organization', async () => {
     expect(await switchSource('fresh', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' }]);

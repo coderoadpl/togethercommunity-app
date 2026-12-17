@@ -1406,6 +1406,7 @@ export const fulfillStripeWebhook = async (
   provider: 'stripe' | 'simulated' = 'stripe',
   admission?: AdmittedStripeWebhookSource,
 ): Promise<FulfillmentResult> => {
+  if (received.providerLookupRefused === true) return err(internal('Stripe refund verification must be retried'));
   const receivedEventId = received.id;
   const event = received.mode === 'test' ? { ...received, id: `test:${received.id}` } : received;
   const prepare = async (): Promise<(repository: ProcessedPaymentEventRepository) => Promise<Result<

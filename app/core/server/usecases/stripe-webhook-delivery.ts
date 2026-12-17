@@ -8,6 +8,28 @@ import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-
 
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
+const ownsRefusedStripeEvent = async (tenantId: string, event: PaymentWebhookEvent, mode: StripeMode, deps: StripeWebhookDeps): Promise<boolean> => {
+  if (await validateStoredStripeWebhookTenant(tenantId, event, deps) !== 'owned') return false;
+  if (event.tenantIds?.includes(tenantId) === true || event.checkoutSession?.metadata.tenantId === tenantId) return true;
+  const subscriptionId = event.checkoutSession?.subscriptionId ?? event.invoice?.subscriptionId ?? event.subscription?.id ??
+    (event.type.startsWith('customer.subscription.') ? event.objectId : null);
+  if (subscriptionId != null) {
+    const stored = await deps.subscriptions.findByProviderSubscriptionId(tenantId, subscriptionId);
+    if (stored?.mode === mode && stored.provider === 'stripe') return true;
+  }
+  const invoice = event.checkoutSession?.invoiceId ?? event.adjustment?.invoiceId ?? (event.type.startsWith('invoice.') ? event.objectId : null);
+  const paymentIntent = event.checkoutSession?.paymentIntentId ?? event.invoice?.paymentIntentId ?? event.adjustment?.paymentIntentId;
+  const charge = event.invoice?.chargeId ?? event.adjustment?.chargeId;
+  const ids = {
+    ...(subscriptionId == null ? {} : { subscription: subscriptionId }),
+    ...(invoice == null ? {} : { invoice }),
+    ...(paymentIntent == null ? {} : { paymentIntent }),
+    ...(charge == null ? {} : { charge }),
+    ...(event.checkoutSession === null || event.objectId === null ? {} : { checkoutSession: event.objectId }),
+  };
+  return Object.keys(ids).length > 0 && await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, ids, mode, 'stripe') !== null;
+};
+
 const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhookEvent, admission: StripeWebhookAdmission, deps: StripeWebhookDeps & PaymentEventRejectionDeps, organizationId?: string): Promise<DeliveryOutcome> => {
   const { endpoint, mode } = admission;
   const eventId = /^[A-Za-z0-9_]{1,128}$/.test(event.id) ? event.id : 'invalid';
@@ -17,7 +39,7 @@ const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhook
     : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode} event=${eventId} type=${eventType}`));
   const ignored = ok({ received: true as const, processed: false });
   if (!HANDLED_EVENT_TYPES.has(event.type) || event.foreignTenant === true || event.livemode !== (mode === 'live') ||
-    await validateStoredStripeWebhookTenant(tenantId, event, deps) !== 'owned') return ignored;
+    !await ownsRefusedStripeEvent(tenantId, event, mode, deps)) return ignored;
   const state = await admission.stripeWebhookSource.read(tenantId, mode, organizationId ?? (endpoint.kind === 'organization' ? endpoint.organizationId : undefined));
   if (state === null || (endpoint.kind === 'organization' && state.source === 'workspace' && state.latestSwitch?.change?.to !== 'workspace')) return ignored;
   try {

@@ -1297,10 +1297,11 @@ delivery that reaches it. An eligible delivery can only affect the workspace's
 own records. Its provider writes are the cancellation of a subscription for
 that workspace's own order and, when a paid order is canceled because its
 product sold out, the refund of that order's payment, which the refund worker
-makes later with the current payment configuration. That configuration
-reaches the same Stripe account: the workspace endpoint needs the switch's
-same-account proof, and every switch back to the workspace requires that
-proof. Workspace staff can use the current payment configuration to cancel
+makes later with the current payment configuration. The same-account proof
+shows only that the keys used at the time of the proof could both access the
+workspace endpoint; it does not establish where older objects were created or
+the origin of the stored signing secret. An empty workspace may return without
+that proof, and later credential changes are not covered by it. Workspace staff can use the current payment configuration to cancel
 such a subscription by removing a member, and owners and admins can refund
 such an order. Only a workspace owner can set the workspace signing secret.
 

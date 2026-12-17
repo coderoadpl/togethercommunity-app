@@ -118,7 +118,7 @@ it('only attaches a checkout snapshot once, with idempotent retries for the same
   const paid = await payPoster(posterRequest);
   expect(paid.snapshot).not.toBeNull();
   if (paid.snapshot === null) throw new Error('Missing checkout snapshot fixture');
-  await repository.create(legacyTenant.id, { ...paid.snapshot, id: snapshotId, providerSessionId: null });
+  await repository.create(legacyTenant.id, { ...paid.snapshot, shipping: null, id: snapshotId, providerSessionId: null });
   await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, sessionId)).resolves.toBeUndefined();
   await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, sessionId)).resolves.toBeUndefined();
   await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, 'cs_live_other')).rejects.toThrow('could not be attached');

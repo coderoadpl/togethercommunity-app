@@ -1171,6 +1171,12 @@ of the payment source reader). Otherwise the answer is `conflict` with
   answered `conflict` with `workspace_payments_unconfigured`. The workspace's own
   rows are neither changed nor deleted.
 
+Before either a fresh or proven switch to the organization, its own key must
+retrieve its stored endpoint at Stripe: it must be enabled, belong to that
+organization and mode, point to this deployment's organization webhook URL, and
+subscribe to every required event. A failed check is
+`organization_payments_unconfigured`; the provider call is outside the transaction.
+
 **Back to the workspace** needs no same-account proof when the same fresh-switch
 check finds no provider objects of that mode and no recent session-less checkout.
 This also permits returning to an unconfigured workspace. With provider objects,

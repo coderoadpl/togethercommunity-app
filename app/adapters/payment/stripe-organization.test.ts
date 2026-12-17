@@ -155,6 +155,21 @@ describe('organization Stripe provider operations', () => {
     await expect(api.checkOrganizationWebhookEndpoint(input)).resolves.toEqual({ ok: true, value: { accessible: false } });
   });
 
+  it.each([
+    ['enabled', { ...endpoint, status: 'enabled', enabled_events: [...STRIPE_WEBHOOK_EVENTS] }, true],
+    ['disabled', { ...endpoint, status: 'disabled', enabled_events: [...STRIPE_WEBHOOK_EVENTS] }, false],
+    ['wrong URL', { ...endpoint, status: 'enabled', enabled_events: [...STRIPE_WEBHOOK_EVENTS], url: 'https://other.example.test/hook' }, false],
+    ['missing events', { ...endpoint, status: 'enabled', enabled_events: STRIPE_WEBHOOK_EVENTS.slice(1) }, false],
+  ] as const)('checks destination readiness for an endpoint that is %s', async (_label, stored, accessible) => {
+    expect(await harness(() => json(stored)).checkOrganizationWebhookEndpoint({ ...input, webhookUrl }))
+      .toEqual({ ok: true, value: { accessible } });
+  });
+
+  it('refuses a missing organization destination endpoint', async () => {
+    const api = harness(() => json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404));
+    expect(await api.checkOrganizationWebhookEndpoint({ ...input, webhookUrl })).toEqual({ ok: true, value: { accessible: false } });
+  });
+
   it('reports a definitely absent endpoint as inaccessible', async () => {
     const api = harness(() => json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404));
     expect(await api.checkOrganizationWebhookEndpoint(input)).toEqual({ ok: true, value: { accessible: false } });

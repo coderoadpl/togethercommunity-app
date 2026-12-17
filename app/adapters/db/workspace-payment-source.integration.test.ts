@@ -160,7 +160,8 @@ describe('workspace payment source repository', () => {
     await target.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: workspaceOwner, role: 'owner' });
     let next = 0;
     const proofs: Array<{ restrictedKey: string; webhookEndpointId: string; webhookUrl: string; tenantId: string; mode: StripeMode }> = [];
-    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
       checkWorkspaceWebhookEndpoint: async (input) => { proofs.push(input); return ok({ accessible: true }); },
     };
     const repository = createWorkspacePaymentSourceRepository(target.db, options);
@@ -823,7 +824,8 @@ describe('workspace payment source repository', () => {
         await h.configureOrganization('live');
         await h.configureWorkspace('live');
         let calls = 0;
-        const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+        const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
           checkWorkspaceWebhookEndpoint: async () => {
             if (calls++ !== failing) return ok({ accessible: true });
             return outcome === 'error' ? err(validation('rk_live_private')) : ok({ accessible: false });
@@ -843,7 +845,8 @@ describe('workspace payment source repository', () => {
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
       let calls = 0;
-      const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+      const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
         checkWorkspaceWebhookEndpoint: async () => {
           if (calls++ !== failing) return ok({ accessible: true });
           throw new Error('adapter defect');
@@ -873,7 +876,8 @@ describe('workspace payment source repository', () => {
             await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_existing', type: 'invoice.paid', objectId: 'in_existing', processedAt: at });
           }
           const before = await h.state();
-          const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+          const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
             checkWorkspaceWebhookEndpoint: async () => { await replace(h); return ok({ accessible: true }); },
           };
           expect(await h.switchTo(direction, 'live', { payment })).toEqual(conflict('configuration_changed'));

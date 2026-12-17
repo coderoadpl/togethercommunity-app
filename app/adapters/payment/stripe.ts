@@ -736,7 +736,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
       try {
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
-        return ok({ accessible: organizationEndpointMatches(endpoint, input) });
+        if (input.webhookUrl === undefined) return ok({ accessible: organizationEndpointMatches(endpoint, input) });
+        const parsed = stripeWebhookEndpointProofSchema.safeParse(endpoint);
+        return ok({ accessible: parsed.success && organizationEndpointMatches(endpoint, input)
+          && parsed.data.status === 'enabled' && parsed.data.url === input.webhookUrl
+          && STRIPE_WEBHOOK_EVENTS.every((type) => parsed.data.enabled_events.includes(type)) });
       } catch (cause) {
         return webhookEndpointMissing(cause)
           ? ok({ accessible: false })

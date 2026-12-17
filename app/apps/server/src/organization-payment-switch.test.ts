@@ -57,6 +57,10 @@ beforeAll(async () => {
       const path = new URL(request.url).pathname;
       calls.push({ authorization: request.headers.get('authorization'), method: request.method, path });
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } });
+      if (request.method === 'GET' && path === '/v1/webhook_endpoints/we_organization_switch') {
+        return json({ id: 'we_organization_switch', object: 'webhook_endpoint', livemode: true, metadata: { organizationId: 'org-1' },
+          status: 'enabled', url: `${baseUrl}/api/webhooks/stripe-organization/org-1`, enabled_events: [...STRIPE_WEBHOOK_EVENTS] });
+      }
       if (request.method === 'GET' && path === `/v1/webhook_endpoints/${sharedEndpoint}`) {
         return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, ...healthyEndpointFor('shared') });
       }

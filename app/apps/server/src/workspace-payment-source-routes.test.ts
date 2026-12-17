@@ -39,7 +39,7 @@ const organizationPath = (organizationId: string, tenantId: string) =>
 beforeAll(async () => {
   database = await createTestDatabase('together_payment_source_routes_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-source-routes-test-secret-32-characters' }), { db: database.db, clock: { nowIso: () => at } });
-  deps.payment = { ...deps.payment, checkWorkspaceWebhookEndpoint: async () => { proofs++; return ok({ accessible: true }); } };
+  deps.payment = { ...deps.payment, checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }), checkWorkspaceWebhookEndpoint: async () => { proofs++; return ok({ accessible: true }); } };
   const db = database.db;
   await db.insert(organizations).values([
     { id: 'org-1', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at },

@@ -1553,6 +1553,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     webhookEndpointId: string;
+    webhookUrl?: string;
   }): Promise<Result<{ accessible: boolean }, AppError>>;
   checkWorkspaceWebhookEndpoint?(input: {
     tenantId: string;

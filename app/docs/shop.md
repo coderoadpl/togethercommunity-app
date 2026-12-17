@@ -629,13 +629,14 @@ confirmation.
 
 ### Packing list
 
-With the **To pack** filter selected, the orders page offers **Download packing
-list (CSV)**: `GET /api/orders/packing-list?format=csv` (optionally
+With the **To pack** filter selected, the **Export** menu of the orders page
+offers **Download packing list (CSV)** (the item is disabled under any other
+filter): `GET /api/orders/packing-list?format=csv` (optionally
 `fulfilmentStatus=to_pack|shipped`, default `to_pack`, and `mode=live|test`,
 default `live`) needs `order:export` and returns the orders of that payment
 mode, oldest payment first. Studio sends the payment mode selected on the
 orders page; with the **All** payment-mode filter it sends `live` and shows
-"Live orders only" next to the button. The CLI takes `--mode live|test`
+"Live orders only" in that menu item. The CLI takes `--mode live|test`
 (default `live`). The columns are `order_number`,
 `paid_at` (Europe/Warsaw, `YYYY-MM-DD HH:mm`), `buyer_name`, `email`, `phone`,
 `delivery`, `pickup_point_code`, `pickup_point_address`, `shipping_name`,
@@ -1025,8 +1026,10 @@ request holds its creation claim; such a shipment blocks a
 `order shipx refresh <orderId>`) returns the same view after reading the live
 ShipX status once for a stored shipment that is not bought yet and storing it.
 When staff who may ship open the order, Studio loads the view through the
-refresh; clicking **Create InPost shipment** again continues from that status
-and never creates a second shipment.
+refresh. While a stored shipment awaits payment or an attempt is unconfirmed,
+the button reads **Continue**: it continues from that status and never creates
+a second shipment. While payment is pending, **Refresh status** reads the
+live ShipX status again.
 
 ### Indeterminate outcomes
 

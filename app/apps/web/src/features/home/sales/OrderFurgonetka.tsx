@@ -27,6 +27,8 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
   const [quote, setQuote] = useState<{ input: QuoteInput; price: Quote } | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [confirmDispatch, setConfirmDispatch] = useState(false);
+  const [confirmBuy, setConfirmBuy] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; severity: 'success' | 'warning' | 'error' } | null>(null);
   const view = stored.data;
@@ -113,7 +115,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
       {canQuote && quote !== null ? <Stack spacing={1}>
         <Typography>{m.quotePrice}: {quotedPrice}</Typography>
         <Typography variant="body2" color="text.secondary">{m.quoteExpired}</Typography>
-        <Button variant="contained" disabled={busy} onClick={() => void buy(quote)}>{m.buy}</Button>
+        <Button variant="contained" disabled={busy} onClick={() => setConfirmBuy(true)}>{m.buy}</Button>
       </Stack> : null}
       {state === 'regulations_required' ? <Alert severity="warning">
         <Stack spacing={1}>
@@ -149,7 +151,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
       </form> : null}
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         {canWrite && state !== undefined && state !== 'none' ? <Button disabled={busy} onClick={() => void refresh()}>{m.refresh}</Button> : null}
-        {canWrite && state === 'staging' ? <Button disabled={busy} onClick={() => void run(async () => { setQuote(null); setShipment(await actions.furgonetka.discard(orderId)); })}>{m.discard}</Button> : null}
+        {canWrite && state === 'staging' ? <Button disabled={busy} onClick={() => setConfirmDiscard(true)}>{m.discard}</Button> : null}
         {canWrite && state === 'bought' && !canceled ? <Button disabled={busy} onClick={() => void run(async () => {
           if (view?.format === 'digital') {
             const data = await actions.furgonetka.sendingCode(orderId);
@@ -164,7 +166,17 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
         {canDispatch ? <Button disabled={busy} variant="outlined" onClick={() => setConfirmDispatch(true)}>{m.markShipped}</Button> : null}
       </Stack>
       {code === null || canceled ? null : <Typography component="output">{m.code}: {code}</Typography>}
-      <ConfirmDialog open={confirmDispatch && canDispatch} title={m.dispatchTitle} body={simulation ? m.dispatchTest : m.dispatchLive}
+      <ConfirmDialog open={confirmBuy && canQuote && quote !== null} title={m.buy} body={t.sales.confirmShipmentPurchase({ price: quotedPrice ?? '' })}
+        cancelLabel={t.common.cancel} confirmLabel={m.buy} pending={busy} onClose={() => setConfirmBuy(false)}
+        onConfirm={() => { setConfirmBuy(false); if (quote !== null) void buy(quote); }} />
+      <ConfirmDialog open={confirmDiscard && state === 'staging'} title={m.discard} body={t.sales.discardLocalShipment}
+        cancelLabel={t.common.cancel} confirmLabel={m.discard} pending={busy} onClose={() => setConfirmDiscard(false)}
+        onConfirm={() => { setConfirmDiscard(false); void run(async () => { setQuote(null); setShipment(await actions.furgonetka.discard(orderId)); }); }} />
+      <ConfirmDialog open={confirmDispatch && canDispatch} title={m.dispatchTitle} body={<Stack spacing={1}>
+        <Typography>{simulation ? m.dispatchTest : m.dispatchLive}</Typography>
+        <TextField label={t.shipping.shipCarrier} value={t.shipping.carriers.furgonetka} slotProps={{ input: { readOnly: true } }} />
+        <TextField label={t.shipping.shipTracking} value={view?.trackingNumber ?? ''} slotProps={{ input: { readOnly: true } }} />
+      </Stack>}
         cancelLabel={t.common.cancel} confirmLabel={m.markShipped} pending={busy} onClose={() => setConfirmDispatch(false)}
         onConfirm={() => { setConfirmDispatch(false); void refresh(true); }} />
     </Stack>

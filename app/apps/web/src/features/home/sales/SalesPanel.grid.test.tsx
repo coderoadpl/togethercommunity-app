@@ -572,7 +572,7 @@ describe('orders grid', () => {
     await screen.findByTestId('sales-grid');
     await user.click(screen.getByRole('button', { name: en.dataGrid.columns }));
     const dialog = await screen.findByRole('dialog', { name: en.dataGrid.columnsDialogTitle });
-    await user.click(within(dialog).getByRole('checkbox', { name: en.sales.invoiceData }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: en.sales.invoiceData }));
     expect(window.localStorage.getItem('together-list-layout:orders:t1:u1')).not.toBeNull();
     clearListLayoutCopies();
     unmount();

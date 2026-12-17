@@ -282,10 +282,10 @@ describe('LoginPage', () => {
   });
 
   it.each([
-    ['configured base domain', 'togethercommunity.app'],
-    ['derived start host', 'start.togethercommunity.app'],
+    ['configured base domain', 'example.com'],
+    ['derived start host', 'start.example.com'],
   ])('uses platform login on the %s without resolving a tenant', async (_surface, hostname) => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     let offerCalls = 0;
     server.use(
       anonymousMe(),
@@ -301,7 +301,7 @@ describe('LoginPage', () => {
     await renderLoginPage(false, '/login', hostname);
 
     expect(screen.getByRole('heading', { level: 1, name: en.auth.signInTitle })).toBeInTheDocument();
-    expect(screen.queryByText(/workspace togethercommunity\.app/u)).not.toBeInTheDocument();
+    expect(screen.queryByText(/workspace example\.com/u)).not.toBeInTheDocument();
     expect(screen.queryByText(en.errors.messageTenantNotFound)).not.toBeInTheDocument();
     await waitFor(() => expect(offerCalls).toBe(0));
     expect(document.title).toBe(`${en.auth.signInTitle} · Together`);
@@ -488,7 +488,7 @@ describe('LoginPage', () => {
 
   it('sends Google sign-in to the safe returnTo callback URL', async () => {
     const signInWithGoogle = vi.spyOn(actions.signInWithGoogle, 'mutationFn').mockResolvedValue(undefined);
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     window.google = { accounts: { id: { initialize: vi.fn(), prompt: vi.fn() } } };
     const initialEntry = '/login?returnTo=%2Fmy%2Fcourses%2Fcourse-1%2Flessons%2Flesson-1%3Fthread%3Dt1';
     const callbackURL = 'http://localhost:3000/my/courses/course-1/lessons/lesson-1?thread=t1';
@@ -496,7 +496,7 @@ describe('LoginPage', () => {
     const identifierStep = await renderLoginPage(
       false,
       initialEntry,
-      'togethercommunity.app',
+      'example.com',
       ['magic-link'],
       [],
       anonymousMe(),
@@ -510,7 +510,7 @@ describe('LoginPage', () => {
     await renderLoginPage(
       false,
       initialEntry,
-      'togethercommunity.app',
+      'example.com',
       ['magic-link'],
       [],
       anonymousMe(),
@@ -1339,7 +1339,7 @@ describe('LoginPage', () => {
   });
 
   it('renders tenant social links after the sign-in form', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     server.use(
       http.get('*/api/public/offer', () =>
         HttpResponse.json({
@@ -1359,7 +1359,7 @@ describe('LoginPage', () => {
       ),
     );
 
-    await renderLoginPage(true, '/login', 'akademia.togethercommunity.app');
+    await renderLoginPage(true, '/login', 'akademia.example.com');
 
     const form = screen.getByLabelText(en.auth.emailLabel).closest('form');
     const socialLink = await screen.findByRole('link', { name: 'YouTube' });
@@ -1954,7 +1954,7 @@ describe('LoginPage', () => {
   });
 
   it('never announces the platform heading while a tenant name is in flight', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     server.use(
       http.get('*/api/public/offer', async () => {
         await delay(20);
@@ -1970,7 +1970,7 @@ describe('LoginPage', () => {
       }),
     );
 
-    await renderLoginPage(false, '/login', 'academy.togethercommunity.app');
+    await renderLoginPage(false, '/login', 'academy.example.com');
 
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
     expect(
@@ -1982,7 +1982,7 @@ describe('LoginPage', () => {
   });
 
   it('replaces the signup prompt with the tenant catalogue when courses are public', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     server.use(
       http.get('*/api/public/offer', () =>
         HttpResponse.json({
@@ -1997,7 +1997,7 @@ describe('LoginPage', () => {
       ),
     );
 
-    await renderLoginPage(false, '/login', 'academy.togethercommunity.app', undefined, [
+    await renderLoginPage(false, '/login', 'academy.example.com', undefined, [
       'course-1',
     ]);
 
@@ -2019,7 +2019,7 @@ describe('LoginPage', () => {
   });
 
   it('omits the access prompt on a tenant host with no public courses', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     server.use(
       http.get('*/api/public/offer', () =>
         HttpResponse.json({
@@ -2034,7 +2034,7 @@ describe('LoginPage', () => {
       ),
     );
 
-    await renderLoginPage(false, '/login', 'academy.togethercommunity.app');
+    await renderLoginPage(false, '/login', 'academy.example.com');
 
     expect(await screen.findByLabelText(en.auth.emailLabel)).toBeInTheDocument();
     expect(screen.queryByTestId('auth-footer-access')).not.toBeInTheDocument();
@@ -2051,9 +2051,9 @@ describe('LoginPage', () => {
   });
 
   it('hides the demo block on a tenant host', async () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    await renderLoginPage(true, '/login', 'acme.togethercommunity.app');
+    await renderLoginPage(true, '/login', 'acme.example.com');
 
     expect(await screen.findByLabelText(en.auth.emailLabel)).toBeInTheDocument();
     expect(screen.queryByText('demo-password-15')).not.toBeInTheDocument();

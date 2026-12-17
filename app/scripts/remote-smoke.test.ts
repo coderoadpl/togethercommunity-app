@@ -20,7 +20,7 @@ import {
 } from './remote-smoke.js';
 
 const SHA = 'abc123';
-const PRODUCTION_FINGERPRINT = '4ef296aa90bd';
+const PRODUCTION_FINGERPRINT = '0123456789ab';
 const STAGING_FINGERPRINT = 'a71c3d05e9f2';
 
 const healthPayload = (overrides: Record<string, unknown> = {}) => ({
@@ -176,7 +176,7 @@ const playbackPayload = (kind: 'bunny' | 'unavailable') => ({
 });
 
 const unpinnedOptions: RemoteSmokeOptions = {
-  baseUrl: 'https://acme.togethercommunity.app/',
+  baseUrl: 'https://acme.example.com/',
   tenant: 'acme',
   publicPagePath: '/',
   member: { status: 'configured', email: SMOKE_TENANT_MEMBER_EMAIL, password: 'smoke-password' },
@@ -442,7 +442,7 @@ const stagingHealth = (overrides: Record<string, unknown> = {}) =>
   });
 
 const stagingOptions: StagingSmokeOptions = {
-  baseUrl: 'https://acme.staging.togethercommunity.app/',
+  baseUrl: 'https://acme.staging.example.com/',
   tenant: 'acme',
   publicPagePath: '/',
   member: { status: 'configured', email: SMOKE_TENANT_MEMBER_EMAIL, password: DEMO_SEED_PASSWORD },
@@ -473,8 +473,8 @@ const authMailRequest = (
       }));
       expect(init?.body).toBe(JSON.stringify({
         email: SMOKE_TENANT_MEMBER_EMAIL,
-        callbackURL: 'https://acme.staging.togethercommunity.app/login?verification=verified',
-        errorCallbackURL: 'https://acme.staging.togethercommunity.app/login?error=INVALID_TOKEN',
+        callbackURL: 'https://acme.staging.example.com/login?verification=verified',
+        errorCallbackURL: 'https://acme.staging.example.com/login?error=INVALID_TOKEN',
       }));
       return Response.json(magicLink.payload, { status: magicLink.status });
     }
@@ -825,7 +825,7 @@ describe('staging smoke', () => {
 
 describe('stagingSmokeOptionsFromEnv', () => {
   const environment = {
-    STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
+    STAGING_BASE_URL: 'https://acme.staging.example.com',
     VERCEL_AUTOMATION_BYPASS_SECRET: 'bypass-secret',
     OPERATOR_SECRET: 'operator-secret',
     PRODUCTION_DATABASE_FINGERPRINT: PRODUCTION_FINGERPRINT,
@@ -901,7 +901,7 @@ describe('stagingSmokeOptionsFromEnv', () => {
 
 describe('remoteSmokeOptionsFromEnv', () => {
   const environment = {
-    BASE_URL: 'https://studio.togethercommunity.app',
+    BASE_URL: 'https://studio.example.com',
     SMOKE_TENANT: 'studio',
     EXPECTED_SHA: SHA,
     SMOKE_MEMBER_EMAIL: 'smoke@together.dev',

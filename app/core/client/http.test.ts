@@ -206,7 +206,7 @@ describe('createApiClient', () => {
         schemaCurrent: true, schemaFingerprint: 'c087b16a6bb6', schemaFingerprintMatch: true, ksefValidator: 'ok', instance,
       },
     });
-    const instance = { baseDomain: 'togethercommunity.app', singleTenant: false, databaseIdentity: '0123456789abcdef' };
+    const instance = { baseDomain: 'example.com', singleTenant: false, databaseIdentity: '0123456789abcdef' };
     await expect(createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: answer(instance) }).health())
       .resolves.toMatchObject({ ok: true, value: { instance } });
     await expect(createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: answer({ ...instance, databaseIdentity: 'postgres://db' }) }).health())

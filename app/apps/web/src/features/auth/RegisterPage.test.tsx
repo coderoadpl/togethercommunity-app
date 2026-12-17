@@ -105,10 +105,10 @@ describe('RegisterPage', () => {
   });
 
   it.each([
-    ['configured base domain', 'togethercommunity.app'],
-    ['derived start host', 'start.togethercommunity.app'],
+    ['configured base domain', 'example.com'],
+    ['derived start host', 'start.example.com'],
   ])('keeps platform signup enabled on the %s without resolving a tenant', async (_surface, hostname) => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
     let offerCalls = 0;
     server.use(
       anonymousMe(),

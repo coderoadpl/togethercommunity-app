@@ -36,7 +36,7 @@ const createCartHarness = () => {
   h.webhookDeps.products = { ...h.webhookDeps.products, findById };
   h.checkoutDeps.prices = { ...h.checkoutDeps.prices, listActiveByProducts: async (tenantId, productIds) => cartPrices.filter((item) => item.tenantId === tenantId && productIds.includes(item.productId)) };
   h.captures.set('capture-1', {
-    termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+    termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
     selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: legacyNow, confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
   });
   const bodies: string[] = [];

@@ -775,7 +775,7 @@ it.each([['activate', true], ['deactivate', false]] as const)('%s resends every 
   const editable = {
     id: 'link-1', slug: 'offer-one', title: 'Offer', heading: 'One offer', description: '<p>Two products</p>',
     productIds: ['product-1', 'product-2'], listed: true, validFrom: '2026-11-01T10:00:00.000Z', validTo: '2026-12-01T10:00:00.000Z',
-    cancelReturnUrl: 'https://togethercommunity.app/offer',
+    cancelReturnUrl: 'https://example.com/offer',
     variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png',
   };
   h.getSalesLink.mockResolvedValue(ok({ salesLink: {

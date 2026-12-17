@@ -2061,9 +2061,10 @@ const termsCheckout = {
   successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
 };
 it.each(['missing', 'error'] as const)('redacts provider credentials from checkout and %s probe diagnostics', async (status) => {
-  const cause = new Error('Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected');
+  const resolvedKey = 'rk_live_resolved_fixture';
+  const cause = new Error(`Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected; embedded=x${resolvedKey}z`);
   const refundFailure = status === 'missing' ? Object.assign(new Error(cause.message), { code: 'permission_denied' }) : cause;
-  const detail = 'Keys [credential] [credential] [credential] were rejected';
+  const detail = 'Keys [credential] [credential] [credential] were rejected; embedded=x[credential]z';
   const client = new Stripe('rk_live_unused', {
     maxNetworkRetries: 0,
     httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ object: 'list', data: [], has_more: false })),
@@ -2072,7 +2073,7 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
   vi.spyOn(client.webhookEndpoints, 'list').mockRejectedValue(cause);
   vi.spyOn(client.refunds, 'update').mockRejectedValue(refundFailure);
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async () => ok('rk_live_unused') }, clientFactory: () => client,
+    resolver: { resolve: async () => ok(resolvedKey) }, clientFactory: () => client,
   }));
 
   const checkoutResult = await payment.createCheckoutSession(termsCheckout);

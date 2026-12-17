@@ -489,7 +489,7 @@ const refundProbePermissionMissing = (failure: { code?: string | undefined; mess
 const webhookEndpointMissing = (cause: unknown): boolean =>
   cause instanceof Stripe.errors.StripeInvalidRequestError && cause.statusCode === 404 && cause.code === 'resource_missing';
 
-const probeRefundPermission = async (client: Stripe, metadata: Record<string, string>): Promise<StripePermissionCheck> => {
+const probeRefundPermission = async (client: Stripe, metadata: Record<string, string>, redact: (cause: unknown) => string): Promise<StripePermissionCheck> => {
   const suffix = Array.from({ length: 24 }, () => PROBE_ID_ALPHABET[randomInt(PROBE_ID_ALPHABET.length)]).join('');
   try {
     await client.refunds.update(`re_togetherprobe${suffix}`, { metadata: { togetherProbe: '1', ...metadata } });
@@ -497,11 +497,11 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
     const parsed = stripeCancelErrorSchema.safeParse(cause);
     const failure = parsed.success ? parsed.data : {};
     if (refundProbePermissionMissing(failure)) {
-      return { ...REFUND_PROBE_CHECK, status: 'missing', detail: redactProviderCredentials(failure.message ?? 'Stripe refused the refund permission') };
+      return { ...REFUND_PROBE_CHECK, status: 'missing', detail: redact(failure.message ?? 'Stripe refused the refund permission') };
     }
     if (failure.statusCode === 404 && failure.code === 'resource_missing') return { ...REFUND_PROBE_CHECK, status: 'ok' };
     const detail = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
-    return { ...REFUND_PROBE_CHECK, status: 'error', detail: redactProviderCredentials(detail) };
+    return { ...REFUND_PROBE_CHECK, status: 'error', detail: redact(detail) };
   }
   return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
 };
@@ -512,13 +512,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     tenantId: string,
     mode: 'live' | 'test' = 'live',
     source: TenantSecretResolver | { restrictedKey: string } = config.resolver,
-  ): Promise<Result<Stripe, AppError>> => {
+  ): Promise<Result<{ client: Stripe; redact: (cause: unknown) => string }, AppError>> => {
     const key = 'restrictedKey' in source
       ? ok(source.restrictedKey)
       : await source.resolve(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
     if (!key.ok) return key;
     if (stripeKeyModeConflicts(key.value, mode)) return err(validation('Stripe key mode does not match the requested mode'));
-    return ok(createClient(key.value));
+    return ok({ client: createClient(key.value), redact: (cause) => redactProviderCredentials(withoutCredential(cause, key.value)) });
   };
 
   const webhookClientFor = (
@@ -588,7 +588,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (!client.ok) return warn({ errorClass: 'AppError', errorCode: client.error.code, message: 'Could not resolve Stripe webhook credentials' });
       const accountOptions = event.account !== undefined ? { stripeAccount: event.account }
         : event.context !== undefined ? { stripeContext: event.context } : {};
-      const refunds = await listRefundPages(client.value, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions });
+      const refunds = await listRefundPages(client.value.client, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions });
       if (!refunds.ok) return warn(refunds.diagnostic ?? {
         errorClass: 'AppError', errorCode: refunds.error.code, message: 'Stripe returned an invalid or incomplete refund list',
       });
@@ -600,7 +600,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     }
   };
 
-  const probePermissions = async (client: Stripe, input: {
+  const probePermissions = async (client: Stripe, redact: (cause: unknown) => string, input: {
     metadata: Record<string, string>;
     origin: string;
     checkoutBranding?: CheckoutBranding;
@@ -611,7 +611,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const detail = parsed.success && parsed.data.message !== undefined
           ? parsed.data.message : cause instanceof Error ? cause.message : String(cause);
         const missing = stripePermissionMissing({ ...(parsed.success ? parsed.data : {}), message: detail });
-        return { resource, permission, status: missing ? 'missing' : 'error', detail: redactProviderCredentials(detail) };
+        return { resource, permission, status: missing ? 'missing' : 'error', detail: redact(detail) };
       };
       const probe = async (resource: StripePermissionCheck['resource'], permission: StripePermissionCheck['permission'], operation: () => Promise<void>): Promise<void> => {
         try {
@@ -672,7 +672,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           if (sessionId !== undefined) await client.checkout.sessions.expire(sessionId);
         }
       });
-      checks.push(await probeRefundPermission(client, input.metadata));
+      checks.push(await probeRefundPermission(client, input.metadata, redact));
       return ok(checks);
   };
 
@@ -691,12 +691,12 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     probeStripePermissions: async (input) => {
       const resolved = await clientFor(input.tenantId, input.mode);
       if (!resolved.ok) return resolved;
-      return probePermissions(resolved.value, { ...input, metadata: { tenantId: input.tenantId } });
+      return probePermissions(resolved.value.client, resolved.value.redact, { ...input, metadata: { tenantId: input.tenantId } });
     },
     probeOrganizationStripePermissions: async (input) => {
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
       const client = createClient(input.restrictedKey);
-      const result = await probePermissions(client, {
+      const result = await probePermissions(client, (cause) => redactProviderCredentials(withoutCredential(cause, input.restrictedKey)), {
         origin: input.origin, metadata: { organizationId: input.organizationId },
       });
       if (!result.ok) return err(validation('Stripe permission probe failed'));
@@ -816,7 +816,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (!client.ok) return client;
       let raw: unknown;
       try {
-        raw = await client.value.subscriptions.retrieve(subscriptionId, { expand: ['customer'] });
+        raw = await client.value.client.subscriptions.retrieve(subscriptionId, { expand: ['customer'] });
       } catch (cause) {
         const failure = stripeCancelErrorSchema.safeParse(cause);
         if (failure.success && failure.data.code === 'resource_missing') {
@@ -846,7 +846,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const client = await clientFor(tenantId, 'live', config.workspaceResolver);
       if (!client.ok) return client;
       try {
-        const page = await client.value.subscriptions.list({
+        const page = await client.value.client.subscriptions.list({
           status: input.status ?? 'all', limit: 100,
           ...(input.startingAfter === undefined ? {} : { starting_after: input.startingAfter }),
         });
@@ -900,7 +900,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const client = await clientFor(input.tenantId);
       if (!client.ok) return client;
       try {
-        const session = await client.value.checkout.sessions.create(
+        const session = await client.value.client.checkout.sessions.create(
           stripeCheckoutSessionParams({
             tenantId: input.tenantId,
             ...(input.checkoutBranding === undefined ? {} : { checkoutBranding: input.checkoutBranding }),
@@ -912,7 +912,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
             cancelUrl: `${input.appBaseUrl}/integrations/stripe/test/cancel`,
           }),
         );
-        await client.value.checkout.sessions.expire(session.id);
+        await client.value.client.checkout.sessions.expire(session.id);
         return ok({
           code: 'payment.available',
           message: 'Stripe accepted the credentials and the test session was expired.',
@@ -927,7 +927,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         let stripeCouponId = input.stripeCouponId;
         if (stripeCouponId === null) {
-          const created = await client.value.coupons.create(stripeCouponParams(input));
+          const created = await client.value.client.coupons.create(stripeCouponParams(input));
           stripeCouponId = created.id;
         }
         let stripePromotionCodeId = input.stripePromotionCodeId;
@@ -939,10 +939,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           };
           let created: Stripe.PromotionCode;
           try {
-            created = await client.value.promotionCodes.create(code === '' ? params : { ...params, code });
+            created = await client.value.client.promotionCodes.create(code === '' ? params : { ...params, code });
           } catch (cause) {
             if (code === '' || !stripePromotionCodeTaken(cause)) throw cause;
-            created = await client.value.promotionCodes.create(params);
+            created = await client.value.client.promotionCodes.create(params);
           }
           stripePromotionCodeId = created.id;
         }
@@ -955,7 +955,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
-        const session = await client.value.checkout.sessions.create(stripeCheckoutSessionParams(input));
+        const session = await client.value.client.checkout.sessions.create(stripeCheckoutSessionParams(input));
         if (session.url === null) {
           return err(validation('Stripe did not return a checkout URL'));
         }
@@ -964,24 +964,24 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
           return err(stripeTermsUrlMissing());
         }
-        return err(asDiagnostic('Stripe rejected the checkout request', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
+        return err(asDiagnostic('Stripe rejected the checkout request', client.value.redact(cause)));
       }
     },
     expireCheckoutSession: async (input, credential) => {
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
-        await client.value.checkout.sessions.expire(input.sessionId);
+        await client.value.client.checkout.sessions.expire(input.sessionId);
         return ok({ expired: true });
       } catch (cause) {
-        return err(asDiagnostic('Stripe could not expire the session', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
+        return err(asDiagnostic('Stripe could not expire the session', client.value.redact(cause)));
       }
     },
     cancelSubscription: async (input, credential) => {
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
-        await client.value.subscriptions.cancel(
+        await client.value.client.subscriptions.cancel(
           input.providerSubscriptionId,
           {},
           { idempotencyKey: input.idempotencyKey },
@@ -991,7 +991,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (stripeCancelAlreadySettled(cause)) {
           return ok({ canceled: true, alreadySettled: true });
         }
-        return err(asDiagnostic('Stripe could not cancel the subscription', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
+        return err(asDiagnostic('Stripe could not cancel the subscription', client.value.redact(cause)));
       }
     },
     createRefund: async (input) => {
@@ -1003,7 +1003,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
       let raw: unknown;
       try {
-        raw = await client.value.refunds.create(
+        raw = await client.value.client.refunds.create(
           {
             payment_intent: input.paymentIntentId,
             amount: input.amountCents,
@@ -1026,7 +1026,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
       let raw: unknown;
       try {
-        raw = await client.value.refunds.retrieve(input.refundId, {}, REFUND_REQUEST_OPTIONS);
+        raw = await client.value.client.refunds.retrieve(input.refundId, {}, REFUND_REQUEST_OPTIONS);
       } catch (cause) {
         return err(stripeRefundFailure('Stripe could not read the refund', cause));
       }
@@ -1035,7 +1035,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     listRefunds: async (input) => {
       const client = await clientFor(input.tenantId, input.mode);
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
-      const refunds = await listRefundPages(client.value, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
+      const refunds = await listRefundPages(client.value.client, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
       return refunds.ok ? ok(refunds.value) : err(refunds.error);
     },
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {
@@ -1145,7 +1145,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
         if (!client.ok) return err(appError(client.error.code, message));
-        const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.invoices.retrieve(event.objectId, { expand: ['payments'] }));
+        const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.client.invoices.retrieve(event.objectId, { expand: ['payments'] }));
         if (!retrieved.success || retrieved.data.id !== event.objectId || retrieved.data.payments == null) return err(internal(message));
         const payment = mostRecentInvoicePayment(retrieved.data.payments);
         return ok({ ...event, invoice: {

@@ -41,7 +41,7 @@ describe('durable SNS inbox', () => {
     const confirmSubscription = vi.fn(async () => ok(undefined));
     const input = receipt('subscription-one');
     await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { ...input.envelope, type: 'SubscriptionConfirmation', subscribeUrl: 'https://sns.eu-central-1.amazonaws.com/confirm' } }, fixture.deps);
-    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), worker, { ...fixture.deps, credentials, sns: { ...fixture.deps.sns, confirmSubscription } }))
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), worker, { ...fixture.deps, credentials, emailTransport: { ...fixture.deps.emailTransport, read: outerRead }, sns: { ...fixture.deps.sns, confirmSubscription } }))
       .toEqual(ok({ processed: 1, retried: 0 }));
     expect(outerRead).not.toHaveBeenCalled();
     expect(confirmSubscription).toHaveBeenCalledExactlyOnceWith({ subscribeUrl: 'https://sns.eu-central-1.amazonaws.com/confirm', region: 'eu-central-1' });

@@ -48,7 +48,7 @@ import { matchesQuery, SearchField, useDebouncedValue } from '../../../component
 import { useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
 import { useEditorNavigation } from '../use-unsaved-changes.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import {
   Eyebrow,
   FinePrint,
@@ -928,7 +928,7 @@ export const LessonsSection = () => {
                 }
               >
                 <ListItemText
-                  primary={<Link to="/panel/lessons/$lessonId" params={{ lessonId: lesson.id }}>{lesson.name}</Link>}
+                  primary={<PanelTextLink to="/panel/lessons/$lessonId" params={{ lessonId: lesson.id }}>{lesson.name}</PanelTextLink>}
                   secondary={
                     <>
                       {lesson.contents.length} {t.lessons.blockNoun({ count: lesson.contents.length })} ·{' '}

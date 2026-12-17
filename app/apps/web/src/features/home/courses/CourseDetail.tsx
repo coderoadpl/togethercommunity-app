@@ -35,7 +35,7 @@ import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useTranslations, type Messages } from '../../../i18n/index.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import {
   Eyebrow,
@@ -222,7 +222,7 @@ const ChapterEditor = ({
               }}
             >
               <ListItemText
-                primary={<Link to="/panel/courses/$courseId" params={{ courseId }} search={{ lesson: content.lessonId }}>{content.name}</Link>}
+                primary={<PanelTextLink to="/panel/courses/$courseId" params={{ courseId }} search={{ lesson: content.lessonId }}>{content.name}</PanelTextLink>}
                 secondary={contentSourceLabel(lessons, content, t)}
                 sx={{ minWidth: 0 }}
               />
@@ -320,7 +320,7 @@ const ChapterEditor = ({
           </Button>
         </Box>
       </Box>
-      <Link to="/panel/courses/$courseId" params={{ courseId }} search={{ newLesson: moduleId, chapter: chapter.id }}>{t.studioEditor.createLesson}</Link>
+      <PanelTextLink to="/panel/courses/$courseId" params={{ courseId }} search={{ newLesson: moduleId, chapter: chapter.id }}>{t.studioEditor.createLesson}</PanelTextLink>
       <Typography variant="caption">{t.studioEditor.detachNote}</Typography>
     </Paper>
   );
@@ -1045,13 +1045,13 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
           setModuleDropTargetId(null);
         }} onDrop={(event) => dropModule(event, module.id)}>
           <Stack direction="row" sx={{ alignItems: 'center' }}>
-            <Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ module: module.id }}>{module.name}</Link>
+            <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ module: module.id }}>{module.name}</PanelTextLink>
             <KeyboardReorderHandle name={module.name} index={index} count={attached.length} pending={reorderPending} testId={`tree-module-handle-${module.id}`} onCommit={(target) => reorderModules.mutate({ id: course.id, moduleOrder: moveTo(attached, index, target).map((entry) => entry.id) })} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', module.id); setDraggedModuleId(module.id); }} onDragEnd={() => { setDraggedModuleId(null); setModuleDropTargetId(null); }} />
           </Stack>
           {module.courseIds.length > 1 ? <Typography variant="caption">{t.studioEditor.shared({ count: module.courseIds.length })}</Typography> : null}
           {module.chapters.map((chapter) => <Box key={chapter.id} sx={{ pl: 2, py: 1 }}><Typography variant="subtitle2">{chapter.name}</Typography>
-            {chapter.contents.map((content) => <Box key={content.id} sx={{ py: 0.5 }}><Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ lesson: content.lessonId }}>{content.name}</Link></Box>)}
-            <Link to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ newLesson: module.id, chapter: chapter.id }}>+ {t.studioEditor.createLesson}</Link>
+            {chapter.contents.map((content) => <Box key={content.id} sx={{ py: 0.5 }}><PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ lesson: content.lessonId }}>{content.name}</PanelTextLink></Box>)}
+            <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} search={{ newLesson: module.id, chapter: chapter.id }}>+ {t.studioEditor.createLesson}</PanelTextLink>
           </Box>)}
         </ReorderCard>)}
         <AttachModuleForm courseId={course.id} modules={unattached} />

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Avatar, Box, Button, Checkbox, Chip, IconButton, Menu, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { PanelTextLink } from '../PanelBackLink.js';
 import type { Product, ProductAccessIssues, ProductStock, StaffSpace } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { ListSection, PanelPage, StatusView } from '../../../components/layout/index.js';
@@ -64,7 +65,7 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
         <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
         <Avatar variant="rounded" src={product.coverUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{product.title.slice(0, 1)}</Avatar>
         <Stack sx={{ minWidth: 0, flex: 1 }}>
-          <Typography component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`} variant="subtitle2" color="text.primary">{product.title}</Typography>
+          <PanelTextLink to={`/panel/products/${encodeURIComponent(product.id)}`} variant="subtitle2">{product.title}</PanelTextLink>
           <Typography variant="caption" color="text.secondary" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Typography>
           {stock === undefined ? null : <Typography variant="caption" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
         </Stack>

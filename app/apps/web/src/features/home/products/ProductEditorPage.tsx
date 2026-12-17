@@ -1,6 +1,5 @@
 import { DownloadCopyLookup } from '../downloads/DownloadCopies.js';
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link } from '@tanstack/react-router';
 import { EditorSaveBar } from '../courses/EditorSaveBar.js';
 import { useEditorNavigation } from '../use-unsaved-changes.js';
 import {
@@ -62,7 +61,7 @@ import type { GalleryAppendFeedback } from '../../../components/ui/ProductGaller
 import { errorDetailsOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate, formatFileSize, formatPrice } from '../../../lib/format.js';
 import { fieldErrorEntries } from '../../../lib/validation-details.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { ProductAccessEditor } from './ProductAccessEditor.js';
 import { ProductStockSection } from './ProductStockSection.js';
@@ -398,7 +397,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         {blockers.map((reason) => <Alert key={reason} severity="warning">{reason}</Alert>)}
         {dirty ? <Typography>{t.studioEditor.saveFirst}</Typography> : null}
         {product.published ? <Button color="warning" disabled={dirty || unpublish.isPending} onClick={() => setUnpublishConfirm(true)}>{t.products.unpublish}</Button> : <Button variant="contained" disabled={dirty || blockers.length > 0 || publish.isPending} onClick={() => setPublishConfirm(true)}>{t.products.publish}</Button>}
-        {product.published ? product.salesChannel === 'sales_links_only' ? <Link to="/panel/products/sales-links" search={{ new: 1, product: product.id }}>{t.studioEditor.createSalesLink}</Link> : <CopyField label={t.studioEditor.share} value={`${routing.data?.routing.canonicalOrigin ?? window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
+        {product.published ? product.salesChannel === 'sales_links_only' ? <PanelTextLink to="/panel/products/sales-links" search={{ new: 1, product: product.id }}>{t.studioEditor.createSalesLink}</PanelTextLink> : <CopyField label={t.studioEditor.share} value={`${routing.data?.routing.canonicalOrigin ?? window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
         {publish.isError || unpublish.isError ? <Alert severity="error">{localizePanelError(publish.error ?? unpublish.error, t)}</Alert> : null}
       </SectionCard>
     </Stack>

@@ -50,11 +50,6 @@ export const createStripeWebhookSourcePort = (db: Db, options: { lockWaitMs?: nu
       if (!admits(state)) return { admitted: false };
       return { admitted: true, value: await operation(transactionDeps(tx)), restrictedKey };
     }),
-    run: (tenantId, mode, operation, organizationId) => withModeLock(tenantId, mode, async (tx) => {
-      if (organizationId !== undefined && (await readSource(tx, tenantId, mode, organizationId)).state === null) {
-        throw new Error('Stripe webhook workspace link changed');
-      }
-      return operation(transactionDeps(tx));
-    }),
+    run: (tenantId, mode, operation) => withModeLock(tenantId, mode, (tx) => operation(transactionDeps(tx))),
   };
 };

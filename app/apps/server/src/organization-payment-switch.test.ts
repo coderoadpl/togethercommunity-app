@@ -208,8 +208,7 @@ describe('switching the payment source end to end', () => {
     const event = await checkout(tenantId, 'retry-buyer@example.test');
     const [snapshot] = await snapshotsOf(tenantId);
     if (snapshot === undefined) throw new Error('Missing checkout snapshot fixture');
-    const snapshotId = z.string().uuid().parse(snapshot.id);
-    await database.db.execute(`delete from checkout_snapshots where id = '${snapshotId}'`);
+    await database.db.execute("DELETE FROM checkout_snapshots WHERE tenant_id = 'retry-source'");
     const rejections = () => database.db.query.paymentEventRejections.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
     const claims = () => database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
     const grants = () => database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });

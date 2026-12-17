@@ -8,7 +8,7 @@ export const EMAIL_TRANSPORT_KEYS = [
   'resend.apiKey',
 ] as const;
 
-export const TENANT_EMAIL_TRANSPORT_ORDER = [
+const TENANT_EMAIL_TRANSPORT_ORDER = [
   { integration: 'ses', transactional: 'tenant-ses' },
   { integration: 'smtp', transactional: 'smtp' },
   { integration: 'resend', transactional: 'resend' },
@@ -16,6 +16,18 @@ export const TENANT_EMAIL_TRANSPORT_ORDER = [
 
 export type EmailTransportKey = typeof EMAIL_TRANSPORT_KEYS[number];
 export type EmailTransportSource = 'workspace' | 'organization';
+type TenantEmailTransportChoice = typeof TENANT_EMAIL_TRANSPORT_ORDER[number];
+
+export const selectTenantEmailTransport = async <T>(
+  source: EmailTransportSource,
+  resolveOne: (integration: TenantEmailTransportChoice['integration']) => Promise<T | null>,
+): Promise<{ outcome: 'selected'; transport: TenantEmailTransportChoice['transactional']; email: T } | { outcome: 'workspace_empty' | 'blocked' }> => {
+  for (const { integration, transactional } of TENANT_EMAIL_TRANSPORT_ORDER) {
+    const email = await resolveOne(integration);
+    if (email !== null) return { outcome: 'selected', transport: transactional, email };
+  }
+  return { outcome: source === 'organization' ? 'blocked' : 'workspace_empty' };
+};
 
 export interface EmailTransportBundle {
   readonly source: EmailTransportSource;

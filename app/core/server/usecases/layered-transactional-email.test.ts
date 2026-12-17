@@ -9,6 +9,7 @@ import {
   type AppError,
   type EmailIntegrationTransport,
   type EmailMessage,
+  type EmailTransportSource,
   type Result,
 } from '#core/domain/index.js';
 import type {
@@ -67,9 +68,10 @@ const port = (
 
 const transports = (
   ports: Record<EmailIntegrationTransport, EmailPort | null>,
+  source: EmailTransportSource = 'workspace',
 ): EmailIntegrationTransportResolver => orderedEmailTransports({
   resolve: async (_tenantId, transport) => ports[transport],
-});
+}, source);
 
 describe('layered transactional e-mail sender', () => {
   it.each([
@@ -225,6 +227,25 @@ describe('layered transactional e-mail sender', () => {
     expect(sent).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
     expect(calls).toEqual([]);
     expect(pool.sent).toBe(0);
+  });
+
+  it('never uses the platform pool when the inherited organization source has no usable transport', async () => {
+    const calls: string[] = [];
+    const pool = new MemoryPool();
+    const sender = createLayeredTransactionalEmailSender({
+      transports: transports({ ses: null, smtp: null, resend: null }, 'organization'),
+      platform: port('platform', calls),
+      pool,
+      platformLimit: 1000,
+    });
+    const sent = await sender.send({ tenantId: 'tenant-1', to: 'member@example.test', ...message });
+    expect(sent).toMatchObject({
+      ok: false,
+      error: { code: 'integration_not_configured', message: 'The organization e-mail source has no usable SMTP or Resend transport' },
+    });
+    expect(calls).toEqual([]);
+    expect(pool.sent).toBe(0);
+    expect(pool.reserved).toBe(0);
   });
 
   it('allows only the remaining platform slots under concurrent sends', async () => {

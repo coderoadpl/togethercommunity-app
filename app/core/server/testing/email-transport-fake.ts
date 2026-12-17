@@ -1,4 +1,4 @@
-import { TENANT_EMAIL_TRANSPORT_ORDER, EMAIL_TRANSPORT_KEYS, emailTransportStatus, ok, type AppError, type Result, type EmailTransportBundle, type EmailTransportKey } from '#core/domain/index.js';
+import { selectTenantEmailTransport, EMAIL_TRANSPORT_KEYS, emailTransportStatus, ok, type AppError, type Result, type EmailTransportBundle, type EmailTransportKey, type EmailTransportSource } from '#core/domain/index.js';
 import type { EmailIntegrationTransportResolver, EffectiveEmailTransport, MarketingSesCredentialResolver, TenantSecretRepository, TenantSecretResolver, TenantSesSettingsRepository } from '../ports.js';
 
 interface WorkspaceEmailFakeInput {
@@ -34,15 +34,12 @@ export const workspaceEmailTransport = (input: WorkspaceEmailFakeInput = {}): Ef
   return { read, status: async (tenantId) => emailTransportStatus(await read(tenantId)) };
 };
 
-export const orderedEmailTransports = (input: Pick<EmailIntegrationTransportResolver, 'resolve'>): EmailIntegrationTransportResolver => ({
+export const orderedEmailTransports = (
+  input: Pick<EmailIntegrationTransportResolver, 'resolve'>,
+  source: EmailTransportSource = 'workspace',
+): EmailIntegrationTransportResolver => ({
   ...input,
-  resolveFirst: async (tenantId) => {
-    for (const { integration, transactional } of TENANT_EMAIL_TRANSPORT_ORDER) {
-      const email = await input.resolve(tenantId, integration);
-      if (email !== null) return { outcome: 'selected', transport: transactional, email };
-    }
-    return { outcome: 'workspace_empty' };
-  },
+  resolveFirst: (tenantId) => selectTenantEmailTransport(source, (integration) => input.resolve(tenantId, integration)),
 });
 
 export const withWorkspaceEmailTransport = <T extends WorkspaceEmailFakeInput>(input: T): T & { emailTransport: EffectiveEmailTransport } =>

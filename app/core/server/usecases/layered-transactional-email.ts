@@ -62,7 +62,13 @@ export const createLayeredTransactionalEmailSender = (
     }
     const tenant = await resolveTenantTransactionalTransport(message.tenantId, deps.transports);
     if (tenant.outcome === 'selected') return sendWith(tenant.transport, tenant.email, message);
-    if (tenant.outcome === 'blocked' || message.tenantTransportRequired === true) {
+    if (tenant.outcome === 'blocked') {
+      return {
+        ok: false,
+        error: appError('integration_not_configured', 'The organization e-mail source has no usable SMTP or Resend transport'),
+      };
+    }
+    if (message.tenantTransportRequired === true) {
       return {
         ok: false,
         error: appError(

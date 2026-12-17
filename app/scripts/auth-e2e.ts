@@ -586,7 +586,7 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
           await signInAgain.waitFor({ state: 'visible', timeout: 15000 });
           const href = await signInAgain.getAttribute('href');
           assert(href !== null, 'Impersonated consent denial did not offer sign-in');
-          const signInTarget = new URL(href, webBaseUrl);
+          const signInTarget = new URL(href, page.url());
           assert(signInTarget.origin === webBaseUrl && signInTarget.pathname === '/login'
             && signInTarget.searchParams.get('returnTo') === returnTo, 'Impersonated consent denial lost the original return target');
           assert(await page.getByTestId('oauth-consent').count() === 0, 'Impersonated session still displayed consent');

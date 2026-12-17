@@ -562,7 +562,7 @@ const runOidcMagicLinkJourney = async (browser: Browser, baseUrl: string, secret
         await signInAgain.waitFor(visible);
         const signInHref = await signInAgain.getAttribute('href');
         assert(signInHref !== null, `${mode} TOTP consent denial did not offer sign-in`);
-        const signInTarget = new URL(signInHref, baseUrl);
+        const signInTarget = new URL(signInHref, page.url());
         assert(signInTarget.origin === baseUrl && signInTarget.pathname === '/login'
           && signInTarget.searchParams.get('returnTo') === returnTo, `${mode} TOTP consent denial lost the original return target`);
         assert(await page.getByTestId('oauth-consent').count() === 0, `${mode} TOTP reached consent`);

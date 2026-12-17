@@ -326,6 +326,54 @@ describe('ProductsPanel', () => {
     expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
   });
 
+  it('guards a consent selection undone while its saved product is refreshing', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/queried/draft-1', initialProducts, initialPrices, [], [], [], [{
+      id: 'newsletter', tenantId: 't1', key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active', createdAt: base.createdAt, updatedAt: base.createdAt,
+    }]);
+    const consents = await screen.findByRole('combobox', { name: en.products.checkoutConsentsLabel });
+    await waitFor(() => expect(consents).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(consents);
+    await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+    await userEvent.keyboard('{Escape}');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let refreshing = false;
+    const requests: unknown[] = [];
+    server.use(
+      http.post('/api/products/access-items', async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { product: { ...base, checkoutConsentDefinitionIds: ['newsletter'] } } });
+      }),
+      http.get('/api/products', async () => { refreshing = true; await held; return HttpResponse.json({ ok: true, data: { products: [{ ...base, checkoutConsentDefinitionIds: ['newsletter'] }], stock: [] } }); }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(refreshing).toBe(true));
+    await userEvent.click(consents);
+    await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('link', { name: en.products.allProducts }));
+    const protectedDuringRefresh = screen.queryByRole('dialog') !== null;
+    const stayedDuringRefresh = rendered.router.state.location.pathname;
+    release();
+    await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+    expect(protectedDuringRefresh).toBe(true);
+    expect(stayedDuringRefresh).toBe('/panel/products/queried/draft-1');
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.stay }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(consents).not.toHaveTextContent('newsletter');
+    expect(screen.getByTestId('editor-save-bar')).toBeVisible();
+    expect(rendered.updateInputs).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(requests).toEqual([
+      { id: base.id, accessItems: base.accessItems, checkoutConsentDefinitionIds: ['newsletter'] },
+      { id: base.id, accessItems: base.accessItems, checkoutConsentDefinitionIds: [] },
+    ]));
+    await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+  });
+
   it('sends no checkout consents in an access-only save', async () => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');

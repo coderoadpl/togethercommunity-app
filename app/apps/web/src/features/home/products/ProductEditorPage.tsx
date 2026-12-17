@@ -139,7 +139,10 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const dirty = detailsDirty || consentsDirty || galleryUploading || accessDirty;
   const consentSave = useMutation({
     ...actions.updateProductAccessItems,
-    onSuccess: async () => { await queryClient.invalidateQueries(actions.productsInvalidates()); },
+    onSuccess: async (_data, variables) => {
+      if (variables.checkoutConsentDefinitionIds !== undefined) setSavedConsents(variables.checkoutConsentDefinitionIds);
+      await queryClient.invalidateQueries(actions.productsInvalidates());
+    },
   });
   const prices = useQuery(actions.productPrices(product.id));
   const spaces = useQuery(actions.staffSpaces);
@@ -213,7 +216,6 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
       try {
         const latestProduct = queryClient.getQueryData<{ products: Product[] }>(actions.products.queryKey)?.products.find((entry) => entry.id === product.id) ?? product;
         await consentSave.mutateAsync({ id: product.id, accessItems: accessDirty ? accessItems : latestProduct.accessItems, ...(consentsDirty ? { checkoutConsentDefinitionIds: consents } : {}) });
-        if (consentsDirty) setSavedConsents(consents);
         setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
       } catch {
         const message = t.studioEditor.partial({ done, total, section: accessDirty ? t.access.heading : t.products.checkoutConsentsHeading });

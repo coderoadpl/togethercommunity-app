@@ -180,7 +180,7 @@ describe('staging-smoke workflow', () => {
     expect(step('Smoke the staging deployment').env?.['STAGING_BASE_URL'])
       .toBe('${{ steps.target.outputs.base_url }}');
     expect(job.env['PRODUCTION_DATABASE_FINGERPRINT'])
-      .toBe("${{ vars.PRODUCTION_DATABASE_FINGERPRINT || '4ef296aa90bd' }}");
+      .toBe('${{ vars.PRODUCTION_DATABASE_FINGERPRINT }}');
     expect(job.env['STAGING_DATABASE_FINGERPRINT'])
       .toBe('${{ vars.STAGING_DATABASE_FINGERPRINT }}');
   });

@@ -1,10 +1,11 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
+  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -31,7 +32,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd', 'retry-source': 'e' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 const environmentFor = (databaseUrl: string) => envSchema.parse({
@@ -200,6 +201,44 @@ describe('switching the payment source end to end', () => {
     const next = await checkout('fresh', 'second-fresh-buyer@example.test');
     expect(await deliver('workspace', 'fresh', next)).toEqual(processed(false));
     expect(await deliver('organization', 'fresh', next)).toEqual(processed(true));
+  });
+
+  it('resolves a refused delivery when its prerequisite returns and applies the purchase only once', async () => {
+    const tenantId = 'retry-source';
+    expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200, body: { data: { changed: true } } });
+    const event = await checkout(tenantId, 'retry-buyer@example.test');
+    const [snapshot] = await snapshotsOf(tenantId);
+    if (snapshot === undefined) throw new Error('Missing checkout snapshot fixture');
+    await database.db.delete(checkoutSnapshots).where(eq(checkoutSnapshots.id, snapshot.id));
+    const rejections = () => database.db.query.paymentEventRejections.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+    const claims = () => database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+    const grants = () => database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+
+    expect(await deliver('organization', tenantId, event)).toEqual({
+      status: 400, body: { ok: false, error: { code: 'validation', message: 'Organization webhook refused: validation' } },
+    });
+    expect(await rejections()).toEqual([expect.objectContaining({ reasonCode: 'validation', attempts: 1, resolvedAt: null })]);
+    expect(await claims()).toEqual([]);
+    expect(await ordersOf(tenantId)).toEqual([]);
+    expect(await grants()).toEqual([]);
+
+    await database.db.insert(checkoutSnapshots).values(snapshot);
+    expect(await deliver('organization', tenantId, event)).toEqual(processed(true));
+    const settledRejections = await rejections();
+    const settledClaims = await claims();
+    const settledOrders = await ordersOf(tenantId);
+    const settledGrants = await grants();
+    expect(settledRejections).toEqual([expect.objectContaining({ attempts: 1, resolvedAt: expect.any(String) })]);
+    expect(new Date(settledRejections[0]?.resolvedAt ?? '').toISOString()).toBe(at);
+    expect(settledClaims).toEqual([expect.objectContaining({ status: 'processed', workerId: null })]);
+    expect(settledOrders).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
+    expect(settledGrants).toHaveLength(1);
+
+    expect(await deliver('organization', tenantId, event)).toEqual(processed(false));
+    expect(await rejections()).toEqual(settledRejections);
+    expect(await claims()).toEqual(settledClaims);
+    expect(await ordersOf(tenantId)).toEqual(settledOrders);
+    expect(await grants()).toEqual(settledGrants);
   });
 
   it.each(['workspace', 'organization'] as const)('fulfills a %s checkout with a single database connection', async (route) => {

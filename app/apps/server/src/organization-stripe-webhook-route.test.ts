@@ -62,10 +62,11 @@ const setup = () => {
     rejections.push(row);
     return row;
   });
+  const clientFactory = vi.fn(() => { throw new Error('Unexpected provider request'); });
   const provider = createStripePaymentProvider({
     resolver: { resolve: async () => { throw new Error('Effective resolver must not be used'); } },
     workspaceResolver: { scope: 'workspace', resolve: async () => { throw new Error('Workspace resolver must not be used'); } },
-    clientFactory: () => { throw new Error('Unexpected provider request'); },
+    clientFactory,
   });
   const claim = vi.spyOn(h.webhookDeps.processedPaymentEvents, 'claim');
   const upsert = vi.fn(h.checkoutDeps.tenantSecrets.upsert);
@@ -99,7 +100,7 @@ const setup = () => {
     expect(h.errors).toEqual(errors);
     expect(h.warnings).toEqual([]);
   };
-  return { h, organization, state, readSource, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures };
+  return { h, organization, state, readSource, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures, clientFactory };
 };
 const ignored = { status: 200, body: { ok: true, data: { received: true, processed: false } } };
 
@@ -333,6 +334,33 @@ describe('organization Stripe webhook route', () => {
     for (const value of [current, previous, restrictedKey, endpointId]) expect(JSON.stringify(t.rejections)).not.toContain(value);
   });
 
+  it.each(['refused', 'accepted'] as const)('preserves the provider answer when recording an %s outcome throws and settles the retry', async (outcome) => {
+    const body = outcome === 'refused' ? checkout({ tenantId: legacyTenant.id, productId: 'missing-product' }) : checkout();
+    const expected = await setup().deliver(body);
+    const t = setup();
+    const write = outcome === 'refused'
+      ? vi.spyOn(t.deps.paymentEventRejections, 'record')
+      : vi.spyOn(t.deps.paymentEventRejections, 'resolve');
+    write.mockRejectedValueOnce(new Error('Outcome persistence unavailable'));
+
+    expect(await t.deliver(body)).toEqual(expected);
+    expect(write).toHaveBeenCalledOnce();
+    expect(t.h.errors.filter((message) => message.includes('could not record outcome'))).toEqual([
+      `[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=evt_paid`,
+    ]);
+    expect(t.seamFailures).toEqual([]);
+    expect(t.rejections).toEqual([]);
+    expect(t.h.orders).toHaveLength(outcome === 'accepted' ? 1 : 0);
+
+    expect(await t.deliver(body)).toEqual(outcome === 'accepted' ? ignored : expected);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(t.rejections).toHaveLength(outcome === 'refused' ? 1 : 0);
+    if (outcome === 'refused') expect(t.rejections[0]).toMatchObject({ eventId: 'evt_paid', reasonCode: 'not_found', resolvedAt: null });
+    expect(t.h.orders).toHaveLength(outcome === 'accepted' ? 1 : 0);
+    expect(t.h.errors.filter((message) => message.includes('could not record outcome'))).toHaveLength(1);
+    expect(t.seamFailures).toEqual([]);
+  });
+
   it('records an internal refusal and returns 500 when fulfillment cannot claim a paid checkout', async () => {
     const t = setup();
     t.claim.mockRejectedValueOnce(new Error('Payment event claim failed'));
@@ -359,6 +387,22 @@ describe('organization Stripe webhook route', () => {
     expect(t.deps.paymentEventRejections.record).not.toHaveBeenCalled();
     expect(t.deps.paymentEventRejections.resolve).not.toHaveBeenCalled();
     expect(t.h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live`]);
+  });
+
+  it.each(['inactive source', 'suspended workspace'] as const)('does not look up refund coverage for an %s', async (scenario) => {
+    const t = setup();
+    if (scenario === 'inactive source') t.readSource.mockResolvedValue(null);
+    else vi.spyOn(t.deps.tenants, 'findById').mockResolvedValue({ ...legacyTenant, status: 'suspended' });
+    const body = { id: 'evt_refunded', type: 'charge.refunded', livemode: true,
+      data: { object: { id: 'ch_paid', metadata: { tenantId: legacyTenant.id }, payment_intent: 'pi_paid',
+        refunded: true, amount: 4900, amount_refunded: 4900 } },
+    };
+    expect(await t.deliver(body)).toEqual(scenario === 'inactive source' ? ignored : {
+      status: 404, body: { ok: false, error: { code: 'not_found', message: 'Not found' } },
+    });
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(t.claim).not.toHaveBeenCalled();
+    expect(t.h.orders).toEqual([]);
   });
 
   it('checks locked admission before enriching or writing a provider event', async () => {

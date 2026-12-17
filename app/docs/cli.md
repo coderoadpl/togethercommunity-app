@@ -1161,10 +1161,11 @@ the source was already in force. In human output they print
 `payment source switched` or `payment source already in force`.
 Both require a session, never a key, and take no credential. Returning to the
 workspace needs no same-account proof when the fresh-switch check finds no
-provider objects of that mode and no recent session-less checkout. A recent
-session-less checkout must finish or expire before returning. When provider
-objects exist and no checkout is pending, the workspace must configure its own
-endpoint on the same account first.
+provider objects of that mode and no recent session-less checkout. When only a
+recent session-less checkout exists, wait for it to finish or expire. Provider
+objects take precedence over a pending checkout in refusal answers: configure
+the workspace's own enabled endpoint on the same account and use the
+same-account proof, even if a checkout is also pending.
 
 A switch is refused with `conflict` and one of these reasons, printed on stderr
 in human mode and in `error.details.reason` in JSON mode:
@@ -1178,17 +1179,28 @@ endpoint read, is `integration_unavailable`; a completed read that finds an
 inaccessible organization endpoint is `organization_payments_unconfigured`.
 Neither changes the source or writes a switch audit.
 
-Starting checkout markers serialize with a switch for the same workspace and
-mode; the marker commits before resolving the effective provider key. A lock
-timeout makes no provider call. The workspace webhook never fulfills while the
-mode inherits. Only the previous organization route can have less-than-one-hour
+For ordinary checkout, starting markers serialize with a switch for the same
+workspace and mode; the marker commits before resolving the effective provider
+key. A lock timeout makes no provider call. Purchase smoke is the exception:
+its outer transaction holds the fixture lock across the provider call. The
+workspace webhook never fulfills while the mode inherits. Only the previous organization route can have less-than-one-hour
 grace after a same-account-proven return, with matching credentials and link.
 An unambiguous handled source refusal is saved before acknowledging delivery
 (or returns 500 if saving fails), without staff e-mail. Owners and admins can
 read open rows with `orders rejected-payments` or in the existing Studio Sales
-alert. The command lists payment events, not only paid checkouts, and labels source refusals by mode. Compare them with the provider dashboard and resend the only copy to the active source address; acknowledged inactive deliveries do not retry by themselves. A proper copy that later processes the event closes its row. There is no manual dismissal command. All refusal
-rows, even resolved or test-mode source refusals, conservatively count as live
-provider objects when switching. See
+alert. The command lists payment events, not only paid checkouts; source
+refusals show the delivery mode through the same parser as the panel. Signed
+metadata naming exactly the workspace or one of its stored non-customer object
+references in this mode must positively identify it, with no foreign owner.
+A proper copy that processes or terminally consumes the event closes its row;
+a proper duplicate retries a failed resolution. Compare a refusal with the
+provider dashboard and resend it to the active source address if this was the
+only copy: the acknowledged delivery does not retry by itself. There is no
+manual dismiss or resolve command for an event that will never be processed.
+All refusal rows, even resolved or test-mode source refusals, conservatively
+count as live provider objects when switching. Returning live after a test
+refusal therefore needs an enabled workspace endpoint on the same account and
+the existing same-account proof; closing the row does not bypass this. See
 [Switching the payment source](payments.md#switching-the-payment-source) for
 the rules and resend guidance.
 

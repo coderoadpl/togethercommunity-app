@@ -1270,10 +1270,12 @@ grant commits. Every other workspace adopts as before.
 
 - No workspace-wide gate around checkout, coupons and adoption. Starting checkout
   markers, webhook application and switching use a lock scoped to one workspace
-  and mode. Provider calls do not hold that lock.
+  and mode. Ordinary checkout provider calls do not hold that lock; purchase
+  smoke retains its outer fixture lock across its provider call.
 - No move of provider objects between different accounts. A workspace without
   provider objects can return without configuring the same account.
-- No Studio screen and no translation string.
+- No Studio switch screen. Source refusals use translated text in the existing
+  Sales alert.
 - Adoption cursors are not redacted; adoption is refused instead.
 - A workspace configuration that uses the organization's own key is not refused.
 - Invoicing and the other groups cannot be switched.
@@ -1288,15 +1290,16 @@ grant commits. Every other workspace adopts as before.
    refuses fulfillment with `processed: false`, without applying the event or
    canceling in Stripe. A handled event whose previous workspace owner is
    unambiguous must have its source refusal committed before a success answer;
-   failure to commit returns a server error so Stripe retries. No fulfillment
-   claim or test receipt is created for the refusal.
+   failure to commit returns a server error so Stripe retries. A refusal at the
+   first check creates no claim; a refusal at the second can release a claim
+   already created. No test receipt is created for a source refusal.
 3. If Stripe completes a cancellation, the app records it under the shared
    lock using the fulfillment transaction's source decision. The claim must
    still be live when locked for finalization; if it was lost or expired, the
    app rolls back and returns a retryable error. A replacement worker uses the
    same provider idempotency key.
 
-Both checks use the same eligibility rule. The current source's endpoint is
+Both checks use the current source rule. The current source's endpoint is
 eligible. The workspace endpoint never fulfills while the mode inherits the
 organization's configuration, even after a same-account switch. Only the
 previous organization endpoint can have grace after a return to the workspace:
@@ -1305,8 +1308,9 @@ one hour of database time must have passed, and the stored credential
 fingerprint must still match. An unproven return grants no grace. The
 organization endpoint always requires the current link to that organization;
 the fingerprint includes the link revision, so relinking also ends grace.
-Before a new claim, outcome or receipt, the transaction holds the workspace row
-for share and verifies the captured link. Detachment refuses new work, without
+On the organization route, before a new claim, outcome or receipt, the transaction
+holds the workspace row for share and verifies the captured link. The workspace
+route does not depend on the organization link. Detachment refuses new work, without
 preventing release of an existing claim or settlement of a provider cancellation
 that already succeeded.
 
@@ -1330,14 +1334,28 @@ A source-refused handled event with one confirmed workspace owner is stored in
 `conflict` reason and no payload or provider diagnostic. A repeated refusal
 increments the same row's attempt count. Already processed events, unsupported
 types, foreign events, unknown owners and ambiguous owners create no row.
-Metadata-free organization events can use their stored provider-object
-references to identify one previous owner. A failed refusal write returns 500;
-it is not silently acknowledged. These refusals send no staff e-mail. Owners
+Positive ownership requires signed metadata naming exactly this workspace or
+at least one of its stored subscription, invoice, payment intent, charge or
+checkout-session references in the delivery mode. In either case no other
+workspace may own any reference. A customer id alone is insufficient on either
+route; metadata-free own refunds and subscription events remain recordable.
+A failed refusal write returns 500; it is not silently acknowledged. These refusals send no staff e-mail. Owners
 and admins see unresolved rows in the existing Studio Sales alert and through
-`orders rejected-payments`; a proper copy that later processes the same event
-resolves the row, and an inactive duplicate cannot reopen it. The list excludes
-rows with an existing live order. Every refusal row, including resolved and
-test-mode rows, conservatively counts as a provider object for live switching.
+`orders rejected-payments`; a proper copy that processes or terminally consumes
+the same event resolves the row, including a stale subscription update. A proper
+duplicate retries resolution after a failed resolution write; an inactive
+duplicate cannot reopen it. Resolution failure is logged and does not undo
+fulfillment. The list excludes rows with an existing live order. Every refusal
+row, including resolved and test-mode rows, conservatively counts as a provider
+object for live switching. After even a test refusal, an operator returning live
+to the workspace must configure its own enabled endpoint on the same account
+and pass the existing same-account proof; resolving the row does not remove
+this requirement. Without that account access, the unproven return remains
+blocked. There is no staff action to dismiss or manually resolve a row whose
+event will never be processed. Keep it outstanding for manual reconciliation.
+Compare the event in the provider dashboard and, if this was the only copy,
+resend it to the active source address. The acknowledged inactive delivery will
+not retry by itself.
 
 Operators can also find `[stripe-webhook] inherited-source` or
 `[organization-stripe-webhook] inactive-source` log lines ending in
@@ -1346,13 +1364,14 @@ are bounded to 128 characters and a single-line provider-safe alphabet;
 invalid identifiers are logged as `invalid`. These markers can feed an existing
 log-drain alert; no new alert job or panel is added.
 
-Starting a checkout takes the shared workspace-and-mode lock in a short
+Starting an ordinary checkout takes the shared workspace-and-mode lock in a short
 transaction to create or mark its pending snapshot. The marker commits before
 the provider resolves the effective key or creates the session, outside the
 lock. A source switch takes the exclusive lock and rechecks recent pending
 checkouts and provider objects. A lock timeout creates no provider session;
-retry after checking whether the checkout or switch completed. This fence also
-applies to workspaces that never switch.
+retry after checking whether the checkout or switch completed. For ordinary
+checkout this fence also applies to workspaces that never switch. Purchase smoke is the exception: its outer transaction holds the
+fixture lock across the provider call.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the

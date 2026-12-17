@@ -28,12 +28,40 @@ const violations = (file: string, text: string): string[] => {
   const found: string[] = [];
   if (!sqlOwners.has(file) && /\b(?:from|join)\s+(?:"?\w+"?\.)?"?(?:tenant_secrets|organization_secrets|tenant_ses_settings)\b/i.test(text)) found.push('direct email SQL read');
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const emailKeys = new Set(['EMAIL_TRANSPORT_KEYS']);
+  const containsEmailKey = (node: ts.Node): boolean => {
+    if (ts.isStringLiteralLike(node)) return keys.has(node.text);
+    if (ts.isIdentifier(node)) return emailKeys.has(node.text);
+    return ts.forEachChild(node, (child) => containsEmailKey(child) || undefined) === true;
+  };
+  const collectEmailKeys = (node: ts.Node): void => {
+    if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === 'EMAIL_TRANSPORT_KEYS') emailKeys.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && containsEmailKey(node.initializer)) emailKeys.add(node.name.text);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && containsEmailKey(node.expression.expression)) {
+      for (const argument of node.arguments) {
+        if (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)) {
+          for (const parameter of argument.parameters) if (ts.isIdentifier(parameter.name)) emailKeys.add(parameter.name.text);
+        }
+      }
+    }
+    if (ts.isForOfStatement(node) && containsEmailKey(node.expression) && ts.isVariableDeclarationList(node.initializer)) {
+      for (const declaration of node.initializer.declarations) if (ts.isIdentifier(declaration.name)) emailKeys.add(declaration.name.text);
+    }
+    ts.forEachChild(node, collectEmailKeys);
+  };
+  let previousSize = -1;
+  while (previousSize !== emailKeys.size) {
+    previousSize = emailKeys.size;
+    collectEmailKeys(source);
+  }
   const visit = (node: ts.Node): void => {
     if (ts.isTemplateSpan(node) && emailTable(node.expression) && !sqlOwners.has(file)) found.push('direct email SQL read');
+    if (!sqlOwners.has(file) && ts.isPropertyAccessExpression(node) && emailTable(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'query') found.push('direct email SQL read');
+    if (!sqlOwners.has(file) && ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && /^(?:tenantSecrets|organizationSecrets|tenantSesSettings)$/.test(node.argumentExpression.text) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'query') found.push('direct email SQL read');
     if (ts.isStringLiteralLike(node) && keys.has(node.text) && !literalOwners.has(file)) found.push('email key outside bundle consumers');
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const method = node.expression.name.text;
-      if (['resolve', 'findByKey', 'findInheritedSecret'].includes(method) && node.arguments.some((arg) => ts.isStringLiteralLike(arg) && keys.has(arg.text))) {
+      if (['resolve', 'findByKey', 'findInheritedSecret'].includes(method) && node.arguments.some(containsEmailKey)) {
         found.push('per-key email read');
       }
       if (!privateInventoryOwners.has(file) && method === 'listByTenant' && /(?:tenantSecrets|secrets)$/.test(node.expression.expression.getText(source)) && /(?:ses\.|smtp\.|resend\.)/.test(text)) {
@@ -71,6 +99,27 @@ describe('coherent email transport reads', () => {
   it('rejects per-key resolution even in an approved transport consumer', () => {
     expect(violations('adapters/email/transactional-resolvers.ts', 'resolver.resolve(tenantId, "smtp.password")')).toContain('per-key email read');
     expect(violations('adapters/email/transactional-resolvers.ts', 'reader.findInheritedSecret(tenantId, "smtp.host")')).toContain('per-key email read');
+  });
+
+  it.each([
+    'for (const key of EMAIL_TRANSPORT_KEYS) resolver.resolve(tenantId, key)',
+    'EMAIL_TRANSPORT_KEYS.map(key => resolver.resolve(tenantId, key))',
+    'resolver.resolve(tenantId, EMAIL_TRANSPORT_KEYS[0])',
+    'const key = EMAIL_TRANSPORT_KEYS[0]; resolver.resolve(tenantId, key)',
+    'const key = "smtp.password"; resolver.resolve(tenantId, key)',
+    'const original = "smtp.host"; const key = original; reader.findInheritedSecret(tenantId, key)',
+    'import { EMAIL_TRANSPORT_KEYS as mailKeys } from "module"; for (const key of mailKeys) secrets.findByKey(tenantId, key)',
+  ])('rejects indirect per-key reads in approved consumers: %s', (sample) => {
+    expect(violations('adapters/email/transactional-resolvers.ts', sample)).toContain('per-key email read');
+  });
+
+  it.each([
+    'db.query.tenantSecrets.findMany({ where: predicate })',
+    'db.query.organizationSecrets.findFirst({ where: predicate })',
+    'tx.query.tenantSesSettings.findFirst({ where: predicate })',
+    'db.query["tenantSecrets"].findMany()',
+  ])('rejects relational reads outside SQL owners: %s', (sample) => {
+    expect(violations('adapters/db/new-reader.ts', sample)).toContain('direct email SQL read');
   });
 
   it('rejects raw inventory, SQL, and independent readiness sender reads', () => {

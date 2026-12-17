@@ -15,6 +15,34 @@ API key` for it, because those routes look keys up only in `tenant_api_keys`,
 and no session route accepts it. The shop routes look keys up only in
 `shop_management_keys`, so a legacy key never reaches them.
 
+## Coupon-gated delivery settings
+
+Shop settings reads return optional `shippingRates[].unlockedByCouponIds`.
+Settings writes, direct or proposed, accept 1–20 unique nonempty coupon ids per
+rate and check that every id belongs to the key's workspace. Owned archived ids
+may remain configured but cannot unlock delivery. A read/write round trip keeps
+the gate; a full-list write omitting the field deliberately removes it, while
+omitting `shippingRates` entirely leaves the list unchanged. Settings scopes and
+proposal approval rules are unchanged. Use the existing coupon read routes to
+obtain ids; only an eligible validated code, never possession of an id, unlocks
+an option for a buyer.
+
+Anonymous offer/payment-config responses omit gated rates. The public coupon
+check returns `unlockedShippingRates` only for valid codes, in public rate shape;
+the checkout must send and apply that same code. Codes always provide a positive
+discount: fixed amount at least one minor unit, or integer percentage at least
+1% (a 1% code needs at least 50 minor units of products). Stripe test mode rejects
+coupons and gated rates; the development simulated route supports applied
+coupons, while coupon-less simulation cannot unlock delivery. Existing free-order
+delivery restrictions remain unchanged.
+
+**Known limits:** The preceding release strips the new key on read and exposes
+the rate publicly, and a full shipping-settings write erases its gate. Use a
+coordinated window and disable gated rates before rollback. If attribution fails
+at payment time, a paid order still keeps its actual discount and snapshotted
+delivery without claiming a coupon redemption; see [the full fallback and
+rollback behavior](shop.md#coupon-unlocked-delivery).
+
 ## Status
 
 | Surface | Status |

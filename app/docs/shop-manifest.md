@@ -8,6 +8,35 @@ the trusted operator route to provision missing workspaces. Only
 Stripe webhooks. The tool never uploads images, creates payments or purchases
 shipments.
 
+## Coupon-gated delivery options
+
+The strict `settings.shippingRates` objects, both company defaults and workspace
+overrides, accept optional `unlockedByCouponIds`: 1–20 unique nonempty coupon ids.
+The server validates every id against the target workspace during settings
+apply. Reusing company defaults across workspaces therefore requires ids that
+belong to each target; otherwise the write fails. A code is not an id.
+
+Read settings, keep these lists in the manifest and apply again to preserve the
+gates. Rate arrays replace the entire list; a full-list write that deliberately
+omits the field from a rate makes it public. Omitting `shippingRates` entirely
+leaves the list unmanaged. Drift compares the lists, including their coupon ids.
+Archived owned codes remain valid configuration but unlock nothing.
+
+Public lists omit gated rates. Buyers validate a normal, positive-discount code
+and receive public `unlockedShippingRates`, then send that same code with the
+checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
+percentage, requiring at least 50 minor units of products for a nonzero discount.
+Stripe test mode refuses coupons and gated rates; the development simulated
+route can apply coupons, while coupon-less simulation cannot unlock delivery.
+Existing free-order restrictions apply.
+
+**Known limits:** A preceding release strips the field when reading and exposes
+the rate publicly; a subsequent full shipping-settings write erases the gate.
+This needs a coordinated window, not mixed-version serving. Disable gated rates
+before rollback and keep their configuration. A paid order keeps its delivery
+snapshot even if payment-time coupon attribution fails; redemption is not claimed.
+See [complete rollback and attribution behavior](shop.md#coupon-unlocked-delivery).
+
 ## Sign in first
 
 Run commands from `app/`. Sign in with an account that owns every workspace whose

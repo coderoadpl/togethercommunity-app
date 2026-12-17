@@ -7,6 +7,52 @@ storefront needs only the public offer and checkout interfaces, never a staff
 credential. These are source-level interfaces, not evidence that a particular
 deployment, payment provider or mail delivery is configured correctly.
 
+## Coupon-unlocked delivery in an external storefront
+
+Staff may store `unlockedByCouponIds` on a delivery option: 1–20 distinct nonempty
+coupon ids, all belonging to the workspace. Anonymous offer/payment-config lists
+never show these options or their ids. Staff settings reads retain the gate.
+Every full-list settings write replaces `shippingRates`: copying its read data
+preserves gates, deliberately omitting a rate's `unlockedByCouponIds` removes its
+gate, and omitting the whole `shippingRates` field leaves it unchanged.
+
+For a storefront that renders its own delivery step:
+
+1. Load the ordinary public rates from `GET /api/public/payment-config`.
+2. Validate the buyer's code with `POST /api/public/checkout/coupon`, sending the
+   selected product/price or sales-link selection, or cart `lines`, plus
+   `couponCode` and the buyer's email when required. Only a successful validation
+   returns optional `unlockedShippingRates`; merge those public rate objects into
+   the ordinary list by id. Do not fetch staff settings in the browser.
+3. Label the extra options as available with the code. Remove them and clear a
+   selected extra option whenever the code, email, products or currency changes,
+   or validation fails. Revalidate before offering them again.
+4. Submit the same `couponCode`, buyer/selection and chosen `shipping.rateId` with
+   `POST /api/public/checkout/session`. The server validates and applies that code
+   again; a stale, missing or nonmatching code cannot select a hidden option.
+
+The coupon response reveals matching option names, prices and public carrier
+details to a valid-code holder, never lists of unlocking ids or other codes.
+Active/carrier/Furgonetka-connection filters and the existing public-write rate
+limits apply (production defaults: 30/minute per IP, 300/minute per workspace;
+shared with other public writes and configurable). An email-required answer
+unlocks nothing; supplied email is not verified mailbox ownership.
+
+A normal coupon must discount products by more than zero: minimum fixed amount
+is one minor currency unit; minimum percentage is integer 1%, which needs a
+subtotal of at least 50 minor units to round to a nonzero discount. Stripe test
+mode rejects coupons and gated rates. Development simulated payments can apply
+coupons, but coupon-less simulation cannot unlock rates. Free-order delivery
+restrictions remain unchanged.
+
+**Known limits:** A preceding release strips the new key on read and offers a
+gated rate publicly; its next full shipping-settings write erases the gate.
+Coordinate a window, disable gated rates before rollback and retain their
+configuration. At payment time a code that can no longer be attributed does not
+cancel a paid order or its snapshotted delivery; the existing fallback records
+the actual discount without claiming a coupon redemption. See [the complete
+attribution and rollback limits](shop.md#coupon-unlocked-delivery).
+
 ## 1. Authenticate the backend program
 
 Use an existing verified account with an owner or admin grant in the workspace.
@@ -166,7 +212,7 @@ can return legacy `shippingRates` entries with `carrier: "dpd"` or
 `GET /api/public/offer` and `GET /api/public/payment-config` omit both kinds,
 even if active. Checkout neither offers nor accepts those rates and rejects
 `shipping.pickupPoint.provider: "dpd"` on a new purchase. Public lists include
-only active rates eligible for that read. Each entry includes
+only active ungated rates eligible for that read. Each entry includes
 `id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
 `freeFromCents` and `deliveryEstimateDays` when configured; it omits
 `vatRatePercent` and Furgonetka service and company IDs. For a custom storefront, compare the threshold with the gross

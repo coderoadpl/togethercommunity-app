@@ -2,7 +2,6 @@ import {
   appError,
   isSmokeTenant,
   ok,
-  type EmailIntegrationTransport,
   type TransactionalEmailTransport,
 } from '#core/domain/index.js';
 
@@ -22,25 +21,10 @@ export interface LayeredTransactionalEmailDeps {
   smokeTenantSink?: EmailPort;
 }
 
-const TENANT_TRANSPORT_ORDER: readonly {
-  integration: EmailIntegrationTransport;
-  transactional: TransactionalEmailTransport;
-}[] = [
-  { integration: 'ses', transactional: 'tenant-ses' },
-  { integration: 'smtp', transactional: 'smtp' },
-  { integration: 'resend', transactional: 'resend' },
-];
-
 export const resolveTenantTransactionalTransport = async (
   tenantId: string,
   transports: EmailIntegrationTransportResolver,
-): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null> => {
-  for (const { integration, transactional } of TENANT_TRANSPORT_ORDER) {
-    const email = await transports.resolve(tenantId, integration);
-    if (email !== null) return { transport: transactional, email };
-  }
-  return null;
-};
+): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null> => transports.resolveFirst(tenantId);
 
 const sendWith = async (
   transport: TransactionalEmailTransport,

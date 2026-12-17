@@ -1,3 +1,4 @@
+import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { ensureTransactionalSesConfiguration } from '#core/server/usecases/transactional-ses-configuration.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -60,13 +61,13 @@ describe('transactional e-mail transport resolvers', () => {
     }));
     const resolver = createTenantSesTransactionalResolver(
       settings,
-      {
+      workspaceEmailTransport({ settings: settings, credentials: {
         resolve: async () => ok({
           accessKeyId: 'access-key',
           secretAccessKey: 'secret-key',
           region: 'eu-central-1',
         }),
-      },
+      } }),
       infrastructure,
       emailFor,
     );
@@ -118,14 +119,14 @@ describe('transactional e-mail transport resolvers', () => {
         findByWebhookToken: async () => tenantSettings,
         upsert: async () => tenantSettings,
       },
-      {
+      workspaceEmailTransport({ settings: { findByTenant: async () => tenantSettings }, credentials: {
         resolve: async () =>
           ok({
             accessKeyId: 'access-key',
             secretAccessKey: 'secret-key',
             region: 'eu-central-1',
           }),
-      },
+      } }),
       { ...infrastructure, logger: { warn } },
       emailFor,
     );
@@ -182,11 +183,11 @@ describe('transactional e-mail transport resolvers', () => {
           findByWebhookToken: async () => tenantSettings,
           upsert: async (_tenantId, next) => next,
         },
-        {
+        workspaceEmailTransport({ settings: { findByTenant: async () => tenantSettings }, credentials: {
           resolve: async () => credentialsResolve
             ? ok({ accessKeyId: 'access-key', secretAccessKey: 'secret-key', region: 'eu-central-1' })
             : err(notFound('SES credentials are not configured')),
-        },
+        } }),
         { ...infrastructure, logger: { warn } },
         emailFor,
       );
@@ -235,8 +236,7 @@ describe('transactional e-mail transport resolvers', () => {
       send: async () => ok({ messageId: 'resend-message-1' }),
     }));
     const resolver = createResendTransactionalResolver(
-      {
-        findByTenant: async () => ({
+      workspaceEmailTransport({ settings: { findByTenant: async () => ({
           tenantId: 'tenant-1',
           fromAddress: 'mail@example.test',
           fromName: 'Example',
@@ -262,15 +262,11 @@ describe('transactional e-mail transport resolvers', () => {
           broadcastsEnabled: false,
           reputationAlertStatus: null,
           reputationAlertedAt: null,
-        }),
-        findByWebhookToken: async () => null,
-        upsert: async (_tenantId, settings) => settings,
-      },
-      {
+        }) }, resolver: {
         resolve: async (_tenantId, key) => key === 'resend.apiKey'
           ? ok('re_tenant_123')
           : { ok: false, error: notFound('Secret is not configured') },
-      },
+      } }),
       emailFor,
     );
 
@@ -281,13 +277,28 @@ describe('transactional e-mail transport resolvers', () => {
     });
   });
 
+  it('selects the first transport using one coherent bundle across the priority order', async () => {
+    const bundle = { source: 'organization' as const, settings: null, secrets: {} };
+    const read = vi.fn(async () => bundle);
+    const email = { healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }), send: async () => ok({ messageId: 'message-1' }) };
+    const ses = { resolve: vi.fn(async () => null) };
+    const smtp = { resolve: vi.fn(async () => email) };
+    const resend = { resolve: vi.fn(async () => null) };
+    const resolver = createEmailIntegrationTransportResolver({ ses, smtp, resend }, { ...workspaceEmailTransport(), read });
+    expect(await resolver.resolveFirst('tenant-1')).toEqual({ transport: 'smtp', email });
+    expect(read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    expect(ses.resolve).toHaveBeenCalledWith('tenant-1', bundle);
+    expect(smtp.resolve).toHaveBeenCalledWith('tenant-1', bundle);
+    expect(resend.resolve).not.toHaveBeenCalled();
+  });
+
   it('routes each wizard transport to its matching EmailPort resolver', async () => {
     const called: string[] = [];
     const resolver = createEmailIntegrationTransportResolver({
       smtp: { resolve: async () => { called.push('smtp'); return null; } },
       ses: { resolve: async () => { called.push('ses'); return null; } },
       resend: { resolve: async () => { called.push('resend'); return null; } },
-    });
+    }, workspaceEmailTransport());
 
     for (const transport of ['smtp', 'ses', 'resend'] as const) {
       await resolver.resolve('tenant-1', transport);

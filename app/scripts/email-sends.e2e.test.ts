@@ -1,3 +1,5 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -37,10 +39,10 @@ beforeAll(async () => {
   await configured.tenantApiKeys.create(tenantId, { id: 'mail-key', tenantId, keyHash: configured.apiKeyCrypto.hash(key), name: 'orders-app', scopes: ['marketing', 'transactional'], createdAt: DELIVERY_NOW, expiresAt: null, revokedAt: null });
   app = buildApp({ ...configured,
     dispatchEmail: () => undefined,
-    emailTransports: { resolve: async () => ({
+    emailTransports: orderedEmailTransports({ resolve: async () => ({
       send: async () => ok({ messageId: 'provider' }), healthcheck: async () => ok({ healthy: true }),
       test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
-    }) },
+    }) }),
     authPort: { ...configured.authPort, getAuthenticatedUser: async () => ({ sessionId: 'session', ...owner }) },
   });
   requestM2m = async (path, init) => {
@@ -375,7 +377,7 @@ describe('machine email read models', () => {
       listRevisionSnapshots: [], consentDefinitionId: 'consent', definitionVersion: 1, candidateCount: 1, eligibleCount: 1,
       skippedCounts: { suppressed: 0, withdrawn: 0, pendingConfirmation: 0, noConsent: 0 }, createdAt: DELIVERY_NOW,
     });
-    const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {}, idempotencySource: 'private-request-key', audienceSnapshotId: snapshotId }], fixture.deps));
+    const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {}, idempotencySource: 'private-request-key', audienceSnapshotId: snapshotId }], withWorkspaceEmailTransport(fixture.deps)));
     if (marketingSend?.sendId == null) throw new Error('Missing marketing send');
     const marketingPath = `/api/m2m/marketing/messages/${marketingSend.sendId}`;
     const listPath = `/api/m2m/marketing/messages?campaignKey=${encodeURIComponent(address)}`;
@@ -445,7 +447,7 @@ describe('machine email read models', () => {
     await fixture.consent(address, memberId);
     const campaign = directoryValue(await api.createMarketingCampaign({ name: 'API: address-updates', subject: 'Update', bodyHtml: '<p>Update</p>', consentDefinitionId: 'consent' })).campaign;
     const message = { to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {} } as const;
-    const [queued] = directoryValue(await sendMarketingMessages(deliveryCtx(), [message], fixture.deps));
+    const [queued] = directoryValue(await sendMarketingMessages(deliveryCtx(), [message], withWorkspaceEmailTransport(fixture.deps)));
     if (queued?.sendId == null) throw new Error('Missing marketing send');
     const queuedId = queued.sendId;
     expect(queued.status).toBe('queued');
@@ -458,7 +460,7 @@ describe('machine email read models', () => {
     expect.soft(await detail.json()).toMatchObject({ ok: true, data: {
       id: queuedId, email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true,
     } });
-    const [skipped] = directoryValue(await sendMarketingMessages(deliveryCtx(), [message], fixture.deps));
+    const [skipped] = directoryValue(await sendMarketingMessages(deliveryCtx(), [message], withWorkspaceEmailTransport(fixture.deps)));
     expect(skipped).toMatchObject({ status: 'skipped', reason: 'suppressed', sendId: expect.any(String) });
     if (skipped?.sendId == null) throw new Error('Missing skipped marketing send');
     const skippedId = skipped.sendId;

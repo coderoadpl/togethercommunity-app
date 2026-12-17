@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '../testing/email-transport-fake.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -66,7 +67,7 @@ const port = (
 
 const transports = (
   ports: Record<EmailIntegrationTransport, EmailPort | null>,
-): EmailIntegrationTransportResolver => ({
+): EmailIntegrationTransportResolver => orderedEmailTransports({
   resolve: async (_tenantId, transport) => ports[transport],
 });
 

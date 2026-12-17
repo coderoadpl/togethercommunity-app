@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { listenMarketingTestApp } from '../apps/server/testing/marketing-contact-test-app.js';
@@ -84,7 +85,7 @@ describe('contacts CSV to campaign delivery', () => {
     const snapshot = await fixture.db.select().from(marketingCampaignAudienceContacts);
     expect(snapshot).toHaveLength(4);
     const tick = { campaignId: campaign.id, workerId: 'enumerator', tickSeconds: 50 };
-    directoryValue(await campaignTick(deliveryWorkerCtx(), tick, { ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } }));
+    directoryValue(await campaignTick(deliveryWorkerCtx(), tick, withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } })));
     const outbox = await fixture.db.select().from(marketingOutbox);
     expect(outbox).toHaveLength(3);
     for (const row of outbox) {
@@ -129,7 +130,7 @@ describe('contacts CSV to campaign delivery', () => {
     const replay = await importCsv(csv, 'contacts', 'contacts-replay');
     expect(replay.resultCounts.membershipsAdded).toBe(0);
     fixture.setNow('2026-09-09T10:00:51.000Z');
-    directoryValue(await campaignTick(deliveryWorkerCtx(), { ...tick, workerId: 'replay' }, fixture.deps));
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { ...tick, workerId: 'replay' }, withWorkspaceEmailTransport(fixture.deps)));
     expect(await fixture.db.select().from(marketingContacts)).toHaveLength(4);
     expect(await fixture.db.select().from(marketingListMemberships)).toHaveLength(5);
     expect(await fixture.db.select().from(campaignSends)).toHaveLength(4);

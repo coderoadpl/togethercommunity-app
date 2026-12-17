@@ -1,3 +1,5 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
+import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { context, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -672,13 +674,17 @@ const deps = (input: {
     emailSender: {
       send: async () => ok({ messageId: 'test-message-id', transport: 'platform' }),
     },
-    emailTransports: {
+    emailTransport: workspaceEmailTransport({
+      settings: { findByTenant: async (tenantId) => appDeps.marketing?.sesSettings.findByTenant(tenantId) ?? null },
+      tenantSecrets: { listByTenant: (tenantId) => appDeps.tenantSecrets.listByTenant(tenantId) },
+    }),
+    emailTransports: orderedEmailTransports({
       resolve: async () => ({
         healthcheck: async () => ok({ healthy: true }),
         test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
         send: async () => ok({ messageId: 'transport-test-message-id' }),
       }),
-    },
+    }),
     emailOutbox: {
       enqueue: async (message) => ok({ id: message.id }),
       claimBatch: async () => ok([]),
@@ -1483,6 +1489,7 @@ describe('buyer physical order fulfilment', () => {
 
 const marketingDeps = (): MarketingAppDeps => {
  const base: Omit<MarketingAppDeps, 'delivery' | 'marketingOutbox' | 'snsInbox'> = {
+  emailTransport: workspaceEmailTransport({ settings: { findByTenant: (tenantId) => base.sesSettings.findByTenant(tenantId) }, credentials: { resolve: (tenantId) => base.marketingCredentials.resolve(tenantId) } }),
   confirmationTransaction: { run: async (_, operation) => operation({ ...marketingContactDeps(), forms: new InMemoryMarketingSignupFormRepository(), confirmations: base.confirmations, consents: base.marketingConsents, outbox: new InMemoryEmailOutboxRepository() }) },
  htmlToText: createHtmlToText(), waiter: { wait: async () => undefined },
   runs: new InMemorySchedulerRunRepository(),
@@ -1596,9 +1603,9 @@ const transactionalM2mApp = (options: {
     },
     revoke: async () => null,
   };
-  configured.emailTransports = {
+  configured.emailTransports = orderedEmailTransports({
     resolve: async () => options.transport === false ? null : configured.email,
-  };
+  });
   configured.m2mTransactionalRateLimits = { perMinute: options.perMinute ?? 60, perDay: 5000 };
   configured.apiKeyRateLimits = {
     claim: async (_tenantId, claim) => {

@@ -16,6 +16,7 @@ import {
   getTenantSetupReadiness,
   type TenantSetupReadinessDeps,
 } from './tenant-setup-readiness.js';
+import { workspaceEmailTransport } from '../testing/email-transport-fake.js';
 import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 const NOW = '2026-08-01T00:00:00.000Z';
@@ -129,8 +130,10 @@ const deps = (input: {
   tenants: { findSettings: async () => (input.settings === undefined ? settings() : input.settings) },
   tenantSecrets: { listByTenant: async () => (input.secretKeys ?? []).map(secret) },
   spaces: { list: async () => input.spaces ?? [] },
-  sesSettings:
-    input.sender === undefined ? null : { findByTenant: async () => input.sender ?? null },
+  emailTransport: workspaceEmailTransport({
+    settings: { findByTenant: async () => input.sender ?? null },
+    tenantSecrets: { listByTenant: async () => (input.secretKeys ?? []).map(secret) },
+  }),
 });
 
 const configuredById = async (
@@ -153,6 +156,17 @@ const SMTP_KEYS: TenantSecretKey[] = [
 ];
 
 describe('getTenantSetupReadiness', () => {
+  it('uses the effective bundle status even when workspace email rows are empty', async () => {
+    const result = await getTenantSetupReadiness(ctx(), {
+      ...deps({}),
+      emailTransport: {
+        read: async () => { throw new Error('Readiness must request status'); },
+        status: async () => ({ source: 'organization', inheritedSesAvailable: false, credentialsConfigured: false, smtpConfigured: true, resendConfigured: false, emailSendingConfigured: true }),
+      },
+    });
+    expect(result.ok && result.value.items.find((item) => item.id === 'email_sending')?.configured).toBe(true);
+  });
+
   it('reports a bare tenant as unconfigured everywhere', async () => {
     expect(await configuredById({})).toEqual({
       stripe: false,

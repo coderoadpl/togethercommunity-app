@@ -84,12 +84,7 @@ export const claimApiKeyRateLimit = async (
 const tenantTransportConfigured = async (
   tenantId: string,
   transports: EmailIntegrationTransportResolver,
-): Promise<boolean> => {
-  for (const transport of ['ses', 'smtp', 'resend'] as const) {
-    if (await transports.resolve(tenantId, transport) !== null) return true;
-  }
-  return false;
-};
+): Promise<boolean> => await transports.resolveFirst(tenantId) !== null;
 
 export const sendM2mTransactionalMessage = async (
   ctx: Ctx,

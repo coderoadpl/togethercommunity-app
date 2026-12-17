@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -215,14 +216,14 @@ describe('marketing management use-cases', () => {
       settle: async () => undefined,
       recordCapExemptSend: async () => undefined,
     };
-    const read = await getTenantSesMarketingSettings(ctx, { webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses' }, {
+    const read = await getTenantSesMarketingSettings(ctx, { webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses' }, withWorkspaceEmailTransport({
       settings: repository, secrets, pool, snsDeliveries,
-    });
+    }));
     expect(read.ok && read.value.settings?.broadcastsEnabled).toBe(false);
     await repository.upsert('tenant-1', { ...settings, configurationSet: 'marketing' });
     const configured = await getTenantSesMarketingSettings(ctx, {
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
-    }, { settings: repository, secrets, pool, snsDeliveries });
+    }, withWorkspaceEmailTransport({ settings: repository, secrets, pool, snsDeliveries }));
     expect(configured.ok && configured.value.settings?.broadcastsEnabled).toBe(true);
 
     const sandboxed = await updateTenantSesMarketingSettings(ctx, {
@@ -231,13 +232,13 @@ describe('marketing management use-cases', () => {
       trackingEnabled: true,
       autoPauseOnCritical: true,
       footerLegalName: settings.footerLegalName, footerAddress: settings.footerAddress,
-    }, {
+    }, withWorkspaceEmailTransport({
       settings: new InMemoryTenantSesSettingsRepository([{ ...settings, inSandbox: true }]), secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' }, clock,
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    });
+    }));
     expect(sandboxed.ok && sandboxed.value.settings?.broadcastsEnabled).toBe(false);
     expect(sandboxed.ok && sandboxed.value.settings?.trackingEnabled).toBe(true);
     expect(sandboxed.ok && sandboxed.value.settings?.autoPauseOnCritical).toBe(true);
@@ -252,7 +253,7 @@ describe('marketing management use-cases', () => {
       autoPauseOnCritical: false,
       footerLegalName: settings.footerLegalName,
       footerAddress: settings.footerAddress,
-    }, {
+    }, withWorkspaceEmailTransport({
       settings: new InMemoryTenantSesSettingsRepository([settings]),
       secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -260,7 +261,7 @@ describe('marketing management use-cases', () => {
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    });
+    }));
     expect(changedIdentity).toMatchObject({
       ok: true,
       value: {
@@ -278,13 +279,13 @@ describe('marketing management use-cases', () => {
       trackingEnabled: true,
       autoPauseOnCritical: false,
       footerLegalName: settings.footerLegalName, footerAddress: settings.footerAddress,
-    }, {
+    }, withWorkspaceEmailTransport({
       settings: repository, secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' }, clock,
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }))).toMatchObject({ ok: false, error: { code: 'validation' } });
 
     const unrefreshed = await updateTenantSesMarketingSettings(ctx, {
       fromAddress: settings.fromAddress, fromName: settings.fromName, identity: settings.identity,
@@ -292,13 +293,13 @@ describe('marketing management use-cases', () => {
       trackingEnabled: false,
       autoPauseOnCritical: false,
       footerLegalName: settings.footerLegalName, footerAddress: settings.footerAddress,
-    }, {
+    }, withWorkspaceEmailTransport({
       settings: new InMemoryTenantSesSettingsRepository(), secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' }, clock,
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    });
+    }));
     expect(unrefreshed).toMatchObject({
       ok: true,
       value: {
@@ -337,13 +338,13 @@ describe('marketing management use-cases', () => {
       configurationSet: stored.configurationSet, snsTopicArn,
       trackingEnabled: false, autoPauseOnCritical: false,
       footerLegalName: stored.footerLegalName, footerAddress: stored.footerAddress,
-    }, {
+    }, withWorkspaceEmailTransport({
       settings: new InMemoryTenantSesSettingsRepository([stored]), secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' }, clock,
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    });
+    }));
 
     expect(await save(stored.snsTopicArn)).toMatchObject({
       ok: true,
@@ -381,7 +382,7 @@ describe('marketing management use-cases', () => {
     const read = (settings: TenantSesSettings) => getTenantSesMarketingSettings(
       ctx,
       { webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses' },
-      {
+      withWorkspaceEmailTransport({
         settings: new InMemoryTenantSesSettingsRepository([settings]),
         secrets: secretRepository(['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region']),
         pool: {
@@ -391,7 +392,7 @@ describe('marketing management use-cases', () => {
           recordCapExemptSend: async () => undefined,
         },
         snsDeliveries,
-      },
+      }),
     );
 
     expect(await read(stored)).toMatchObject({
@@ -435,7 +436,7 @@ describe('marketing management use-cases', () => {
     const missingIdentity = await getTenantSesMarketingSettings(
       ctx,
       { webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses' },
-      { settings, secrets, pool, snsDeliveries },
+      withWorkspaceEmailTransport({ settings, secrets, pool, snsDeliveries }),
     );
 
     expect(missingIdentity).toMatchObject({
@@ -454,7 +455,7 @@ describe('marketing management use-cases', () => {
       autoPauseOnCritical: false,
       footerLegalName: 'Tenant Ltd',
       footerAddress: 'Street 1, Warsaw',
-    }, {
+    }, withWorkspaceEmailTransport({
       settings,
       secrets,
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -462,7 +463,7 @@ describe('marketing management use-cases', () => {
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-    });
+    }));
 
     expect(configured).toMatchObject({
       ok: true,

@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 
@@ -89,7 +90,7 @@ const fakeDeps = (
         : ok({ messageId: 'message-1', transport: 'platform' });
     },
   },
-  emailTransports: {
+  emailTransports: orderedEmailTransports({
     resolve: async (_tenantId, transport) =>
       options.emailMissing === true
       || !(options.tenantTransports ?? ['ses', 'smtp', 'resend']).includes(transport)
@@ -110,7 +111,7 @@ const fakeDeps = (
               : ok({ code: 'email.available', message: `${transport} accepted the settings.` });
           },
         }),
-  },
+  }),
   tenants: {
     findSettings: async () =>
       tenantSettingsSchema.parse({

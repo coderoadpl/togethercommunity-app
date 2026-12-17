@@ -15,6 +15,7 @@ import type { Ctx } from '../context.js';
 import { authorizeRequiredTenant } from '../authorize.js';
 import type {
   Clock,
+  EffectiveEmailTransport,
   MarketingSesCredentialResolver,
   SesAccountIdentities,
   SesMarketingCredentials,
@@ -49,6 +50,7 @@ export interface SesOnboardingStatus {
 }
 
 export interface SesOnboardingDeps {
+  emailTransport: EffectiveEmailTransport;
   settings: TenantSesSettingsRepository;
   credentials: MarketingSesCredentialResolver;
   controlPlane: SesOnboardingControlPlane;
@@ -60,9 +62,10 @@ export interface SesOnboardingDeps {
 const onboardingContext = async (ctx: Ctx, deps: SesOnboardingDeps) => {
   const tenantId = authorizeRequiredTenant(ctx, 'marketing:ses:write');
   if (!tenantId.ok) return tenantId;
-  const settings = await deps.settings.findByTenant(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const settings = bundle.settings;
   if (settings === null) return err(notFound('Save sender settings before starting SES onboarding'));
-  const credentials = await deps.credentials.resolve(tenantId.value);
+  const credentials = await deps.credentials.resolve(tenantId.value, bundle);
   if (!credentials.ok) return credentials;
   return ok({
     tenantId: tenantId.value,
@@ -177,7 +180,8 @@ export const resubscribeSesWebhookAfterDomainRemoval = async (
   removedDomain: string,
   deps: SesOnboardingDeps,
 ): Promise<Result<{ endpoint: string } | null, AppError>> => {
-  const settings = await deps.settings.findByTenant(tenantId);
+  const bundle = await deps.emailTransport.read(tenantId);
+  const settings = bundle.settings;
   if (
     settings?.snsSubscriptionEndpoint === null
     || settings?.snsSubscriptionEndpoint === undefined
@@ -186,7 +190,7 @@ export const resubscribeSesWebhookAfterDomainRemoval = async (
   ) {
     return ok(null);
   }
-  const credentials = await deps.credentials.resolve(tenantId);
+  const credentials = await deps.credentials.resolve(tenantId, bundle);
   if (!credentials.ok) return credentials;
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId)}/${settings.webhookToken}`;
   const migrated = await migrateStaleSubscription(deps, {
@@ -564,7 +568,8 @@ export const refreshSesIdentity = async (
 ): Promise<Result<TenantSesSettings, AppError>> => {
   const tenantId = authorizeRequiredTenant(ctx, 'scheduler:dispatch');
   if (!tenantId.ok) return tenantId;
-  const settings = await deps.settings.findByTenant(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const settings = bundle.settings;
   if (settings === null) return err(notFound('SES sender settings do not exist'));
   return ok(await checkTenantSesIdentity(tenantId.value, settings, deps));
 };

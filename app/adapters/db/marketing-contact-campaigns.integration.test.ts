@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign } from '#core/server/index.js';
@@ -20,15 +21,15 @@ const setup = async (eligible = true) => {
   const campaign = directoryValue(await scheduleCampaign(deliveryCtx(), { campaignId: draft.id, sendAt: DELIVERY_NOW }, fixture.deps));
   return { contact: contact.contact, campaign };
 };
-const enumerate = (id: string) => campaignTick(deliveryWorkerCtx(), { campaignId: id, workerId: crypto.randomUUID(), tickSeconds: 50 }, { ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } });
+const enumerate = (id: string) => campaignTick(deliveryWorkerCtx(), { campaignId: id, workerId: crypto.randomUUID(), tickSeconds: 50 }, withWorkspaceEmailTransport({ ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null } }));
 
 describe('contact campaign materialization and delivery', () => {
   it('rolls back payload, token, send and cursor together, then resumes after the lease expires', async () => {
     const { campaign } = await setup();
     const delivery = fixture.deps.delivery;
-    const failed = await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'failing', tickSeconds: 50 }, { ...fixture.deps,
+    const failed = await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'failing', tickSeconds: 50 }, withWorkspaceEmailTransport({ ...fixture.deps,
       delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({ ...repos, campaigns: { ...repos.campaigns, advanceCursor: async () => null } })) },
-    });
+    }));
     expect(failed).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(await fixture.db.select().from(campaignSends)).toHaveLength(0);
     expect(await fixture.db.select().from(marketingOutbox)).toHaveLength(0);
@@ -80,7 +81,7 @@ describe('contact campaign materialization and delivery', () => {
     expect(legacy.audienceVersion).toBe(1);
     const scheduled = directoryValue(await scheduleCampaign(deliveryCtx(), { campaignId: legacy.id, sendAt: DELIVERY_NOW }, fixture.deps));
     expect(scheduled.snapshotMaxMemberId).toBe('legacy-member');
-    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: legacy.id, workerId: 'legacy', tickSeconds: 50 }, fixture.deps));
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: legacy.id, workerId: 'legacy', tickSeconds: 50 }, withWorkspaceEmailTransport(fixture.deps)));
     expect(fixture.sent).toHaveLength(1);
     expect(await fixture.deps.campaigns.findById('delivery-a', legacy.id)).toMatchObject({ status: 'finished', cursorMemberId: 'legacy-member', cursorContactId: null });
     expect((await fixture.deps.sends.listByCampaign('delivery-a', legacy.id))[0]).toMatchObject({ memberId: 'legacy-member', contactId: null });
@@ -130,7 +131,7 @@ describe('contact campaign materialization and delivery', () => {
     const { campaign, contact } = await setup();
     await fixture.db.transaction((tx) => eraseMarketingMemberContact(tx, 'delivery-a', { memberId: 'erased-member', email: contact.email, tombstoneEmail: 'erased@example.invalid', deletedAt: DELIVERY_NOW }, fixture.deps.hmac));
     expect((await fixture.db.select().from(marketingCampaignAudienceContacts))[0]).toMatchObject({ email: 'erased@example.invalid', displayNameSnapshot: null, firstNameSnapshot: null, memberIdSnapshot: null });
-    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'sender', tickSeconds: 50 }, fixture.deps));
+    directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'sender', tickSeconds: 50 }, withWorkspaceEmailTransport(fixture.deps)));
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.deps.sends.listByCampaign('delivery-a', campaign.id))[0]?.status).toBe('skipped');
   });

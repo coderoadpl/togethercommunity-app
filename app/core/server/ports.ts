@@ -1,5 +1,6 @@
 import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+import type { EmailTransportBundle, EmailTransportKey, EmailTransportSource, EmailTransportStatus } from '../domain/workspace-email-source.js';
 
 import type {
   OrganizationStripeEndpoint,
@@ -2378,11 +2379,12 @@ export interface TransactionalEmailSender {
 }
 
 export interface TransactionalEmailTransportResolver {
-  resolve(tenantId: string): Promise<EmailPort | null>;
+  resolve(tenantId: string, bundle?: EmailTransportBundle): Promise<EmailPort | null>;
 }
 
 export interface EmailIntegrationTransportResolver {
   resolve(tenantId: string, transport: EmailIntegrationTransport): Promise<EmailPort | null>;
+  resolveFirst(tenantId: string): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null>;
 }
 
 export interface PlatformTransactionalPool {
@@ -3111,7 +3113,7 @@ export interface EmailHmac {
 }
 
 export interface MarketingSesCredentialResolver {
-  resolve(tenantId: string): Promise<Result<SesMarketingCredentials, AppError>>;
+  resolve(tenantId: string, bundle?: EmailTransportBundle): Promise<Result<SesMarketingCredentials, AppError>>;
 }
 
 export interface TokenGenerator {
@@ -3371,7 +3373,19 @@ export interface TenantConfigSourceRepository {
 
 type InheritedConfig<Value> = { source: 'workspace' } | { source: 'organization'; value: Value | null };
 
+export interface EmailTransportSnapshot {
+  source: EmailTransportSource;
+  settings: TenantSesSettings | null;
+  secrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
+}
+
+export interface EffectiveEmailTransport {
+  read(tenantId: string): Promise<EmailTransportBundle>;
+  status(tenantId: string): Promise<EmailTransportStatus>;
+}
+
 export interface EffectiveTenantConfigReader {
+  readEmailTransport(tenantId: string): Promise<EmailTransportSnapshot>;
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }

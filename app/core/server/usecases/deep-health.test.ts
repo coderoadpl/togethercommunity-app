@@ -243,12 +243,13 @@ const checkNamed = (report: Awaited<ReturnType<typeof checkDeepHealth>>, name: s
 };
 
 describe('checkDeepHealth', () => {
-  it('does not count blocked inherited email as healthy or unconfigured workspace mail', async () => {
+  it('reports blocked inherited email as a warning without failing deep health', async () => {
     const configured = deps();
     configured.emailTransports.resolveFirst = async () => ({ outcome: 'blocked' });
     const report = await checkDeepHealth(configured);
-    expect(report.ok).toBe(false);
-    expect(checkNamed(report, 'email-transport').ok).toBe(false);
+    expect(report.ok).toBe(true);
+    expect(checkNamed(report, 'email-transport').ok).toBe(true);
+    expect(report.warnings).toContain('email-transport');
   });
 
   it('reports every probe green for a fully configured tenant', async () => {

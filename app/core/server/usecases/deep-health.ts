@@ -289,7 +289,7 @@ const probeSecretDecryption = (tenant: Tenant, deps: DeepHealthDeps): Probe => a
 
 const probeEmailTransport = (tenant: Tenant, deps: DeepHealthDeps): Probe => async () => {
   const selected = await resolveTenantTransactionalTransport(tenant.id, deps.emailTransports);
-  if (selected.outcome === 'blocked') throw new ProbeFailure('email transport is not configured');
+  if (selected.outcome === 'blocked') return { warning: 'an inherited e-mail source has no usable transport' };
   return selected.outcome === 'workspace_empty' ? 'not-applicable' : 'checked';
 };
 

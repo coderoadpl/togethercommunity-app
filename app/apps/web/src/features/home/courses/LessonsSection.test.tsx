@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -498,6 +498,49 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(submittedPreview).toBe(false));
+  });
+
+  it('warns before the first edit of a lesson used in several courses, sends nothing on cancel and saves after Continue', async () => {
+    const existing: CourseLesson = {
+      id: 'lesson-shared-warning',
+      tenantId: 't1',
+      name: 'Shared lesson',
+      isPreview: false,
+      contents: [],
+      legacyId: null,
+      createdAt: '2026-07-12T10:00:00.000Z',
+    };
+    const updates: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [] } })),
+      http.get('/api/lessons/references', () => HttpResponse.json(referencesPayload([
+        { courseId: 'course-1', courseName: 'First course', publiclyVisible: false },
+        { courseId: 'course-2', courseName: 'Second course', publiclyVisible: false },
+      ]))),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const body = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(body);
+        return HttpResponse.json({ ok: true, data: { lesson: { ...existing, name: body.name ?? existing.name } } });
+      }),
+    );
+
+    await renderLessonsAt('/panel/lessons/lesson-shared-warning');
+
+    const name = await screen.findByLabelText(en.common.name);
+    await waitFor(() => expect(name).toHaveValue('Shared lesson'));
+    fireEvent.change(name, { target: { value: 'Renamed shared lesson' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent(en.studioEditor.shared({ count: 2 }));
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(updates).toEqual([]);
+    expect(name).toHaveValue('Renamed shared lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ id: 'lesson-shared-warning', name: 'Renamed shared lesson' });
   });
 
   it('rejects malformed provider URLs with specific inline and submit messages', async () => {

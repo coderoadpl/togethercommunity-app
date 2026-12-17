@@ -511,7 +511,9 @@ const LessonAttachmentsEditor = ({ lessonId }: { lessonId: string }) => {
   );
 };
 
-export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson | null; onSaved: (lessonId: string) => void; target?: { module: string; chapter: string; attach: (lessonId: string, name: string) => Promise<void> } }) => {
+export type AttachOutcome = { ok: true } | { ok: false; message: string };
+
+export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson | null; onSaved: (lessonId: string) => void; target?: { module: string; chapter: string; attach: (lessonId: string, name: string) => Promise<AttachOutcome> } }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const tenantSecrets = useQuery(actions.tenantSecrets);
@@ -587,7 +589,11 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const attachSaved = async (saved: CourseLesson): Promise<boolean> => {
     if (target === undefined || attached) return true;
     setAttaching(true); setAttachError(null);
-    try { await target.attach(saved.id, saved.name); setAttached(true); return true; }
+    try {
+      const outcome = await target.attach(saved.id, saved.name);
+      if (!outcome.ok) { setAttachError(outcome.message); return false; }
+      setAttached(true); return true;
+    }
     catch (error) { setAttachError(errorMessage(error, t)); return false; }
     finally { setAttaching(false); }
   };

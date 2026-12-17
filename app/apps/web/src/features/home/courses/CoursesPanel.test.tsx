@@ -1270,6 +1270,63 @@ describe('CoursesPanel courses tab', () => {
     expect(attachments).toBe(2);
   });
 
+  it('names the cancelled shared-module warning after saving a new lesson and attaches it after Continue', async () => {
+    let modules = [courseModule({ id: 'attach-warning-module', courseIds: ['course-1', 'course-2'], chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let creates = 0;
+    const attachments: unknown[] = [];
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course(), course({ id: 'course-2', name: 'Second course' })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/lessons', () => { creates += 1; return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'warned-lesson', name: 'Warned lesson' }) } }); }),
+      http.post('/api/modules/update', async ({ request }) => {
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        attachments.push(input);
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?newLesson=attach-warning-module&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'Warned lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent('Second course');
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.studioEditor.attachFailed({ error: en.studioEditor.sharedEditCancelled }));
+    expect(screen.queryByText(en.errors.messageUnknown, { exact: false })).not.toBeInTheDocument();
+    expect(creates).toBe(1);
+    expect(attachments).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.retryAttach }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(creates).toBe(1);
+    expect(attachments).toHaveLength(1);
+    expect(modules[0]?.chapters[0]?.contents[0]).toMatchObject({ lessonId: 'warned-lesson', name: 'Warned lesson' });
+  });
+
+  it('says the lesson stayed in the library when its target chapter is gone and sends no module update', async () => {
+    const remaining = courseModule({ chapters: [] });
+    let attachments = 0;
+    let dropChapter: () => void = () => undefined;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/lessons', () => { dropChapter(); return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'orphan-lesson', name: 'Orphan lesson' }) } }); }),
+      http.post('/api/modules/update', () => { attachments += 1; return HttpResponse.json({ ok: true, data: { module: remaining } }); }),
+    );
+    const { router, queryClient } = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    dropChapter = () => { queryClient.setQueryData(actions.modules.queryKey, { modules: [remaining] }); };
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'Orphan lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.studioEditor.attachFailed({ error: en.courses.noChapters }));
+    expect(attachments).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.leaveLibrary }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(attachments).toBe(0);
+  });
+
   it('warns once per shared module, preserves a cancelled chapter name and guards structural edits', async () => {
     let modules = [courseModule({ id: 'shared-warning-module', courseIds: ['course-1', 'course-2'] })];
     let changes = 0;

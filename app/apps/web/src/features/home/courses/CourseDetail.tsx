@@ -25,7 +25,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { EditorSaveBar } from './EditorSaveBar.js';
 import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
-import { LessonForm } from './LessonsSection.js';
+import { LessonForm, type AttachOutcome } from './LessonsSection.js';
 import { useSharedEdit } from './use-shared-edit.js';
 import { useEditorNavigation } from '../use-unsaved-changes.js';
 
@@ -908,6 +908,8 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const targetChapter = targetModule?.chapters.find((chapter) => chapter.id === selection.get('chapter'));
   const sharedTarget = useSharedEdit('module', targetModule?.id ?? '', targetModule?.courseIds ?? []);
   const attachLesson = useMutation({ ...actions.updateModule, onSuccess: async () => { await queryClient.invalidateQueries(actions.modulesInvalidates()); } });
+  const [lostTarget, setLostTarget] = useState<{ moduleId: string; chapterId: string } | null>(null);
+  const shownLostTarget = lostTarget !== null && lostTarget.moduleId === newLessonModuleId && lostTarget.chapterId === selection.get('chapter') && (targetModule === undefined || targetChapter === undefined) ? lostTarget : null;
   const archiveCourse = useMutation({
     ...actions.archiveCourse,
     onSuccess: async () => {
@@ -1059,12 +1061,15 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
       <Stack spacing={2} sx={{ minWidth: 0 }}>
       {selectedModuleId === null && selectedLessonId === null && newLessonModuleId === null ? <><CourseDetailsSection key={course.id} course={course} /><HistoryPanel courseId={course.id} /></> : null}
       {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={(id) => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { lesson: id } })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}
-      {targetModule === undefined || targetChapter === undefined ? null : <LessonForm key={`${targetModule.id}:${targetChapter.id}`} lesson={null} onSaved={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: targetModule.id } })} target={{ module: targetModule.name, chapter: targetChapter.name, attach: async (lessonId, name) => {
-        if (!await sharedTarget.confirm()) throw new Error(t.studioEditor.sharedEditCancelled);
+      {shownLostTarget === null ? null : <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: t.courses.noChapters })}</Typography><Button onClick={() => { setLostTarget(null); void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: shownLostTarget.moduleId } }); }}>{t.studioEditor.leaveLibrary}</Button></SectionCard>}
+      {targetModule === undefined || targetChapter === undefined ? null : <LessonForm key={`${targetModule.id}:${targetChapter.id}`} lesson={null} onSaved={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: targetModule.id } })} target={{ module: targetModule.name, chapter: targetChapter.name, attach: async (lessonId, name): Promise<AttachOutcome> => {
+        setLostTarget(null);
+        if (!await sharedTarget.confirm()) return { ok: false, message: t.studioEditor.sharedEditCancelled };
         const currentModule = queryClient.getQueryData<ModulesData>(actions.modules.queryKey)?.modules.find((entry) => entry.id === targetModule.id);
-        if (!currentModule?.chapters.some((chapter) => chapter.id === targetChapter.id)) throw new Error(t.courses.noChapters);
-        if (currentModule.chapters.some((chapter) => chapter.id === targetChapter.id && chapter.contents.some((content) => content.lessonId === lessonId))) return;
+        if (!currentModule?.chapters.some((chapter) => chapter.id === targetChapter.id)) { setLostTarget({ moduleId: targetModule.id, chapterId: targetChapter.id }); return { ok: false, message: t.courses.noChapters }; }
+        if (currentModule.chapters.some((chapter) => chapter.id === targetChapter.id && chapter.contents.some((content) => content.lessonId === lessonId))) return { ok: true };
         await attachLesson.mutateAsync({ id: currentModule.id, chapters: currentModule.chapters.map((chapter) => chapter.id === targetChapter.id ? { ...chapter, contents: [...chapter.contents, { id: newId(), lessonId, name }] } : chapter) });
+        return { ok: true };
       } }} />}
       {sharedTarget.dialog}
       {reorderModules.isError ? <MutationError error={reorderModules.error} /> : null}

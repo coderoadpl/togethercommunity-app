@@ -212,7 +212,7 @@ const orderEnvironment = (order: OrderListItem): ShipxEnvironment => shipxEnviro
 
 const credentialsMissing = (environment: ShipxEnvironment): AppError => shipxStateError(
   'integration_not_configured',
-  `Save the InPost ShipX ${environment} organization id and token in Settings → Shipping`,
+  `Save the InPost ShipX ${environment} organization id and token in Integrations → Carriers`,
   { state: 'setup_missing', reason: 'credentials_missing', environment },
 );
 

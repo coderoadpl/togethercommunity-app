@@ -167,7 +167,7 @@ const invoicingConfig = async (
     deps.tenantSecrets.findByKey(tenantId, 'ifirma.username'),
   ]);
   if (invoiceApiKeySecret === null || usernameSecret === null) {
-    return err(integrationNotConfigured('Connect iFirma in Integrations → Invoicing before issuing invoices'));
+    return err(integrationNotConfigured('Connect iFirma in Integrations → Invoices before issuing invoices'));
   }
   const invoiceApiKey = deps.secretCrypto.decrypt(invoiceApiKeySecret);
   if (!invoiceApiKey.ok) return invoiceApiKey;
@@ -331,7 +331,7 @@ interface KsefInvoiceConfiguration {
   credentials: Result<KsefCredentials, AppError>;
 }
 
-const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices');
+const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Sales and invoicing before issuing invoices');
 const ksefPreviewUnavailable = () => integrationNotConfigured('KSeF invoice preview is unavailable in this deployment');
 
 const ksefCheckFailure = (error: AppError, reason: 'incomplete_billing' | 'other' = 'other') => ({

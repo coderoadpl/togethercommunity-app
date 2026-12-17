@@ -1,8 +1,11 @@
-import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   FormControlLabel,
   FormLabel,
@@ -22,6 +25,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 
 import {
   normalizeRedirectPath,
@@ -36,7 +40,6 @@ import {
   ListSection,
   PanelPage,
   ResponsiveTable,
-  SectionCard,
   StatusView,
 } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
@@ -52,6 +55,8 @@ type TargetKind = 'course' | 'lesson' | 'path';
 
 const isTargetKind = (value: string): value is TargetKind =>
   value === 'course' || value === 'lesson' || value === 'path';
+
+const shortenedPath = (path: string) => path.length > 56 ? `${path.slice(0, 28)}…${path.slice(-22)}` : path;
 
 const lastPage = (total: number): number =>
   Math.max(0, Math.ceil(total / TENANT_REDIRECT_PAGE_SIZE) - 1);
@@ -81,11 +86,18 @@ const existingCourseId = (redirect: TenantRedirect | null): string => {
   return courseId === undefined ? '' : decodeURIComponent(courseId);
 };
 
-const RedirectForm = ({ existing, onSaved, onCancel }: {
+const RedirectForm = ({ existing, onSaved, onCancel, saving, onSavingChange }: {
   existing: TenantRedirect | null;
   onSaved: (fromPath: string) => void;
   onCancel: () => void;
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
 }) => {
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; onSavingChange(false); };
+  }, [onSavingChange]);
   const t = useTranslations();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -141,35 +153,31 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
+    onSavingChange(true);
     try {
       const saved = existing === null
         ? await create.mutateAsync({ fromPath, target: target(), permanent, locked })
         : await update.mutateAsync({ id: existing.id, target: target(), permanent, locked });
       await queryClient.invalidateQueries(actions.tenantRedirectsInvalidates());
-      onSaved(saved.redirect.fromPath);
+      if (active.current) onSaved(saved.redirect.fromPath);
     } catch (cause) {
       toast.error(localizePanelError(cause, t));
+    } finally {
+      if (active.current) onSavingChange(false);
     }
   };
 
   return (
-    <SectionCard
-      title={existing === null ? t.redirects.addHeading : t.redirects.editHeading}
+    <Stack
+      component="form"
+      useFlexGap
+      spacing="1.25rem"
+      sx={{ pt: 1 }}
       onSubmit={(event) => void submit(event)}
       data-testid={existing === null ? 'redirect-add' : 'redirect-edit'}
-      actions={(
-        <>
-          <Button type="button" onClick={onCancel} disabled={create.isPending || update.isPending}>
-            {t.common.cancel}
-          </Button>
-          <Button type="submit" variant="contained" disabled={!ready || create.isPending || update.isPending}>
-            {create.isPending || update.isPending
-              ? t.redirects.submitting
-              : existing === null ? t.redirects.submit : t.redirects.save}
-          </Button>
-        </>
-      )}
     >
+      {existing === null ? <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => setFromPath('/link/')}>{t.redirects.shortPrintLink}</Button> : null}
       <TextField
         label={t.redirects.addSource}
         value={fromPath}
@@ -301,7 +309,17 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
         label={t.redirects.lockedLabel}
       />
       <Typography variant="caption" color="text.secondary">{t.redirects.lockedHint}</Typography>
-    </SectionCard>
+      <DialogActions sx={{ px: 0 }}>
+        <Button type="button" onClick={onCancel} disabled={saving}>
+          {t.common.cancel}
+        </Button>
+        <Button type="submit" variant="contained" disabled={!ready || saving}>
+          {saving
+            ? t.redirects.submitting
+            : existing === null ? t.redirects.submit : t.redirects.save}
+        </Button>
+      </DialogActions>
+    </Stack>
   );
 };
 
@@ -312,17 +330,27 @@ export const RedirectsPanel = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const { searchStr } = useLocation();
   const navigate = useNavigate();
-  const openNew = new URLSearchParams(searchStr).get('new') === '1';
-  const [addingState, setAddingState] = useState(false);
-  const adding = openNew || addingState;
-  const setAdding = (next: boolean) => {
-    setAddingState(next);
-    if (openNew) void navigate({ to: '/panel/settings/redirects', search: {}, replace: true });
+  const router = useRouter();
+  const openedHere = useRef(false);
+  const location = useRouterState({ select: (state) => state.location });
+  const adding = new URLSearchParams(location.searchStr).get('new') === '1';
+  const setAdding = (open: boolean) => {
+    if (!open && adding && openedHere.current) {
+      openedHere.current = false;
+      router.history.back();
+      return;
+    }
+    if (open) openedHere.current = true;
+    const params = new URLSearchParams(location.searchStr);
+    if (open) params.set('new', '1');
+    else params.delete('new');
+    const query = params.toString();
+    void navigate({ href: `${location.pathname}${query === '' ? '' : `?${query}`}${location.hash === '' ? '' : `#${location.hash}`}`, replace: !open });
   };
   const [editingState, setEditing] = useState<TenantRedirect | null>(null);
-  const editing = openNew ? null : editingState;
+  const editing = adding ? null : editingState;
+  const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<TenantRedirect | null>(null);
   const debouncedSearch = useDebouncedValue(search);
   const remove = useMutation(actions.deleteTenantRedirect);
@@ -355,12 +383,19 @@ export const RedirectsPanel = () => {
       width="studio"
       title={t.redirects.title}
       description={t.redirects.description}
-      backTo={<PanelBackLink to="/panel/settings">{t.redirects.backToSettings}</PanelBackLink>}
+      backTo={<PanelBackLink to="/panel/settings" hash="addresses">{t.redirects.backToSettings}</PanelBackLink>}
     >
-      {adding || editing !== null ? (
-        <RedirectForm
+      <Button variant="contained" onClick={() => setAdding(true)} sx={{ alignSelf: 'flex-start' }}>
+        {t.redirects.addHeading}
+      </Button>
+      <Dialog open={adding || editing !== null} onClose={() => { if (!saving) { setAdding(false); setEditing(null); } }} fullWidth maxWidth="md" aria-labelledby="redirect-dialog-title">
+        <DialogTitle id="redirect-dialog-title">{editing === null ? t.redirects.addHeading : t.redirects.editHeading}</DialogTitle>
+        <DialogContent>
+      {adding || editing !== null ? <RedirectForm
           key={editing?.id ?? 'new'}
           existing={editing}
+          saving={saving}
+          onSavingChange={setSaving}
           onSaved={(fromPath) => {
             toast.success(editing === null
               ? t.redirects.created({ fromPath })
@@ -373,12 +408,9 @@ export const RedirectsPanel = () => {
             setAdding(false);
             setEditing(null);
           }}
-        />
-      ) : (
-        <Button variant="contained" onClick={() => setAdding(true)} sx={{ alignSelf: 'flex-start' }}>
-          {t.redirects.addHeading}
-        </Button>
-      )}
+        /> : null}
+        </DialogContent>
+      </Dialog>
       <ListSection
         data-testid="redirects-list"
         isEmpty={redirects.isSuccess && total === 0 && !filtered && page === 0}
@@ -433,10 +465,10 @@ export const RedirectsPanel = () => {
                 <TableRow>
                   <TableCell>{t.redirects.columnSource}</TableCell>
                   <TableCell>{t.redirects.columnTarget}</TableCell>
+                  <TableCell>{t.redirects.columnOrigin}</TableCell>
                   <TableCell>{t.redirects.columnStatus}</TableCell>
                   <TableCell>{t.redirects.columnHits}</TableCell>
                   <TableCell>{t.redirects.columnLastHit}</TableCell>
-                  <TableCell>{t.redirects.columnOrigin}</TableCell>
                   <TableCell />
                 </TableRow>
               </TableHead>
@@ -444,13 +476,22 @@ export const RedirectsPanel = () => {
                 {rows.map((redirect) => (
                   <TableRow key={redirect.id} data-testid={`redirect-row-${redirect.id}`}>
                     <TableCell>
-                      <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center' }}>
-                        <PathText>{redirect.fromPath}</PathText>
+                      <Stack useFlexGap spacing="0.35rem" sx={{ alignItems: 'flex-start' }}>
+                        <PathText title={redirect.fromPath} aria-label={redirect.fromPath}>{shortenedPath(redirect.fromPath)}</PathText>
                         {redirect.locked ? <Chip size="small" label={t.redirects.locked} /> : null}
                       </Stack>
                     </TableCell>
                     <TableCell>
-                      <PathText>{redirect.targetPath}{redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}</PathText>
+                      <PathText title={`${redirect.targetPath}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`} aria-label={`${redirect.targetPath}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`}>{shortenedPath(`${redirect.targetPath}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`)}</PathText>
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={redirect.origin === 'import'
+                          ? t.redirects.originImport
+                          : t.redirects.originManual}
+                      />
                     </TableCell>
                     <TableCell>
                       <Chip
@@ -464,15 +505,6 @@ export const RedirectsPanel = () => {
                         ? t.redirects.neverHit
                         : formatDateTime(redirect.lastHitAt, language)}
                     </TableCell>
-                    <TableCell>
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        label={redirect.origin === 'import'
-                          ? t.redirects.originImport
-                          : t.redirects.originManual}
-                      />
-                    </TableCell>
                     <TableCell align="right">
                       <Button
                         size="small"
@@ -484,17 +516,16 @@ export const RedirectsPanel = () => {
                       >
                         {t.redirects.edit}
                       </Button>
-                      <Button
+                      {redirect.locked ? null : <Button
                         size="small"
                         color="error"
                         data-testid={`redirect-delete-${redirect.id}`}
-                        disabled={redirect.locked}
                         onClick={() => {
                           setPending(redirect);
                         }}
                       >
                         {t.redirects.delete}
-                      </Button>
+                      </Button>}
                     </TableCell>
                   </TableRow>
                 ))}

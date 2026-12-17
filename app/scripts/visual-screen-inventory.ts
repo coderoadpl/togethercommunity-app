@@ -862,7 +862,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'panel-integrations-email',
     auth: 'creator',
     path: '/panel/integrations#email',
-    ready: (page) => page.getByTestId('marketing-readiness').waitFor(visible),
+    ready: (page) => page.getByRole('tab', { name: en.marketing.transactionalHeading }).waitFor(visible),
   },
   {
     name: 'panel-course',

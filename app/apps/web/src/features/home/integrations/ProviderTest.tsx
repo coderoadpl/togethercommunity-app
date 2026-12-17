@@ -1,5 +1,5 @@
 import { Alert, Box, Button, Typography } from '@mui/material';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import type { IntegrationTestInput } from '#core/contract/index.js';
 import type { ProviderDiagnostic, ProviderDiagnosticCode } from '#core/domain/index.js';
@@ -20,7 +20,11 @@ export const ProviderTest = ({
 }) => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const test = useMutation(actions.testIntegration);
+  const queryClient = useQueryClient();
+  const test = useMutation({
+    ...actions.testIntegration,
+    onMutate: () => ({ paymentConfiguration: JSON.stringify(queryClient.getQueryData(actions.tenantSecrets.queryKey)) }),
+  });
   const messageByCode: Record<ProviderDiagnosticCode, string> = {
     'storage.available': t.integrations.storageAvailable,
     'email.available': t.integrations.emailAvailable,

@@ -34,7 +34,6 @@ import { EntryDate } from '../../../theme.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
 import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
-import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
 const errorMessage = (error: unknown, t: Messages): string =>
   error instanceof ApiError ? localizeErrorCodeForPanel(error.appError.code, t) : t.members.exportFailed;
@@ -270,7 +269,6 @@ export const MembersPanel = () => {
         />
       ) : null}
       <ErasureRequestsSection />
-      <TenantAuditLogSection />
       <Button component={Link} to="/panel/settings" hash="security">{t.members.auditSettingsLink}</Button>
       <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={() => setMenu(null)}>
         <MenuItem onClick={() => { if (menu) openMember(menu.member.id); setMenu(null); }}>{t.members.manage}</MenuItem>

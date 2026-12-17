@@ -114,7 +114,7 @@ describe('localizeError', () => {
           ? pl.errors.panelHintPlatformEmailPoolExhausted
           : pl.errors.panelHintEmailSendingNotConfigured,
       );
-      expect(localizeErrorCodeForPanel(code, en)).toContain('Integrations → E-mail');
+      expect(localizeErrorCodeForPanel(code, en)).toContain('Integrations → Email');
       expect(localizeErrorCodeForPanel(code, pl)).toContain(localizeErrorCode(code, pl));
     }
   });
@@ -131,7 +131,7 @@ describe('localizeError', () => {
       pl.errors.panelHintInvoiceExemptionBasisMissing,
     );
     expect(localizeErrorCodeForPanel('invoice_exemption_basis_missing', en)).toContain(
-      'Settings → Company → Automatic invoices',
+      'Settings → Sales and invoicing → Automatic invoices',
     );
   });
 

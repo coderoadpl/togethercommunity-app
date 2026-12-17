@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -19,6 +20,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { MembersPanel } from './MembersPanel.js';
+import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
 const members: MemberWithProductIds[] = [
   {
@@ -113,9 +115,13 @@ const submitNewMember = async () => {
   await user.click(memberDialog().getByRole('button', { name: en.members.add }));
 };
 
-const renderPanel = async (initialEntry = '/panel/members') => {
+const renderPanel = async (initialEntry = '/panel/members', extra?: ReactNode) => {
   const rootRoute = createRootRoute();
-  const listRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel/members', component: MembersPanel });
+  const listRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/members',
+    component: () => <><MembersPanel />{extra}</>,
+  });
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/panel/members/$memberId',
@@ -374,17 +380,44 @@ describe('MembersPanel', () => {
     }
   });
 
-  it('renders the audit log and links to Settings security', async () => {
+  it('links to Settings security instead of rendering the audit log', async () => {
     const received = mockMemberCreation();
     server.use(
       http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
-      http.get('/api/tenant/audit-events', () => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } })),
     );
     const panel = await renderPanel();
     expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#security');
-    expect(await screen.findByText(en.members.auditLogHeading)).toBeInTheDocument();
+    expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
     await submitNewMember();
     await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
+  });
+
+  it('opens the created member while the panel audit refresh is still pending', async () => {
+    const auditRefresh = holdResponse();
+    const received = mockMemberCreation();
+    let auditRefreshStarted = false;
+    server.use(
+      http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
+      http.get('/api/tenant/audit-events', async () => {
+        if (received.length > 0) {
+          auditRefreshStarted = true;
+          await auditRefresh.pending;
+        }
+        return HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } });
+      }),
+    );
+    const panel = await renderPanel(undefined, <TenantAuditLogSection />);
+    const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
+    try {
+      await screen.findByText(en.members.auditLogEmpty);
+      await submitNewMember();
+      await waitFor(() => expect(auditRefreshStarted).toBe(true));
+      await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
+      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
+    } finally {
+      auditRefresh.release();
+      unsubscribe();
+    }
   });
 
   it('does not notify the parent if the dialog unmounts while refreshing the member list', async () => {

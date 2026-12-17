@@ -263,11 +263,11 @@ describe('OrderShipx', () => {
     expect(screen.getByText('InPost: Some data are invalid.; receiver.phone: invalid')).toBeVisible();
     unmount();
     const { unmount: unmountMissing } = renderWithProviders(<OrderShipx {...props} view={{ ...ready, available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
     unmountMissing();
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox', available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
   });
 
@@ -318,8 +318,8 @@ describe('OrderShipx', () => {
       ['off packing list', failed('conflict', 'The order left the packing list meanwhile; cancel the InPost label LABEL1234 in Manager Paczek', { trackingNumber: 'LABEL1234', shipxShipmentId: '1001' }), pl.shipx.failures.orderLeftPackingList({ trackingNumber: 'LABEL1234' })],
       ['environment mismatch', failed('conflict', 'The InPost shipment was created in the ShipX sandbox environment, but this order uses the production connection; finish the shipment in Manager Paczek', { state: 'environment_mismatch', environment: 'sandbox', settingsEnvironment: 'production' }), pl.shipx.failures.environmentMismatch({ environment: pl.shipx.environments.sandbox, settingsEnvironment: pl.shipx.environments.production })],
       ['organization mismatch', failed('conflict', 'The InPost shipment belongs to a different ShipX organization than the one in the settings; restore it or finish the shipment in Manager Paczek', { state: 'organization_mismatch' }), pl.shipx.failures.organizationMismatch],
-      ['missing sandbox connection', failed('integration_not_configured', 'Save the InPost ShipX sandbox organization id and token in Settings → Shipping', { state: 'setup_missing', reason: 'credentials_missing', environment: 'sandbox' }), pl.shipx.unavailableReasons.credentials_missing.sandbox],
-      ['missing production connection', failed('integration_not_configured', 'Save the InPost ShipX production organization id and token in Settings → Shipping', { state: 'setup_missing', reason: 'credentials_missing', environment: 'production' }), pl.shipx.unavailableReasons.credentials_missing.production],
+      ['missing sandbox connection', failed('integration_not_configured', 'Save the InPost ShipX sandbox organization id and token in Integrations → Carriers', { state: 'setup_missing', reason: 'credentials_missing', environment: 'sandbox' }), pl.shipx.unavailableReasons.credentials_missing.sandbox],
+      ['missing production connection', failed('integration_not_configured', 'Save the InPost ShipX production organization id and token in Integrations → Carriers', { state: 'setup_missing', reason: 'credentials_missing', environment: 'production' }), pl.shipx.unavailableReasons.credentials_missing.production],
       ['unreadable building number', failed('validation', 'The building number cannot be read from the delivery address', { state: 'receiver_invalid', field: 'building_number' }), pl.shipx.failures.receiverInvalid.building_number],
       ['failed payment', failed('shipx_rejected', 'InPost could not charge the shipment; check the funds or the payment method in Manager Paczek', { status: 200, error: 'transaction_failed', description: null, fields: {}, state: 'failed' }), pl.shipx.failures.rejected.transaction_failed],
       ['rejected token', failed('shipx_rejected', 'InPost rejected the stored ShipX token', { status: 401, error: null, description: null, fields: {} }), pl.shipx.failures.tokenRejected],

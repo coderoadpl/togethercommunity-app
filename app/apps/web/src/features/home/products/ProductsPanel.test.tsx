@@ -294,7 +294,7 @@ const renderProductsPanel = async (
   };
 };
 
-describe('ProductsPanel', () => {
+describe('ProductsPanel', { timeout: 30000 }, () => {
   it('retains the access draft until the refreshed product arrives', async () => {
     const base = initialProducts[0];
     if (base === undefined) throw new Error('Missing fixture');

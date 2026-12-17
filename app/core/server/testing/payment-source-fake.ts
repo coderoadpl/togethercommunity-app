@@ -45,5 +45,5 @@ export const createStripeWebhookSourceFake = (
     const key = restrictedKey();
     return { admitted: true, value: await action(dependencies()), restrictedKey: key };
   },
-  run: (_tenantId, _mode, action) => action(dependencies()),
+  run: async (_tenantId, _mode, action) => ({ admitted: true, value: await action(dependencies()), restrictedKey: null }),
 });

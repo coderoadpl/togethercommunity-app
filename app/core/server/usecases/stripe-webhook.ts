@@ -1446,9 +1446,11 @@ export const fulfillStripeWebhook = async (
     };
   };
   const completePreparation = await prepare();
-  const prepared = admission === undefined
-    ? await completePreparation(deps.processedPaymentEvents)
+  const preparation = admission === undefined
+    ? { admitted: true as const, value: await completePreparation(deps.processedPaymentEvents) }
     : await admission.runAdmitted(tenant.id, (tx) => completePreparation(tx.processedPaymentEvents));
+  if (!preparation.admitted) return sourceRefused();
+  const prepared = preparation.value;
   if (!prepared.ok) return prepared;
   if (!('claim' in prepared.value)) return ok(prepared.value);
   const { claim: claimed, workerId } = prepared.value;
@@ -1568,9 +1570,12 @@ export const fulfillStripeWebhook = async (
           ? await deps.payment.cancelSubscription(intent.input, { restrictedKey: credential.value })
           : err(integrationNotConfigured('Stripe credentials are not configured'));
       if (canceled.ok) {
-        applied = admission === undefined
-          ? await deps.paymentTransaction.run(applyEvent(intent), tenant.id)
-          : await admission.runAdmitted(tenant.id, (tx) => tx.paymentTransaction.run(applyEvent(intent), tenant.id));
+        if (admission === undefined) applied = await deps.paymentTransaction.run(applyEvent(intent), tenant.id);
+        else {
+          const settled = await admission.runAdmitted(tenant.id, (tx) => tx.paymentTransaction.run(applyEvent(intent), tenant.id), true);
+          if (!settled.admitted) throw new Error('Performed Stripe cancellation could not be settled');
+          applied = settled.value;
+        }
       } else {
         applied = canceled;
       }

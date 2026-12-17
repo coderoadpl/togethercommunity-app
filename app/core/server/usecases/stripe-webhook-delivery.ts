@@ -46,18 +46,23 @@ export const applyStripeWebhookDelivery = async (
   const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
   if (!enriched.ok) return fulfillmentError(enriched.error);
   const event = enriched.value;
+  let sourceDetached = false;
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
-      await recordStripeWebhookOutcome(tenant, event, outcome, deps, (operation) =>
-        deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders })));
+      await recordStripeWebhookOutcome(tenant, event, outcome, deps, async (operation) => {
+        const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders }));
+        if (!recorded.admitted) sourceDetached = true;
+        return recorded.admitted ? recorded.value : undefined;
+      });
       if (admission.mode === 'test' && event.livemode === false) {
-        await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
+        const receipt = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
             id: deps.ids.nextId(), tenantId: tenant.id, key: 'stripe.testLastEventAt',
             ...admission.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
           });
         });
+        if (!receipt.admitted) sourceDetached = true;
       }
     } catch {
       deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
@@ -69,6 +74,7 @@ export const applyStripeWebhookDelivery = async (
   });
   if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, event, admission, deps.logger);
   await recordOutcome(outcome);
+  if (sourceDetached) return rejectStripeWebhookSource(tenant.id, event, admission, deps.logger);
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
 };
 

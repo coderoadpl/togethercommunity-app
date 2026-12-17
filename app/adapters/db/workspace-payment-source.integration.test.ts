@@ -406,7 +406,11 @@ describe('workspace payment source repository', () => {
       await h.configureWorkspace(mode);
       await h.inherit(mode);
       await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
-      if (scenario === 'an unlinked workspace') expect(await h.switchTo('workspace', mode)).toEqual(changed);
+      if (scenario === 'an unlinked workspace') {
+        await db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'test:evt_before_return', type: 'invoice.paid', objectId: 'in_before_return', processedAt: at });
+        expect(await h.switchTo('workspace', mode)).toEqual(changed);
+        await db.delete(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, h.tenantId));
+      }
       await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
       await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
       await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
@@ -420,7 +424,7 @@ describe('workspace payment source repository', () => {
       const paymentRefunds = createPaymentRefundRepository(db);
       const eventClaims = createProcessedPaymentEventRepository(db);
       const release = vi.spyOn(eventClaims, 'release');
-      const deps = { ...webhookDeps, paymentRefunds, tenantSecrets, processedPaymentEvents: eventClaims,
+      const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds, tenantSecrets, processedPaymentEvents: eventClaims,
         ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
         paymentEventRejections: createPaymentEventRejectionRepository(db),
       };
@@ -456,10 +460,13 @@ describe('workspace payment source repository', () => {
         const ignored = ok({ received: true, processed: false });
         expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ignored);
         expect(await applyStripeWebhookDelivery(tenant, event, { ...admission, stripeWebhookSource: realSource }, deps)).toEqual(ignored);
-        expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
+        if (scenario === 'an unlinked workspace') expect(release).not.toHaveBeenCalled();
+        else expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
+        expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
         expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id))).toEqual([]);
         expect(await paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: 'paid' });
         expect(await tenantSecrets.findByKey(tenant.id, 'stripe.testLastEventAt')).toBeNull();
+        expect(deps.dispatchEmail).not.toHaveBeenCalled();
         expect(errors).toEqual(Array.from({ length: 2 }, () => `[organization-stripe-webhook] inactive-source tenant=${tenant.id} mode=test event=${event.id} type=${event.type}`));
       } finally {
         await second.end();

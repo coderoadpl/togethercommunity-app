@@ -32,7 +32,7 @@ export const checkStripeWebhookSource = async (tenantId: string, admission: Stri
 };
 
 export interface AdmittedStripeWebhookSource {
-  runAdmitted<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
+  runAdmitted<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, performedCancellation?: true): Promise<StripeWebhookSourceDecision<T>>;
   recheckAndRun<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<StripeWebhookSourceDecision<T>>;
   secretCrypto: SecretCrypto;
 }
@@ -45,13 +45,13 @@ export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebh
       if (requestedTenantId !== tenantId) throw new Error('Stripe webhook admission belongs to another workspace');
     };
     return {
-      runAdmitted: (requestedTenantId, operation) => {
+      runAdmitted: (requestedTenantId, operation, performedCancellation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);
+        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation, performedCancellation === true ? undefined : state?.organizationId ?? undefined);
       },
       recheckAndRun: (requestedTenantId, operation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);
+        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation, state?.organizationId ?? undefined);
       },
       secretCrypto: admission.secretCrypto,
     };

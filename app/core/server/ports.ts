@@ -1522,7 +1522,7 @@ export interface StripeWebhookSourcePort {
     tenantId: string, mode: StripeMode, admits: (state: StripeWebhookSourceState | null) => boolean,
     operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string,
   ): Promise<StripeWebhookSourceDecision<T>>;
-  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<T>;
+  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<StripeWebhookSourceDecision<T>>;
 }
 
 export interface OrganizationStripeWebhookReader {

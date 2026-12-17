@@ -8,6 +8,12 @@ export const EMAIL_TRANSPORT_KEYS = [
   'resend.apiKey',
 ] as const;
 
+export const TENANT_EMAIL_TRANSPORT_ORDER = [
+  { integration: 'ses', transactional: 'tenant-ses' },
+  { integration: 'smtp', transactional: 'smtp' },
+  { integration: 'resend', transactional: 'resend' },
+] as const;
+
 export type EmailTransportKey = typeof EMAIL_TRANSPORT_KEYS[number];
 export type EmailTransportSource = 'workspace' | 'organization';
 

@@ -316,6 +316,29 @@ describe('transactional e-mail transport resolvers', () => {
     });
   });
 
+  it.each(['workspace', 'organization'] as const)('chooses the first real transport with multiple usable %s transports', async (source) => {
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456' });
+    const bundle: EmailTransportBundle = { source, settings, secrets: {
+      'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
+      'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'), 'resend.apiKey': ok('example-resend-key'),
+    } };
+    const transport = { ...workspaceEmailTransport(), read: vi.fn(async () => bundle) };
+    const email = { send: async () => ok({ messageId: 'message-1' }), healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
+    const ses = vi.fn(() => email);
+    const smtp = vi.fn(() => email);
+    const resend = vi.fn(() => email);
+    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
+    const resolver = createEmailIntegrationTransportResolver({
+      ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
+      smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
+    }, transport);
+    expect(await resolver.resolveFirst('tenant-1')).toEqual({ outcome: 'selected', transport: source === 'workspace' ? 'tenant-ses' : 'smtp', email });
+    expect(ses).toHaveBeenCalledTimes(source === 'workspace' ? 1 : 0);
+    expect(smtp).toHaveBeenCalledTimes(source === 'organization' ? 1 : 0);
+    expect(resend).not.toHaveBeenCalled();
+    expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+  });
+
   it('selects the first transport using one coherent bundle across the priority order', async () => {
     const bundle = { source: 'organization' as const, settings: null, secrets: {} };
     const read = vi.fn(async () => bundle);

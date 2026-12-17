@@ -1,4 +1,4 @@
-import { emailTransportSmtpSettings, emailTransportResendKey, transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
+import { TENANT_EMAIL_TRANSPORT_ORDER, emailTransportSmtpSettings, emailTransportResendKey, transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
 import type {
   EmailIntegrationTransportResolver,
   EmailPort,
@@ -108,9 +108,9 @@ export const createEmailIntegrationTransportResolver = (input: {
   resolve: (tenantId, selected) => input[selected].resolve(tenantId),
   resolveFirst: async (tenantId) => {
     const bundle = await transport.read(tenantId);
-    for (const selected of ['ses', 'smtp', 'resend'] as const) {
-      const email = await input[selected].resolve(tenantId, bundle);
-      if (email !== null) return { outcome: 'selected', transport: selected === 'ses' ? 'tenant-ses' : selected, email };
+    for (const { integration, transactional } of TENANT_EMAIL_TRANSPORT_ORDER) {
+      const email = await input[integration].resolve(tenantId, bundle);
+      if (email !== null) return { outcome: 'selected', transport: transactional, email };
     }
     return { outcome: bundle.source === 'organization' ? 'blocked' : 'workspace_empty' };
   },

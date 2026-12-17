@@ -13,7 +13,7 @@ import type { PaymentProvider } from '#core/server/ports.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 import { switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
-// Literal copies of what release d48eaaa1 parses when it reads organization secret and audit rows (unchanged in production d07834db); importing the current schemas would prove nothing.
+// Literal pre-webhook schemas are intentional: importing current schemas would not test compatibility with an older release.
 const previousRelease = (() => {
   const organizationAuditEventKindSchema = z.enum([
     'organization.created',

@@ -921,23 +921,27 @@ Configuration and removal do not treat an unparsable slot as empty; they fail.
 Resolved refusals use a fixed response message per code, including in the
 route's response telemetry. A failed write of a refusal or a test receipt is
 only logged and does not change the answer. Signature and ownership inspection
-performs no provider lookup. The organization route records a test last-event
+performs no provider lookup. Confirming full refund coverage may read the provider's
+refund list after signature verification, but only for an active workspace and
+after the endpoint passes locked payment-source admission. The organization route records a test last-event
 timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. None of the commands in this section writes
 a workspace source row.
 
-A rollback to `d48eaaa1`, the release before the organization webhook route,
-leaves the additive endpoint table unused.
+A rollback target must contain the organization webhook route to preserve
+organization webhook fulfillment. For example, `d07834db` contains that route
+and is an ancestor of the main release line; it is an example, not a claim about
+the currently deployed signed release. Check the code of the actual target,
+not its age or release label.
 The rollback test parses the organization secret and audit rows produced by
-configuration and removal with literal copies of that release's zod schemas,
-including its workspace secret key enum and the organization key subset it
-extracts from that enum. Production `d07834db` parses these rows with the same
-schemas. It also
-checks that configuration did not create workspace payment credentials for the
-workspace in the inheritance fixture. That release reports an inherited mode
-as not configured and has no organization webhook route. Coordinate a
-rollback before enabling inherited payments; it does not preserve organization
-webhook fulfillment.
+configuration and removal with literal copies of the schemas from a release
+before the organization webhook route, including its workspace secret key enum
+and the organization key subset it extracts from that enum. It also checks that
+configuration did not create workspace payment credentials for the workspace
+in the inheritance fixture. A target without the route leaves the additive
+endpoint table unused, reports an inherited mode as not configured and cannot
+fulfill organization webhooks. Coordinate any rollback before enabling
+inherited payments.
 
 Keep the additive table when rolling back the binary. The older release's
 `/api/health` reports `schemaFingerprintMatch: false` against the new schema.
@@ -1311,15 +1315,15 @@ An older release lists every stored field of organization audit events,
 including the credential fingerprint, a digest of encrypted values that
 carries no key material.
 
-A release that has the organization webhook route but not this switch, such
-as production `d07834db`, keeps delivering the events of inheriting workspaces.
+A release that contains the organization webhook route but not this switch
+keeps delivering the events of inheriting workspaces.
 It is not equivalent, though:
 it has no adoption refusal, so it re-opens subscription listing and adoption on
 the organization's account for inheriting workspaces, and it has no way to
 switch a workspace back. Before such a retreat switch the inheriting workspaces
 back, or do not retreat.
 
-A release without the organization webhook route, such as `d48eaaa1`,
+A release without the organization webhook route
 answers the organization webhook with `404`. The events of a fresh
 inheriting workspace then stay undelivered until Stripe stops retrying (for up
 to three days in live mode and three times over a few hours in a sandbox,

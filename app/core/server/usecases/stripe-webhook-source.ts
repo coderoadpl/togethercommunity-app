@@ -23,7 +23,7 @@ const stripeWebhookSourceAllows = (
   if (latest === null || latest.organizationId !== state.organizationId || latest.change?.to !== state.source) return false;
   const elapsed = Date.parse(state.observedAt) - Date.parse(latest.at);
   if (!(elapsed >= 0 && elapsed < PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES * 60_000)) return false;
-  return latest.change.credentialDigest !== undefined && latest.change.credentialDigest === state.credentialDigest;
+  return latest.change.sameAccountProof && latest.change.credentialDigest !== undefined && latest.change.credentialDigest === state.credentialDigest;
 };
 
 export const checkStripeWebhookSource = async (tenantId: string, admission: StripeWebhookAdmission): Promise<boolean> => {

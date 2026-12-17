@@ -327,8 +327,12 @@ describe('workspace payment source repository', () => {
       const h = await harness();
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
-      if (target === 'workspace') await h.inherit('live');
+      if (target === 'workspace') {
+        await h.inherit('live');
+        await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_previous_account', type: 'invoice.paid', objectId: 'in_previous_account', processedAt: at });
+      }
       expect(await h.switchTo(target)).toEqual(changed);
+      expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: true });
       const endpoint = target === 'organization' ? { kind: 'workspace' as const } : { kind: 'organization' as const, organizationId: h.org };
       const stripeWebhookSource = createStripeWebhookSourcePort(h.target.db);
       const eligible = () => checkStripeWebhookSource(h.tenantId, { endpoint, mode: 'live', stripeWebhookSource, secretCrypto: crypto });
@@ -360,6 +364,18 @@ describe('workspace payment source repository', () => {
         data: { group: 'payments_live', to: target, sameAccountProof: true },
       }).where(eq(organizationAuditEvents.subjectTenantId, h.tenantId));
       expect(await h.eligible()).toBe(false);
+    });
+
+    it.each(['another account', 'no key'])('refuses organization grace after an unproven return with %s', async (configuration) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      if (configuration === 'another account') await h.configureWorkspace('live', 'rk_live_other_account');
+      await h.inherit('live');
+      expect(await h.restore()).toEqual(changed);
+      expect(h.proofs).toEqual([]);
+      expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: false });
+      expect(await checkStripeWebhookSource(h.tenantId, { endpoint: { kind: 'organization', organizationId: h.org }, mode: 'live',
+        stripeWebhookSource: createStripeWebhookSourcePort(h.target.db), secretCrypto: crypto })).toBe(false);
     });
 
     it('admits organization grace only while the link has stayed unchanged since the switch', async () => {

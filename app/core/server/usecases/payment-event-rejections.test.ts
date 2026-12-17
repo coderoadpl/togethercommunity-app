@@ -214,11 +214,13 @@ describe('recordStripeWebhookOutcome', () => {
   });
 
   it('queueing fails on the first refusal, a retry queues it', async () => {
-    const { deps, store, outbox, dispatchEmail, advance } = setup();
+    const { deps, store, outbox, logger, dispatchEmail, advance } = setup();
     const enqueue = deps.emailOutbox.enqueue;
     deps.emailOutbox.enqueue = async () => { throw new Error('outbox unavailable'); };
 
-    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps)).rejects.toThrow('outbox unavailable');
+    await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
+    expect(logger.error).toHaveBeenCalledWith(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=evt_paid`);
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain('could not record outcome');
 
     expect([...store.rows.values()]).toMatchObject([{ eventId: 'evt_paid', attempts: 1, resolvedAt: null }]);
     expect(outbox.size).toBe(0);

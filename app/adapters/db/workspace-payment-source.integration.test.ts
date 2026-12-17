@@ -318,7 +318,8 @@ describe('workspace payment source repository', () => {
         .toMatchObject([{ eventId: event.id, attempts, resolvedAt: null }]);
     }
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(base.errors).toContain(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
+    expect(base.errors).toContain(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${event.id}`);
+    expect(base.errors.join(' ')).not.toContain('could not record outcome');
   });
 
   describe('webhook source grace', () => {

@@ -15,6 +15,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
+import { safeLogMessage } from '../log-safety.js';
 import type {
   Clock,
   EmailOutboxRepository,
@@ -172,7 +173,12 @@ export const recordStripeWebhookOutcome = async (
   runRecord: (operation: (transaction: PaymentEventRejectionDeps) => Promise<PaymentEventRejection | undefined>) => Promise<PaymentEventRejection | undefined> = (operation) => operation(deps),
 ): Promise<void> => {
   const rejection = await runRecord((transaction) => recordOutcome(tenant, event, outcome, transaction));
-  if (rejection !== undefined && await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  if (rejection === undefined) return;
+  try {
+    if (await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  } catch {
+    deps.logger.error(safeLogMessage(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${event.id}`));
+  }
 };
 
 export const listPaymentEventRejections = async (

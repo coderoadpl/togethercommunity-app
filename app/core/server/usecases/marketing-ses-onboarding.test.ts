@@ -280,7 +280,7 @@ describe('SES onboarding wizard', () => {
       'ses.accessKeyId': ok('first-key'), 'ses.secretAccessKey': ok('first-secret'), 'ses.region': ok('eu-central-1'),
     } };
     const second: EmailTransportBundle = { source: 'workspace', settings: settings({ identity: 'other.example.test' }), secrets: { 'ses.region': ok('eu-west-1') } };
-    const read = vi.fn(async (_tenantId: string) => first).mockResolvedValueOnce(first).mockResolvedValue(second);
+    const read = vi.fn<(tenantId: string) => Promise<EmailTransportBundle>>(async () => first).mockResolvedValueOnce(first).mockResolvedValue(second);
     const emailTransport = { read, status: async () => emailTransportStatus(first) };
     const credentials = { resolve: vi.fn(async (tenantId: string, snapshot?: EmailTransportBundle) => {
       const selected = snapshot ?? await read(tenantId);

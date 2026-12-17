@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -29,7 +29,7 @@ const renderLessonsAt = async (initialEntry = '/panel/lessons', secrets: TenantS
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
 };
 
 const referencesPayload = (courses: Array<{ courseId: string; courseName: string; publiclyVisible: boolean }>) => ({
@@ -52,6 +52,7 @@ beforeEach(() => {
       HttpResponse.json({ ok: true, data: { attachments: [] } }),
     ),
     http.get('/api/lessons/references', () => HttpResponse.json(referencesPayload([]))),
+    http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
   );
 });
 
@@ -104,6 +105,101 @@ describe('LessonsSection pagination', { timeout: 15000 }, () => {
 });
 
 describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
+  it.each(['save', 'leave'])('validates duration without truncating on %s and permits clearing it', async (mode) => {
+    const existing: CourseLesson = { id: 'lesson-1', tenantId: 't1', name: 'Intro lesson', isPreview: false, contents: [], durationMinutes: 12, legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    const requests: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        requests.push(input);
+        return HttpResponse.json({ ok: true, data: { lesson: existing } });
+      }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/lesson-1');
+    const duration = await screen.findByLabelText(en.lessons.durationLabel);
+    for (const value of ['1.5', '0', '-1']) {
+      fireEvent.change(duration, { target: { value } });
+      if (mode === 'leave' && screen.queryByRole('dialog') === null) void router.navigate({ to: '/panel/lessons' });
+      await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.studioEditor.save }));
+      await screen.findByText(en.lessons.durationInvalid);
+      expect(requests).toEqual([]);
+      expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
+      if (mode === 'leave') {
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(screen.getByRole('alert')).toHaveTextContent(en.lessons.durationInvalid);
+        await waitFor(() => expect(duration).toHaveFocus());
+      }
+    }
+    fireEvent.change(duration, { target: { value: '' } });
+    if (mode === 'leave') void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.studioEditor.save }));
+    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ durationMinutes: null })]));
+  });
+
+  it.each(['empty name', 'failed update'])('cancels Save and leave after %s', async (failure) => {
+    const existing: CourseLesson = { id: 'lesson-1', tenantId: 't1', name: 'Intro lesson', isPreview: false, contents: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    let posts = 0;
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.post('/api/lessons/update', () => { posts += 1; return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 }); }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/lesson-1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: failure === 'empty name' ? '' : 'Changed name' } });
+    void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.saveAndLeave }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.pathname).toBe('/panel/lessons/lesson-1');
+    expect(name).toHaveValue(failure === 'empty name' ? '' : 'Changed name');
+    expect(posts).toBe(failure === 'empty name' ? 0 : 1);
+    if (failure === 'empty name') {
+      await waitFor(() => expect(name).toHaveFocus());
+      expect(screen.getByRole('alert')).toHaveTextContent(en.common.requiredField);
+    } else expect(screen.getByRole('alert')).toBeVisible();
+  });
+
+  it.each([
+    { mode: 'save', rejected: false }, { mode: 'save', rejected: true },
+    { mode: 'leave', rejected: false }, { mode: 'leave', rejected: true },
+  ])('updates edits made during creation before $mode, rejected=$rejected', async ({ mode, rejected }) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let creates = 0;
+    let current: CourseLesson = { id: 'created-lesson', tenantId: 't1', name: 'Submitted name', isPreview: false, contents: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    const updates: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: creates > 0 ? [current] : [] } })),
+      http.post('/api/lessons', async () => { creates += 1; await held; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(input);
+        if (rejected) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 });
+        current = { ...current, name: input.name ?? current.name };
+        return HttpResponse.json({ ok: true, data: { lesson: current } });
+      }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/new');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.lessons.createLesson }));
+    await waitFor(() => expect(creates).toBe(1));
+    fireEvent.change(name, { target: { value: 'Newer name' } });
+    release();
+    await waitFor(() => expect(screen.getByRole('button', { name: en.lessons.createLesson })).toBeEnabled());
+    expect(router.state.location.pathname).toBe('/panel/lessons/new');
+    if (mode === 'leave') void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.lessons.createLesson }));
+    await waitFor(() => expect(updates).toEqual([{ id: current.id, name: 'Newer name', isPreview: false, contents: [], durationMinutes: null }]));
+    expect(creates).toBe(1);
+    if (rejected) {
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(router.state.location.pathname).toBe('/panel/lessons/new');
+      expect(name).toHaveValue('Newer name');
+      expect(screen.getByRole('alert')).toBeVisible();
+    } else await waitFor(() => expect(router.state.location.pathname).toBe(mode === 'leave' ? '/panel/lessons' : '/panel/lessons/created-lesson'));
+  });
+
   it('uploads an attachment directly to storage and completes the lesson record', async () => {
     const lesson: CourseLesson = {
       id: 'lesson-1',
@@ -342,7 +438,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await waitFor(() => expect(preview).toBeEnabled());
     expect(screen.getByText(en.lessons.previewHelper)).toBeInTheDocument();
     await userEvent.click(preview);
-    await userEvent.click(screen.getByRole('button', { name: en.lessons.saveLesson }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(submittedPreview).toBe(true));
   });
@@ -399,9 +495,52 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     expect(preview).toBeChecked();
     expect(preview).toBeEnabled();
     await userEvent.click(preview);
-    await userEvent.click(screen.getByRole('button', { name: en.lessons.saveLesson }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(submittedPreview).toBe(false));
+  });
+
+  it('warns before the first edit of a lesson used in several courses, sends nothing on cancel and saves after Continue', async () => {
+    const existing: CourseLesson = {
+      id: 'lesson-shared-warning',
+      tenantId: 't1',
+      name: 'Shared lesson',
+      isPreview: false,
+      contents: [],
+      legacyId: null,
+      createdAt: '2026-07-12T10:00:00.000Z',
+    };
+    const updates: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [existing] } })),
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [] } })),
+      http.get('/api/lessons/references', () => HttpResponse.json(referencesPayload([
+        { courseId: 'course-1', courseName: 'First course', publiclyVisible: false },
+        { courseId: 'course-2', courseName: 'Second course', publiclyVisible: false },
+      ]))),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const body = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(body);
+        return HttpResponse.json({ ok: true, data: { lesson: { ...existing, name: body.name ?? existing.name } } });
+      }),
+    );
+
+    await renderLessonsAt('/panel/lessons/lesson-shared-warning');
+
+    const name = await screen.findByLabelText(en.common.name);
+    await waitFor(() => expect(name).toHaveValue('Shared lesson'));
+    fireEvent.change(name, { target: { value: 'Renamed shared lesson' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent(en.studioEditor.shared({ count: 2 }));
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(updates).toEqual([]);
+    expect(name).toHaveValue('Renamed shared lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({ id: 'lesson-shared-warning', name: 'Renamed shared lesson' });
   });
 
   it('rejects malformed provider URLs with specific inline and submit messages', async () => {
@@ -529,21 +668,32 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     const { container } = await renderLessonsAt('/panel/lessons/new');
 
     await userEvent.click(screen.getByRole('combobox'));
-    await userEvent.click(await screen.findByRole('option', { name: 'HTML' }));
+    await userEvent.click(await screen.findByRole('option', { name: en.lessons.typeHtml }));
     await userEvent.click(screen.getByRole('button', { name: en.lessons.addBlock }));
 
-    const editor = await screen.findByLabelText(en.lessons.htmlLabel);
-    await user.click(editor);
+    const initialEditor = screen.getByRole('textbox', { name: en.lessons.htmlLabel });
+    expect(initialEditor).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
+    await user.click(screen.getByRole('tab', { name: en.studioEditor.source }));
+    const source = await screen.findByLabelText(en.lessons.htmlLabel);
+    expect(source).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
+    await user.click(source);
     await user.paste('<p>Safe body</p><script>window.__xss=1</script>');
-
+    expect(source).toHaveValue('<p>Safe body</p><script>window.__xss=1</script>');
+    await user.click(screen.getByRole('tab', { name: en.studioEditor.edit }));
+    const editor = screen.getByRole('textbox', { name: en.lessons.htmlLabel });
+    expect(editor).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
+    expect(editor).toHaveTextContent('Safe body');
+    expect(editor.querySelector('script')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: en.htmlEditor.toolbarBold }));
-    expect(editor).toHaveValue(
-      `<p>Safe body</p><script>window.__xss=1</script><strong>${en.htmlEditor.placeholderBold}</strong>`,
-    );
+    expect(editor.querySelector('strong')).toHaveTextContent(en.htmlEditor.placeholderBold);
 
-    await userEvent.click(screen.getByRole('tab', { name: en.htmlEditor.previewTab }));
+    await userEvent.click(screen.getByRole('tab', { name: en.studioEditor.preview }));
 
     const preview = await screen.findByTestId('html-preview');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(0);
     expect(preview).toHaveTextContent('Safe body');
     expect(preview).toHaveTextContent(en.htmlEditor.placeholderBold);
     expect(container.querySelector('[data-testid="html-preview"] script')).toBeNull();
@@ -562,7 +712,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
 
     const urlField = await screen.findByLabelText(en.lessons.linkUrlLabel);
     expect(urlField).toHaveAccessibleName(en.lessons.linkUrlLabel);
-    expect(urlField).toHaveAccessibleDescription(en.lessons.technicalFieldHint({ field: 'url' }));
+    expect(urlField).not.toHaveAccessibleDescription(en.lessons.technicalFieldHint({ field: 'url' }));
 
     await user.click(urlField);
     await user.paste('javascript:alert(1)');

@@ -1,6 +1,8 @@
 import type { MouseEvent, ReactNode } from 'react';
 import { Link as MuiLink } from '@mui/material';
-import { Link } from '@tanstack/react-router';
+import { createLink, Link } from '@tanstack/react-router';
+
+export const PanelTextLink = createLink(MuiLink);
 
 export const PanelBackLink = ({
   to,

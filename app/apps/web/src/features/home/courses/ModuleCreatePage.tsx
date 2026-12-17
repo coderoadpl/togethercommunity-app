@@ -9,7 +9,7 @@ import { useTranslations } from '../../../i18n/index.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { MutationError } from './feedback.js';
 
-const CreateModuleForm = ({ courseId, onCreated }: { courseId: string; onCreated: () => void }) => {
+const CreateModuleForm = ({ courseId, onCreated }: { courseId: string; onCreated: (moduleId: string) => void }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
@@ -18,9 +18,9 @@ const CreateModuleForm = ({ courseId, onCreated }: { courseId: string; onCreated
 
   const createModule = useMutation({
     ...actions.createModule,
-    onSuccess: async () => {
+    onSuccess: async ({ module }) => {
       await queryClient.invalidateQueries(actions.modulesInvalidates());
-      onCreated();
+      onCreated(module.id);
     },
   });
 
@@ -73,7 +73,7 @@ export const ModuleCreatePage = ({ courseId, courseName }: { courseId: string; c
     <PanelPage title={t.courses.newModule} backTo={<PanelBackLink to={`/panel/courses/${encodeURIComponent(courseId)}`}>{`← ${courseName}`}</PanelBackLink>}>
       <CreateModuleForm
         courseId={courseId}
-        onCreated={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId } })}
+        onCreated={(moduleId) => void navigate({ to: '/panel/courses/$courseId', params: { courseId }, search: { module: moduleId } })}
       />
     </PanelPage>
   );

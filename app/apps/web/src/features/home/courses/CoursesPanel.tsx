@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Avatar,
   Button,
   Chip,
   FormControl,
@@ -21,7 +22,7 @@ import { matchesQuery, SearchField, useDebouncedValue } from '../../../component
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
 import { DataValue, EntryDate } from '../../../theme.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { MutationError } from './feedback.js';
 
@@ -96,7 +97,6 @@ const CreateCourseForm = ({ onCreated }: { onCreated: (courseId: string) => void
 export const CoursesListPanel = () => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const navigate = useNavigate();
   const [archived, setArchived] = useState(false);
   const courses = useQuery(actions.coursesByStatus(archived));
   const queryClient = useQueryClient();
@@ -120,8 +120,7 @@ export const CoursesListPanel = () => {
   const moduleCount = (course: Course): number =>
     modules.data ? modules.data.modules.filter((module) => module.courseIds.includes(course.id)).length : 0;
 
-  const openCourse = (courseId: string) =>
-    void navigate({ to: '/panel/courses/$courseId', params: { courseId } });
+  const lessonCount = (course: Course) => new Set((modules.data?.modules ?? []).filter((module) => module.courseIds.includes(course.id)).flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
 
   const visibleCourses = (courses.data?.courses ?? [])
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -198,14 +197,15 @@ export const CoursesListPanel = () => {
               <PanelListRow
                 key={course.id}
                 data-testid="course-row"
-                title={course.name}
+                title={<Stack component="span" direction="row" spacing={1} sx={{ alignItems: 'center' }}><Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="">{course.name.slice(0, 1)}</Avatar>{archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</PanelTextLink>}</Stack>}
+                badges={<Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />}
                 actions={
                   archived ? (
                     <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
                       {t.courses.restore}
                     </Button>
                   ) : (
-                    <Button size="small" variant="text" onClick={() => openCourse(course.id)}>
+                    <Button size="small" variant="text" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
                       {t.courses.manage}
                     </Button>
                   )
@@ -214,7 +214,7 @@ export const CoursesListPanel = () => {
                   <>
                     <span>
                       <DataValue>{moduleCount(course)}</DataValue>{' '}
-                      {t.courses.moduleNoun({ count: moduleCount(course) })}
+                      {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? lessonCount(course) : '—'} {t.sections.lessons}
                     </span>
                     <EntryDate component="time" dateTime={course.createdAt}>
                       {formatDate(course.createdAt, language)}

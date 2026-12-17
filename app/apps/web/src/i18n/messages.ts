@@ -301,6 +301,64 @@ export interface Messages {
     suppressionLifted: string;
   };
   deletedContent: { member: string; post: string };
+  studioEditor: {
+    save: string;
+    discard: string;
+    stay: string;
+    saveAndLeave: string;
+    saveFirst: string;
+    more: string;
+    clear: string;
+    select: string;
+    danger: string;
+    preview: string;
+    edit: string;
+    source: string;
+    basics: string;
+    gives: string;
+    priceVat: string;
+    sales: string;
+    next: string;
+    share: string;
+    createSalesLink: string;
+    vatMissing: string;
+    noDelivery: string;
+    deliveryUnknown: string;
+    spaces: string;
+    readyFiles: string;
+    subscriptionChannel: string;
+    programme: string;
+    courseData: string;
+    derived: string;
+    usageUnavailable: string;
+    continue: string;
+    detachNote: string;
+    createLesson: string;
+    saveAttach: string;
+    retryAttach: string;
+    leaveLibrary: string;
+    moveChapter: string;
+    reorderHelp: string;
+    lifted: string;
+    dropped: string;
+    cancelled: string;
+    sharedEditCancelled: string;
+    embedEmpty: string;
+    unpublished: string;
+    singlePrice: string;
+    currencies: string;
+    checking: string;
+    priceUnavailable: string;
+    selected: (params: { count: number }) => string;
+    progress: (params: { done: number; total: number }) => string;
+    partial: (params: { done: number; total: number; section: string }) => string;
+    usageCount: (params: { courses: number; chapters: number }) => string;
+    shared: (params: { count: number }) => string;
+    sharedWarning: (params: { courses: string }) => string;
+    target: (params: { module: string; chapter: string }) => string;
+    attachFailed: (params: { error: string }) => string;
+    history: (params: { name: string }) => string;
+  };
   common: {
     requiredField: string;
     appName: string;
@@ -2565,7 +2623,6 @@ export interface Messages {
     editAccess: string;
     accessIssuesChip: string;
     accessIssuesUnknownChip: string;
-    accessIssuesHeading: string;
     missingCoursesLabel: string;
     missingModulesLabel: string;
     missingLessonsLabel: string;
@@ -2588,8 +2645,6 @@ export interface Messages {
     checkoutConsentsDescription: string;
     checkoutConsentsLabel: string;
     checkoutConsentsNone: string;
-    checkoutConsentsSave: string;
-    checkoutConsentsSaving: string;
     pricesEmpty: string;
     addPrice: string;
     actionsLabel: string;
@@ -2651,6 +2706,9 @@ export interface Messages {
     previousVersions: string;
     deleteVersion: string;
     downloadStatusReady: string;
+    checkoutConsentsSaving: string;
+    checkoutConsentsSave: string;
+    accessIssuesHeading: string;
   };
   access: {
     loading: string;
@@ -2730,7 +2788,6 @@ export interface Messages {
     selectModule: string;
     attaching: string;
     attachModule: string;
-    saveModule: string;
     detachModule: string;
     detaching: string;
     detachModuleConfirmTitle: string;
@@ -2816,6 +2873,7 @@ export interface Messages {
     filterAll: string;
     filterWithModules: string;
     filterWithoutModules: string;
+    saveModule: string;
   };
   lessons: {
     heading: string;
@@ -2832,6 +2890,7 @@ export interface Messages {
     noBlocks: string;
     blockTypeLabel: string;
     durationLabel: string;
+    durationInvalid: string;
     durationHelper: string;
     previewLabel: string;
     previewHelper: string;
@@ -2849,7 +2908,6 @@ export interface Messages {
     blockPreviewLabel: string;
     addBlock: string;
     saving: string;
-    saveLesson: string;
     createLesson: string;
     attachmentsHeading: string;
     attachmentsHelp: string;
@@ -2906,6 +2964,7 @@ export interface Messages {
     youtubePrivacyNote: string;
     vimeoPrivacyNote: string;
     allLessons: string;
+    saveLesson: string;
   };
   members: {
     noAccess: string;
@@ -3677,6 +3736,7 @@ export interface Messages {
     save: string;
     saving: string;
     saved: string;
+    coursesHint: string;
   };
   directMessages: {
     heading: string;

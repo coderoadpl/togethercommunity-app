@@ -10325,6 +10325,7 @@ describe('checkout consent ordering', () => {
       payloadRaw: '{}',
       signatureHeader: signatureHeader ?? '',
       webhookSecret: 'plaintext',
+      admitProviderLookup: expect.any(Function),
     });
   });
 
@@ -12047,6 +12048,7 @@ describe('staff Stripe test mode routes', () => {
       payloadRaw: '{}',
       signatureHeader: '',
       webhookSecret: 'plaintext',
+      admitProviderLookup: expect.any(Function),
     });
     expect(createOrder).not.toHaveBeenCalled();
   });
@@ -13290,9 +13292,10 @@ describe('direct public sales-link checkout', () => {
     const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}',
     });
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ ok: false, error: {
-      code: 'validation', message: 'The payment could not start because of a temporary problem. Try again in a moment.',
+      code: 'integration_unavailable', message: 'The payment could not be started; try again later',
+      details: { paymentRefusal: 'checkout_payment_unavailable' },
     } });
     expect(respond).toHaveBeenCalledOnce();
     const logged = JSON.stringify([logger.error.mock.calls, logger.warn.mock.calls]);
@@ -14074,7 +14077,8 @@ describe('workspace checkout terms collected by Stripe', () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toStrictEqual({ ok: false, error: {
       code: 'integration_unavailable',
-      message: 'The payment could not start because of a temporary problem. Try again in a moment.',
+      message: 'The payment could not be started; try again later',
+      details: { paymentRefusal: 'checkout_payment_unavailable' },
     } });
   });
 

@@ -1,11 +1,8 @@
-import { appError, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, DIRECT_CHECKOUT_PROVIDER_FAILURE, isStripeTermsUrlMissing, stripeTermsUrlMissing, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
 import { ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture } from './checkout-coupon.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
-
-const checkoutProviderFailure = (error: AppError): AppError => isStripeTermsUrlMissing(error)
-  ? stripeTermsUrlMissing() : appError(error.code, DIRECT_CHECKOUT_PROVIDER_FAILURE);
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
@@ -130,10 +127,10 @@ export const createDirectSalesLinkCheckout = async (
   let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
   if (preparedCoupon.value !== null) {
     const promotion = await ensureCheckoutCouponPromotion(tenant.id, preparedCoupon.value, deps, {
-      beforeProvider: markProviderPending, mapProviderError: checkoutProviderFailure,
+      beforeProvider: markProviderPending,
     });
     if (!promotion.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.code}`);
+      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.message}`);
       return promotion;
     }
     applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: await preparedCoupon.value.capture() };
@@ -162,7 +159,7 @@ export const createDirectSalesLinkCheckout = async (
       ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
     });
   });
-  if (!created.ok) return err(checkoutProviderFailure(created.error));
+  if (!created.ok) return created;
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
       await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);

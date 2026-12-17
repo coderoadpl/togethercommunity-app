@@ -194,6 +194,7 @@ const installSettingsBackend = (
 
   server.use(
     http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
     http.get('/api/courses', () =>
       courses === 'unavailable'
@@ -1827,6 +1828,33 @@ describe('SettingsPanel analytics', () => {
 describe('SettingsPanel shipping', () => {
   const locker = { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: 'inpost_locker' as const, active: true };
   const legacyDpd = { ...locker, id: 'legacy-dpd', label: 'Historical delivery', carrier: 'dpd', pickupPoint: 'dpd_pickup' } as const;
+
+  it('keeps archived unlocking codes visible and removable while preserving gates on unrelated rate edits', async () => {
+    const gated = { ...locker, unlockedByCouponIds: ['coupon-old'] };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [gated] });
+    server.use(http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [
+      { id: 'coupon-old', code: 'OLD', status: 'archived' }, { id: 'coupon-active', code: 'EXAMPLE', status: 'active' },
+    ] } })));
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    expect(await card.findByText(`OLD (${en.shipping.couponArchived})`)).toBeInTheDocument();
+    expect(card.getByText(en.shipping.couponsAllArchived)).toBeInTheDocument();
+    fireEvent.change(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` }), { target: { value: 'New label' } });
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }] }]));
+    const picker = card.getByRole('combobox', { name: `${en.shipping.couponOnly} 1` });
+    await userEvent.click(picker);
+    await userEvent.click(await screen.findByRole('option', { name: 'EXAMPLE' }));
+    expect(card.queryByText(en.shipping.couponsAllArchived)).not.toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-old', 'coupon-active'] }] }));
+    await waitFor(() => expect(card.getByRole('button', { name: en.common.save })).toBeEnabled());
+    await userEvent.click(card.getByRole('button', { name: `OLD (${en.shipping.couponArchived})` }));
+    await userEvent.keyboard('{Delete}');
+    expect(card.queryByText(`OLD (${en.shipping.couponArchived})`)).not.toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-active'] }] }));
+  });
 
   it.each([
     [null, ' public-map-token ', 'public-map-token'],

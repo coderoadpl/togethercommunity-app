@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Alert,
+  Autocomplete,
   Button,
   FormControl,
   FormHelperText,
@@ -39,6 +40,7 @@ type RateDraft = {
   estimateMin: string;
   estimateMax: string;
   active: boolean;
+  unlockedByCouponIds: string[];
 };
 
 type ShippingDraft = { rates: RateDraft[]; token: string };
@@ -55,11 +57,12 @@ const toDraft = (rate: StoredShippingRate): RateDraft => ({
   estimateMin: rate.deliveryEstimateDays === undefined ? '' : String(rate.deliveryEstimateDays.min),
   estimateMax: rate.deliveryEstimateDays === undefined ? '' : String(rate.deliveryEstimateDays.max),
   active: rate.active,
+  unlockedByCouponIds: rate.unlockedByCouponIds ?? [],
 });
 
 const emptyRate = (index: number): RateDraft => ({
   id: `rate-${index + 1}`, label: '', price: '0.00', freeFrom: '', vatRatePercent: '23', carrier: 'inpost', pickupPoint: 'inpost_locker',
-  estimateMin: '', estimateMax: '', active: true,
+  estimateMin: '', estimateMax: '', active: true, unlockedByCouponIds: [],
 });
 
 const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.map((rate) => {
@@ -74,6 +77,7 @@ const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.m
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
     active: rate.active,
+    ...(rate.unlockedByCouponIds.length === 0 ? {} : { unlockedByCouponIds: rate.unlockedByCouponIds }),
     ...(rate.carrier === 'furgonetka' ? { furgonetka: rate.furgonetka } : {}),
     ...(rate.estimateMin === '' && rate.estimateMax === '' ? {} : {
       deliveryEstimateDays: { min: Number(rate.estimateMin), max: Number(rate.estimateMax) },
@@ -137,6 +141,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const savedRates = (settings.data?.settings.shippingRates ?? []).map(toDraft);
   const savedToken = settings.data?.settings.inpostGeowidgetToken ?? '';
   const value = { rates: draft.rates ?? savedRates, token: draft.token ?? savedToken };
+  const coupons = useQuery({ ...actions.couponOptions, enabled: value.rates.length > 0 });
   const setRates = (rates: RateDraft[]) => {
     setInvalid(false);
     setDraft({ ...draft, rates });
@@ -194,6 +199,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 <TableCell>{t.shipping.rateEstimateMin}</TableCell>
                 <TableCell>{t.shipping.rateEstimateMax}</TableCell>
                 <TableCell>{t.shipping.rateActive}</TableCell>
+                <TableCell>{t.shipping.couponOnly}</TableCell>
                 <TableCell />
               </TableRow>
             </TableHead>
@@ -265,6 +271,25 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   <TableCell>
                     <Switch checked={rate.active} disabled={disabled} slotProps={{ input: { 'aria-label': `${t.shipping.rateActive} ${index + 1}` } }}
                       onChange={(_event, checked) => setRate(index, { active: checked })} />
+                  </TableCell>
+                  <TableCell>
+                    <Autocomplete
+                      multiple
+                      size="small"
+                      sx={{ minWidth: '14rem' }}
+                      disabled={disabled || !coupons.isSuccess}
+                      options={[...new Set([...(coupons.data?.coupons ?? []).filter((coupon) => coupon.status !== 'archived').map((coupon) => coupon.id), ...rate.unlockedByCouponIds])]}
+                      value={rate.unlockedByCouponIds}
+                      getOptionDisabled={(id) => rate.unlockedByCouponIds.length >= 20 && !rate.unlockedByCouponIds.includes(id)}
+                      getOptionLabel={(id) => {
+                        const coupon = coupons.data?.coupons.find((option) => option.id === id);
+                        return `${coupon?.code ?? id}${coupon === undefined || coupon.status === 'archived' ? ` (${t.shipping.couponArchived})` : ''}`;
+                      }}
+                      onChange={(_event, ids) => setRate(index, { unlockedByCouponIds: ids })}
+                      renderInput={(params) => <TextField {...params} label={`${t.shipping.couponOnly} ${index + 1}`} helperText={coupons.isError ? t.shipping.couponsUnavailable : t.shipping.couponOnlyHint} />}
+                    />
+                    {coupons.isSuccess && rate.unlockedByCouponIds.length > 0 && rate.unlockedByCouponIds.every((id) => !coupons.data.coupons.some((coupon) => coupon.id === id && coupon.status !== 'archived'))
+                      ? <FormHelperText error>{t.shipping.couponsAllArchived}</FormHelperText> : null}
                   </TableCell>
                   <TableCell>
                     <Button size="small" color="error" disabled={disabled} aria-label={`${t.shipping.removeRate} ${index + 1}`}

@@ -144,6 +144,16 @@ const fakeDeps = (
 });
 
 describe('testIntegration', () => {
+  it('refuses default diagnostics for blocked inherited mail without testing or sending on the platform', async () => {
+    const deps = fakeDeps([]);
+    deps.emailTransports.resolveFirst = async () => ({ outcome: 'blocked' });
+    const test = vi.spyOn(deps.email, 'test');
+    const send = vi.spyOn(deps.emailSender, 'send');
+    expect(await testIntegration(ctx('owner'), { provider: 'email' }, deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    expect(test).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('resolves checkout appearance and canonical tenant branding for the payment connection test', async () => {
     const deps = fakeDeps([]);
     deps.tenants.findSettings = async () => tenantSettingsSchema.parse({

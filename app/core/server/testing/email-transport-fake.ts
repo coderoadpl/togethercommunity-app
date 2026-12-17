@@ -39,9 +39,9 @@ export const orderedEmailTransports = (input: Pick<EmailIntegrationTransportReso
   resolveFirst: async (tenantId) => {
     for (const transport of ['ses', 'smtp', 'resend'] as const) {
       const email = await input.resolve(tenantId, transport);
-      if (email !== null) return { transport: transport === 'ses' ? 'tenant-ses' : transport, email };
+      if (email !== null) return { outcome: 'selected', transport: transport === 'ses' ? 'tenant-ses' : transport, email };
     }
-    return null;
+    return { outcome: 'workspace_empty' };
   },
 });
 

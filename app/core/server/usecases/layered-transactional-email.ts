@@ -24,7 +24,7 @@ export interface LayeredTransactionalEmailDeps {
 export const resolveTenantTransactionalTransport = async (
   tenantId: string,
   transports: EmailIntegrationTransportResolver,
-): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null> => transports.resolveFirst(tenantId);
+): ReturnType<EmailIntegrationTransportResolver['resolveFirst']> => transports.resolveFirst(tenantId);
 
 const sendWith = async (
   transport: TransactionalEmailTransport,
@@ -61,8 +61,8 @@ export const createLayeredTransactionalEmailSender = (
       return sent;
     }
     const tenant = await resolveTenantTransactionalTransport(message.tenantId, deps.transports);
-    if (tenant !== null) return sendWith(tenant.transport, tenant.email, message);
-    if (message.tenantTransportRequired === true) {
+    if (tenant.outcome === 'selected') return sendWith(tenant.transport, tenant.email, message);
+    if (tenant.outcome === 'blocked' || message.tenantTransportRequired === true) {
       return {
         ok: false,
         error: appError(

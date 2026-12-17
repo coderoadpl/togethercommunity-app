@@ -129,8 +129,8 @@ export const createEmailIntegrationTransportResolver = (input: {
     const bundle = await transport.read(tenantId);
     for (const selected of ['ses', 'smtp', 'resend'] as const) {
       const email = await input[selected].resolve(tenantId, bundle);
-      if (email !== null) return { transport: selected === 'ses' ? 'tenant-ses' : selected, email };
+      if (email !== null) return { outcome: 'selected', transport: selected === 'ses' ? 'tenant-ses' : selected, email };
     }
-    return null;
+    return { outcome: bundle.source === 'organization' ? 'blocked' : 'workspace_empty' };
   },
 });

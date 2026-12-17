@@ -89,13 +89,15 @@ only workspace credentials, preserving local readiness and secret-listing behavi
 An organization source reads only that organization's credentials: missing or
 unreadable values never fall back to dormant workspace rows. Organization SES
 credentials are withheld, including from onboarding and the SES control plane;
-SMTP and Resend remain readable. The masked secret list remains a private workspace
-inventory, not an inventory of shared credentials.
+SMTP and Resend remain readable. An organization source with no usable transport
+fails with `integration_not_configured`, never using the ordinary platform pool.
+Forced platform authentication mail and smoke sinks retain their priority. The
+masked secret list remains a private workspace inventory, not shared credentials.
 
 This is read-side support only. No e-mail source switch is available yet. Shared
 SMTP/Resend activation still requires guarded enrollment, organization-secret write
 fencing, sender-domain authorization, display-name validation, sanitized provider
-errors and refusal of platform fallback for blocked inherited configuration.
+errors and an operator enrollment policy.
 
 ## Marketing message bodies and replies
 

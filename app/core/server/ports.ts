@@ -2384,7 +2384,7 @@ export interface TransactionalEmailTransportResolver {
 
 export interface EmailIntegrationTransportResolver {
   resolve(tenantId: string, transport: EmailIntegrationTransport): Promise<EmailPort | null>;
-  resolveFirst(tenantId: string): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null>;
+  resolveFirst(tenantId: string): Promise<{ outcome: 'selected'; transport: TransactionalEmailTransport; email: EmailPort } | { outcome: 'workspace_empty' | 'blocked' }>;
 }
 
 export interface PlatformTransactionalPool {

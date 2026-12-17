@@ -103,6 +103,14 @@ const harness = (options: { transport?: boolean; perMinute?: number; perDay?: nu
 };
 
 describe('transactional M2M e-mail', () => {
+  it('refuses blocked inherited mail before enqueueing', async () => {
+    const h = harness();
+    h.deps.transports.resolveFirst = async () => ({ outcome: 'blocked' });
+    const key = apiKey();
+    expect(await sendM2mTransactionalMessage(ctx(key), key, input(), h.deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    expect(h.outbox.items).toHaveLength(0);
+  });
+
   it('enqueues a tenant-transport-only message with source attribution', async () => {
     const h = harness();
     const key = apiKey();

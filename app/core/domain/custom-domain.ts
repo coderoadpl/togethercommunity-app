@@ -128,7 +128,7 @@ const stripPort = (value: string): string => {
   return value.charCodeAt(digitsStart - 1) === CHAR_COLON ? value.slice(0, digitsStart - 1) : value;
 };
 
-const stripTrailingDots = (value: string): string => {
+export const stripTrailingDots = (value: string): string => {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === CHAR_DOT) end -= 1;
   return value.slice(0, end);

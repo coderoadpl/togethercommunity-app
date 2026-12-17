@@ -16,8 +16,10 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   API_KEY_HEADER,
   API_ROUTES,
+  PLATFORM_SIGN_IN_CLIENT_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
   SHOP_CATALOG_ROUTES,
+  SIGN_IN_CLIENT_ACTIVATION_ROUTES,
   apiKeyCreateOutputSchema,
   apiKeysShopManagementCreateOutputSchema,
   signInClientCredentialSchema,
@@ -30,7 +32,7 @@ import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema, type Env } from './env.js';
 import { publicRouteManifestEntry } from './public-route-manifest.js';
-import { requestOriginPolicy } from './request-origin-policy.js';
+import { isSafeMethod, requestOriginPolicy } from './request-origin-policy.js';
 
 const baseUrl = 'http://localhost:48730';
 const workspaceOrigin = 'http://acme.localhost:48730';
@@ -54,13 +56,13 @@ const machineCredentials = new Map<string, Record<string, string>>();
 const spanExporter = new InMemorySpanExporter();
 const tracerProvider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(spanExporter)] });
 
-const setup = (hosts = '', deploymentHosts: Partial<Pick<Env, 'APP_BASE_URL' | 'APP_CUSTOM_DOMAIN_TARGET'>> = {}) =>
+const setup = (hosts = '', overrides: Partial<Pick<Env, 'APP_BASE_URL' | 'APP_CUSTOM_DOMAIN_TARGET' | 'OIDC_PROVIDER' | 'OIDC_SIGNING_KEYS'>> = {}) =>
   createDeps(envSchema.parse({
     NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process',
     APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', OPERATOR_SECRET: operatorSecret,
     AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
     BETTER_AUTH_SECRET: 'registry-test-signing-secret-at-least-32-characters', SIGN_IN_CLIENT_HOSTS: hosts,
-    ...deploymentHosts,
+    ...overrides,
   }), { db: database.db, clock: { nowIso: () => now } });
 
 const session = (kind: AccountKind): Session => {
@@ -219,20 +221,51 @@ describe('Dormant sign-in client HTTP management', () => {
     expect(await readRegistry()).toEqual(before);
   });
 
-  it('classifies only the exact three mutations in the session origin inventory and refuses foreign origins', async () => {
+  it('classifies the five mounted mutations in the session origin inventory and refuses foreign origins', async () => {
     const before = await readRegistry();
+    const activationRoutes = [...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
     const registered = app.routes.filter(({ path, method }) => path.startsWith(listPath) && method !== 'ALL');
     expect(registered.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
-      'GET /api/sign-in-clients', 'POST /api/sign-in-clients', 'POST /api/sign-in-clients/:id/disable',
+      'GET /api/sign-in-clients', 'POST /api/sign-in-clients',
+      'POST /api/sign-in-clients/:id/activation-check', 'POST /api/sign-in-clients/:id/activation-request',
+      'POST /api/sign-in-clients/:id/disable',
       'POST /api/sign-in-clients/:id/rotate-secret',
     ]);
     expect(registered.every((route) => publicRouteManifestEntry(route) === undefined)).toBe(true);
+    const metadataCases = [{ origin: 'https://untrusted.example.test' }, {}, { authorization: 'Bearer invalid.signature' }];
+    const cookie = session('owner').cookie;
+    const expectOriginDenial = async (response: Response, route: string) => {
+      expect(response.status, route).toBe(403);
+      expect(await response.json(), route).toMatchObject({ error: { message: 'Request origin is not allowed' } });
+    };
     for (const [method, path, body] of operations().slice(1)) {
       expect(requestOriginPolicy(method, path)).toBe('session');
-      for (const metadata of [{ origin: 'https://untrusted.example.test' }, {}, { authorization: 'Bearer invalid.signature' }]) {
-        const response = await request(app, method, path, { cookie: session('owner').cookie, ...metadata }, body);
-        expect(response.status, `${method} ${path}`).toBe(403);
-        expect(await response.json()).toMatchObject({ error: { message: 'Request origin is not allowed' } });
+      for (const metadata of metadataCases) {
+        await expectOriginDenial(await request(app, method, path, { cookie, ...metadata }, body), `${method} ${path}`);
+      }
+    }
+
+    const enabledApp = buildApp(setup(allowed, { OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'lifecycle-only-fixture' }));
+    for (const route of activationRoutes) {
+      const { method } = route;
+      const path = route.path.replaceAll(/:[^/]+/g, pending.client.id);
+      const label = `${method} ${path}`;
+      if (!isSafeMethod(method)) expect(requestOriginPolicy(method, path), label).toBe('session');
+      for (const metadata of metadataCases) {
+        const headers = { cookie, ...metadata };
+        const dormant = await request(app, method, path, headers);
+        expect(dormant.status, label).toBe(404);
+        expect(await dormant.json(), label).toEqual({ ok: false, error: { code: 'not_found', message: 'OAuth endpoint not found' } });
+
+        const enabled = await request(enabledApp, method, path, headers);
+        if (isSafeMethod(method)) {
+          expect(enabled.status, label).toBe(403);
+          expect(await enabled.json(), label).toEqual({
+            ok: false, error: { code: 'forbidden', message: 'platform:sign-in-client:activate is not permitted' },
+          });
+        } else {
+          await expectOriginDenial(enabled, label);
+        }
       }
     }
     expect(await readRegistry()).toEqual(before);

@@ -18,6 +18,25 @@ const jsonResponse = (body: unknown, status = 200): Response =>
   });
 
 describe('createApiClient', () => {
+  it('uses origin-only referrers and refuses redirects for OAuth consent calls', async () => {
+    const baseUrl = 'https://api.example.test';
+    const id = 'a'.repeat(43);
+    const endpoint = `${baseUrl}/api/oauth2/consent-requests/${id}`;
+    const request = {
+      clientName: 'Example client', redirectHost: 'client.example.test', workspaceName: 'Example workspace',
+      email: 'account@example.test', scopes: ['openid'], restartTo: '/api/oauth2/authorize?prompt=consent',
+    };
+    const decision = { redirectTo: 'https://client.example.test/callback?error=access_denied' };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      expect(init).toMatchObject({ credentials: 'include', redirect: 'error', referrerPolicy: 'origin', cache: 'no-store' });
+      expect(input).toBe(init?.method === 'GET' ? endpoint : `${endpoint}/decision`);
+      return jsonResponse(init?.method === 'GET' ? request : decision);
+    };
+    const client = createApiClient({ baseUrl, fetchImpl });
+    await expect(client.getOAuth2ConsentRequest(id)).resolves.toEqual(ok(request));
+    await expect(client.decideOAuth2Consent({ id, decision: 'deny' })).resolves.toEqual(ok(decision));
+  });
+
   it('passes application key pagination and preserves the existing optional abort signal', async () => {
     const requests: Array<{ url: string; signal?: AbortSignal | null }> = [];
     const signal = new AbortController().signal;

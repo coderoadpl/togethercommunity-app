@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
 
-import { API_ROUTES } from '#core/contract/index.js';
+import { API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 interface ParityRow {
   action: string;
@@ -21,7 +22,7 @@ const analyzeCliParity = (
   program: ts.Program,
   clientPath: string,
   cliPaths: string[],
-  routeAreas: ReadonlyMap<string, string>,
+  routeTables: ReadonlyMap<string, ReadonlyMap<string, string>>,
 ): ParityRow[] => {
   const source = program.getSourceFile(clientPath);
   if (source === undefined) throw new Error(`Client source not found: ${clientPath}`);
@@ -38,8 +39,9 @@ const analyzeCliParity = (
       }
       let area = 'other';
       visit(property.initializer, (child) => {
-        if (area === 'other' && ts.isPropertyAccessExpression(child) && ts.isIdentifier(child.expression)
-          && child.expression.text === 'API_ROUTES') area = routeAreas.get(child.name.text) ?? 'other';
+        if (area === 'other' && ts.isPropertyAccessExpression(child) && ts.isIdentifier(child.expression)) {
+          area = routeTables.get(child.expression.text)?.get(child.name.text) ?? 'other';
+        }
       });
       methods.set(property.initializer, { action: property.name.text, area, cli: false });
     }
@@ -69,8 +71,11 @@ export const collectCliParity = (root = fileURLToPath(new URL('..', import.meta.
   const config = ts.parseConfigFileTextToJson(configPath, readFileSync(configPath, 'utf8'));
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
   const program = ts.createProgram([clientPath, ...cliPaths], parsed.options);
-  const routeAreas = new Map(Object.entries(API_ROUTES).map(([key, route]) => [key, route.path.split('/')[2] ?? 'other']));
-  return analyzeCliParity(program, clientPath, cliPaths, routeAreas);
+  const tables = { API_ROUTES, OAUTH2_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES };
+  const routeTables = new Map(Object.entries(tables).map(([name, routes]) => [name, new Map(
+    Object.entries(routes).map(([key, route]) => [key, route.path.split('/')[2] ?? 'other']),
+  )]));
+  return analyzeCliParity(program, clientPath, cliPaths, routeTables);
 };
 
 export const formatCliParity = (rows: ParityRow[]): string => {

@@ -570,6 +570,7 @@ export type CouponCartCheckoutValidationRequest = z.input<
 export const couponCheckoutValidationOutputSchema = z.object({
   breakdown: couponCheckoutBreakdownSchema,
   recurringDuration: couponRecurringDurationSchema,
+  unlockedShippingRates: z.array(publicShippingRateSchema).optional(),
 });
 
 export const termsConsentOutputSchema = z.object({

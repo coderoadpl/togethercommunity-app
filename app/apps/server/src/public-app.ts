@@ -113,6 +113,7 @@ import {
 
 import type { AppDeps } from './composition.js';
 import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
+import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
@@ -749,7 +750,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
 
-  const validateCartCouponRequest = async (tenantId: string, body: unknown) => {
+  const couponShippingForRequest = async (c: Context<AppVars>, tenantId: string, couponId: string) => {
+    const identity = await checkoutIdentity(c, deps);
+    if (identity?.tenantId === tenantId && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps)) return [];
+    const config = await getPaymentConfig(tenantId, deps);
+    const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
+    return unlockedCheckoutShippingRates(tenantId, couponId, deps, simulated ? 'sandbox' : 'production');
+  };
+
+  const validateCartCouponRequest = async (tenantId: string, body: unknown, c: Context<AppVars>) => {
     const parsed = couponCartCheckoutValidationRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid coupon payload', parsed.error.flatten()));
     const selection = await validateCartSelection(tenantId, parsed.data, deps, { shipping: 'ignore' });
@@ -760,7 +769,9 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const result = await validateCartCoupon(tenantId, { code: parsed.data.couponCode, email: parsed.data.email }, selection.value, {
       coupons: deps.coupons, couponRedemptions: deps.couponRedemptions, priceHistory: deps.priceHistory, clock: deps.clock, payment: deps.payment,
     });
-    return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration }) : result;
+    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenantId, result.value.coupon.id) : [];
+    return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration,
+      ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }) }) : result;
   };
 
   app.post(API_PATHS.couponCheckoutValidation, async (c) => {
@@ -768,7 +779,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
     const body: unknown = await readJson(c.req.raw);
-    if (isCheckoutCartRequest(body)) return respondPublic(await validateCartCouponRequest(tenant.value.tenant.id, body));
+    if (isCheckoutCartRequest(body)) return respondPublic(await validateCartCouponRequest(tenant.value.tenant.id, body, c));
     const parsed = couponCheckoutValidationRequestSchema.safeParse(body);
     if (!parsed.success) {
       return respondPublic(err(validation('Invalid coupon payload', parsed.error.flatten())));
@@ -802,11 +813,13 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         clock: deps.clock,
       },
     );
+    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenant.value.tenant.id, result.value.coupon.id) : [];
     return respondPublic(
       result.ok
         ? ok({
           breakdown: result.value.breakdown,
           recurringDuration: result.value.coupon.recurringDuration,
+          ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }),
         })
         : result,
     );

@@ -465,9 +465,22 @@ describe('switching the payment source end to end', () => {
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);
     const before = (await ordersOf('shared')).length;
-    expect(await deliver('workspace', 'shared', first)).toEqual(processed(true));
-    expect(await ordersOf('shared')).toHaveLength(before + 1);
-    expect(await deliver('organization', 'shared', first)).toEqual(processed(false));
+    const inactiveDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() },
+      payment: { ...deps.payment, cancelSubscription: vi.fn(deps.payment.cancelSubscription) }, dispatchOrderRefunds: vi.fn() };
+    const grantsBefore = await database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') });
+    const cancellations = JSON.stringify({ id: 'evt_inherited_cancel', type: 'customer.subscription.deleted', livemode: true,
+      data: { object: { id: 'sub_inherited', metadata: { tenantId: 'shared' }, status: 'canceled' } } });
+    const refund = JSON.stringify({ id: 'evt_inherited_refund', type: 'charge.refunded', livemode: true,
+      data: { object: { id: 'ch_inherited', metadata: { tenantId: 'shared' }, amount: 4900, amount_refunded: 4900, refunded: true } } });
+    for (const raw of [first, cancellations, refund]) expect(await deliver('workspace', 'shared', raw, inactiveDeps)).toEqual(processed(false));
+    expect(await database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') })).toEqual(grantsBefore);
+    expect(await refundJobsOf('shared')).toEqual([]);
+    expect(inactiveDeps.payment.cancelSubscription).not.toHaveBeenCalled();
+    expect(inactiveDeps.dispatchOrderRefunds).not.toHaveBeenCalled();
+    expect(inactiveDeps.logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] inherited-source tenant=shared mode=live'));
+    expect(await deliver('workspace', 'shared', first)).toEqual(processed(false));
+    expect(await ordersOf('shared')).toHaveLength(before);
+    expect(await deliver('organization', 'shared', first)).toEqual(processed(true));
     expect(await ordersOf('shared')).toHaveLength(before + 1);
 
     const second = await checkout('shared', 'second-buyer@example.test');

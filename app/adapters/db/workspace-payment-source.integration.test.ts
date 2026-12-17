@@ -321,9 +321,9 @@ describe('workspace payment source repository', () => {
   });
 
   describe('webhook source grace', () => {
-    const directions = ['organization', 'workspace'] as const;
+    const directions = ['workspace'] as const;
     const credentials = ['organization key', 'organization endpoint', 'workspace key', 'workspace signing secret', 'workspace endpoint id'] as const;
-    const switchForGrace = async (target: typeof directions[number]) => {
+    const switchForGrace = async (target: 'organization' | 'workspace') => {
       const h = await harness();
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
@@ -450,7 +450,7 @@ describe('workspace payment source repository', () => {
     });
 
     it('selects the switch of the currently linked organization', async () => {
-      const h = await switchForGrace('organization');
+      const h = await switchForGrace('workspace');
       const other = await harness();
       const [audit] = (await h.state()).organizationAudits;
       if (audit === undefined) throw new Error('Missing switch audit fixture');

@@ -321,14 +321,14 @@ const lockWorkspace = async (tx: Db, tenantId: string) => {
   return { organizationId, workspace: organizationWorkspaceSchema.parse(workspace) };
 };
 
-const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
+export const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
   .from(tenantAdmins).where(and(
     eq(tenantAdmins.tenantId, tenantId),
     eq(tenantAdmins.userId, userId),
     eq(tenantAdmins.role, 'owner'),
   )).for('share')).length === 1;
 
-const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
+export const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
   .select({ id: organizationMembers.id }).from(organizationMembers).where(and(
     eq(organizationMembers.organizationId, organizationId),
     eq(organizationMembers.userId, userId),
@@ -365,7 +365,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'linked', workspace: checked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlink: async (tenantId, input) => db.transaction(async (tx) => {
     if ((await lockOrganization(tx, input.organizationId))?.status === 'suspended') return organizationSuspended;
     const locked = await lockWorkspace(tx, tenantId);
@@ -385,7 +385,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'unlinked', workspace: locked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlinkAsWorkspaceOwner: async (tenantId, input) => db.transaction(async (tx) => {
     const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
     const lockedOrganizationId = read?.organizationId ?? null;
@@ -403,7 +403,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, reason: organizationId });
     return { status: 'unlinked', workspace, organizationId } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   list: async (organizationId) => (await db.select(workspaceColumns).from(tenants)
     .where(eq(tenants.organizationId, organizationId))
     .orderBy(asc(tenants.slug)))

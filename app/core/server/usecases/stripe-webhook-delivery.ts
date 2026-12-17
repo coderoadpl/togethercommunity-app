@@ -1,0 +1,94 @@
+import { appError, err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
+
+import { safeLogMessage } from '../log-safety.js';
+import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
+import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
+import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+
+type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
+
+const rejectStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission, logger: StripeWebhookDeps['logger']): DeliveryOutcome => {
+  const { endpoint, mode } = admission;
+  logger.error(endpoint.kind === 'workspace'
+    ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode}`
+    : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode}`);
+  return ok({ received: true, processed: false });
+};
+
+const enrichStripeWebhookDelivery = (
+  tenantId: string,
+  event: PaymentWebhookEvent,
+  deps: StripeWebhookDeps,
+  organizationCredential?: { restrictedKey: string },
+): Promise<Result<PaymentWebhookEvent, AppError>> => event.mode === undefined || deps.payment.enrichWebhookInvoice === undefined
+  ? Promise.resolve(ok(event))
+  : deps.payment.enrichWebhookInvoice(event, {
+    tenantId, mode: event.mode,
+    ...(organizationCredential === undefined ? {} : { organizationCredential }),
+    validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, invoice, deps),
+  });
+
+export const applyStripeWebhookDelivery = async (
+  tenant: Tenant,
+  verifiedEvent: PaymentWebhookEvent,
+  admission: StripeWebhookAdmission,
+  deps: StripeWebhookDeps & PaymentEventRejectionDeps,
+  organizationCredential?: { restrictedKey: string },
+): Promise<DeliveryOutcome> => {
+  const deliveryGuard = await admitStripeWebhookSource(tenant.id, admission);
+  if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
+  if (admission.endpoint.kind === 'organization' && tenant.status !== 'active') return err(notFound());
+  const fulfillmentError = (error: AppError) => admission.endpoint.kind === 'workspace'
+    ? err(error)
+    : err(appError(error.code, `Organization webhook refused: ${error.code}`));
+  const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
+  if (!enriched.ok) return fulfillmentError(enriched.error);
+  const event = enriched.value;
+  const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
+    try {
+      const recorded = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
+        if (admission.mode === 'test' && event.livemode === false) {
+          const now = deps.clock.nowIso();
+          await tx.tenantSecrets.upsert(tenant.id, {
+            id: deps.ids.nextId(), tenantId: tenant.id, key: 'stripe.testLastEventAt',
+            ...admission.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
+          });
+        }
+        let emailsQueued = false;
+        await recordStripeWebhookOutcome(tenant, event, outcome, {
+          ...deps, ...tx, ...tx.tenantReaders, dispatchEmail: () => { emailsQueued = true; },
+        });
+        return emailsQueued;
+      });
+      if (recorded) deps.dispatchEmail();
+    } catch {
+      deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
+    }
+  };
+  const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard).catch(async (cause: unknown) => {
+    await recordOutcome(err(internal()));
+    throw cause;
+  });
+  if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
+  await recordOutcome(outcome);
+  return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
+};
+
+export const routeWorkspaceStripeWebhook = async (
+  tenant: Tenant,
+  input: { mode: StripeMode; signatureHeader: string; payloadRaw: string },
+  deps: StripeWebhookDeps & PaymentEventRejectionDeps & Pick<StripeWebhookAdmission, 'secretCrypto' | 'stripeWebhookSource'> & {
+    payment: PaymentProvider;
+    secretResolver: TenantSecretResolver;
+  },
+): Promise<DeliveryOutcome> => {
+  await deps.authPort.initialize();
+  const { mode } = input;
+  const webhookSecret = await deps.secretResolver.resolve(tenant.id, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
+  if (!webhookSecret.ok) return webhookSecret;
+  const event = await deps.payment.verifyWebhookEvent({ ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value });
+  if (!event.ok) return event;
+  const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, ...deps };
+  return applyStripeWebhookDelivery(tenant, { ...event.value, mode }, admission, deps);
+};

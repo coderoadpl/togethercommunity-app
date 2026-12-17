@@ -63,6 +63,7 @@ import type {
   TenantRepository,
   ThreadSubscriptionRepository,
 } from '../ports.js';
+import { minutesBefore } from '../time.js';
 import { avatarUrlsFor, type AvatarUrlMap } from './avatar.js';
 import {
   accessibleLessonIds,
@@ -101,9 +102,6 @@ export interface CommunityDeps {
   clock: Clock;
   avatarSources: AvatarSourceReader;
 }
-
-const minutesBefore = (iso: string, minutes: number): string =>
-  new Date(Date.parse(iso) - minutes * 60_000).toISOString();
 
 interface DisplayNameIdentity {
   name?: string | null;

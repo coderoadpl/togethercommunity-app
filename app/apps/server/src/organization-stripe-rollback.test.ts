@@ -6,12 +6,14 @@ import { createOrganizationStripeRepository } from '#adapters/db/organization-st
 import { createTenantSecretRepository } from '#adapters/db/repositories.js';
 import * as schema from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { ok } from '#core/domain/index.js';
+import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
+import { ok, organizationAuditEventSchema } from '#core/domain/index.js';
 import type { OrganizationCtx } from '#core/server/context.js';
 import type { PaymentProvider } from '#core/server/ports.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
+import { switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
-// Literal copies of what the production release (d48eaaa1) parses when it reads organization secret and audit rows; importing the current schemas would prove nothing.
+// Literal copies of what release d48eaaa1 parses when it reads organization secret and audit rows (unchanged in production d07834db); importing the current schemas would prove nothing.
 const previousRelease = (() => {
   const organizationAuditEventKindSchema = z.enum([
     'organization.created',
@@ -124,7 +126,7 @@ const previousRelease = (() => {
 const at = '2026-11-25T12:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 26).toString('base64'));
 
-describe('organization Stripe rollback to production d48eaaa1', () => {
+describe('organization Stripe rollback to d48eaaa1 and production d07834db', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
   beforeAll(async () => {
     database = await createTestDatabase('together_orgstripe_rollback_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
@@ -144,7 +146,7 @@ describe('organization Stripe rollback to production d48eaaa1', () => {
     }).success).toBe(false);
   });
 
-  it('produces organization secret and audit rows the previous release parses, without storing workspace payment credentials', async () => {
+  it('keeps organization credentials and payment switch audits readable on rollback', async () => {
     let next = 0;
     const payment: PaymentProvider = {
       probeOrganizationStripePermissions: async () => ok([{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }]),
@@ -161,18 +163,30 @@ describe('organization Stripe rollback to production d48eaaa1', () => {
     };
     for (const mode of ['live', 'test'] as const) {
       expect(await configureOrganizationStripe(ctx, { organizationId: 'org-1', mode, restrictedKey: `rk_${mode}_private_value` }, deps)).toMatchObject({ ok: true });
-      await db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
+      expect(await switchOrganizationWorkspacePaymentSource(ctx, { organizationId: 'org-1', tenantId: 'acme', group: `payments_${mode}`, source: 'organization' }, {
+        ...deps, workspacePaymentSources: createWorkspacePaymentSourceRepository(db), baseDomain: 'example.test', singleTenantMode: false,
+      })).toEqual(ok({ changed: true }));
     }
     expect(await db.select().from(schema.organizationStripeEndpoints)).toHaveLength(2);
     const secrets = (await db.select().from(schema.organizationSecrets)).filter((row) => row.organizationId === 'org-1');
     const orgAudits = async () => (await db.select().from(schema.organizationAuditEvents)).filter((row) => row.organizationId === 'org-1');
     const audits = await orgAudits();
     expect(secrets).toHaveLength(2);
-    expect(audits).toHaveLength(2);
+    expect(audits.filter((row) => row.kind === 'stripe.credential_configured')).toHaveLength(2);
     for (const row of secrets) expect(previousRelease.organizationSecretSchema.safeParse(row).success).toBe(true);
     for (const row of audits) expect(previousRelease.organizationAuditEventSchema.safeParse(row).success).toBe(true);
     expect(secrets.map((row) => row.key).sort()).toEqual(['stripe.restrictedKey', 'stripe.testRestrictedKey']);
-    expect(audits.every((row) => row.kind === 'stripe.credential_configured')).toBe(true);
+    const switches = audits.filter((row) => row.kind === 'config_source.changed');
+    expect(switches.map((row) => row.data['group']).sort()).toEqual(['payments_live', 'payments_test']);
+    for (const row of switches) {
+      const credentialDigest = row.data['credentialDigest'];
+      expect(credentialDigest).toEqual(expect.stringMatching(/^[a-f0-9]{64}$/));
+      const publicData = { group: row.data['group'], from: 'workspace', to: 'organization', sameAccountProof: false };
+      expect(organizationAuditEventSchema.parse(row).data).toEqual(publicData);
+      expect(previousRelease.organizationAuditEventSchema.parse(row)).toEqual({
+        ...row, subjectTenantId: 'acme', data: { ...publicData, credentialDigest },
+      });
+    }
     const sources = (await db.select().from(schema.tenantConfigSources)).filter((row) => row.tenantId === 'acme');
     expect(sources).toHaveLength(2);
     const tenantSecrets = createTenantSecretRepository(db);

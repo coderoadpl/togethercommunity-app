@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -92,6 +92,7 @@ import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
+import { inheritedConfigurationNotice, paymentSourceChangeText, withPaymentSourceReason, workspacePaymentSourcesText } from './payment-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
 import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
@@ -1236,6 +1237,26 @@ tenant
       emit(await ctx.api.unlinkTenantFromOrganization(), ctx.json, (data) =>
         `${data.changed ? 'unlinked' : 'not linked'}: ${data.workspace.name} (${data.workspace.slug})`,
       );
+    }),
+  );
+
+const configSource = tenant.command('config-source').description('Where the active tenant takes its payment configuration from');
+configSource
+  .command('list')
+  .description('Show the organization and the source of both payment modes (staff with secret access)')
+  .action(
+    withInput(z.tuple([noOptionsSchema]), async (ctx) => {
+      emit(withPaymentSourceReason(await ctx.api.getWorkspacePaymentSources(), ctx.json), ctx.json, workspacePaymentSourcesText);
+    }),
+  );
+configSource
+  .command('set')
+  .description('Switch a payment mode back to the workspace configuration on the same Stripe account (direct owners only)')
+  .requiredOption('--group <group>', 'payments_live or payments_test')
+  .requiredOption('--source <source>', 'workspace')
+  .action(
+    withInput(z.tuple([workspacePaymentSourceInputSchema]), async (ctx, [input]) => {
+      emit(withPaymentSourceReason(await ctx.api.restoreWorkspacePaymentSource(input), ctx.json), ctx.json, paymentSourceChangeText);
     }),
   );
 
@@ -5041,8 +5062,10 @@ stripe
   .description('Store a restricted key and register the tenant webhook')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [restrictedKey]) => {
-      emit(await ctx.api.configureStripe({ restrictedKey }), ctx.json, (data) =>
-        `configured Stripe in ${data.mode} mode\nwebhook ${data.webhookUrl}`,
+      const configured = await ctx.api.configureStripe({ restrictedKey });
+      const notice = configured.ok && !ctx.json ? await inheritedConfigurationNotice(ctx.api, configured.value.mode) : null;
+      emit(configured, ctx.json, (data) =>
+        `configured Stripe in ${data.mode} mode\nwebhook ${data.webhookUrl}${notice === null ? '' : `\n${notice}`}`,
       );
     }),
   );
@@ -5066,7 +5089,9 @@ stripeTestMode.command('status').action(withInput(z.tuple([noOptionsSchema]), as
 }));
 stripeTestMode.command('configure <restrictedKey>').action(
   withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [restrictedKey]) => {
-    emit(await ctx.api.configureStripe({ restrictedKey, mode: 'test' }), ctx.json, (data) => `configured Stripe test mode\nwebhook ${data.webhookUrl}`);
+    const configured = await ctx.api.configureStripe({ restrictedKey, mode: 'test' });
+    const notice = configured.ok && !ctx.json ? await inheritedConfigurationNotice(ctx.api, 'test') : null;
+    emit(configured, ctx.json, (data) => `configured Stripe test mode\nwebhook ${data.webhookUrl}${notice === null ? '' : `\n${notice}`}`);
   }),
 );
 stripeTestMode.command('remove').action(withInput(z.tuple([noOptionsSchema]), async (ctx) => {

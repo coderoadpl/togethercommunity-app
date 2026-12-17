@@ -5,6 +5,8 @@ import { randomInt } from 'node:crypto';
 
 import {
   adoptionRefusal,
+  appError,
+  internal,
   checkoutShippingFromStripe,
   checkoutBillingFromStripe,
   err,
@@ -31,6 +33,7 @@ import {
   type PaymentRefundCoverage,
   stripeDisputeObjectSchema,
   stripeInvoiceObjectSchema,
+  stripeWebhookEndpointProofSchema,
   stripeWebhookOwnershipSchema,
   organizationStripeMetadataTenantIds,
   stripeSubscriptionObjectSchema,
@@ -57,7 +60,7 @@ import {
  * the owner sees "Stripe rejected the request: <reason>", never a raw stack.
  */
 const asDiagnostic = (prefix: string, cause: unknown): AppError =>
-  validation(`${prefix}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  validation(`${prefix}: ${redactProviderCredentials(cause instanceof Error ? cause.message : String(cause))}`);
 
 const alreadySettledCancelSchema = stripeCancelErrorSchema;
 
@@ -91,6 +94,8 @@ export interface StripePaymentProviderConfig {
 export const STRIPE_WEBHOOK_EVENTS = STRIPE_WEBHOOK_EVENT_TYPES satisfies readonly Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 
 export const STRIPE_WEBHOOK_API_VERSION: Stripe.LatestApiVersion = '2025-09-30.clover';
+
+const workspaceWebhookProofUnavailable = () => err(validation('Stripe rejected workspace webhook proof'));
 
 type CreateCheckoutSessionRequest = Parameters<PaymentProvider['createCheckoutSession']>[0];
 type EnsureCouponRequest = Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0];
@@ -326,6 +331,10 @@ const toCheckoutSessionEvent = (
   },
 });
 
+const mostRecentInvoicePayment = (payments: ReturnType<typeof stripeInvoiceObjectSchema.parse>['payments']) =>
+  payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
+    || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
+
 const toInvoiceEvent = (eventId: string, type: string, object: unknown): PaymentWebhookEvent | null => {
   const invoice = stripeInvoiceObjectSchema.safeParse(object);
   if (!invoice.success) return null;
@@ -334,10 +343,7 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
     idOrNull(invoice.data.parent?.subscription_details?.subscription);
   const amount = type === 'invoice.paid' ? invoice.data.amount_paid : invoice.data.amount_due;
   const linePeriodEnd = invoice.data.lines?.data[0]?.period?.end;
-  const payment = invoice.data.payments?.data.toSorted((left, right) =>
-    Number(right.status === 'paid') - Number(left.status === 'paid')
-      || (right.created ?? 0) - (left.created ?? 0),
-  )[0]?.payment;
+  const payment = mostRecentInvoicePayment(invoice.data.payments);
   return {
     id: eventId,
     type,
@@ -475,7 +481,7 @@ const REFUND_PROBE_CHECK = { resource: 'Charges and Refunds', permission: 'write
 const refundProbePermissionMissing = (failure: { code?: string | undefined; message?: string | undefined }): boolean =>
   failure.code === 'more_permissions_required' || stripePermissionMissing({ code: failure.code, message: failure.message });
 
-const organizationEndpointMissing = (cause: unknown): boolean =>
+const webhookEndpointMissing = (cause: unknown): boolean =>
   cause instanceof Stripe.errors.StripeInvalidRequestError && cause.statusCode === 404 && cause.code === 'resource_missing';
 
 const probeRefundPermission = async (client: Stripe, metadata: Record<string, string>): Promise<StripePermissionCheck> => {
@@ -485,10 +491,12 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
   } catch (cause) {
     const parsed = stripeCancelErrorSchema.safeParse(cause);
     const failure = parsed.success ? parsed.data : {};
-    if (refundProbePermissionMissing(failure)) return { ...REFUND_PROBE_CHECK, status: 'missing', detail: failure.message ?? 'Stripe refused the refund permission' };
+    if (refundProbePermissionMissing(failure)) {
+      return { ...REFUND_PROBE_CHECK, status: 'missing', detail: redactProviderCredentials(failure.message ?? 'Stripe refused the refund permission') };
+    }
     if (failure.statusCode === 404 && failure.code === 'resource_missing') return { ...REFUND_PROBE_CHECK, status: 'ok' };
     const detail = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
-    return { ...REFUND_PROBE_CHECK, status: 'error', detail };
+    return { ...REFUND_PROBE_CHECK, status: 'error', detail: redactProviderCredentials(detail) };
   }
   return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
 };
@@ -597,7 +605,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const detail = parsed.success && parsed.data.message !== undefined
           ? parsed.data.message : cause instanceof Error ? cause.message : String(cause);
         const missing = stripePermissionMissing({ ...(parsed.success ? parsed.data : {}), message: detail });
-        return { resource, permission, status: missing ? 'missing' : 'error', detail };
+        return { resource, permission, status: missing ? 'missing' : 'error', detail: redactProviderCredentials(detail) };
       };
       const probe = async (resource: StripePermissionCheck['resource'], permission: StripePermissionCheck['permission'], operation: () => Promise<void>): Promise<void> => {
         try {
@@ -726,9 +734,27 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
         return ok({ accessible: organizationEndpointMatches(endpoint, input) });
       } catch (cause) {
-        return organizationEndpointMissing(cause)
+        return webhookEndpointMissing(cause)
           ? ok({ accessible: false })
           : err(validation('Stripe rejected organization webhook proof'));
+      }
+    },
+    checkWorkspaceWebhookEndpoint: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const parsed = stripeWebhookEndpointProofSchema.safeParse(
+          await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId),
+        );
+        if (!parsed.success) return workspaceWebhookProofUnavailable();
+        const endpoint = parsed.data;
+        return ok({ accessible: endpoint.id === input.webhookEndpointId && endpoint.metadata['tenantId'] === input.tenantId
+          && endpoint.metadata['organizationId'] === undefined && endpoint.livemode === (input.mode === 'live')
+          && endpoint.status === 'enabled' && endpoint.url === input.webhookUrl
+          && STRIPE_WEBHOOK_EVENTS.every((type) => endpoint.enabled_events.includes(type)) });
+      } catch (cause) {
+        return webhookEndpointMissing(cause)
+          ? ok({ accessible: false })
+          : workspaceWebhookProofUnavailable();
       }
     },
     deleteOrganizationWebhookEndpoint: async (input) => {
@@ -738,7 +764,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         endpoint = await webhookEndpoints.retrieve(input.webhookEndpointId);
       } catch (cause) {
-        return organizationEndpointMissing(cause)
+        return webhookEndpointMissing(cause)
           ? ok({ deleted: true, absent: true })
           : err(validation('Stripe rejected organization webhook cleanup'));
       }
@@ -747,7 +773,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
       } catch (cause) {
-        return organizationEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
+        return webhookEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
       }
     },
     listOrganizationWebhookEndpoints: async (input) => {
@@ -776,7 +802,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
     },
     retrieveStripeSubscription: async (tenantId, subscriptionId) => {
-      const client = await clientFor(tenantId);
+      const client = await clientFor(tenantId, 'live', config.workspaceResolver);
       if (!client.ok) return client;
       let raw: unknown;
       try {
@@ -807,7 +833,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }));
     },
     listStripeSubscriptions: async (tenantId, input) => {
-      const client = await clientFor(tenantId);
+      const client = await clientFor(tenantId, 'live', config.workspaceResolver);
       if (!client.ok) return client;
       try {
         const page = await client.value.subscriptions.list({
@@ -941,8 +967,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe could not expire the session', cause));
       }
     },
-    cancelSubscription: async (input) => {
-      const client = await clientFor(input.tenantId, input.mode);
+    cancelSubscription: async (input, credential) => {
+      const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
         await client.value.subscriptions.cancel(
@@ -1054,32 +1080,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return ok({ ...toCheckoutSessionEvent(event.id, event.type, event.data.object), ...tenantMetadata, livemode: event.livemode });
       }
       if (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed') {
-        const invoice = stripeInvoiceObjectSchema.safeParse(event.data.object);
+        const invoice = stripeInvoiceObjectSchema.safeParse(object);
         if (invoice.success) {
-          const mappedInvoice = toInvoiceEvent(event.id, event.type, invoice.data);
-          if (mappedInvoice !== null && input.validateInvoiceTenant !== undefined) {
-            const ownershipCheck = await input.validateInvoiceTenant({ ...mappedInvoice, ...tenantMetadata, livemode: event.livemode });
-            if (!ownershipCheck.ok) return ownershipCheck;
-            if (ownershipCheck.value === 'foreign') return ok({ ...bareEvent, foreignTenant: true });
-            if (ownershipCheck.value === 'conflict') return ok({ ...mappedInvoice, ...tenantMetadata, livemode: event.livemode });
-            // Checkout may commit after this lookup; an unenriched invoice must stay ignored for this delivery.
-            if (ownershipCheck.value === 'unknown') return ok({ ...mappedInvoice, invoice: null, ...tenantMetadata, livemode: event.livemode });
-          }
-          let payments = invoice.data.payments;
-          if (input.tenantId !== null && (payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
-            const paymentClient = await webhookClientFor(input.tenantId, input.mode, input.credentialSource);
-            if (!paymentClient.ok) return paymentClient;
-            const retrieved = stripeInvoiceObjectSchema.parse(await paymentClient.value.invoices.retrieve(
-              invoice.data.id,
-              { expand: ['payments'] },
-            ));
-            if (retrieved.id !== invoice.data.id || retrieved.payments == null) {
-              throw new Error('Stripe invoice lookup returned no matching payment list');
-            }
-            payments = retrieved.payments;
-          }
-          const mapped = toInvoiceEvent(event.id, event.type, { ...invoice.data, payments });
-          if (mapped) return ok({ ...mapped, ...tenantMetadata, livemode: event.livemode });
+          const mapped = toInvoiceEvent(event.id, event.type, invoice.data);
+          if (mapped !== null) return ok({
+            ...mapped, ...tenantMetadata, livemode: event.livemode,
+            ...((invoice.data.payments?.data.length ?? 0) === 0 ? { invoiceNeedsPaymentLookup: true as const } : {}),
+          });
         }
       }
       if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
@@ -1108,6 +1115,33 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (mapped) return ok({ ...mapped, ...tenantMetadata, livemode: event.livemode });
       }
       return ok(bareEvent);
+    },
+    enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, invoice, ...bare }, input) => {
+      const event = invoice === undefined ? bare : { ...bare, invoice };
+      if (invoice == null || event.objectId === null || event.foreignTenant === true) return ok(event);
+      if (input.validateInvoiceTenant !== undefined) {
+        const ownership = await input.validateInvoiceTenant(event);
+        if (!ownership.ok) return ownership;
+        if (ownership.value === 'foreign') return ok({ ...bare, foreignTenant: true });
+        if (ownership.value === 'conflict') return ok(event);
+        if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
+      }
+      if (invoiceNeedsPaymentLookup !== true || event.livemode !== (input.mode === 'live')) return ok(event);
+      const message = 'Stripe invoice enrichment failed';
+      try {
+        const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
+        if (!client.ok) return err(appError(client.error.code, message));
+        const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.invoices.retrieve(event.objectId, { expand: ['payments'] }));
+        if (!retrieved.success || retrieved.data.id !== event.objectId || retrieved.data.payments == null) return err(internal(message));
+        const payment = mostRecentInvoicePayment(retrieved.data.payments);
+        return ok({ ...event, invoice: {
+          ...invoice,
+          chargeId: idOrNull(payment?.charge) ?? invoice.chargeId ?? null,
+          paymentIntentId: idOrNull(payment?.payment_intent) ?? invoice.paymentIntentId ?? null,
+        } });
+      } catch {
+        return err(internal(message));
+      }
     },
   };
 };

@@ -34,7 +34,6 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'ensureMember',
   'hasStripeTestSession',
   'fulfillStripeWebhook',
-  'recordStripeWebhookOutcome',
   'getCheckoutSessionStatus',
   'getPaymentConfig',
   'getPlayableLesson',
@@ -54,6 +53,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'resolveIdentity',
   'resolveSignInMethods',
   'resolveTenant',
+  'routeWorkspaceStripeWebhook',
   'startCheckoutSession',
   'testCheckoutRejection',
   'type PaymentWebhookEvent',
@@ -62,7 +62,6 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'validateCartSelection',
   'validateCheckoutSelection',
   'validateCouponForCheckout',
-  'validateStripeInvoiceTenant',
   'validateTermsConsent',
 ].sort();
 

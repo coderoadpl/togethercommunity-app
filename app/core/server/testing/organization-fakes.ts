@@ -287,7 +287,7 @@ export const createOrganizationFakes = (
   return {
     repositories: { organizations, organizationMembers, organizationAudit, organizationWorkspaces, organizationSecrets, tenantConfigSources,
       organizationStripe: createOrganizationStripeFake().repository,
-      organizationStripeWebhook: { isInheriting: async () => false, findOwners: async () => [] },
+      organizationStripeWebhook: { findOwners: async () => [] },
     },
     authPort,
     organizationRows,

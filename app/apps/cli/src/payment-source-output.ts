@@ -10,6 +10,8 @@ import {
   type WorkspacePaymentSources,
 } from '#core/domain/index.js';
 
+import { terminalSafeText } from './output.js';
+
 export const withPaymentSourceReason = <T>(result: Result<T, AppError>, json: boolean): Result<T, AppError> => {
   if (json || result.ok) return result;
   const parsed = paymentSourceErrorDetailsSchema.safeParse(result.error.details);
@@ -22,7 +24,7 @@ export const paymentSourceChangeText = (value: PaymentSourceChange): string =>
 const configured = (value: boolean) => value ? 'configured' : 'not configured';
 
 export const workspacePaymentSourcesText = (value: WorkspacePaymentSources): string => [
-  `organization: ${value.organization === null ? '(none)' : `${value.organization.name} (${value.organization.slug})`}`,
+  `organization: ${value.organization === null ? '(none)' : `${terminalSafeText(value.organization.name)} (${terminalSafeText(value.organization.slug)})`}`,
   ...value.payments.map((entry) =>
     `${entry.group}\t${entry.source}\tworkspace ${configured(entry.workspaceConfigured)}\tin force ${configured(entry.effectiveConfigured)}`),
 ].join('\n');

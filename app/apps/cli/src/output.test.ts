@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { err, ok, type AppError, type Result } from '#core/domain/index.js';
 
 import { emit, orderStatusLabel, terminalSafeJson, terminalSafeText } from './output.js';
+import { workspacePaymentSourcesText } from './payment-source-output.js';
 
 let stdout: string[];
 let stderr: string[];
@@ -213,4 +214,13 @@ describe('terminalSafeText', () => {
       .toBe(String.raw`a\u0000\u0007\u0009\u000a\u001b\u007f\u0080\u009b\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069\\z`);
     expect(terminalSafeText('shop:catalog:read \u00e9\u{1F600} \u200d')).toBe('shop:catalog:read \u00e9\u{1F600} \u200d');
   });
+});
+
+it('escapes organization names and slugs in payment source text without altering JSON output', () => {
+  const value = { organization: { name: 'Holding\nforged\u001b[31m', slug: 'holding\n\u0007' }, payments: [] };
+  emitResult(ok(value), false, workspacePaymentSourcesText);
+  expect(stdout).toEqual(['organization: Holding\\nforged\\u001b[31m (holding\\n\\u0007)']);
+  stdout.length = 0;
+  emitResult(ok(value), true, workspacePaymentSourcesText);
+  expect(stdout).toEqual([JSON.stringify({ ok: true, data: value })]);
 });

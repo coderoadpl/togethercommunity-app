@@ -4464,6 +4464,8 @@ export const pl: Messages = {
     homeSpaceHint:
       'Do wyboru są tylko aktywne przestrzenie widoczne publicznie. Bez przestrzeni startowej odwiedzający zobaczą same kafelki.',
     coursesHeading: 'Kursy widoczne publicznie',
+    coursesHint:
+      'Zaznaczone kursy zobaczą odwiedzający bez logowania. Lekcje pozostają zablokowane do zakupu.',
     coursesEmpty: 'Nie masz jeszcze żadnego kursu.',
     coursesLoading: 'Ładowanie kursów…',
     save: 'Zapisz dostęp publiczny',

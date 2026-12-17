@@ -4407,6 +4407,8 @@ export const en: Messages = {
     homeSpaceHint:
       'Only active publicly readable spaces can be picked. Without one, visitors land on the tiles alone.',
     coursesHeading: 'Publicly visible courses',
+    coursesHint:
+      'Checked courses show up for visitors who are not signed in. Lessons stay locked until purchase.',
     coursesEmpty: 'You have no courses yet.',
     coursesLoading: 'Loading courses…',
     save: 'Save public access',

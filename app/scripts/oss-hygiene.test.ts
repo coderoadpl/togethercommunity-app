@@ -292,7 +292,7 @@ describe('OSS hygiene Git data boundary', () => {
     expect(scanLines(change.lines, custom).map((finding) => finding.detector)).toEqual(allowed ? [] : ['unscanned-content']);
     const policyPath = join(root, 'fixture-policy.json');
     writeFileSync(policyPath, JSON.stringify(custom));
-    const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json', '--policy', policyPath], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json', '--policy', policyPath], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
     expect(result.status, result.stderr).toBe(allowed ? 0 : 1);
     expect(JSON.parse(result.stdout).skipped).toEqual(change.skipped);
   });
@@ -351,7 +351,7 @@ describe('OSS hygiene Git data boundary', () => {
     expect(aiInput).toContain(reference);
     expect(aiInput).toContain(new TextDecoder('utf-16le').decode(data));
     for (const args of [['--diff', base, head], ['--tree', head]]) {
-      const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), ...args, '--json'], { cwd: root, encoding: 'utf8' });
+      const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), ...args, '--json'], { cwd: root, encoding: 'utf8' });
       expect(result.status, result.stderr).toBe(1);
       expect(JSON.parse(result.stdout).findings.map((finding: { detector: string }) => finding.detector)).toEqual(expect.arrayContaining(['secret-reference', 'ipv4', 'home-path']));
     }
@@ -389,7 +389,7 @@ describe('OSS hygiene Git data boundary', () => {
     const change = collectDiff(root, base, head);
     expect(scanLines(change.lines, policy)).toEqual([]);
     expect(change.lines.filter((line) => line.path === 'encoded.txt' && line.text !== '')).toEqual([]);
-    const result = spawnSync('bun', [join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json'], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), '--diff', base, head, '--json'], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
     expect(result.status, result.stderr).toBe(0);
   });
 

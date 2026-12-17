@@ -134,11 +134,14 @@ At least one Actions secret named `CLAUDE_CODE_OAUTH_TOKEN_1` through
 `CLAUDE_CODE_OAUTH_TOKEN_7` must be available; later slots are optional. No hosting
 credentials are needed. `OSS_HYGIENE_PRIVATE_TERMS` is optional.
 
-After live pass, block, fork, privacy, missing-capacity and matrix rehearsals, add
+After the workflow is on both protected branches and live pass, block, fork,
+privacy, missing-capacity and matrix rehearsals pass, a maintainer adds
 `oss-hygiene-deterministic` and `oss-hygiene-ai` to each protected branch's required
-checks, with branches required to be up to date. The manifest declares these checks;
-it does not change repository settings. A ruleset-level required workflow sourced
-from the default branch is a separate maintainer configuration step.
+checks, with branches required to be up to date. A follow-up change declares both
+names in the dispatch manifest and required-check snapshot together with derivation
+support for their producer. The manifest does not change repository settings. A
+ruleset-level required workflow sourced from the default branch is a separate
+maintainer configuration step.
 
 These checks reduce accidental disclosure, not prove absence. Visual content of
 images is not inspected. Encoded values, archives, unfamiliar provider naming,

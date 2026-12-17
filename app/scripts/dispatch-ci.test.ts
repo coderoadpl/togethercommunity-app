@@ -88,8 +88,8 @@ describe('dispatch-ci manifest', () => {
     expect(committed.serviceContainerStepPrefix).toBe('Start service container');
     expect(committed.advisorySteps).toEqual([advisoryStep]);
     expect(expectedRequiredChecks(committed)).toEqual({
-      staging: ['dispatch-ci', 'oss-hygiene-deterministic', 'oss-hygiene-ai', 'ai-review', 'staging-freeze'],
-      main: ['dispatch-ci', 'oss-hygiene-deterministic', 'oss-hygiene-ai', 'ai-review', 'promotion-guard'],
+      staging: ['dispatch-ci', 'ai-review', 'staging-freeze'],
+      main: ['dispatch-ci', 'ai-review', 'promotion-guard'],
     });
   });
 

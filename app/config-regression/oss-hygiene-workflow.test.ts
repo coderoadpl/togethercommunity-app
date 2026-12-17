@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -34,7 +34,20 @@ const block = JSON.stringify({ verdict: 'block', findings: [{ path: 'example.txt
 const event = (same = true, changes: Record<string, unknown> = {}, action = 'opened') => ({
   action, changes, pull_request: { head: { repo: { full_name: same ? 'example/product' : 'example/fork' } }, base: { repo: { full_name: 'example/product' } } },
 });
-const runShell = (script: string, env: Record<string, string>) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: root, env: { ...process.env, ...env }, encoding: 'utf8' });
+const tsxLoader = import.meta.resolve('tsx');
+const runShell = (script: string, env: Record<string, string>) => {
+  const directory = mkdtempSync(join(tmpdir(), 'hygiene-runtime-'));
+  try {
+    writeFileSync(join(directory, 'bun'), '#!/bin/sh\nexec "$OSS_HYGIENE_TEST_NODE" --import "$OSS_HYGIENE_TEST_TSX" "$@"\n', { mode: 0o755 });
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      cwd: root,
+      env: { ...process.env, ...env, PATH: `${directory}:${process.env.PATH ?? ''}`, OSS_HYGIENE_TEST_NODE: process.execPath, OSS_HYGIENE_TEST_TSX: tsxLoader },
+      encoding: 'utf8',
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
 
 const changeFixture = (patches: Change['patches']): Change => ({
   lines: [], patches, transient: [], messages: 'Generic contribution\n', pullRequest: 'Generic title\nGeneric body\n', skipped: [], paths: patches.map((patch) => patch.path),
@@ -277,7 +290,7 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     const output = join(directory, 'output');
     writeFileSync(join(directory, 'oss-hygiene-manifest.json'), JSON.stringify(['example.txt']));
     writeFileSync(execution, JSON.stringify([{ type: 'result', subtype: 'success', structured_output: JSON.parse(raw) }]));
-    const result = spawnSync('bun', [join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
+    const result = spawnSync(process.execPath, ['--import', tsxLoader, join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
       encoding: 'utf8', env: { ...process.env, RAW: marker, EXECUTION_FILE: execution, TRY_OUTCOME: 'success', RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
     });
     expect(result.status, result.stderr).toBe(0);

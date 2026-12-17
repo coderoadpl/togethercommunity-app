@@ -33,14 +33,6 @@
   "separateRequiredChecks": {
     "staging": [
       {
-        "name": "oss-hygiene-deterministic",
-        "reason": "Independent public-contribution hygiene verdict on every push and pull request edit."
-      },
-      {
-        "name": "oss-hygiene-ai",
-        "reason": "Independent semantic public-contribution hygiene verdict on every push and pull request edit."
-      },
-      {
         "name": "ai-review",
         "reason": "Runs in its own workflow on pull request edits and draft changes that never start a ci run, so it cannot report through the gate."
       },
@@ -50,14 +42,6 @@
       }
     ],
     "main": [
-      {
-        "name": "oss-hygiene-deterministic",
-        "reason": "Independent public-contribution hygiene verdict on every push and pull request edit."
-      },
-      {
-        "name": "oss-hygiene-ai",
-        "reason": "Independent semantic public-contribution hygiene verdict on every push and pull request edit."
-      },
       {
         "name": "ai-review",
         "reason": "Runs in its own workflow on pull request edits and draft changes that never start a ci run, so it cannot report through the gate."

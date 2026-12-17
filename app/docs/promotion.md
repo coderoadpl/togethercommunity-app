@@ -344,7 +344,10 @@ the manifest. A workflow is left out when it cannot report on every push to a
 pull request: no `pull_request` trigger for that branch, a `paths` or
 `paths-ignore` filter, a `types` list without `synchronize`, or
 `pull_request_target`. A job-level `continue-on-error: true` also leaves that
-job out. `chromatic.yml` is an explicit exception in `IGNORED_WORKFLOW_FILES`.
+job out. `chromatic.yml` and `oss-hygiene.yml` are explicit exceptions in
+`IGNORED_WORKFLOW_FILES`: the former depends on an optional project token, while
+the latter reports PR checks through `pull_request_target` and uses informational
+names for push checks.
 A matrix or a job `name:` expression the derivation cannot resolve is a hard
 error rather than a guess. A test asserts that each expected required check is
 produced by exactly one job for its branch, and that only one job in

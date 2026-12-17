@@ -2087,6 +2087,31 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
     ]) });
 });
 
+it('redacts an embedded resolver key from promotion and refund diagnostics while retaining provider error codes', async () => {
+  const key = 'rk_live_resolved_fixture';
+  const cause = Object.assign(new Error(`embedded=x${key}z`), { code: 'balance_insufficient', statusCode: 400 });
+  const client = new Stripe('rk_live_unused', { maxNetworkRetries: 0 });
+  vi.spyOn(client.promotionCodes, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'retrieve').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'list').mockRejectedValue(cause);
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({ resolver: { resolve: async () => ok(key) }, clientFactory: () => client }));
+  const promotion = await payment.ensureCouponPromotion?.({ tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SAVE', kind: 'percent', value: 10,
+    currency: 'PLN', recurringDuration: 'first_invoice', stripeCouponId: 'coupon_existing', stripePromotionCodeId: null });
+  expect(promotion).toMatchObject({ ok: false, error: { message: 'Stripe rejected the coupon request: embedded=x[credential]z' } });
+  const failures = [
+    await payment.createRefund?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture', amountCents: 100, idempotencyKey: 'refund_fixture', metadata: { orderId: 'order_fixture', reason: 'out_of_stock' } }),
+    await payment.getRefund?.({ tenantId: 'tenant-a', mode: 'live', refundId: 're_fixture' }),
+    await payment.listRefunds?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture' }),
+  ];
+  for (const failure of failures) {
+    expect(failure).toMatchObject({ ok: false, error: { code: 'integration_unavailable', details: {
+      providerCode: 'balance_insufficient', providerMessage: 'embedded=x[credential]z', outcomeUnknown: false,
+    } } });
+    expect(JSON.stringify(failure)).not.toContain(key);
+  }
+});
+
 const legal = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' };
 
 it.each([

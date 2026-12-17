@@ -456,7 +456,7 @@ const refundLookupDiagnostic = (cause: unknown, fallbackCode: AppError['code'], 
   return { errorClass: cause.type, errorCode, message };
 };
 
-const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
+const providerRefund = (raw: unknown, redact: (message: string) => string = redactProviderCredentials): Result<ProviderRefund, AppError> => {
   const parsed = stripeRefundObjectSchema.safeParse(raw);
   if (!parsed.success) return err(refundFailure('transient', 'Stripe returned a refund in an unexpected shape', null, true));
   return ok({
@@ -464,7 +464,7 @@ const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
     paymentIntentId: idOrNull(parsed.data.payment_intent),
     amountCents: parsed.data.amount,
     status: parsed.data.status,
-    failureReason: parsed.data.failure_reason == null ? null : redactProviderCredentials(parsed.data.failure_reason),
+    failureReason: parsed.data.failure_reason == null ? null : redact(parsed.data.failure_reason),
     orderId: parsed.data.metadata?.['orderId'] ?? null,
     reason: parsed.data.metadata?.['reason'] ?? null,
     ...(parsed.data.metadata?.['refundJobId'] === undefined ? {} : { refundJobId: parsed.data.metadata['refundJobId'] }),
@@ -529,6 +529,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     client: Stripe,
     filter: { payment_intent: string } | { charge: string },
     requestOptions: Stripe.RequestOptions,
+    redact: (cause: unknown) => string,
     deadlineAt?: number,
   ): Promise<Result<ProviderRefund[], AppError> & { diagnostic?: RefundLookupDiagnostic }> => {
     const refunds: ProviderRefund[] = [];
@@ -546,7 +547,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
         }, requestOptions);
       } catch (cause) {
-        const error = stripeRefundFailure(REFUND_LIST_REQUEST_FAILED, cause);
+        const error = stripeRefundFailure(REFUND_LIST_REQUEST_FAILED, cause, redact);
         return { ...err(error), diagnostic: refundLookupDiagnostic(cause, error.code, REFUND_LIST_REQUEST_FAILED) };
       }
       if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean') {
@@ -554,7 +555,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       const pageStart = refunds.length;
       for (const raw of page.data) {
-        const refund = providerRefund(raw);
+        const refund = providerRefund(raw, redact);
         if (!refund.ok) return refund;
         refunds.push(refund.value);
       }
@@ -588,7 +589,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (!client.ok) return warn({ errorClass: 'AppError', errorCode: client.error.code, message: 'Could not resolve Stripe webhook credentials' });
       const accountOptions = event.account !== undefined ? { stripeAccount: event.account }
         : event.context !== undefined ? { stripeContext: event.context } : {};
-      const refunds = await listRefundPages(client.value.client, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions });
+      const refunds = await listRefundPages(client.value.client, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions }, client.value.redact);
       if (!refunds.ok) return warn(refunds.diagnostic ?? {
         errorClass: 'AppError', errorCode: refunds.error.code, message: 'Stripe returned an invalid or incomplete refund list',
       });
@@ -823,7 +824,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (failure.success && failure.data.code === 'resource_missing') {
           return err(adoptionRefusal('validation', 'not-found', 'Stripe subscription was not found in this account'));
         }
-        return err(asDiagnostic('Stripe rejected the subscription lookup', cause));
+        return err(asDiagnostic('Stripe rejected the subscription lookup', client.value.redact(cause)));
       }
       const parsed = stripeAdoptionObjectSchema.safeParse(raw);
       if (!parsed.success) return err(adoptionRefusal('validation', 'unsupported', 'Stripe subscription requires one fixed recurring price and an accessible customer'));
@@ -858,7 +859,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           metadataTenantId: metadataTenantId(subscription.metadata),
         })), nextCursor: page.has_more ? page.data.at(-1)?.id ?? null : null });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected the subscription listing', cause));
+        return err(asDiagnostic('Stripe rejected the subscription listing', client.value.redact(cause)));
       }
     },
     configureWebhook: async (input) => {
@@ -919,7 +920,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           message: 'Stripe accepted the credentials and the test session was expired.',
         });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected the connection test', cause));
+        return err(asDiagnostic('Stripe rejected the connection test', client.value.redact(cause)));
       }
     },
     ensureCouponPromotion: async (input) => {
@@ -949,7 +950,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         }
         return ok({ stripeCouponId, stripePromotionCodeId });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected the coupon request', cause));
+        return err(asDiagnostic('Stripe rejected the coupon request', client.value.redact(cause)));
       }
     },
     createCheckoutSession: async (input, credential) => {
@@ -1018,9 +1019,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           { ...REFUND_REQUEST_OPTIONS, idempotencyKey: input.idempotencyKey },
         );
       } catch (cause) {
-        return err(stripeRefundFailure('Stripe rejected the refund', cause));
+        return err(stripeRefundFailure('Stripe rejected the refund', cause, client.value.redact));
       }
-      return providerRefund(raw);
+      return providerRefund(raw, client.value.redact);
     },
     getRefund: async (input) => {
       const client = await clientFor(input.tenantId, input.mode);
@@ -1029,14 +1030,14 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         raw = await client.value.client.refunds.retrieve(input.refundId, {}, REFUND_REQUEST_OPTIONS);
       } catch (cause) {
-        return err(stripeRefundFailure('Stripe could not read the refund', cause));
+        return err(stripeRefundFailure('Stripe could not read the refund', cause, client.value.redact));
       }
-      return providerRefund(raw);
+      return providerRefund(raw, client.value.redact);
     },
     listRefunds: async (input) => {
       const client = await clientFor(input.tenantId, input.mode);
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
-      const refunds = await listRefundPages(client.value.client, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
+      const refunds = await listRefundPages(client.value.client, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, client.value.redact, input.deadlineAt);
       return refunds.ok ? ok(refunds.value) : err(refunds.error);
     },
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {

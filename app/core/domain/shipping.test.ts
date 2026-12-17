@@ -35,6 +35,29 @@ const rate = (overrides: Partial<ShippingRate> = {}): ShippingRate => ({
 });
 
 describe('shipping rates', () => {
+  it('keeps bounded, distinct unlocking coupon ids in stored rates but never in public rates', () => {
+    const gated = shippingRateSchema.parse(rate({ unlockedByCouponIds: ['coupon-a', 'coupon-b'] }));
+    expect(gated.unlockedByCouponIds).toEqual(['coupon-a', 'coupon-b']);
+    expect(publicShippingRates([gated])).toEqual([]);
+    expect(publicShippingRates([gated], undefined, 'coupon-other')).toEqual([]);
+    const [visible] = publicShippingRates([gated], undefined, 'coupon-b');
+    expect(visible?.id).toBe(gated.id);
+    expect(visible).not.toHaveProperty('unlockedByCouponIds');
+    expect(visible).not.toHaveProperty('code');
+    for (const ids of [[], [''], ['coupon-a', 'coupon-a'], Array.from({ length: 21 }, (_, index) => `coupon-${index}`)]) {
+      expect(shippingRateSchema.safeParse({ ...gated, unlockedByCouponIds: ids }).success).toBe(false);
+    }
+  });
+
+  it('makes a gated rate indistinguishable from an unknown rate without the validated unlocking coupon', () => {
+    const gated = rate({ carrier: 'other', pickupPoint: 'none', unlockedByCouponIds: ['coupon-a'] });
+    const products = [{ deliveryMethod: 'shipping' as const }];
+    const unknown = resolveCheckoutShipping(products, [gated], { rateId: 'missing' }, 1000);
+    expect(resolveCheckoutShipping(products, [gated], { rateId: gated.id }, 1000)).toEqual(unknown);
+    expect(resolveCheckoutShipping(products, [gated], { rateId: gated.id }, 1000, undefined, 'coupon-other')).toEqual(unknown);
+    expect(resolveCheckoutShipping(products, [gated], { rateId: gated.id }, 1000, undefined, 'coupon-a')).toMatchObject({ ok: true, value: { rateId: gated.id } });
+  });
+
   it('defaults the VAT rate to 23 percent and keeps the optional delivery estimate', () => {
     expect(shippingRateSchema.parse({ id: 'courier-1', label: ' Courier ', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: false, deliveryEstimateDays: { min: 2, max: 4 } }))
       .toEqual({ id: 'courier-1', label: 'Courier', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: false, deliveryEstimateDays: { min: 2, max: 4 } });

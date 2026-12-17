@@ -24,8 +24,10 @@ First deployment remains owner-only.
   connectivity before relying on these policies as an isolation boundary.
 - An opt-in build-only workflow, `build-staging-image.yml`, restricted to the
   `staging` branch and a separate GHCR image. When the repository owner sets
-  `STAGING_IMAGE_BUILDS=true`, a push to `staging` builds the image. Manual
-  dispatch also requires the workflow to exist on the default branch. The build
+  `STAGING_IMAGE_BUILDS=true` and supplies the repository variable
+  `STAGING_APP_BASE_DOMAIN`, a push to `staging` builds the image. An empty domain
+  stops the build before Docker runs. Manual dispatch also requires the workflow
+  to exist on the default branch. The build
   uses `app/Dockerfile`, embeds the exact build commit and domain, pulls the
   resulting digest, checks its revision label and runtime SHA/domain, and
   records `staging-release.json`. It does not deploy, dispatch smoke, change
@@ -94,12 +96,12 @@ not a seeded end-to-end staging environment. Do not expose login to inspect it.
 
 ## Public ingress and smoke are a separate step
 
-The planned exact host is `together.51-91-58-195.sslip.io`. With the current
+The planned exact host is `${STAGING_APP_BASE_DOMAIN}`. With the supplied
 `APP_BASE_DOMAIN`, it is the base host, not the seeded `acme` tenant. The actual
 resolver returns no tenant there without an explicit tenant header or a domain
 mapping; browser flows and generated links do not acquire that header. The
-normal tenant/platform hosts would be `acme.together.51-91-58-195.sslip.io` and
-`start.together.51-91-58-195.sslip.io`. This slice does not serve or certify them.
+normal tenant/platform hosts would be `acme.${STAGING_APP_BASE_DOMAIN}` and
+`start.${STAGING_APP_BASE_DOMAIN}`. This slice does not serve or certify them.
 Do not silently remove tenant assertions, switch single-tenant mode or claim the
 single planned host passes the existing staging smoke.
 
@@ -121,9 +123,25 @@ substitute for either required staging push check or promotion acceptance.
 
 ## Local verification only
 
-From the repository root, render without contacting a cluster:
+From the repository root, set `STAGING_APP_BASE_DOMAIN` to the same operator
+value as the repository variable, then prepare the ignored local input and render
+without contacting a cluster. The input must contain exactly the three explicit
+`KEY=VALUE` entries below, with no trailing slash on the URL. A missing input file
+stops the workload render; it does not select a default installation.
+Always produce the file with this preparation step; do not edit it by hand.
 
-```sh
+```bash
+: "${STAGING_APP_BASE_DOMAIN:?required}"
+if [[ "$STAGING_APP_BASE_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+  printf 'APP_BASE_URL=https://%s\nAPP_BASE_DOMAIN=%s\nAPP_CUSTOM_DOMAIN_TARGET=%s\n' "$STAGING_APP_BASE_DOMAIN" "$STAGING_APP_BASE_DOMAIN" "$STAGING_APP_BASE_DOMAIN" > deploy/k8s/overlays/staging/app/.env.site-addresses
+else
+  printf '%s\n' 'STAGING_APP_BASE_DOMAIN must be a plain lowercase DNS name with at least two labels' >&2
+fi
+```
+
+After successful preparation, render both overlays:
+
+```bash
 kubectl kustomize deploy/k8s/overlays/staging
 kubectl kustomize deploy/k8s/overlays/staging/migrate
 ```

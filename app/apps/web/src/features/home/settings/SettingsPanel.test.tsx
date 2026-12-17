@@ -1849,8 +1849,7 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(card.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-old', 'coupon-active'] }] }));
     await waitFor(() => expect(card.getByRole('button', { name: en.common.save })).toBeEnabled());
-    await userEvent.click(card.getByRole('button', { name: `OLD (${en.shipping.couponArchived})` }));
-    await userEvent.keyboard('{Delete}');
+    await userEvent.click(within(card.getByRole('button', { name: `OLD (${en.shipping.couponArchived})` })).getByTestId('CancelIcon'));
     expect(card.queryByText(`OLD (${en.shipping.couponArchived})`)).not.toBeInTheDocument();
     await userEvent.click(card.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-active'] }] }));

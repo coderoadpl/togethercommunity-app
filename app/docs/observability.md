@@ -247,13 +247,13 @@ produced while the HTTP status reports whether production is healthy.
 A per-tenant check aggregates every tenant into one entry: `ok` is false as soon
 as one tenant fails it, `ms` is the summed duration and `error` is the first
 failure. A tenant with no stored secret, no storage configuration and no
-dedicated e-mail transport is skipped by those probes instead of failing them; a
-tenant whose inherited organization e-mail source has no usable transport adds
-the `email-transport` warning without failing deep health —
+dedicated e-mail transport is skipped by those probes instead of failing them —
 the response cannot distinguish "nothing to check" from "checked and fine", and
 that is deliberate; the per-check subject counts stay internal (they are
 asserted in `core/server/usecases/deep-health.test.ts`, so an inert probe is
-caught by the suite rather than by reading production output). The public
+caught by the suite rather than by reading production output). A tenant whose
+inherited organization e-mail source has no usable transport is not skipped: it
+adds the `email-transport` warning without failing deep health. The public
 `storageCors` field is only an aggregate status: `ok`, `warning`, or
 `not-applicable`. Per-tenant CORS results, tenant counts, and origins stay in the
 server-side report available to operator-authenticated code paths.

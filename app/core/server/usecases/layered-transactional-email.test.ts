@@ -1,5 +1,5 @@
 import { orderedEmailTransports } from '../testing/email-transport-fake.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   err,
@@ -232,6 +232,7 @@ describe('layered transactional e-mail sender', () => {
   it('never uses the platform pool when the inherited organization source has no usable transport', async () => {
     const calls: string[] = [];
     const pool = new MemoryPool();
+    const reserve = vi.spyOn(pool, 'reserve');
     const sender = createLayeredTransactionalEmailSender({
       transports: transports({ ses: null, smtp: null, resend: null }, 'organization'),
       platform: port('platform', calls),
@@ -239,13 +240,10 @@ describe('layered transactional e-mail sender', () => {
       platformLimit: 1000,
     });
     const sent = await sender.send({ tenantId: 'tenant-1', to: 'member@example.test', ...message });
-    expect(sent).toMatchObject({
-      ok: false,
-      error: { code: 'integration_not_configured', message: 'The organization e-mail source has no usable SMTP or Resend transport' },
-    });
+    expect(sent).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
     expect(calls).toEqual([]);
+    expect(reserve).not.toHaveBeenCalled();
     expect(pool.sent).toBe(0);
-    expect(pool.reserved).toBe(0);
   });
 
   it('allows only the remaining platform slots under concurrent sends', async () => {

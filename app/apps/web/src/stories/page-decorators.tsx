@@ -28,7 +28,7 @@ import { fixtureSchema } from './fixture-key.js';
 import { PanelLayout } from '../features/home/PanelLayout.js';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
-import { StudioChecklistDock, StudioChecklistPanel } from '../features/onboarding/index.js';
+import { StudioChecklistPanel } from '../features/onboarding/index.js';
 import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelProposalsRoute, PanelRedirectsRoute, PanelSalesRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
 import { CampaignsPanel, CampaignCreatePage, CampaignDetailPage } from '../features/home/marketing/CampaignsPanel.js';
 import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
@@ -40,7 +40,7 @@ import { ContactsPanel, ContactDetailPanel, ContactImportWizard, validateContact
 
 const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
 
-const PanelDashboard = () => { const { tenant, email } = usePanelContext(); return <><DashboardPanel aside={<StudioChecklistPanel scope={`${tenant.id}:${email}`} />} /><StudioChecklistDock scope={`${tenant.id}:${email}`} /></>; };
+const PanelDashboard = () => { const { tenant, email } = usePanelContext(); return <DashboardPanel aside={<StudioChecklistPanel scope={`${tenant.id}:${email}`} />} />; };
 
 const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional() });
 const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> }) => {

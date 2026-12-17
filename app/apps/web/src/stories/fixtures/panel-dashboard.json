@@ -359,6 +359,26 @@
         ]
       }
     },
+    "listOrders:[{\"fulfilmentStatus\":\"to_pack\",\"page\":1,\"pageSize\":1}]": {
+      "ok": true,
+      "value": {
+        "orders": [],
+        "page": 1,
+        "pageSize": 1,
+        "sources": [],
+        "total": 0
+      }
+    },
+    "listOrders:[{\"invoice\":\"without\",\"invoiceRequested\":\"yes\",\"page\":1,\"pageSize\":1}]": {
+      "ok": true,
+      "value": {
+        "orders": [],
+        "page": 1,
+        "pageSize": 1,
+        "sources": [],
+        "total": 0
+      }
+    },
     "listProducts:[]": {
       "ok": true,
       "value": {
@@ -630,6 +650,55 @@
       }
     },
     "listReports:[{\"limit\":1,\"status\":\"open\"}]": {
+      "ok": true,
+      "value": {
+        "items": [
+          {
+            "openReportsForPost": 1,
+            "post": {
+              "authorAvatarUrl": null,
+              "authorDisplay": "Free Account",
+              "authorIsStaff": false,
+              "body": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyFormat": "plain",
+              "bodyHtml": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyPlainText": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "contextId": "space-studio-community",
+              "contextKind": "space",
+              "createdAt": "2026-06-25T12:00:00.000Z",
+              "deletedAt": null,
+              "deletedBy": null,
+              "editedAt": null,
+              "id": "post-community-resources",
+              "isOwn": false,
+              "parentPostId": null,
+              "pinnedAt": null,
+              "rootPostId": "post-community-resources",
+              "tenantId": "tenant-studio"
+            },
+            "report": {
+              "createdAt": "2026-06-26T12:00:00.000Z",
+              "id": "report-studio-resources",
+              "note": "This post looks like an advertisement for an external service.",
+              "postId": "post-community-resources",
+              "reason": "off-topic",
+              "reporterDisplay": "Active Student",
+              "reporterUserId": "user-student-active",
+              "resolvedAt": null,
+              "resolvedByUserId": null,
+              "signals": null,
+              "source": "member",
+              "status": "open",
+              "tenantId": "tenant-studio"
+            },
+            "spaceName": "Community"
+          }
+        ],
+        "nextCursor": null,
+        "openCount": 1
+      }
+    },
+    "listReports:[{\"status\":\"open\"}]": {
       "ok": true,
       "value": {
         "items": [

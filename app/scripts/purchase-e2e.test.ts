@@ -35,8 +35,8 @@ import {
   type ProviderCheckoutSession,
 } from './purchase-e2e-provider.js';
 
-const PRODUCTION_FINGERPRINT = 'b1bfbb98b4f7';
-const STAGING_FINGERPRINT = 'a71c3d05e9f2';
+const PRODUCTION_FINGERPRINT = '0123456789ab';
+const STAGING_FINGERPRINT = 'ba9876543210';
 
 const productionEnv = {
   PURCHASE_E2E_PRODUCTION_SHOP_KEY: 'a'.repeat(43),

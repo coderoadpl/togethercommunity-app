@@ -172,9 +172,16 @@ const decoyConfigMaps = [
   caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
 ];
 
-const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+const runCaddyAdaptAfterFailedPulls = (failedPulls: number) => (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
   'kubectl() { cat; }',
-  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  'pulls=0',
+  'docker() {',
+  '  if [[ "$1" != pull ]]; then printf "%s\\n" "Docker invoked" >&2; return; fi',
+  '  pulls=$((pulls + 1))',
+  '  printf "%s\\n" "Docker pull" >&2',
+  `  (( pulls > ${failedPulls} ))`,
+  '}',
+  'sleep() { printf "%s\\n" "Sleep $1" >&2; }',
   caddyAdaptRun(),
 ].join('\n')], {
   cwd: app,
@@ -182,6 +189,8 @@ const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash
   input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
   encoding: 'utf8',
 });
+const runCaddyAdapt = runCaddyAdaptAfterFailedPulls(0);
+const dockerAndSleepCalls = (stderr: string) => stderr.split('\n').filter((line) => /^(?:Docker|Sleep) /u.test(line));
 
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
@@ -233,6 +242,35 @@ describe('K3s release workflows', () => {
       expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
       expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
       expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [1, ['Docker pull', 'Sleep 5', 'Docker pull', 'Docker invoked']],
+    [2, ['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull', 'Docker invoked']],
+  ])('adapts once after %i failed Caddy image pulls', (failedPulls, calls) => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(failedPulls)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(calls);
+      expect(result.stdout).not.toContain('::error::');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without adapting after three failed Caddy image pulls', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(3)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull']);
+      expect(result.stdout).toMatch(/^::error::Failed to pull \S+ after 3 attempts\.$/mu);
     } finally {
       rmSync(output, { recursive: true, force: true });
     }

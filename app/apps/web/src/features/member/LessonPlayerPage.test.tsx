@@ -2524,8 +2524,8 @@ describe('LessonPlayerPage', () => {
   });
 
   it.each([
-    ['https://help.studio.togethercommunity.app/contact', true],
-    ['mailto:help@studio.togethercommunity.app', false],
+    ['https://help.studio.example.com/contact', true],
+    ['mailto:help@studio.example.com', false],
   ] as const)('offers to contact the course creator at %s when the workspace has a support address', async (supportUrl, opensNewTab) => {
     server.use(
       forbiddenLesson(),

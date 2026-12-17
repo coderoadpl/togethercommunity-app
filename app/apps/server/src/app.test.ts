@@ -1381,7 +1381,7 @@ describe('order list payment mode', () => {
       ...row,
       memberId: 'buyer', productId: 'paperback', priceId: 'price', kind: 'one_time', status: 'paid',
       amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: {}, couponId: null, discountCents: 0,
-      createdAt: '2026-11-10T12:00:00.000Z', memberEmail: 'buyer@togethercommunity.app', memberName: 'Buyer',
+      createdAt: '2026-11-10T12:00:00.000Z', memberEmail: 'buyer@example.com', memberName: 'Buyer',
       productTitle: 'Paperback', couponCode: null,
     }));
     const list = vi.fn<AppDeps['orders']['list']>(async (tenantId, filters) => {
@@ -10160,7 +10160,7 @@ describe('checkout consent ordering', () => {
       id: 'evt_shared_account_acme', type: 'checkout.session.completed', livemode: true,
       data: { object: {
         id: 'cs_acme', customer: 'cus_acme', payment_intent: 'pi_acme', payment_status: 'paid',
-        amount_total: 1000, currency: 'pln', customer_details: { email: 'buyer@togethercommunity.app' },
+        amount_total: 1000, currency: 'pln', customer_details: { email: 'buyer@example.com' },
         metadata: { tenantId: acme.id, productId: 'acme-published' },
       } },
     });
@@ -10190,7 +10190,7 @@ describe('checkout consent ordering', () => {
     expect(await duplicate.json()).toEqual({ ok: true, data: { received: true, processed: false } });
     expect(orders).toMatchObject([{ tenantId: acme.id, status: 'paid', providerObjectIds: { checkoutSession: 'cs_acme', paymentIntent: 'pi_acme' } }]);
     expect(orders).toHaveLength(1);
-    expect(members).toMatchObject([{ tenantId: acme.id, email: 'buyer@togethercommunity.app' }]);
+    expect(members).toMatchObject([{ tenantId: acme.id, email: 'buyer@example.com' }]);
     expect(members).toHaveLength(1);
     expect([...ledger.values()]).toMatchObject([{ id: 'evt_shared_account_acme', tenantId: acme.id }]);
     expect(ledger.size).toBe(1);
@@ -10374,7 +10374,7 @@ describe('checkout consent ordering', () => {
       id: 'evt_refused_paid', type: 'checkout.session.completed', livemode: true,
       data: { object: {
         id: 'cs_refused_paid', customer: 'cus_refused', payment_intent: 'pi_refused', payment_status: 'paid',
-        amount_total: 1000, currency: 'pln', customer_details: { email: 'buyer@togethercommunity.app' },
+        amount_total: 1000, currency: 'pln', customer_details: { email: 'buyer@example.com' },
         metadata: { tenantId: acme.id },
       } },
     });
@@ -10390,7 +10390,7 @@ describe('checkout consent ordering', () => {
       }));
       base.tenantAccess = {
         ...base.tenantAccess,
-        listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
+        listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@example.com', staffRole: 'owner', language: 'en' }],
       };
       configure(base);
       const record = vi.spyOn(base.paymentEventRejections, 'record');
@@ -10412,7 +10412,7 @@ describe('checkout consent ordering', () => {
         eventId: 'evt_refused_paid', checkoutSessionId: 'cs_refused_paid', reasonCode: 'validation',
       }));
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
-        id: paymentEventRejectedOutboxId(acme.id, 'evt_refused_paid', 'owner@togethercommunity.app'), to: 'owner@togethercommunity.app',
+        id: paymentEventRejectedOutboxId(acme.id, 'evt_refused_paid', 'owner@example.com'), to: 'owner@example.com',
         payload: expect.objectContaining({ kind: 'm2m-transactional' }), sourceApp: 'payment-event-rejections',
       }));
       expect(error).toHaveBeenCalledWith(`[payment-webhook-rejected] tenant=${acme.id} event=evt_refused_paid type=checkout.session.completed reason=validation`);
@@ -10422,7 +10422,7 @@ describe('checkout consent ordering', () => {
       const { response, record, enqueue } = await deliver(signed('plaintext'), (base) => {
         base.processedPaymentEvents = {
           ...base.processedPaymentEvents,
-          claim: async () => { throw new Error('connection reset while reading buyer@togethercommunity.app'); },
+          claim: async () => { throw new Error('connection reset while reading buyer@example.com'); },
         };
       });
 
@@ -10432,7 +10432,7 @@ describe('checkout consent ordering', () => {
         eventId: 'evt_refused_paid', reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly',
       }));
       expect(enqueue).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(enqueue.mock.calls)).not.toContain('buyer@togethercommunity.app');
+      expect(JSON.stringify(enqueue.mock.calls)).not.toContain('buyer@example.com');
     });
 
     it.each<[string, string | undefined]>([
@@ -12629,7 +12629,7 @@ it('rejects a simulated bundle coupon that applies only to the first product', a
 
 
 describe('public sales-link read CORS', () => {
-  const headers = { host: 'acme.localhost', origin: 'https://studio.togethercommunity.app' };
+  const headers = { host: 'acme.localhost', origin: 'https://studio.example.com' };
 
   it('allows anonymous cross-origin GET and only GET preflights on the declared read route', async () => {
     const h = simulatedBundleApp();

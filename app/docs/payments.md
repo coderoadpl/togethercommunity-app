@@ -449,7 +449,7 @@ slot) and read its API version. The account default version is shown in
 Workbench → Overview.
 
 Re-running the webhook registration of the payment configuration (saving the
-restricted key again in Studio → Integrations → Stripe, or the same call through
+restricted key again in Studio → Integrations → Payments, or the same call through
 a shop management key) deletes every endpoint of that tenant and slot and the
 endpoint at the same URL, creates a new endpoint with a new signing secret and
 stores that secret. Stripe stops retrying an event when its endpoint has been
@@ -544,7 +544,7 @@ older server. Orders written by the previous release keep the new column empty
 
 ## Checkout appearance
 
-Owners can configure **Integrations → Stripe → Checkout appearance**. Available
+Owners can configure **Integrations → Payments → Checkout appearance**. Available
 overrides are display name, logo URL, icon URL, background colour, button colour,
 font and corners (`pill`, `rounded`, `rectangular`). Colours must be `#RRGGBB` and
 image URLs must use HTTPS. The font selector contains Stripe's supported font
@@ -1102,7 +1102,7 @@ is diagnostic only: the refund decision does not depend on it.
 
 ## Test mode for staff
 
-A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Stripe → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
+A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
 
 An installation whose live card already holds an `rk_test_` key predates the two slots. The live card now refuses it, the checkout page reports the tenant as not configured, and Studio marks the live card as holding a sandbox key. The live webhook endpoint also now discards every delivery from that sandbox account (a signed `livemode:false` event on the live slot), so renewals stop renewing and cancellations stop revoking until the key is moved. Paste that key into the **Test mode** card, then remove it from the live card and save an `rk_live_` key there. Orders already recorded through the sandbox key stay `mode=live`; the payment-mode filter will not separate them.
 

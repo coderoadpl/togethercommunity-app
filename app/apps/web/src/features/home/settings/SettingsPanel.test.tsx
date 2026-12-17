@@ -8,7 +8,7 @@ import {
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {} from 'vitest/jsdom';
 import { z } from 'zod';
 
@@ -36,6 +36,7 @@ import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { SettingsPanel } from './SettingsPanel.js';
+import { ShipxSettingsCard } from './ShipxSettingsCard.js';
 
 vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn() }));
 
@@ -344,20 +345,25 @@ afterEach(() => {
 });
 
 describe('SettingsPanel information architecture', () => {
-  it('groups settings into seven localized tabs', async () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#addresses'));
+
+  it('groups settings into nine localized pages and defaults to the platform page', async () => {
+    window.history.replaceState(null, '', '/panel/settings');
     renderPanel();
 
     const tabs = await screen.findAllByRole('tab');
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       en.settingsNavigation.company,
-      en.settingsNavigation.legal,
       en.settingsNavigation.brand,
-      en.analyticsSettings.heading,
+      en.settingsNavigation.salesInvoicing,
       en.shipping.settingsHeading,
+      en.settingsNavigation.legal,
+      en.analyticsSettings.heading,
+      en.settingsNavigation.addresses,
       en.settingsNavigation.security,
       en.settingsNavigation.diagnostics,
     ]);
-    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'settings-panel-company');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'settings-panel-platform');
     expect(document.querySelector('#support')).not.toBeNull();
     expect(screen.queryByTestId('billing-portal-url')).not.toBeInTheDocument();
   });
@@ -907,6 +913,21 @@ describe('SettingsPanel security', () => {
     }
   });
 
+  it.each(['owner', 'admin', null] as const)('loads the audit log only for authorized staff role %s', async (staffRole) => {
+    const readAudit = vi.fn(() => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }));
+    server.use(http.get('/api/tenant/audit-events', readAudit));
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { staffRole });
+    await openSettingsSection(en.settingsNavigation.security);
+    await screen.findByTestId('security-settings');
+    if (staffRole === null) {
+      expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
+      expect(readAudit).not.toHaveBeenCalled();
+    } else {
+      expect(await screen.findByText(en.members.auditLogEmpty)).toBeInTheDocument();
+      expect(readAudit).toHaveBeenCalledOnce();
+    }
+  });
+
   it('mounts passkey and two-factor management on the creator surface', async () => {
     renderPanel();
     await openSettingsSection(en.settingsNavigation.security);
@@ -1104,28 +1125,25 @@ describe('SettingsPanel public access', () => {
     const picker = await screen.findByRole('combobox', { name: en.publicAccess.homeSpaceLabel });
     await waitFor(() => expect(picker).toHaveTextContent(en.publicAccess.homeSpaceUnset));
 
-    await userEvent.click(await screen.findByRole('switch', { name: 'Camper from Scratch' }));
+    await screen.findByRole('link', { name: 'Camper from Scratch' });
     await userEvent.click(screen.getByTestId('public-access-save'));
 
-    await waitFor(() => expect(courseUpdates).toEqual([{ id: 'c1', publiclyVisible: true }]));
     expect(updates).toEqual([]);
+    expect(courseUpdates).toEqual([]);
   });
 
-  it('manages course public visibility next to the home space picker', async () => {
+  it('shows read-only course visibility and links to the course editor', async () => {
     const { courseUpdates } = renderPanel(EMPTY_SETTINGS, true, spaces, [
       { id: 'c1', name: 'Camper from Scratch', publiclyVisible: false },
       { id: 'c2', name: 'Routes', publiclyVisible: true },
     ]);
 
-    const toggle = await screen.findByRole('switch', { name: 'Camper from Scratch' });
-    await waitFor(() => expect(toggle).toBeEnabled());
-    expect(screen.getByRole('switch', { name: 'Routes' })).toBeChecked();
-
-    await userEvent.click(toggle);
-    await userEvent.click(screen.getByTestId('public-access-save'));
-
-    await waitFor(() =>
-      expect(courseUpdates).toEqual([{ id: 'c1', publiclyVisible: true }]));
+    expect(await screen.findByRole('link', { name: 'Camper from Scratch' })).toHaveAttribute('href', '/panel/courses/c1');
+    expect(screen.getByRole('link', { name: 'Routes' })).toHaveAttribute('href', '/panel/courses/c2');
+    expect(screen.getByText(en.settingsNavigation.coursePrivate)).toBeVisible();
+    expect(screen.getByText(en.settingsNavigation.coursePublic)).toBeVisible();
+    expect(screen.queryByRole('switch', { name: 'Camper from Scratch' })).not.toBeInTheDocument();
+    expect(courseUpdates).toEqual([]);
   });
 
   it('still saves the home space when the course list fails to load', async () => {
@@ -1217,6 +1235,7 @@ describe('SettingsPanel e-mail language', () => {
 });
 
 describe('SettingsPanel direct KSeF', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#sales-invoicing'));
   it('defaults to automatic KSeF submission and saves the manual gate', async () => {
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, invoicingProvider: 'ksef' });
     const picker = await screen.findByRole('combobox', { name: en.billing.ksefSubmissionMode });
@@ -1257,6 +1276,7 @@ describe('SettingsPanel direct KSeF', () => {
 });
 
 describe('SettingsPanel VAT exemption', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#sales-invoicing'));
   it('shows the basis controls and saves a materialized preset', async () => {
     const { updates } = renderPanel({
       ...EMPTY_SETTINGS,
@@ -1742,6 +1762,7 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(consentSwitch);
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
+      privacyUrl: null,
       analyticsMetaCapiEnabled: false,
       analyticsMetaCapiTestEventCode: null,
       analyticsMetaCapiConsentHeading: null,
@@ -1776,6 +1797,7 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(screen.getByRole('switch', { name: en.analyticsSettings.loadWithoutConsent }));
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
+      privacyUrl: null,
       analyticsMetaCapiEnabled: false,
       analyticsMetaCapiTestEventCode: null,
       analyticsMetaCapiConsentHeading: null,
@@ -1917,7 +1939,7 @@ describe('SettingsPanel shipping', () => {
 
   it('saves the checkout return origins one per line and refuses an origin with a path before saving', async () => {
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, checkoutReturnOrigins: ['https://shop.example.test'] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    await openSettingsSection(en.settingsNavigation.salesInvoicing);
     const origins = await screen.findByRole('textbox', { name: en.shipping.returnOriginsLabel });
     await waitFor(() => expect(origins).toHaveValue('https://shop.example.test'));
     expect(origins).toHaveAccessibleDescription(en.shipping.returnOriginsHint);
@@ -1952,8 +1974,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const production = within(card.getByTestId('shipx-slot-production'));
     const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
@@ -1999,8 +2020,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    const { queryClient } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    const { queryClient } = renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
     await waitFor(() => expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order));
@@ -2029,8 +2049,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
     expect(await card.findByTestId('shipx-production-clear-credentials')).toBeVisible();
@@ -2065,8 +2084,7 @@ describe('SettingsPanel shipping', () => {
       configured.push(await request.json());
       return HttpResponse.json({ ok: true, data: {} });
     }));
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     await userEvent.type(await card.findByLabelText(en.shipx.senderName), 'Anna Sender');
     await userEvent.click(card.getByRole('button', { name: en.shipx.save }));

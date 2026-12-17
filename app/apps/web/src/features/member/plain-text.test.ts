@@ -22,7 +22,7 @@ describe('htmlToPlainText', () => {
 
 describe('markdownToPlainText', () => {
   it('renders the Markdown and keeps only its text', () => {
-    expect(markdownToPlainText('## Bundle\n\nEvery **course** in [one pack](https://togethercommunity.app).\n\n- A\n- B')).toBe(
+    expect(markdownToPlainText('## Bundle\n\nEvery **course** in [one pack](https://example.com).\n\n- A\n- B')).toBe(
       'Bundle Every course in one pack. A B',
     );
   });

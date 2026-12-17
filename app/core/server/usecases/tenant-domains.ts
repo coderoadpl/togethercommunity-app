@@ -652,7 +652,7 @@ export const removeTenantDomain = async (
   return ok({
     routing: await readRouting(tenant.value, ctx.identity.tenantSlug, deps),
     redirectTo: requestHost === row.domain
-      ? tenantUrl(ctx.identity.tenantSlug, '/panel/settings', deps.routing)
+      ? tenantUrl(ctx.identity.tenantSlug, '/panel/settings#addresses', deps.routing)
       : null,
   });
 };

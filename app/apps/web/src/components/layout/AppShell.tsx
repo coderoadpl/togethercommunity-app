@@ -109,14 +109,14 @@ export const AppShell = ({
 
       <Box sx={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
         <AppBar position="sticky">
-          <Toolbar variant="dense" sx={{ minHeight: '52px', px: '1.25rem', gap: '0.75rem' }}>
+          <Toolbar variant="dense" sx={{ minHeight: '56px', px: '1.25rem', gap: '0.75rem' }}>
             {header}
           </Toolbar>
         </AppBar>
         <Box
           component="main"
           tabIndex={-1}
-          sx={{ flexGrow: 1, minWidth: 0, px: { xs: '1.25rem', md: '1.5rem' }, py: '2rem' }}
+          sx={{ flexGrow: 1, minWidth: 0, px: '1.5rem', py: '2rem', '@media (min-width: 1440px)': { px: '2rem' } }}
         >
           {state === undefined ? (
             children

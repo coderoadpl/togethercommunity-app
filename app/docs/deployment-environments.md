@@ -129,7 +129,7 @@ with drizzle-orm's columns (`id`, `hash`, `created_at`). The runner never
 creates a schema, so a role that owns schema `public` without `CREATE` on the
 database can migrate.
 
-A run is two `READ COMMITTED` transactions, whatever
+On the default path, a run is two `READ COMMITTED` transactions, whatever
 `default_transaction_isolation` the database or role sets. Each takes a
 transaction-scoped advisory lock and reads the journal only after the lock is
 granted; at that isolation level every statement sees what was committed before
@@ -157,7 +157,7 @@ recorded for it is the same in every database. Every other migration runs
 exactly as written, so a later migration that cleans up or drops the old table
 acts on the old table.
 
-The runner refuses in six cases, each with no migration applied. `db:migrate`
+The default path refuses in six cases, each with no migration applied. `db:migrate`
 prints the refusal as one line on stderr, without a stack trace, and exits 1;
 any other failure, such as a migration statement that fails, is reported with
 its stack trace.
@@ -170,6 +170,69 @@ its stack trace.
 | `public.__drizzle_migrations or the fence on drizzle.__drizzle_migrations changed after this run prepared the journal` | Between the journal step and the migrations, a session dropped the fence or one of the journal tables appeared or disappeared. | Run again; the next journal step restores the fence. |
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
+
+### Optional migration preflight
+
+With all options unset, the runner uses its original SQL sequence and permission
+requirements. Operators may opt in through these environment variables:
+
+| Variable | Expectation or budget |
+|---|---|
+| `MIGRATION_EXPECT_DATABASE_FINGERPRINT` | The 16-character `databaseIdentityFingerprint(DATABASE_URL)` from `adapters/crypto/database-fingerprint.ts`: SHA-256 of the JSON array `[host, port, database]`, truncated to 16 hexadecimal characters. Unlike the health host fingerprint, it distinguishes databases on the same server. The runner verifies the connected database name. |
+| `MIGRATION_EXPECT_ROLE` | Exact `current_user` session role, not just the URL login. |
+| `MIGRATION_EXPECT_PENDING` | JSON array of `{ "tag": "0000_example", "hash": "<64 lowercase hexadecimal characters>" }`, in migration order. Hashes are SHA-256 of each complete SQL file, as read by drizzle-orm. `[]` means exactly zero pending migrations, not a disabled check. |
+| `MIGRATION_LOCK_TIMEOUT_MS` | Positive integer PostgreSQL `lock_timeout`, in milliseconds. |
+| `MIGRATION_STATEMENT_TIMEOUT_MS` | Positive integer PostgreSQL `statement_timeout`, in milliseconds, per statement, not a total run deadline. |
+
+An unset option is unchecked; an explicitly empty string or invalid value is an
+error. Any supplied option activates the read-only preflight in **both**
+transactions, before the advisory lock and again after acquiring it. Initial
+reads use a savepoint that is rolled back and released before the lock wait, so
+they do not retain journal read locks while another runner prepares the journal.
+Every historical journal row is checked, including earlier rows; a hash absent
+from the release refuses. Only `MIGRATION_EXPECT_PENDING` pins the ordered pending
+list: missing, extra, reordered and changed tag/hash entries then all refuse,
+including a changed list between the two transactions. Other options do not pin
+that list. Before fencing an unfenced legacy journal, the runner takes its
+exclusive table lock within the fence wait limit and compares its rows with the
+post-advisory-lock preflight snapshot. A change refuses before fencing or copying.
+
+The identity uses the configured connection target and the database name verified
+by `current_database()`. A different server-reported database name refuses. The
+host and port are not verified server-side. A pooler alias in front of the same
+database gives a different configured target and therefore a different fingerprint.
+
+The opt-in permission policy is deliberately conservative: journal preparation
+needs `USAGE` on `public`, `CREATE` there when creating the journal, and ownership
+(including inherited membership) of an unfenced legacy journal. Pending
+migrations additionally require ownership of relations in non-system schemas,
+`CREATE` on the database, `USAGE`/`CREATE` on those schemas, `INSERT` on an existing
+current journal and `USAGE` or `UPDATE` on its serial sequence when present. A read-only role
+can pass when the prepared journal has nothing pending. A superuser passes
+these catalog checks. This is not a SQL privilege simulator: migrations
+that access foreign objects or privileged extensions can still fail during
+execution. The preflight does not grant anything or change deployment settings.
+
+Timeout budgets are transaction-local in both transactions. They are ceilings
+re-applied at chunk boundaries and before the journal insert. At those points,
+a shorter positive session timeout, including one set by a migration with
+`SET LOCAL`, stays shorter; zero (unlimited), a looser value or a reset to a
+looser default is capped. A migration that raises a timeout inside one chunk
+keeps its own value until the next boundary; the runner does not scan or reject
+migration SQL. During advisory and fence waits, `lock_timeout` temporarily
+replaces the session value with the smaller of the runner wait limit and the
+configured lock budget, if any. Without a statement budget, `statement_timeout`
+is zero during those waits, as on the default path.
+
+A refusal prints one line and exits 1. Identity, role, pending-list, journal and
+privilege refusals in the first transaction, including the locked legacy-row
+comparison, leave the legacy journal untouched by this run. A timeout or another
+failure in that transaction also rolls back its journal preparation. The same
+checks can refuse in the second transaction, after the journal step has committed;
+lock-wait refusals, timeouts, privilege failures and migration failures there do
+not undo the earlier fence, journal creation or row copy. PostgreSQL sequence
+increments are not transactional. Run one operator-controlled migration at a
+time; the checks do not exclude arbitrary concurrent DDL by other sessions.
 
 ### Buyer timeline index build
 

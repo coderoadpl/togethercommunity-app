@@ -1,10 +1,11 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { memberSettingsOutputSchema, myProductsOutputSchema, publicOfferOutputSchema, publicPaymentConfigOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
+import { memberSettingsOutputSchema, myProductsOutputSchema, publicOfferOutputSchema, publicPaymentConfigOutputSchema, tenantListOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
 import { tenantSettingsSchema } from '#core/domain/index.js';
 import { z } from 'zod';
 import bootSplash from '../apps/web/src/stories/fixtures/boot-splash.json';
 import login from '../apps/web/src/stories/fixtures/login.json';
+import panelSettingsSecurity from '../apps/web/src/stories/fixtures/panel-settings-security.json';
 import { fixtureClient, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, selectFixture } from '../apps/web/src/stories/fixture-client.js';
 
 const fixturesDirectory = new URL('../apps/web/src/stories/fixtures/', import.meta.url);
@@ -64,6 +65,17 @@ describe('page fixture client', () => {
     if (offer.ok) expect(publicOfferOutputSchema.safeParse(offer.value).success).toBe(true);
     expect(settled).toBe(false);
     expect([...fixturePendingCalls]).toEqual(['me:[]']);
+    expect([...fixtureErrors]).toEqual([]);
+  });
+
+  it('provides the tenant list with the OIDC provider disabled for settings stories', async () => {
+    selectFixture(panelSettingsSecurity);
+    const response = await fixtureClient.listTenants();
+    expect(response.ok).toBe(true);
+    if (!response.ok) return;
+    const tenants = tenantListOutputSchema.parse(response.value);
+    expect(response.value).toEqual(tenants);
+    expect(tenants).not.toHaveProperty('oidcProviderEnabled');
     expect([...fixtureErrors]).toEqual([]);
   });
 

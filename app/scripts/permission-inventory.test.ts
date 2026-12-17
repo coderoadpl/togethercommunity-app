@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(637);
-    expect(inventory.useCases).toHaveLength(485);
+    expect(inventory.routes).toHaveLength(651);
+    expect(inventory.useCases).toHaveLength(492);
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [
@@ -626,6 +626,20 @@ describe('permission inventory', () => {
       inventory.useCases.find((entry) => entry.subject === 'community.ts#purgePost'),
     ]) {
       expect(row).toMatchObject({ capability: 'community:moderate', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    }
+  });
+
+  it('classifies OAuth metadata, cookie consent, client exchange and access-token claims separately', () => {
+    const routes = collectPermissionInventory().routes;
+    for (const [subject, principal, evidence] of [
+      ['GET /api/oauth2/.well-known/openid-configuration', 'public', 'public route manifest'],
+      ['POST /api/oauth2/consent-requests/:id/decision', 'authenticated', 'OAuth consent cookie session'],
+      ['POST /api/oauth2/token', 'oauth-client-credential', 'OAuth client credential'],
+      ['POST /api/oauth2/userinfo', 'oauth-access-token', 'OAuth access token'],
+    ]) {
+      expect(routes.find((route) => route.subject === subject)).toMatchObject({
+        capability: 'auth:use', before: [principal], after: [principal], evidence,
+      });
     }
   });
 

@@ -18,6 +18,7 @@ export * from './order-change-schema.js';
 export * from './change-proposal-schema.js';
 export * from './payment-event-rejection-schema.js';
 export * from './sign-in-client-schema.js';
+export * from './oauth2-schema.js';
 export * from './purchase-smoke-schema.js';
 export * from './staff-list-layout-schema.js';
 

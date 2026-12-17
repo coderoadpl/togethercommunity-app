@@ -291,6 +291,8 @@ import {
   promptGoogleOneTapMutation,
   signInWithPasskeyMutation,
   signOutMutation,
+  signInClientActions,
+  verifyPasswordMutation,
   signUpMutation,
   simulatePurchaseMutation,
   setTenantSecretMutation,
@@ -391,6 +393,7 @@ const authClient = createBetterAuthClientAdapter('');
  */
 export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient) => ({
   metaCapi: metaCapiActions(apiClient),
+  signInClients: signInClientActions(apiClient),
   salesLinks: salesLinkActions(apiClient),
   surveys: surveyActions(apiClient),
   listLayouts: (scope: Parameters<typeof listLayoutActions>[1]) => listLayoutActions(apiClient, scope),
@@ -634,6 +637,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   changePassword: changePasswordMutation(authClient),
   devMagicLink: (email: string) => devMagicLinkQuery(apiClient, email),
   signOut: signOutMutation(authClient),
+  verifyPassword: verifyPasswordMutation(authClient),
   registerPasskey: registerPasskeyMutation(authClient),
   passkeys: passkeysQuery({ ...authClient, ...authOverrides }),
   passkeysInvalidates,

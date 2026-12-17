@@ -704,5 +704,8 @@
   "0196_dns_domain_verification.sql": {
     "class": "unknown-needs-review",
     "historical": true
+  },
+  "0197_oidc_provider.sql": {
+    "class": "unknown-needs-review"
   }
 }

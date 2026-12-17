@@ -1,5 +1,7 @@
 import type { RouterRoute } from 'hono/types';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
+
 import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import {
   BETTER_AUTH_API_PATH_PATTERN,
@@ -193,6 +195,13 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.signInClientCreate,
     API_ROUTES.signInClientRotateSecret,
     API_ROUTES.signInClientDisable,
+    OAUTH2_ROUTES.consentRequest,
+    OAUTH2_ROUTES.consentDecision,
+    API_ROUTES.signInClientActivationRequest,
+    API_ROUTES.signInClientActivationCheck,
+    API_ROUTES.platformSignInClientApprove,
+    API_ROUTES.platformSignInClientReject,
+    API_ROUTES.platformSignInClientAttestHost,
     API_ROUTES.changeProposalReject,
     API_ROUTES.changeProposalApprove,
     API_ROUTES.changeProposalGroupApprove,
@@ -311,6 +320,9 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.marketingSuppressionsCreate,
   ]),
   ...classify('public', [
+    OAUTH2_ROUTES.discovery,
+    OAUTH2_ROUTES.jwks,
+    OAUTH2_ROUTES.authorize,
     API_ROUTES.submitMarketingSignupForm,
     API_ROUTES.directSalesLinkCheckout,
     API_ROUTES.couponCheckoutValidation,
@@ -333,6 +345,9 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [
+    OAUTH2_ROUTES.token,
+    OAUTH2_ROUTES.userinfo,
+    OAUTH2_ROUTES.userinfoPost,
     API_ROUTES.furgonetkaWebhookReceiver,
     { method: 'POST', path: '/u/:token' },
     { method: 'POST', path: '/u/:token/confirm' },
@@ -357,6 +372,8 @@ const matchesPath = (pattern: string, path: string): boolean => {
   return expected.length === actual.length && expected.every((part, index) =>
     part.startsWith(':') ? actual[index] !== '' : part === actual[index]);
 };
+
+export const isOAuth2ConsentDecision = (path: string): boolean => matchesPath(OAUTH2_ROUTES.consentDecision.path, path);
 
 export const requestOriginPolicy = (method: string, path: string): RequestOriginPolicy => {
   if (path.startsWith(BETTER_AUTH_API_PATH_PATTERN.slice(0, -1))) return 'auth';

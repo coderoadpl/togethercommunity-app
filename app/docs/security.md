@@ -674,6 +674,33 @@ the subject workspace and the acting user. The stored credential fingerprint is
 internal audit evidence used to check webhook grace; it is never returned,
 exported or logged.
 
+The workspace webhook never fulfills while the mode inherits, even when both
+keys passed same-account proof. Only the previous organization route can have
+grace after a proven return to the workspace, for less than one hour with the
+same credential fingerprint and current organization link. An unproven return
+has no grace. Before a new claim, outcome or receipt, the transaction locks the
+workspace row for share and checks the captured link. Existing claim release
+and settlement of a provider cancellation already performed remain separate.
+The proof cannot authenticate a separately stored signing secret; a mismatched
+secret can still prevent signatures from working after a return.
+
+A handled source refusal with one confirmed owner commits to the existing
+rejection register before 2xx; a failed write returns 500. Processed,
+unsupported, foreign, unknown-owner and ambiguous events create no refusal row.
+Stored object references can identify a previous owner without metadata. Rows
+contain fixed reasons, not payloads or provider diagnostics, and send no staff
+e-mail. They appear in the existing unresolved Sales alert and CLI list until
+a proper copy processes the event; inactive duplicates cannot reopen a resolved
+row. Resolved and test-mode refusal rows conservatively count as live provider
+objects for switching. Refusal log identifiers are bounded, single-line and
+allowlisted; invalid values become `invalid`.
+
+Checkout creation and pending markers take the shared workspace-and-mode lock
+in short transactions; switches take it exclusively. The marker commits before
+resolving the effective key or calling Stripe, and a lock timeout makes no
+provider call. This also applies to workspaces that never switch. Provider
+errors redact the exact resolved key before generic credential masking.
+
 `GET /api/tenant/config-sources` answers only the linked organization's slug and
 name and, per mode, the source and two usability flags; it carries no key,
 preview, endpoint id, member or other workspace. While the live mode is

@@ -19,6 +19,7 @@ import {
   type ConsentDocumentRef,
   type ConsentDocumentVersionRef,
   type EmailLayout,
+  type EmailTransportBundle,
   type Result,
   type SnsWebhookDelivery,
   type TenantDocument,
@@ -303,6 +304,7 @@ const checkSesIdentityAfterSave = async (
   tenantId: string,
   settings: TenantSesSettings,
   hasCredentials: boolean,
+  bundle: EmailTransportBundle,
   deps: {
     settings: TenantSesSettingsRepository;
     clock: Clock;
@@ -319,7 +321,7 @@ const checkSesIdentityAfterSave = async (
       controlPlane: sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: deps.webhookBaseUrl,
-    });
+    }, { ...bundle, settings });
   } catch {
     return settings;
   }
@@ -452,6 +454,7 @@ export const updateTenantSesMarketingSettings = async (
     tenantId.value,
     await deps.settings.upsert(tenantId.value, settings),
     hasCredentials,
+    bundle,
     deps,
   );
   const status = emailTransportStatus({ ...bundle, settings: stored });

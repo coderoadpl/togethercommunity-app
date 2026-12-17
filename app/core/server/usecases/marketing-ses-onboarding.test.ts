@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
+  emailTransportSecret,
+  emailTransportStatus,
+  type EmailTransportBundle,
   err,
   integrationUnavailable,
   ok,
@@ -272,6 +275,39 @@ const senderInput = {
 };
 
 describe('SES onboarding wizard', () => {
+  it.each(['scheduled', 'credential-save', 'sender-save'] as const)('uses the first coherent bundle for a %s identity check', async (operation) => {
+    const first: EmailTransportBundle = { source: 'workspace', settings: settings(), secrets: {
+      'ses.accessKeyId': ok('first-key'), 'ses.secretAccessKey': ok('first-secret'), 'ses.region': ok('eu-central-1'),
+    } };
+    const second: EmailTransportBundle = { source: 'workspace', settings: settings({ identity: 'other.example.test' }), secrets: { 'ses.region': ok('eu-west-1') } };
+    const read = vi.fn(async (_tenantId: string) => first).mockResolvedValueOnce(first).mockResolvedValue(second);
+    const emailTransport = { read, status: async () => emailTransportStatus(first) };
+    const credentials = { resolve: vi.fn(async (tenantId: string, snapshot?: EmailTransportBundle) => {
+      const selected = snapshot ?? await read(tenantId);
+      const region = emailTransportSecret(selected, 'ses.region');
+      return region.ok ? ok({ accessKeyId: 'first-key', secretAccessKey: 'first-secret', region: region.value }) : region;
+    }) };
+    const repository = new InMemoryTenantSesSettingsRepository([settings()]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    const readIdentity = vi.spyOn(controlPlane, 'readIdentity');
+    const identityDeps = { ...deps(repository, controlPlane), emailTransport, credentials };
+    if (operation === 'scheduled') {
+      expect((await refreshSesIdentity(ctx, identityDeps)).ok).toBe(true);
+    } else if (operation === 'credential-save') {
+      expect((await setTenantSecret(ctx, { key: 'ses.region', value: 'eu-central-1' }, {
+        tenantSecrets: secretRepository(sesSecretRows), secretCrypto, ids: { nextId: () => 'secret-one' }, clock: { nowIso: () => NOW }, sesIdentity: identityDeps,
+      })).ok).toBe(true);
+    } else {
+      expect((await updateTenantSesMarketingSettings(ctx, senderInput, {
+        ...identityDeps, tokens: { nextToken: () => 'example-webhook-token-123456' }, pool: platformPool,
+        snsDeliveries: new InMemorySnsWebhookDeliveryRepository(), sesOnboarding: { credentials, controlPlane },
+      })).ok).toBe(true);
+    }
+    expect(read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    expect(credentials.resolve).toHaveBeenCalledTimes(1);
+    expect(readIdentity).toHaveBeenCalledWith({ accessKeyId: 'first-key', secretAccessKey: 'first-secret', region: 'eu-central-1' }, operation === 'sender-save' ? senderInput.identity : first.settings?.identity);
+  });
+
   it('starts domain verification idempotently and returns copy-paste DKIM records', async () => {
     const repository = new InMemoryTenantSesSettingsRepository([settings()]);
     const controlPlane = new FakeSesOnboardingControlPlane();

@@ -59,7 +59,7 @@ const checkSesIdentityAfterCredentialSave = async (
     if (bundle.source !== 'workspace' || !sesCredentialKeys.every((key) => bundle.secrets[key] !== undefined)) return;
     const settings = bundle.settings;
     if (settings === null || settings.identity.trim() === '') return;
-    await refreshTenantSesIdentityStatus(tenantId, settings, { ...sesIdentity, clock: deps.clock });
+    await refreshTenantSesIdentityStatus(tenantId, settings, { ...sesIdentity, clock: deps.clock }, bundle);
   } catch {
     return;
   }

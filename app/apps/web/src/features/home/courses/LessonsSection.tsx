@@ -547,6 +547,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const [created, setCreated] = useState<CourseLesson | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [attached, setAttached] = useState(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -565,7 +566,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const createLesson = useMutation(actions.createLesson);
   const updateLesson = useMutation(actions.updateLesson);
 
-  const pending = createLesson.isPending || updateLesson.isPending || attaching;
+  const pending = createLesson.isPending || updateLesson.isPending || attaching || saving;
   const mutationError = createLesson.error ?? updateLesson.error;
 
   const changeBlock = (index: number, next: BlockDraft) =>
@@ -600,10 +601,12 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
     const durationMinutes = duration === '' ? null : Number(duration);
     if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); navigation.cancel(); requestAnimationFrame(() => durationInputRef.current?.focus()); return false; }
     if (!await shared.confirm()) return false;
+    setSaving(true);
     try {
       const existing = created ?? lesson;
       const saved = created !== null && !dirty ? created : (existing ? await updateLesson.mutateAsync({ id: existing.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
       setBaseline({ name, duration, isPreview, blocks });
+      setAttachError(null);
       if (lesson === null) setCreated(saved);
       await invalidate();
       if (!await attachSaved(saved) || !mounted.current) return false;
@@ -611,10 +614,11 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
       if (navigateAfter) { navigation.allow(); onSaved(saved.id); }
       return true;
     } catch { navigation.cancel(); return false; }
+    finally { if (mounted.current) setSaving(false); }
   };
   const discard = () => { setName(baseline.name); setDuration(baseline.duration); setIsPreview(baseline.isPreview); setBlocks(baseline.blocks); setValidationError(null); };
   const navigation = useEditorNavigation({ dirty, pending, save: () => save(false), discard });
-  if (created !== null && attachError !== null) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>{mutationError ? <MutationError error={mutationError} /> : null}<Button disabled={pending} onClick={() => { void save(); }}>{t.studioEditor.retryAttach}</Button><Button disabled={pending} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
+  if (created !== null && attachError !== null && !dirty) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>{mutationError ? <MutationError error={mutationError} /> : null}<Button disabled={pending} onClick={() => { void save(); }}>{t.studioEditor.retryAttach}</Button><Button disabled={pending} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
 
   return <>
     <SectionCard title={t.lessons.detailsHeading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -763,6 +767,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
 
       {lesson === null ? <Button type="submit" variant="contained" disabled={pending || name.trim().length === 0}>{pending ? t.lessons.saving : target === undefined ? t.lessons.createLesson : t.studioEditor.saveAttach}</Button> : null}
 
+      {attachError === null ? null : <Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>}
       {validationError ? <Typography variant="caption" role="alert">{validationError}</Typography> : null}
       {mutationError ? (
         <MutationError

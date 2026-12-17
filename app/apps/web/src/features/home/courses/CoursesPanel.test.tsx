@@ -1210,9 +1210,12 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(creates).toBe(1));
     fireEvent.change(name, { target: { value: 'Newer name' } });
     release();
-    const saveLabel = retry ? en.studioEditor.retryAttach : en.studioEditor.saveAttach;
+    const saveLabel = en.studioEditor.saveAttach;
     await waitFor(() => expect(attachments).toBe(1));
     await waitFor(() => expect(screen.getByRole('button', { name: saveLabel })).toBeEnabled());
+    expect(screen.getByLabelText(en.common.name)).toHaveValue('Newer name');
+    expect(screen.queryByRole('button', { name: en.studioEditor.leaveLibrary })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('alert')).toHaveLength(retry ? 1 : 0);
     await userEvent.click(screen.getByRole('button', { name: saveLabel }));
     await waitFor(() => expect(updates).toEqual([{ id: current.id, name: 'Newer name', isPreview: false, contents: [], durationMinutes: null }]));
     await screen.findByText(en.errors.messageInternal);
@@ -1232,10 +1235,12 @@ describe('CoursesPanel courses tab', () => {
     let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
     let creates = 0;
     let attachments = 0;
+    let lessonsHeld = Promise.resolve();
+    let releaseLessons: () => void = () => undefined;
     server.use(
       http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
       http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
-      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.get('/api/lessons', async () => { await lessonsHeld; return HttpResponse.json({ ok: true, data: { lessons: [] } }); }),
       http.post('/api/lessons', () => { creates += 1; return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'saved-lesson', name: 'New library lesson' }) } }); }),
       http.post('/api/modules/update', async ({ request }) => {
         attachments += 1;
@@ -1254,7 +1259,12 @@ describe('CoursesPanel courses tab', () => {
     expect(creates).toBe(1);
     expect(attachments).toBe(1);
     expect(screen.getByRole('button', { name: en.studioEditor.leaveLibrary })).toBeInTheDocument();
+    lessonsHeld = new Promise<void>((resolve) => { releaseLessons = resolve; });
     await userEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: en.lessons.saving })).toBeDisabled());
+    expect(screen.queryByRole('button', { name: en.studioEditor.leaveLibrary })).not.toBeInTheDocument();
+    expect(attachments).toBe(1);
+    releaseLessons();
     expect(await screen.findByTestId('module-card')).toBeInTheDocument();
     expect(creates).toBe(1);
     expect(attachments).toBe(2);

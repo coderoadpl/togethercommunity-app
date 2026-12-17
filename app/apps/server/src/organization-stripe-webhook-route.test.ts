@@ -63,8 +63,9 @@ const setup = () => {
     return row;
   });
   const clientFactory = vi.fn(() => { throw new Error('Unexpected provider request'); });
+  const resolve = vi.fn(async () => { throw new Error('Effective resolver must not be used'); });
   const provider = createStripePaymentProvider({
-    resolver: { resolve: async () => { throw new Error('Effective resolver must not be used'); } },
+    resolver: { resolve },
     workspaceResolver: { scope: 'workspace', resolve: async () => { throw new Error('Workspace resolver must not be used'); } },
     clientFactory,
   });
@@ -73,7 +74,7 @@ const setup = () => {
   if (h.checkoutDeps.tenants === undefined) throw new Error('Missing tenant repository');
   const deps: OrganizationStripeWebhookDeps & { tenantSecrets: typeof h.checkoutDeps.tenantSecrets } = {
     ...h.webhookDeps, tenants: { ...h.checkoutDeps.tenants, findById: async (id) => ({ ...legacyTenant, id }) }, payment: provider,
-    organizationStripe: organization.repository, organizationStripeWebhook: { findOwners },
+    organizationStripe: organization.repository, organizationStripeWebhook: { findOwners, isLinked: vi.fn(async (tenantId) => tenantId === legacyTenant.id || tenantId === 'own-source-workspace') },
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, readSource),
     secretCrypto: crypto, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert },
     paymentEventRejections: { record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
@@ -100,7 +101,7 @@ const setup = () => {
     expect(h.errors).toEqual(errors);
     expect(h.warnings).toEqual([]);
   };
-  return { h, organization, state, readSource, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures, clientFactory };
+  return { h, organization, state, readSource, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures, clientFactory, resolve };
 };
 const ignored = { status: 200, body: { ok: true, data: { received: true, processed: false } } };
 
@@ -123,8 +124,28 @@ describe('organization Stripe webhook route', () => {
   it.each(['foreign-workspace', 'own-source-workspace'])('ignores metadata naming %s without workspace writes', async (tenantId) => {
     const t = setup();
     expect(await t.deliver(checkout({ tenantId, productId: 'course-1' }))).toEqual(ignored);
-    t.untouched([`[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=live`]);
+    t.untouched(tenantId === 'foreign-workspace' ? [] : [`[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=live`]);
     expect(t.findOwners).not.toHaveBeenCalled();
+  });
+
+  it('treats a workspace linked elsewhere exactly like an unknown id before tenant access or locking', async () => {
+    const t = setup();
+    const findById = vi.spyOn(t.deps.tenants, 'findById');
+    const inspect = vi.spyOn(t.deps.stripeWebhookSource, 'inspect');
+    const run = vi.spyOn(t.deps.stripeWebhookSource, 'run');
+    const recheck = vi.spyOn(t.deps.stripeWebhookSource, 'recheckAndRun');
+    const foreign = await t.deliver(checkout({ tenantId: 'foreign-workspace' }));
+    expect(await t.deliver(checkout({ tenantId: 'unknown-workspace' }))).toEqual(foreign);
+    expect(foreign).toEqual(ignored);
+    expect(t.deps.organizationStripeWebhook.isLinked).toHaveBeenCalledWith('foreign-workspace', 'org-1');
+    expect(findById).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(recheck).not.toHaveBeenCalled();
+    expect(t.readSource).not.toHaveBeenCalled();
+    expect(t.resolve).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    t.untouched();
   });
 
   it('returns the workspace webhook not-found response for a resolved suspended workspace without writes', async () => {
@@ -163,7 +184,7 @@ describe('organization Stripe webhook route', () => {
         ? { lines: { data: [{ metadata: { tenantId: 'other' } }] } }
         : { metadata: { ...body.data.object.metadata, tenantId: '' } };
     expect(await t.deliver({ ...body, data: { object: { ...body.data.object, ...extra } } })).toEqual(ignored);
-    t.untouched(location === 'empty workspace id' ? ['[organization-stripe-webhook] inactive-source tenant= mode=live'] : []);
+    t.untouched();
     expect(t.findOwners).not.toHaveBeenCalled();
   });
 
@@ -191,7 +212,7 @@ describe('organization Stripe webhook route', () => {
       data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } }))
       .toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
     expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' }, expect.any(Function));
-    expect(t.readSource).toHaveBeenCalledWith(legacyTenant.id, 'live');
+    expect(t.readSource).toHaveBeenCalledWith(legacyTenant.id, 'live', 'org-1');
     expect(update).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ id: 'local-subscription', status: 'canceled' }));
     expect(t.h.errors).not.toContain('[organization-stripe-webhook] owner-conflict');
   });

@@ -10,8 +10,8 @@ import { createPaymentTransactionPort, createStripeWebhookTenantReaders } from '
 import { createPaymentRefundRepository, createProcessedPaymentEventRepository, createTenantSecretRepository } from './repositories.js';
 import { lockWorkspacePaymentMode, readWorkspacePaymentModeRows, workspacePaymentModeSnapshot } from './workspace-payment-source.js';
 
-const readSource = async (db: Db, tenantId: string, mode: StripeMode) => {
-  const row = await readWorkspacePaymentModeRows(db, tenantId, mode, true);
+const readSource = async (db: Db, tenantId: string, mode: StripeMode, expectedOrganizationId?: string) => {
+  const row = await readWorkspacePaymentModeRows(db, tenantId, mode, true, expectedOrganizationId);
   if (row === undefined || row.observedAt === null) return { state: null, restrictedKey: null };
   const { organizationId, latestSwitch: latest, observedAt } = row;
   const { source, evidence } = workspacePaymentModeSnapshot(row);
@@ -43,13 +43,18 @@ export const createStripeWebhookSourcePort = (db: Db, options: { lockWaitMs?: nu
     emailOutbox: createEmailOutboxRepository(tx),
   });
   return {
-    read: async (tenantId, mode) => (await readSource(db, tenantId, mode)).state,
-    inspect: (tenantId, mode, decide) => withModeLock(tenantId, mode, async (tx) => decide(await readSource(tx, tenantId, mode))),
-    recheckAndRun: (tenantId, mode, admits, operation) => withModeLock(tenantId, mode, async (tx) => {
-      const { state, restrictedKey } = await readSource(tx, tenantId, mode);
+    read: async (tenantId, mode, organizationId) => (await readSource(db, tenantId, mode, organizationId)).state,
+    inspect: (tenantId, mode, decide, organizationId) => withModeLock(tenantId, mode, async (tx) => decide(await readSource(tx, tenantId, mode, organizationId))),
+    recheckAndRun: (tenantId, mode, admits, operation, organizationId) => withModeLock(tenantId, mode, async (tx) => {
+      const { state, restrictedKey } = await readSource(tx, tenantId, mode, organizationId);
       if (!admits(state)) return { admitted: false };
       return { admitted: true, value: await operation(transactionDeps(tx)), restrictedKey };
     }),
-    run: (tenantId, mode, operation) => withModeLock(tenantId, mode, (tx) => operation(transactionDeps(tx))),
+    run: (tenantId, mode, operation, organizationId) => withModeLock(tenantId, mode, async (tx) => {
+      if (organizationId !== undefined && (await readSource(tx, tenantId, mode, organizationId)).state === null) {
+        throw new Error('Stripe webhook workspace link changed');
+      }
+      return operation(transactionDeps(tx));
+    }),
   };
 };

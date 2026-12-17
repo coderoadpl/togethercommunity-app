@@ -48,7 +48,7 @@ const resolveTenant = async (
   ].filter((id): id is string => typeof id === 'string'))];
   if (metadataIds.length > 0) {
     const tenantId = metadataIds[0];
-    return metadataIds.length === 1 ? tenantId ?? null : null;
+    return metadataIds.length === 1 && tenantId !== undefined && await reader.isLinked(tenantId, organizationId) ? tenantId : null;
   }
   const owners = await reader.findOwners(organizationId, mode, providerIds(event), eligible);
   if (owners.length > 1) logger.error('[organization-stripe-webhook] owner-conflict');

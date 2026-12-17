@@ -1512,19 +1512,20 @@ export type StripeWebhookSourceDecision<T> =
   | { admitted: true; value: T; restrictedKey: StoredSecretEnvelope | null };
 
 export interface StripeWebhookSourcePort {
-  read(tenantId: string, mode: StripeMode): Promise<StripeWebhookSourceState | null>;
+  read(tenantId: string, mode: StripeMode, organizationId?: string): Promise<StripeWebhookSourceState | null>;
   inspect<T>(tenantId: string, mode: StripeMode, decide: (snapshot: {
     state: StripeWebhookSourceState | null;
     restrictedKey: StoredSecretEnvelope | null;
-  }) => T): Promise<T>;
+  }) => T, organizationId?: string): Promise<T>;
   recheckAndRun<T>(
     tenantId: string, mode: StripeMode, admits: (state: StripeWebhookSourceState | null) => boolean,
-    operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>,
+    operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string,
   ): Promise<StripeWebhookSourceDecision<T>>;
-  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
+  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<T>;
 }
 
 export interface OrganizationStripeWebhookReader {
+  isLinked(tenantId: string, organizationId: string): Promise<boolean>;
   findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1], eligible: (tenantId: string) => Promise<boolean>): Promise<string[]>;
 }
 

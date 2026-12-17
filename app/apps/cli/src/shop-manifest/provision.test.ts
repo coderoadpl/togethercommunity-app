@@ -8,13 +8,13 @@ import { createManifestFake, manifestFixture } from './fake-client.js';
 
 const manifest = {
   ...manifestFixture,
-  shops: [{ ...manifestFixture.shops[0], workspace: { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@togethercommunity.app' } } }],
+  shops: [{ ...manifestFixture.shops[0], workspace: { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@example.com' } } }],
 };
 const environment = { [SHOP_OPERATOR_SECRET_ENV]: 'operator-fixture' };
 const fakeOperator = (fake: ReturnType<typeof createManifestFake>) => {
   const calls: unknown[] = [];
-  const api = createApiClient({ baseUrl: 'https://togethercommunity.app', fetchImpl: async (url, init) => {
-    expect(String(url)).toBe('https://togethercommunity.app/api/internal/tenants/provision');
+  const api = createApiClient({ baseUrl: 'https://example.com', fetchImpl: async (url, init) => {
+    expect(String(url)).toBe('https://example.com/api/internal/tenants/provision');
     expect(new Headers(init?.headers).get('x-scheduler-operator-secret')).toBe('operator-fixture');
     expect(new Headers(init?.headers).get('authorization')).toBeNull();
     const input: unknown = JSON.parse(String(init?.body));
@@ -45,7 +45,7 @@ describe('manifest workspace provisioning', () => {
     const acme = createManifestFake();
     const studio = createManifestFake('studio');
     studio.state.exists = false;
-    const input = { ...manifest, shops: [manifestFixture.shops[0], { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@togethercommunity.app' } }, products: [] }] };
+    const input = { ...manifest, shops: [manifestFixture.shops[0], { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@example.com' } }, products: [] }] };
     const result = await applyManifest(input, (slug) => slug === 'studio' ? studio.api : acme.api);
     expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining(SHOP_OPERATOR_SECRET_ENV), details: { applied: [] } } });
     expect(acme.state.requests.every((request) => request.startsWith('GET '))).toBe(true);
@@ -60,7 +60,7 @@ describe('manifest workspace provisioning', () => {
       { workspace: 'acme', operation: 'workspace:provision' },
       ...['settings:update', 'product:create', 'price:add', 'stock:enable', 'cover:update', 'publication:publish'].map((operation) => expect.objectContaining({ operation })),
     ] } });
-    expect(operator.calls).toEqual([{ slug: 'acme', name: 'Acme', ownerEmail: 'owner@togethercommunity.app' }]);
+    expect(operator.calls).toEqual([{ slug: 'acme', name: 'Acme', ownerEmail: 'owner@example.com' }]);
     expect(fake.state.requests.slice(0, 4)).toEqual(['GET /api/me', 'GET /api/me', 'GET /api/tenant/settings', 'GET /api/products']);
     fake.state.requests.length = 0;
     expect(await applyManifest(manifest, () => fake.api)).toMatchObject({ ok: true, value: { applied: [] } });

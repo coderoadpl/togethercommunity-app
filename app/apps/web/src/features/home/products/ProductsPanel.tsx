@@ -344,6 +344,7 @@ export const ProductsPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.sections.products}
       action={<Stack direction="row" spacing={1}><Button component={Link} to="/panel/products/sales-links">{t.salesLinks.heading}</Button><Button component={Link} to="/panel/products/new" variant="contained">+ {t.common.add}</Button></Stack>}
     >

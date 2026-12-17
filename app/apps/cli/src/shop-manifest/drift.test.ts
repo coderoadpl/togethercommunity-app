@@ -8,7 +8,7 @@ import { createManifestFake, existingPrice, existingProduct, existingStock, mani
 const converged = () => {
   const fake = createManifestFake();
   fake.state.settings.invoiceSellerName = 'Acme';
-  fake.state.products = [existingProduct({ published: true, coverUrl: 'https://togethercommunity.app/cover.png' })];
+  fake.state.products = [existingProduct({ published: true, coverUrl: 'https://example.com/cover.png' })];
   fake.state.prices = [existingPrice()];
   fake.state.stock = existingStock(20);
   return fake;
@@ -46,7 +46,7 @@ describe('shop drift', () => {
   it('detects a missing workspace without needing the operator environment', async () => {
     const fake = createManifestFake();
     fake.state.exists = false;
-    const input = { version: 1, shops: [{ workspace: { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@togethercommunity.app' } }, products: [] }] };
+    const input = { version: 1, shops: [{ workspace: { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@example.com' } }, products: [] }] };
     expect(await driftManifest(input, () => fake.api)).toMatchObject({ ok: true, value: { drifted: true } });
     expect(fake.state.requests).toEqual(['GET /api/me']);
   });

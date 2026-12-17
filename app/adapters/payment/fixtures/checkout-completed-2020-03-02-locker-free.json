@@ -11,7 +11,7 @@
       "amount_subtotal": 8800,
       "amount_total": 8800,
       "billing_address_collection": null,
-      "cancel_url": "https://acme.togethercommunity.app/offer/book-bundle?status=cancelled",
+      "cancel_url": "https://acme.example.com/offer/book-bundle?status=cancelled",
       "client_reference_id": null,
       "consent": { "promotions": null, "terms_of_service": "accepted" },
       "consent_collection": { "promotions": "none", "terms_of_service": "required" },
@@ -33,8 +33,8 @@
         "memberEmail": "",
         "language": "pl",
         "directCheckout": "true",
-        "termsUrl": "https://acme.togethercommunity.app/terms",
-        "privacyUrl": "https://acme.togethercommunity.app/privacy",
+        "termsUrl": "https://acme.example.com/terms",
+        "privacyUrl": "https://acme.example.com/privacy",
         "salesLinkId": "link-book-bundle",
         "checkoutSnapshotId": "snapshot-old-api-locker",
         "productIds": "[\"product-course\",\"product-book\",\"shipping:locker\"]"
@@ -61,7 +61,7 @@
       "status": "complete",
       "submit_type": null,
       "subscription": null,
-      "success_url": "https://acme.togethercommunity.app/offer/book-bundle?status=success",
+      "success_url": "https://acme.example.com/offer/book-bundle?status=success",
       "total_details": { "amount_discount": 0, "amount_shipping": 0, "amount_tax": 0 },
       "url": null
     }

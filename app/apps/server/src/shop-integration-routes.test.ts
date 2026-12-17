@@ -263,13 +263,13 @@ describe('Furgonetka configuration and browser OAuth', () => {
     const { url } = envelope(z.object({ url: z.string().url() })).parse(await response.json()).data;
     const callback = (target: string) => app.request(target, { headers: { host: acmeHost, cookie: ownerCookie } });
     const duplicate = await callback(`${url}&code=another-code`);
-    expect(duplicate.headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    expect(duplicate.headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
     const connected = await callback(url);
     expect(connected.status).toBe(303);
-    expect(connected.headers.get('location')).toBe('/panel/settings?furgonetka=connected#shipping');
+    expect(connected.headers.get('location')).toBe('/panel/integrations?furgonetka=connected#carriers');
     expect(connected.headers.get('cache-control')).toContain('no-store');
     expect(connected.headers.get('referrer-policy')).toBe('no-referrer');
-    expect((await callback(url)).headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    expect((await callback(url)).headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
     const services = await ownerRequest('GET', `${API_ROUTES.furgonetkaServices.path}?slot=${slot}`);
     expect(services.status).toBe(200);
     const companyId = slot === 'sandbox' ? 101 : 201;

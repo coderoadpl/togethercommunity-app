@@ -9,7 +9,7 @@ import { readManifestFile } from './commands.js';
 import { createInstanceFetch, type FakeInstance } from './fake-instance.js';
 import { cachedHealthReader, INSTANCE_DESCRIPTION_UNAVAILABLE_WARNING, manifestWorkspaceOrigins, workspaceHostGuard } from './instance.js';
 
-const h = vi.hoisted(() => ({ apiUrl: 'https://togethercommunity.app' }));
+const h = vi.hoisted(() => ({ apiUrl: 'https://example.com' }));
 vi.mock('../config.js', async (importOriginal) => ({
   ...await importOriginal<typeof ConfigModule>(),
   loadConfig: () => ({
@@ -36,7 +36,7 @@ const inputFile = async (text: string) => {
   await writeFile(path, text);
   return path;
 };
-const runCli = async (args: string[], apiUrl = 'https://togethercommunity.app') => {
+const runCli = async (args: string[], apiUrl = 'https://example.com') => {
   h.apiUrl = apiUrl;
   process.argv = ['node', 'together', '--api-url', apiUrl, '--json', ...args];
   vi.resetModules();
@@ -74,13 +74,13 @@ const stderrLines = () => {
 
 describe('shop manifest command boundary', () => {
   const hostedInstances = (): FakeInstance[] => [
-    { baseDomain: 'togethercommunity.app', workspaces: ['acme'], customDomains: { 'shop.acme.example.test': 'acme' } },
-    { baseDomain: 'staging.togethercommunity.app', workspaces: ['acme'] },
-    { baseDomain: 'preview.togethercommunity.app', workspaces: ['acme'] },
+    { baseDomain: 'example.com', workspaces: ['acme'], customDomains: { 'shop.acme.example.test': 'acme' } },
+    { baseDomain: 'staging.example.com', workspaces: ['acme'] },
+    { baseDomain: 'preview.example.com', workspaces: ['acme'] },
   ];
   const provisioningManifest = { version: 1, shops: [
     { workspace: 'acme', products: [] },
-    { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@togethercommunity.app' } }, products: [] },
+    { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@example.com' } }, products: [] },
   ] };
 
   it.each(['plan', 'apply', 'drift'])('%s refuses an origin outside the reported instance after asking only that origin', async (command) => {
@@ -96,9 +96,9 @@ describe('shop manifest command boundary', () => {
   });
 
   it.each([
-    ['https://acme.staging.togethercommunity.app', 'staging.togethercommunity.app'],
-    ['https://togethercommunity.app', 'togethercommunity.app'],
-    ['https://preview.togethercommunity.app', 'preview.togethercommunity.app'],
+    ['https://acme.staging.example.com', 'staging.example.com'],
+    ['https://example.com', 'example.com'],
+    ['https://preview.example.com', 'preview.example.com'],
   ])('keeps the session, workspace reads and operator provisioning of %s on its own instance', async (apiUrl, baseDomain) => {
     vi.stubEnv('TOGETHER_SHOP_OPERATOR_SECRET', 'operator-fixture');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -116,18 +116,18 @@ describe('shop manifest command boundary', () => {
 
   describe('workspaces the API origin has not confirmed', () => {
     const separateInstances = (): FakeInstance[] => [
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'] },
-      { baseDomain: 'preview.togethercommunity.app', workspaces: ['preview'] },
+      { baseDomain: 'example.com', workspaces: ['acme'] },
+      { baseDomain: 'preview.example.com', workspaces: ['preview'] },
     ];
     const manifest = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: 'preview', products: [] }] };
     const separateHostRequests = (requests: ReturnType<typeof createInstanceFetch>['requests']) =>
-      requests.filter((request) => request.origin === 'https://preview.togethercommunity.app');
+      requests.filter((request) => request.origin === 'https://preview.example.com');
 
     it.each([['plan', 2], ['drift', 1]] as const)('%s reports a slug that names another instance host as missing without a request to it', async (command, exitCode) => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const fake = createInstanceFetch(separateInstances());
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
-      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(manifest))], 'https://acme.togethercommunity.app');
+      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(manifest))], 'https://acme.example.com');
       expect(separateHostRequests(fake.requests)).toEqual([]);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: true, data: { shops: [
         { workspace: 'acme', provisioning: 'unchanged' }, { workspace: 'preview', provisioning: 'missing' },
@@ -140,7 +140,7 @@ describe('shop manifest command boundary', () => {
       const fake = createInstanceFetch(separateInstances());
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
       const input = { ...manifest, company: { settings: { invoiceSellerName: 'Acme' } } };
-      await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
+      await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
       expect(separateHostRequests(fake.requests)).toEqual([]);
       expect(fake.requests.every((request) => request.method === 'GET')).toBe(true);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', details: { failure: { workspaces: ['preview'] }, applied: [] } } });
@@ -151,8 +151,8 @@ describe('shop manifest command boundary', () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const fake = createInstanceFetch(separateInstances());
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
-      const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: { slug: 'preview', provision: { name: 'Preview', ownerEmail: 'owner@togethercommunity.app' } }, products: [] }] };
-      await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
+      const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: { slug: 'preview', provision: { name: 'Preview', ownerEmail: 'owner@example.com' } }, products: [] }] };
+      await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
       expect(separateHostRequests(fake.requests)).toEqual([]);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: true, data: { shops: [{ provisioning: 'unchanged' }, { workspace: 'preview', provisioning: 'create' }] } });
       expect(process.exitCode).toBe(0);
@@ -162,7 +162,7 @@ describe('shop manifest command boundary', () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(globalThis, 'fetch').mockImplementation(createInstanceFetch(separateInstances()).fetchImpl);
       const input = { version: 1, company: { settings: { invoiceSellerName: 'Acme' } }, shops: [{ workspace: 'acme', products: [] }, { workspace: 'mistyped', products: [] }] };
-      await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
+      await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
       expect(log).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: true, data: { shops: [
         { workspace: 'acme', provisioning: 'unchanged', settings: { change: ['invoiceSellerName'] } }, { workspace: 'mistyped', provisioning: 'missing' },
@@ -179,14 +179,14 @@ describe('shop manifest command boundary', () => {
       vi.stubEnv('TOGETHER_SHOP_OPERATOR_SECRET', 'operator-fixture');
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const fake = createInstanceFetch([
-        { baseDomain: 'togethercommunity.app', workspaces: ['acme'] },
-        { baseDomain: 'preview.togethercommunity.app', workspaces: ['preview'] },
+        { baseDomain: 'example.com', workspaces: ['acme'] },
+        { baseDomain: 'preview.example.com', workspaces: ['preview'] },
       ]);
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
-      const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: { slug: 'preview', provision: { name: 'Preview', ownerEmail: 'owner@togethercommunity.app' } }, products: [] }] };
-      await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
-      expect(tokenRequestsTo(fake.requests, 'https://preview.togethercommunity.app')).toEqual([]);
-      expect(fake.requests.filter((request) => request.origin === 'https://preview.togethercommunity.app').map((request) => request.path)).toEqual(['/api/health']);
+      const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: { slug: 'preview', provision: { name: 'Preview', ownerEmail: 'owner@example.com' } }, products: [] }] };
+      await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
+      expect(tokenRequestsTo(fake.requests, 'https://preview.example.com')).toEqual([]);
+      expect(fake.requests.filter((request) => request.origin === 'https://preview.example.com').map((request) => request.path)).toEqual(['/api/health']);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: {
         code: 'validation', message: expect.stringContaining('does not serve'),
         details: { failure: { workspace: 'preview' }, applied: [{ workspace: 'preview', operation: 'workspace:provision' }] },
@@ -198,14 +198,14 @@ describe('shop manifest command boundary', () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const shared = { environment: 'production', databaseFingerprint: 'abcdefabcdef' };
       const fake = createInstanceFetch([
-        { baseDomain: 'togethercommunity.app', workspaces: ['acme', 'preview'], ...shared, databaseName: 'together' },
-        { baseDomain: 'preview.togethercommunity.app', workspaces: ['preview'], ...shared, databaseName: 'together_preview', reportedBaseDomain: 'togethercommunity.app' },
+        { baseDomain: 'example.com', workspaces: ['acme', 'preview'], ...shared, databaseName: 'together' },
+        { baseDomain: 'preview.example.com', workspaces: ['preview'], ...shared, databaseName: 'together_preview', reportedBaseDomain: 'example.com' },
       ]);
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
       const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: 'preview', products: [] }] };
-      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
-      expect(tokenRequestsTo(fake.requests, 'https://preview.togethercommunity.app')).toEqual([]);
-      expect(fake.requests.filter((request) => request.origin === 'https://preview.togethercommunity.app').map((request) => request.path)).toEqual(['/api/health']);
+      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
+      expect(tokenRequestsTo(fake.requests, 'https://preview.example.com')).toEqual([]);
+      expect(fake.requests.filter((request) => request.origin === 'https://preview.example.com').map((request) => request.path)).toEqual(['/api/health']);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('does not serve') } });
       expect(process.exitCode).toBe(2);
     });
@@ -213,13 +213,13 @@ describe('shop manifest command boundary', () => {
     it.each(['plan', 'drift'])('%s sends no token to the host of a listed workspace when another instance serves that host', async (command) => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const fake = createInstanceFetch([
-        { baseDomain: 'togethercommunity.app', workspaces: ['acme', 'preview'] },
-        { baseDomain: 'preview.togethercommunity.app', workspaces: ['preview'] },
+        { baseDomain: 'example.com', workspaces: ['acme', 'preview'] },
+        { baseDomain: 'preview.example.com', workspaces: ['preview'] },
       ]);
       vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
       const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: 'preview', products: [] }] };
-      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
-      expect(tokenRequestsTo(fake.requests, 'https://preview.togethercommunity.app')).toEqual([]);
+      await runCli(['shop', command, '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
+      expect(tokenRequestsTo(fake.requests, 'https://preview.example.com')).toEqual([]);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', details: { workspace: 'preview' } } });
       expect(process.exitCode).toBe(2);
     });
@@ -229,19 +229,23 @@ describe('shop manifest command boundary', () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const fake = createInstanceFetch(hostedInstances());
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
-    await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }))], 'https://preview.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }))], 'https://preview.example.com');
     expect(fake.requests.length).toBeGreaterThan(0);
-    expect(fake.requests.filter((request) => !new URL(request.origin).hostname.endsWith('preview.togethercommunity.app'))).toEqual([]);
+    const onEnvironmentHost = (origin: string) => {
+      const { hostname } = new URL(origin);
+      return hostname === 'preview.example.com' || hostname.endsWith('.preview.example.com');
+    };
+    expect(fake.requests.filter((request) => !onEnvironmentHost(request.origin))).toEqual([]);
   });
 
   it('refuses a single-tenant instance before any workspace request', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const fake = createInstanceFetch([{ baseDomain: 'togethercommunity.app', workspaces: ['acme', 'studio'], description: 'single-tenant' }]);
+    const fake = createInstanceFetch([{ baseDomain: 'example.com', workspaces: ['acme', 'studio'], description: 'single-tenant' }]);
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
     const input = { version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace: 'studio', products: [] }] };
-    await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.togethercommunity.app');
+    await runCli(['shop', 'apply', '--manifest', await inputFile(JSON.stringify(input))], 'https://acme.example.com');
     expect(fake.requests.map((request) => `${request.origin} ${request.path}`))
-      .toEqual(['https://acme.togethercommunity.app /api/tenants', 'https://acme.togethercommunity.app /api/health']);
+      .toEqual(['https://acme.example.com /api/tenants', 'https://acme.example.com /api/health']);
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('single-tenant instance') } });
     expect(process.exitCode).toBe(2);
   });
@@ -251,11 +255,11 @@ describe('shop manifest command boundary', () => {
     const fake = createInstanceFetch(hostedInstances());
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
     const path = await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }));
-    await runCli(['shop', 'plan', '--manifest', path], 'https://start.staging.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', path], 'https://start.staging.example.com');
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: true, data: { shops: [{ workspace: 'acme' }] } });
-    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'togethercommunity.app'], 'https://start.staging.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'example.com'], 'https://start.staging.example.com');
     expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('does not match') } });
-    expect(fake.requests.every((request) => new URL(request.origin).hostname.endsWith('.staging.togethercommunity.app'))).toBe(true);
+    expect(fake.requests.every((request) => new URL(request.origin).hostname.endsWith('.staging.example.com'))).toBe(true);
   });
 
   it('keeps working against an older release with one warning that the stronger check is unavailable', async () => {
@@ -265,10 +269,10 @@ describe('shop manifest command boundary', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
     await runCli(['shop', 'plan', '--manifest', await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }))]);
     expect(fake.requests.map((request) => `${request.method} ${request.origin}${request.path}`)).toEqual([
-      'GET https://togethercommunity.app/api/tenants', 'GET https://togethercommunity.app/api/health',
-      'GET https://togethercommunity.app/api/me', 'GET https://togethercommunity.app/api/tenant/routing',
-      'GET https://acme.togethercommunity.app/api/health',
-      'GET https://acme.togethercommunity.app/api/me', 'GET https://acme.togethercommunity.app/api/tenant/settings', 'GET https://acme.togethercommunity.app/api/products',
+      'GET https://example.com/api/tenants', 'GET https://example.com/api/health',
+      'GET https://example.com/api/me', 'GET https://example.com/api/tenant/routing',
+      'GET https://acme.example.com/api/health',
+      'GET https://acme.example.com/api/me', 'GET https://acme.example.com/api/tenant/settings', 'GET https://acme.example.com/api/products',
     ]);
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: true, data: { shops: [{ workspace: 'acme', provisioning: 'unchanged' }] } });
     expect(warnings()).toEqual([`Warning: ${INSTANCE_DESCRIPTION_UNAVAILABLE_WARNING}\n`]);
@@ -281,27 +285,27 @@ describe('shop manifest command boundary', () => {
     const fake = createInstanceFetch(olderRelease(hostedInstances()));
     vi.spyOn(globalThis, 'fetch').mockImplementation(fake.fetchImpl);
     const path = await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }] }));
-    await runCli(['shop', 'plan', '--manifest', path], 'https://start.staging.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', path], 'https://start.staging.example.com');
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('--base-domain') } });
-    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'togethercommunity.app'], 'https://start.staging.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'example.com'], 'https://start.staging.example.com');
     expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({ ok: false, error: { code: 'validation' } });
-    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'staging.togethercommunity.app'], 'https://start.staging.togethercommunity.app');
+    await runCli(['shop', 'plan', '--manifest', path, '--base-domain', 'staging.example.com'], 'https://start.staging.example.com');
     expect(JSON.parse(String(log.mock.calls[2]?.[0]))).toMatchObject({ ok: true, data: { shops: [{ workspace: 'acme' }] } });
-    expect(fake.requests.every((request) => new URL(request.origin).hostname.endsWith('.staging.togethercommunity.app'))).toBe(true);
+    expect(fake.requests.every((request) => new URL(request.origin).hostname.endsWith('.staging.example.com'))).toBe(true);
   });
 
   it.each([
     ['plan', 'staging'],
     ['apply', 'status'],
     ['drift', 'docs'],
-    ['plan', { slug: 'staging', provision: { name: 'Staging', ownerEmail: 'owner@togethercommunity.app' } }],
-    ['apply', { slug: 'WWW', provision: { name: 'Web', ownerEmail: 'owner@togethercommunity.app' } }],
+    ['plan', { slug: 'staging', provision: { name: 'Staging', ownerEmail: 'owner@example.com' } }],
+    ['apply', { slug: 'WWW', provision: { name: 'Web', ownerEmail: 'owner@example.com' } }],
   ])('%s refuses the reserved workspace %j before any request', async (command, workspace) => {
     vi.stubEnv('TOGETHER_SHOP_OPERATOR_SECRET', 'operator-fixture');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const fetch = vi.spyOn(globalThis, 'fetch');
     const path = await inputFile(JSON.stringify({ version: 1, shops: [{ workspace: 'acme', products: [] }, { workspace, products: [] }] }));
-    await runCli(['shop', command, '--manifest', path, '--shop', 'acme'], 'https://acme.togethercommunity.app');
+    await runCli(['shop', command, '--manifest', path, '--shop', 'acme'], 'https://acme.example.com');
     expect(fetch).not.toHaveBeenCalled();
     const output: unknown = JSON.parse(String(log.mock.calls[0]?.[0]));
     expect(output).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -314,7 +318,7 @@ describe('shop manifest command boundary', () => {
     ['an integration configure request', '/api/integrations/stripe/configure', ['apply', '--integrations'],
       { workspace: 'acme', integrations: { stripe: { restrictedKeyEnv: 'SHOP_STRIPE_KEY', mode: 'test' } }, products: [] }],
     ['a provisioning request', '/api/internal/tenants/provision', ['apply'],
-      { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@togethercommunity.app' } }, products: [] }],
+      { workspace: { slug: 'studio', provision: { name: 'Studio', ownerEmail: 'owner@example.com' } }, products: [] }],
   ])('refuses a redirect of %s without resending credentials to the target', async (_case, redirectPath, args, shop) => {
     vi.stubEnv('SHOP_STRIPE_KEY', 'rk_test_private-fixture');
     vi.stubEnv('TOGETHER_SHOP_OPERATOR_SECRET', 'operator-fixture');
@@ -331,10 +335,10 @@ describe('shop manifest command boundary', () => {
         const tenant = { id: 't1', slug: 'acme', name: 'acme', status: 'active', plan: 'hosted', contentVersion: 1 };
         return jsonAnswer(200, { ok: true, data: { tenants: [{ tenant, staffRole: 'owner' }], memberTenants: [], canCreateTenant: false } });
       }
-      if (path === '/api/tenant-secrets') return jsonAnswer(200, { ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://acme.togethercommunity.app/api/webhooks/stripe/t1' } });
+      if (path === '/api/tenant-secrets') return jsonAnswer(200, { ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://acme.example.com/api/webhooks/stripe/t1' } });
       if (path === redirectPath) return { status: 307, headers: { location: `http://127.0.0.1:${String(target.port)}${path}` }, body: '' };
       if (path === '/api/me' && slug === 'studio') return jsonAnswer(404, { ok: false, error: { code: 'tenant_not_found', message: 'No tenant' } });
-      const data = path === '/api/me' ? { userId: 'u1', email: 'owner@togethercommunity.app', name: 'Owner', emailVerified: true, tenant: { id: 't1', slug, name: slug, staffRole: 'owner', memberId: null, banned: false } }
+      const data = path === '/api/me' ? { userId: 'u1', email: 'owner@example.com', name: 'Owner', emailVerified: true, tenant: { id: 't1', slug, name: slug, staffRole: 'owner', memberId: null, banned: false } }
         : path === '/api/tenant/settings' ? { settings: tenantSettingsSchema.parse({ name: slug, billingPortalUrl: null, bunnyStreamLibraryId: null }) } : { products: [] };
       return jsonAnswer(200, { ok: true, data });
     });
@@ -389,7 +393,7 @@ describe('shop manifest command boundary', () => {
     expect(fake.requests.every((request) => request.method === 'GET')).toBe(true);
     await runCli(['shop', 'apply', '--manifest', path, '--integrations']);
     const writes = fake.requests.filter((request) => request.method !== 'GET');
-    expect(writes.map((request) => `${request.method} ${request.origin}${request.path}`)).toEqual(['POST https://acme.togethercommunity.app/api/integrations/stripe/configure']);
+    expect(writes.map((request) => `${request.method} ${request.origin}${request.path}`)).toEqual(['POST https://acme.example.com/api/integrations/stripe/configure']);
     expect(JSON.parse(String(writes[0]?.body))).toEqual({ mode: 'test', restrictedKey: 'rk_test_private-fixture' });
     expect(log).toHaveBeenCalledTimes(2);
     for (const call of log.mock.calls) expect(String(call[0])).not.toContain('rk_test_private-fixture');
@@ -422,9 +426,9 @@ describe('shop manifest command boundary', () => {
     const warnings = stderrLines();
     await runCli(['--json', 'shop', command, '--manifest', path, '--shop', 'acme']);
     expect(fake.requests.map((request) => `${request.method} ${request.origin}${request.path}`)).toEqual([
-      'GET https://togethercommunity.app/api/tenants',
-      'GET https://togethercommunity.app/api/health', 'GET https://acme.togethercommunity.app/api/health',
-      'GET https://acme.togethercommunity.app/api/me', 'GET https://acme.togethercommunity.app/api/tenant/settings', 'GET https://acme.togethercommunity.app/api/products',
+      'GET https://example.com/api/tenants',
+      'GET https://example.com/api/health', 'GET https://acme.example.com/api/health',
+      'GET https://acme.example.com/api/me', 'GET https://acme.example.com/api/tenant/settings', 'GET https://acme.example.com/api/products',
     ]);
     const [health, authenticated] = [fake.requests.filter((request) => request.path === '/api/health'), fake.requests.filter((request) => request.path !== '/api/health')];
     expect(health.map((request) => [request.authorization, request.tenant])).toEqual([[null, null], [null, null]]);
@@ -438,9 +442,9 @@ describe('shop manifest command boundary', () => {
 });
 
 const instances = (): FakeInstance[] => [
-  { baseDomain: 'togethercommunity.app', workspaces: ['acme', 'studio'], customDomains: { 'shop.acme.example.test': 'acme' } },
-  { baseDomain: 'staging.togethercommunity.app', workspaces: ['acme', 'studio'] },
-  { baseDomain: 'preview.togethercommunity.app', workspaces: ['acme', 'studio'] },
+  { baseDomain: 'example.com', workspaces: ['acme', 'studio'], customDomains: { 'shop.acme.example.test': 'acme' } },
+  { baseDomain: 'staging.example.com', workspaces: ['acme', 'studio'] },
+  { baseDomain: 'preview.example.com', workspaces: ['acme', 'studio'] },
   { baseDomain: 'localhost', port: '48730', workspaces: ['acme', 'studio'] },
 ];
 
@@ -462,7 +466,7 @@ const discover = (apiUrl: string, setup: FakeInstance[] = instances(), workspace
   discoverOn(apiUrl, olderRelease(setup), workspaces, baseDomain, signedIn);
 
 describe('workspace host guard', () => {
-  const guardOn = (setup: FakeInstance[], profileOrigin = 'https://acme.togethercommunity.app') => {
+  const guardOn = (setup: FakeInstance[], profileOrigin = 'https://acme.example.com') => {
     const fake = createInstanceFetch(setup);
     const guard = workspaceHostGuard(profileOrigin, healthReaderOn(fake.fetchImpl));
     return { guard, requests: fake.requests };
@@ -471,31 +475,31 @@ describe('workspace host guard', () => {
     const profile = createInstanceFetch([profileInstance]);
     const other = createInstanceFetch([otherInstance]);
     const fetchImpl: typeof fetch = (input, init) =>
-      new URL(String(input)).origin === 'https://acme.togethercommunity.app' ? profile.fetchImpl(input, init) : other.fetchImpl(input, init);
-    return workspaceHostGuard('https://acme.togethercommunity.app', healthReaderOn(fetchImpl));
+      new URL(String(input)).origin === 'https://acme.example.com' ? profile.fetchImpl(input, init) : other.fetchImpl(input, init);
+    return workspaceHostGuard('https://acme.example.com', healthReaderOn(fetchImpl));
   };
   const sameRelease = { environment: 'production', databaseFingerprint: 'abcdefabcdef' };
 
   it('accepts a host that the same instance serves after asking both hosts without credentials once', async () => {
     const { guard, requests } = guardOn(instances());
-    expect(await guard('https://studio.togethercommunity.app')).toEqual({ ok: true, value: true });
-    expect(await guard('https://studio.togethercommunity.app')).toEqual({ ok: true, value: true });
+    expect(await guard('https://studio.example.com')).toEqual({ ok: true, value: true });
+    expect(await guard('https://studio.example.com')).toEqual({ ok: true, value: true });
     expect(requests.map((request) => `${request.origin}${request.path} ${String(request.authorization)}`)).toEqual([
-      'https://acme.togethercommunity.app/api/health null', 'https://studio.togethercommunity.app/api/health null',
+      'https://acme.example.com/api/health null', 'https://studio.example.com/api/health null',
     ]);
   });
 
   it('accepts the profile origin itself without a request', async () => {
     const { guard, requests } = guardOn(instances());
-    expect((await guard('https://acme.togethercommunity.app')).ok).toBe(true);
+    expect((await guard('https://acme.example.com')).ok).toBe(true);
     expect(requests).toEqual([]);
   });
 
   it.each([
-    ['another instance', 'https://acme.preview.togethercommunity.app', instances()],
+    ['another instance', 'https://acme.preview.example.com', instances()],
     ['a host that does not answer', 'https://studio.example.test', instances()],
-    ['an instance that reports no database fingerprint', 'https://studio.togethercommunity.app',
-      [{ baseDomain: 'togethercommunity.app', workspaces: ['acme', 'studio'], databaseFingerprint: null }]],
+    ['an instance that reports no database fingerprint', 'https://studio.example.com',
+      [{ baseDomain: 'example.com', workspaces: ['acme', 'studio'], databaseFingerprint: null }]],
   ])('refuses a host of %s', async (_case, origin, setup) => {
     const { guard } = guardOn(setup);
     expect(await guard(origin)).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('not served by the instance') } });
@@ -503,58 +507,58 @@ describe('workspace host guard', () => {
 
   it('refuses a host of the same base domain that reports another database', async () => {
     const guard = guardAcross(
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'] },
-      { baseDomain: 'togethercommunity.app', workspaces: ['studio'], databaseFingerprint: 'abcdefabcdef' },
+      { baseDomain: 'example.com', workspaces: ['acme'] },
+      { baseDomain: 'example.com', workspaces: ['studio'], databaseFingerprint: 'abcdefabcdef' },
     );
-    expect((await guard('https://studio.togethercommunity.app')).ok).toBe(false);
+    expect((await guard('https://studio.example.com')).ok).toBe(false);
   });
 
   it('refuses a host of the same release, environment, database host and reported base domain that uses another database', async () => {
     const guard = guardAcross(
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'], ...sameRelease, databaseName: 'together' },
-      { baseDomain: 'togethercommunity.app', workspaces: ['studio'], ...sameRelease, databaseName: 'together_copy' },
+      { baseDomain: 'example.com', workspaces: ['acme'], ...sameRelease, databaseName: 'together' },
+      { baseDomain: 'example.com', workspaces: ['studio'], ...sameRelease, databaseName: 'together_copy' },
     );
-    expect(await guard('https://studio.togethercommunity.app')).toMatchObject({ ok: false, error: { message: expect.stringContaining('not served by the instance') } });
+    expect(await guard('https://studio.example.com')).toMatchObject({ ok: false, error: { message: expect.stringContaining('not served by the instance') } });
   });
 
   it('accepts a host of the same instance description', async () => {
     const guard = guardAcross(
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'], ...sameRelease },
-      { baseDomain: 'togethercommunity.app', workspaces: ['studio'], ...sameRelease },
+      { baseDomain: 'example.com', workspaces: ['acme'], ...sameRelease },
+      { baseDomain: 'example.com', workspaces: ['studio'], ...sameRelease },
     );
-    expect(await guard('https://studio.togethercommunity.app')).toEqual({ ok: true, value: true });
+    expect(await guard('https://studio.example.com')).toEqual({ ok: true, value: true });
   });
 
   it('refuses a host that reports another base domain even when every release field and the database match', async () => {
     const guard = guardAcross(
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'], ...sameRelease },
-      { baseDomain: 'togethercommunity.app', workspaces: ['studio'], ...sameRelease, reportedBaseDomain: 'staging.togethercommunity.app' },
+      { baseDomain: 'example.com', workspaces: ['acme'], ...sameRelease },
+      { baseDomain: 'example.com', workspaces: ['studio'], ...sameRelease, reportedBaseDomain: 'staging.example.com' },
     );
-    expect((await guard('https://studio.togethercommunity.app')).ok).toBe(false);
+    expect((await guard('https://studio.example.com')).ok).toBe(false);
   });
 
   it('refuses a host without an instance description when the profile origin describes its instance', async () => {
     const guard = guardAcross(
-      { baseDomain: 'togethercommunity.app', workspaces: ['acme'], ...sameRelease },
-      { baseDomain: 'togethercommunity.app', workspaces: ['studio'], ...sameRelease, description: 'absent' },
+      { baseDomain: 'example.com', workspaces: ['acme'], ...sameRelease },
+      { baseDomain: 'example.com', workspaces: ['studio'], ...sameRelease, description: 'absent' },
     );
-    expect((await guard('https://studio.togethercommunity.app')).ok).toBe(false);
+    expect((await guard('https://studio.example.com')).ok).toBe(false);
   });
 
   it('accepts hosts of an older release by the release, environment and database host comparison', async () => {
     const { guard } = guardOn(olderRelease(instances()));
-    expect((await guard('https://studio.togethercommunity.app')).ok).toBe(true);
-    expect((await guard('https://acme.preview.togethercommunity.app')).ok).toBe(false);
+    expect((await guard('https://studio.example.com')).ok).toBe(true);
+    expect((await guard('https://acme.preview.example.com')).ok).toBe(false);
   });
 });
 
 describe('manifest workspace origins from the instance description', () => {
   it.each([
-    ['https://togethercommunity.app', 'https://studio.togethercommunity.app'],
-    ['https://acme.togethercommunity.app', 'https://studio.togethercommunity.app'],
-    ['https://start.togethercommunity.app', 'https://studio.togethercommunity.app'],
-    ['https://acme.staging.togethercommunity.app.', 'https://studio.staging.togethercommunity.app'],
-    ['https://staging.togethercommunity.app', 'https://studio.staging.togethercommunity.app'],
+    ['https://example.com', 'https://studio.example.com'],
+    ['https://acme.example.com', 'https://studio.example.com'],
+    ['https://start.example.com', 'https://studio.example.com'],
+    ['https://acme.staging.example.com.', 'https://studio.staging.example.com'],
+    ['https://staging.example.com', 'https://studio.staging.example.com'],
     ['http://acme.localhost:48730', 'http://studio.localhost:48730'],
   ])('maps %s to <workspace>.<reported base domain> after one health request and no routing request', async (apiUrl, expected) => {
     const { result, requests, warnings } = await discoverOn(apiUrl, instances());
@@ -565,37 +569,37 @@ describe('manifest workspace origins from the instance description', () => {
   });
 
   it('ignores a routing answer that would point elsewhere because it no longer derives the base domain from routing', async () => {
-    const { result } = await discoverOn('https://acme.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], tenantHost: 'acme.example.test' }]);
+    const { result } = await discoverOn('https://acme.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], tenantHost: 'acme.example.test' }]);
     if (!result.ok) throw new Error(result.error.message);
-    expect(result.value('studio')).toBe('https://studio.togethercommunity.app');
+    expect(result.value('studio')).toBe('https://studio.example.com');
   });
 
   it('refuses a single-tenant instance with a clear message', async () => {
-    const { result, requests } = await discoverOn('https://acme.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], description: 'single-tenant' }]);
+    const { result, requests } = await discoverOn('https://acme.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], description: 'single-tenant' }]);
     expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('single-tenant instance') } });
     expect(requests.map((request) => request.path)).toEqual(['/api/health']);
   });
 
   it.each([
     ['a custom workspace domain', 'https://shop.acme.example.test', instances()],
-    ['an origin two labels below the reported base domain', 'https://acme.staging.togethercommunity.app',
-      [{ baseDomain: 'staging.togethercommunity.app', workspaces: ['acme'], reportedBaseDomain: 'togethercommunity.app' }]],
-    ['a reported base domain that is not a host name', 'https://acme.togethercommunity.app',
-      [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], reportedBaseDomain: 'not a host' }]],
+    ['an origin two labels below the reported base domain', 'https://acme.staging.example.com',
+      [{ baseDomain: 'staging.example.com', workspaces: ['acme'], reportedBaseDomain: 'example.com' }]],
+    ['a reported base domain that is not a host name', 'https://acme.example.com',
+      [{ baseDomain: 'example.com', workspaces: ['acme'], reportedBaseDomain: 'not a host' }]],
   ])('refuses %s', async (_case, apiUrl, setup) => {
     const { result } = await discoverOn(apiUrl, setup);
     expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('Cannot use this API origin') } });
   });
 
   it('refuses an explicit base domain that contradicts the reported one', async () => {
-    const { result } = await discoverOn('https://start.staging.togethercommunity.app', instances(), ['acme'], 'togethercommunity.app');
+    const { result } = await discoverOn('https://start.staging.example.com', instances(), ['acme'], 'example.com');
     expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('does not match') } });
   });
 
   it('warns once and falls back to routing discovery when the instance runs an older release', async () => {
-    const { result, requests, warnings } = await discover('https://acme.togethercommunity.app');
+    const { result, requests, warnings } = await discover('https://acme.example.com');
     if (!result.ok) throw new Error(result.error.message);
-    expect(result.value('studio')).toBe('https://studio.togethercommunity.app');
+    expect(result.value('studio')).toBe('https://studio.example.com');
     expect(requests.map((request) => request.path)).toEqual(['/api/health', '/api/me', '/api/tenant/routing']);
     expect(warnings).toEqual([INSTANCE_DESCRIPTION_UNAVAILABLE_WARNING]);
   });
@@ -603,12 +607,12 @@ describe('manifest workspace origins from the instance description', () => {
 
 describe('manifest instance discovery on an older release', () => {
   it.each([
-    ['https://togethercommunity.app', 'https://studio.togethercommunity.app'],
-    ['https://acme.togethercommunity.app', 'https://studio.togethercommunity.app'],
-    ['https://acme.staging.togethercommunity.app', 'https://studio.staging.togethercommunity.app'],
-    ['https://acme.staging.togethercommunity.app.', 'https://studio.staging.togethercommunity.app'],
-    ['https://staging.togethercommunity.app', 'https://studio.staging.togethercommunity.app'],
-    ['https://preview.togethercommunity.app', 'https://studio.preview.togethercommunity.app'],
+    ['https://example.com', 'https://studio.example.com'],
+    ['https://acme.example.com', 'https://studio.example.com'],
+    ['https://acme.staging.example.com', 'https://studio.staging.example.com'],
+    ['https://acme.staging.example.com.', 'https://studio.staging.example.com'],
+    ['https://staging.example.com', 'https://studio.staging.example.com'],
+    ['https://preview.example.com', 'https://studio.preview.example.com'],
     ['http://acme.localhost:48730', 'http://studio.localhost:48730'],
   ])('maps %s to the workspace host that its own instance reports', async (apiUrl, expected) => {
     const { result, requests } = await discover(apiUrl);
@@ -619,9 +623,9 @@ describe('manifest instance discovery on an older release', () => {
   });
 
   it('never maps the bare host of another instance onto production workspace hosts', async () => {
-    const { result } = await discover('https://preview.togethercommunity.app');
+    const { result } = await discover('https://preview.example.com');
     if (!result.ok) throw new Error(result.error.message);
-    for (const workspace of ['acme', 'studio']) expect(new URL(result.value(workspace)).hostname).toBe(`${workspace}.preview.togethercommunity.app`);
+    for (const workspace of ['acme', 'studio']) expect(new URL(result.value(workspace)).hostname).toBe(`${workspace}.preview.example.com`);
   });
 
   it('keeps a plain localhost origin and selects workspaces by header without discovery requests', async () => {
@@ -632,18 +636,18 @@ describe('manifest instance discovery on an older release', () => {
   });
 
   it('skips workspaces that do not exist yet and probes the next selected one', async () => {
-    const { result, requests } = await discover('https://togethercommunity.app', instances(), ['newshop', 'studio']);
+    const { result, requests } = await discover('https://example.com', instances(), ['newshop', 'studio']);
     if (!result.ok) throw new Error(result.error.message);
-    expect(result.value('newshop')).toBe('https://newshop.togethercommunity.app');
+    expect(result.value('newshop')).toBe('https://newshop.example.com');
     expect(requests.map((request) => `${request.tenant} ${request.path}`)).toEqual(['null /api/health', 'newshop /api/me', 'studio /api/me', 'studio /api/tenant/routing']);
   });
 
   it.each([
     ['a custom workspace domain', 'https://shop.acme.example.test', instances()],
-    ['routing that points to another domain', 'https://acme.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], tenantHost: 'acme.example.test' }]],
-    ['routing for another workspace than the resolved one', 'https://acme.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], tenantHost: 'other.togethercommunity.app' }]],
-    ['routing on another port', 'https://acme.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], tenantHost: 'acme.togethercommunity.app:8443' }]],
-    ['an origin two labels below the reported base domain', 'https://acme.staging.togethercommunity.app', [{ baseDomain: 'togethercommunity.app', workspaces: ['acme'], customDomains: { 'acme.staging.togethercommunity.app': 'acme' } }]],
+    ['routing that points to another domain', 'https://acme.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], tenantHost: 'acme.example.test' }]],
+    ['routing for another workspace than the resolved one', 'https://acme.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], tenantHost: 'other.example.com' }]],
+    ['routing on another port', 'https://acme.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], tenantHost: 'acme.example.com:8443' }]],
+    ['an origin two labels below the reported base domain', 'https://acme.staging.example.com', [{ baseDomain: 'example.com', workspaces: ['acme'], customDomains: { 'acme.staging.example.com': 'acme' } }]],
   ])('refuses %s', async (_case, apiUrl, setup) => {
     const { result } = await discover(apiUrl, setup);
     expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('Cannot use this API origin') } });
@@ -656,23 +660,23 @@ describe('manifest instance discovery on an older release', () => {
   });
 
   it('stops on an authentication failure of the origin instead of guessing or using the explicit value', async () => {
-    const { result, requests } = await discover('https://start.togethercommunity.app', instances(), ['acme', 'studio'], 'togethercommunity.app', false);
+    const { result, requests } = await discover('https://start.example.com', instances(), ['acme', 'studio'], 'example.com', false);
     expect(result).toMatchObject({ ok: false, error: { code: 'unauthorized', details: { operation: 'instance:identity' } } });
     expect(requests.map((request) => request.path)).toEqual(['/api/health', '/api/me']);
   });
 
   describe('explicit base domain', () => {
     it('requires it on the platform host, which reports no workspace', async () => {
-      expect((await discover('https://start.togethercommunity.app')).result)
+      expect((await discover('https://start.example.com')).result)
         .toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('--base-domain') } });
-      const { result } = await discover('https://start.togethercommunity.app', instances(), ['acme'], 'togethercommunity.app');
+      const { result } = await discover('https://start.example.com', instances(), ['acme'], 'example.com');
       if (!result.ok) throw new Error(result.error.message);
-      expect(result.value('studio')).toBe('https://studio.togethercommunity.app');
+      expect(result.value('studio')).toBe('https://studio.example.com');
     });
 
     it.each([
-      ['the platform host of another instance', 'https://start.staging.togethercommunity.app', 'togethercommunity.app'],
-      ['a bare host of another instance', 'https://preview.togethercommunity.app', 'togethercommunity.app'],
+      ['the platform host of another instance', 'https://start.staging.example.com', 'example.com'],
+      ['a bare host of another instance', 'https://preview.example.com', 'example.com'],
     ])('refuses %s', async (_case, apiUrl, baseDomain) => {
       const setup = instances().map((instance) => ({ ...instance, workspaces: [] }));
       const { result } = await discover(apiUrl, setup, ['studio'], baseDomain);
@@ -681,13 +685,13 @@ describe('manifest instance discovery on an older release', () => {
 
     it('accepts the bare host of an instance whose selected workspaces are all new', async () => {
       const setup = instances().map((instance) => ({ ...instance, workspaces: [] }));
-      const { result } = await discover('https://preview.togethercommunity.app', setup, ['studio'], 'preview.togethercommunity.app');
+      const { result } = await discover('https://preview.example.com', setup, ['studio'], 'preview.example.com');
       if (!result.ok) throw new Error(result.error.message);
-      expect(result.value('studio')).toBe('https://studio.preview.togethercommunity.app');
+      expect(result.value('studio')).toBe('https://studio.preview.example.com');
     });
 
     it('refuses an explicit value that contradicts the reported base domain', async () => {
-      const { result } = await discover('https://preview.togethercommunity.app', instances(), ['acme'], 'togethercommunity.app');
+      const { result } = await discover('https://preview.example.com', instances(), ['acme'], 'example.com');
       expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('does not match') } });
     });
   });

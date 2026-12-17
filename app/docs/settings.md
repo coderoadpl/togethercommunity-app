@@ -1,15 +1,15 @@
 # Tenant settings
 
-Video autoplay is controlled by the creator in **Studio → Settings → Company → Video playback**. The tenant default applies when member overrides are disabled or a member has not chosen a preference; when overrides are enabled, members can choose autoplay from their account page. The CLI exposes the same policy through `tenant settings` and `tenant settings-set --video-autoplay-default <true|false> --member-video-autoplay-override <true|false>`.
+Video autoplay is controlled by the creator in **Studio → Settings → Platform → Video playback**. The tenant default applies when member overrides are disabled or a member has not chosen a preference; when overrides are enabled, members can choose autoplay from their account page. The CLI exposes the same policy through `tenant settings` and `tenant settings-set --video-autoplay-default <true|false> --member-video-autoplay-override <true|false>`.
 
-Creators can publish a plain-text notice through **Studio → Settings → Company → Sign-in**.
+Creators can publish a plain-text notice through **Studio → Settings → Platform → Sign-in**.
 The notice is disabled by default, preserves line breaks and accepts up to 600
 characters. When enabled and nonempty, it appears above the public sign-in form.
 The existing public offer payload includes `tenant.signInNotice`; it contains
 public copy and must never hold private account or member information. Saving
 uses the tenant settings mutation and refreshes the public offer cache.
 
-Owners manage administrators in **Studio → Settings → Security → Team**. Adding an
+Owners manage administrators in **Studio → Settings → Team and security**. Adding an
 e-mail address creates a pending invitation and sends a sign-in link. Every valid
 address receives the same opaque confirmation, regardless of whether an account
 already exists or has a verified address. Pending invitations appear as
@@ -85,7 +85,7 @@ list to validate their `?return=` parameter. These are public shop origins:
 `GET /api/public/payment-config` returns them as `checkoutReturnOrigins` (an
 empty array when none are configured). A workspace without origins refuses both
 request fields and ignores the hosted forms' parameter. The owner edits
-the list in **Studio → Settings → Shipping → Return to your shop**, through
+the list in **Studio → Settings → Sales and invoicing → Return to your shop**, through
 `tenant settings-set --checkout-return-origins '<origin>,<origin>'` (an empty
 string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)

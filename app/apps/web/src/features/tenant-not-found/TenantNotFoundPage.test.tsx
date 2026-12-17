@@ -44,26 +44,26 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('tenantUrl', () => {
   it('uses the configured base domain on the apex host', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    expect(tenantUrl('acme', new URL('https://togethercommunity.app'))).toBe(
-      'https://acme.togethercommunity.app',
+    expect(tenantUrl('acme', new URL('https://example.com'))).toBe(
+      'https://acme.example.com',
     );
   });
 
   it('keeps a bare hostname intact without a configured base domain', () => {
     vi.stubEnv('VITE_APP_BASE_DOMAIN', '');
 
-    expect(tenantUrl('acme', new URL('https://togethercommunity.app'))).toBe(
-      'https://acme.togethercommunity.app',
+    expect(tenantUrl('acme', new URL('https://example.com'))).toBe(
+      'https://acme.example.com',
     );
   });
 
   it('uses the configured base domain on a tenant subdomain and preserves the port', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    expect(tenantUrl('studio', new URL('https://acme.togethercommunity.app:8443'))).toBe(
-      'https://studio.togethercommunity.app:8443',
+    expect(tenantUrl('studio', new URL('https://acme.example.com:8443'))).toBe(
+      'https://studio.example.com:8443',
     );
   });
 
@@ -84,37 +84,37 @@ describe('tenantUrl', () => {
   });
 
   it('uses the configured platform base domain from a custom domain', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
     expect(tenantUrl('acme', new URL('https://community.customer.example'))).toBe(
-      'https://acme.togethercommunity.app',
+      'https://acme.example.com',
     );
   });
 
   it('keeps tenant links on the configured base domain from the start host', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    expect(tenantUrl('acme', new URL('https://start.togethercommunity.app'))).toBe(
-      'https://acme.togethercommunity.app',
+    expect(tenantUrl('acme', new URL('https://start.example.com'))).toBe(
+      'https://acme.example.com',
     );
   });
 });
 
 describe('platform host helpers', () => {
   it('recognizes both the configured base domain and its start host', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    expect(isConfiguredBaseDomainHost('togethercommunity.app')).toBe(true);
-    expect(isConfiguredBaseDomainHost('START.TOGETHERCOMMUNITY.APP')).toBe(true);
-    expect(isConfiguredBaseDomainHost('acme.togethercommunity.app')).toBe(false);
+    expect(isConfiguredBaseDomainHost('example.com')).toBe(true);
+    expect(isConfiguredBaseDomainHost('START.EXAMPLE.COM')).toBe(true);
+    expect(isConfiguredBaseDomainHost('acme.example.com')).toBe(false);
   });
 
   it('uses the platform auth surface on the base and start hosts only', () => {
-    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'togethercommunity.app');
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'example.com');
 
-    expect(usesPlatformAuthSurface('togethercommunity.app')).toBe(true);
-    expect(usesPlatformAuthSurface('start.togethercommunity.app')).toBe(true);
-    expect(usesPlatformAuthSurface('acme.togethercommunity.app')).toBe(false);
+    expect(usesPlatformAuthSurface('example.com')).toBe(true);
+    expect(usesPlatformAuthSurface('start.example.com')).toBe(true);
+    expect(usesPlatformAuthSurface('acme.example.com')).toBe(false);
   });
 
   it('keeps the existing single-tenant platform fallback without configuration', () => {
@@ -127,15 +127,15 @@ describe('platform host helpers', () => {
 
 describe('hostHasTenantSubdomain', () => {
   it('is false on the configured apex domain', () => {
-    expect(hostHasTenantSubdomain('togethercommunity.app', 'togethercommunity.app')).toBe(false);
+    expect(hostHasTenantSubdomain('example.com', 'example.com')).toBe(false);
   });
 
   it('is true for a single-label tenant subdomain', () => {
-    expect(hostHasTenantSubdomain('acme.togethercommunity.app', 'togethercommunity.app')).toBe(true);
+    expect(hostHasTenantSubdomain('acme.example.com', 'example.com')).toBe(true);
   });
 
   it('is false on the derived platform host', () => {
-    expect(hostHasTenantSubdomain('start.togethercommunity.app', 'togethercommunity.app')).toBe(false);
+    expect(hostHasTenantSubdomain('start.example.com', 'example.com')).toBe(false);
   });
 
   it('supports the localhost fallback', () => {
@@ -143,8 +143,8 @@ describe('hostHasTenantSubdomain', () => {
   });
 
   it('ignores custom domains and multi-label tenant hosts', () => {
-    expect(hostHasTenantSubdomain('community.customer.example', 'togethercommunity.app')).toBe(false);
-    expect(hostHasTenantSubdomain('a.b.togethercommunity.app', 'togethercommunity.app')).toBe(false);
+    expect(hostHasTenantSubdomain('community.customer.example', 'example.com')).toBe(false);
+    expect(hostHasTenantSubdomain('a.b.example.com', 'example.com')).toBe(false);
   });
 });
 

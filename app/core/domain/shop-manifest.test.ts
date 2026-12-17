@@ -26,7 +26,7 @@ describe('shop manifest v1', () => {
     { ...manifest, shops: [{ workspace: 'acme', products: [{ ...productInput, price: { ...productInput.price, token: 'forbidden' } }] }] },
     { ...manifest, shops: [{ workspace: 'acme', products: [{ ...productInput, images: [{ url: 'https://cdn.example.test/front.jpg', alt: '', token: 'forbidden' }] }] }] },
     { ...manifest, company: { settings: { checkoutAppearance: { password: 'forbidden' } } } },
-    { ...manifest, company: { settings: { socialLinks: [{ label: 'Acme', url: 'https://togethercommunity.app', token: 'forbidden' }] } } },
+    { ...manifest, company: { settings: { socialLinks: [{ label: 'Acme', url: 'https://example.com', token: 'forbidden' }] } } },
     { ...manifest, company: { settings: { shippingRates: [{ id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, token: 'forbidden' }] } } },
     { ...manifest, company: { settings: { shippingRates: [{ id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, deliveryEstimateDays: { min: 1, max: 2, token: 'forbidden' } }] } } },
   ])('rejects unknown keys at every object boundary', (input) => {
@@ -57,7 +57,7 @@ describe('shop manifest v1', () => {
   });
 
   it('accepts provisioning only inside a strict workspace object and deduplicates its slug', () => {
-    const workspace = { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@togethercommunity.app' } };
+    const workspace = { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@example.com' } };
     expect(shopManifestSchema.safeParse({ version: 1, shops: [{ workspace, products: [] }] }).success).toBe(true);
     expect(shopManifestSchema.safeParse({ version: 1, shops: [{ workspace, products: [] }, { workspace: 'acme', products: [] }] }).success).toBe(false);
     for (const provision of [{ name: 'Acme', ownerEmail: 'invalid' }, { ...workspace.provision, secret: 'forbidden' }]) {
@@ -70,7 +70,7 @@ describe('shop manifest v1', () => {
   });
 
   it('merges company fields recursively, replaces arrays, and respects explicit null', () => {
-    const company = { invoiceSellerName: 'Acme', termsUrl: 'https://togethercommunity.app/terms', socialLinks: [{ label: 'Acme', url: 'https://togethercommunity.app' }], checkoutAppearance: { displayName: 'Company', buttonColor: '#123456' } };
+    const company = { invoiceSellerName: 'Acme', termsUrl: 'https://example.com/terms', socialLinks: [{ label: 'Acme', url: 'https://example.com' }], checkoutAppearance: { displayName: 'Company', buttonColor: '#123456' } };
     expect(effectiveShopSettings(company, { termsUrl: null, socialLinks: [], checkoutAppearance: { displayName: 'Shop' } })).toEqual({
       invoiceSellerName: 'Acme', termsUrl: null, socialLinks: [], checkoutAppearance: { displayName: 'Shop', buttonColor: '#123456' },
     });
@@ -91,7 +91,7 @@ describe('shop manifest v1', () => {
   });
 
   it('diffs metadata, active prices, on-hand rather than available, cover and publication', () => {
-    const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://togethercommunity.app/cover.png', published: false });
+    const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://example.com/cover.png', published: false });
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'update', fields: ['title'], price: 'add', deactivatePriceIds: ['price1'], stock: 'unchanged', cover: 'update', publication: 'unpublish' });
     expect(diffManifestProduct({ ...desired, stock: { onHand: 5 } }, current).stock).toBe('adjust');
     expect(diffManifestProduct(desired, { ...current, stock: null }).stock).toBe('enable');

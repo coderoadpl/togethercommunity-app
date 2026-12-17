@@ -559,7 +559,7 @@ const captureCreatorPanel = async (
   await shoot(page, '12-panel-course-editor.png');
 
   await page.getByRole('link', { name: '← All courses' }).click();
-  await page.getByTestId('section-lessons').click();
+  await page.getByRole('tab', { name: 'Lesson library' }).click();
   const lessonRow = page.getByTestId('lesson-row').filter({ hasText: fixture.mediaLessonName }).first();
   await lessonRow.waitFor({ state: 'visible', timeout: 20000 });
   await lessonRow.getByRole('button', { name: 'Edit' }).click();
@@ -589,7 +589,7 @@ const captureCreatorPanel = async (
   await page.getByTestId('section-members').click();
   const memberRow = page.getByTestId('member-row').filter({ hasText: fixture.grantsMemberEmail }).first();
   await memberRow.waitFor({ state: 'visible', timeout: 20000 });
-  await memberRow.getByRole('button', { name: 'Manage' }).click();
+  await memberRow.getByRole('link').first().click();
   await page.getByRole('heading', { name: 'Granted products' }).waitFor({ state: 'visible', timeout: 20000 });
   const grantRows = page.getByTestId('grant-row');
   await grantRows.first().waitFor({ state: 'visible', timeout: 20000 });

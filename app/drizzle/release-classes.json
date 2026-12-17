@@ -1,0 +1,708 @@
+{
+  "0000_spicy_agent_zero.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0001_complete_cobalt_man.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0002_gigantic_queen_noir.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0003_superb_medusa.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0004_aspiring_shocker.sql": {
+    "class": "window"
+  },
+  "0005_broad_gravity.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0006_right_ezekiel_stane.sql": {
+    "class": "alone"
+  },
+  "0007_wide_meggan.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0008_access_items_union.sql": {
+    "class": "window"
+  },
+  "0009_ambiguous_miss_america.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0010_bitter_lorna_dane.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0011_versioned_snapshots.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0012_billing_portal_url.sql": {
+    "class": "additive-safe"
+  },
+  "0013_module_order.sql": {
+    "class": "window"
+  },
+  "0014_lesson_duration.sql": {
+    "class": "additive-safe"
+  },
+  "0015_complete_anita_blake.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0016_perfect_vapor.sql": {
+    "class": "window"
+  },
+  "0017_bunny_stream_library_id.sql": {
+    "class": "additive-safe"
+  },
+  "0018_repair_discussion_authors.sql": {
+    "class": "window"
+  },
+  "0019_known_supreme_intelligence.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0020_onboarding_dismissed_at.sql": {
+    "class": "additive-safe"
+  },
+  "0021_spaces_core.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0022_space_archive.sql": {
+    "class": "additive-safe"
+  },
+  "0023_tenant_branding.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0024_terms_consent.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0025_member_pseudonymization.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0026_email_outbox.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0027_marketing_email_domain.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0028_furry_sway.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0029_simple_lady_deathstrike.sql": {
+    "class": "window"
+  },
+  "0030_great_stone_men.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0031_chief_vulture.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0032_true_vulture.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0033_oval_cargill.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0034_lush_butterfly.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0035_third_bushwacker.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0036_yellow_swordsman.sql": {
+    "class": "window"
+  },
+  "0037_tenant_reputation_auto_pause.sql": {
+    "class": "window"
+  },
+  "0038_youthful_thunderbolt_ross.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0039_neat_master_mold.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0040_flashy_ultimo.sql": {
+    "class": "additive-safe"
+  },
+  "0041_smooth_the_hand.sql": {
+    "class": "window"
+  },
+  "0042_reclaim_transactional_pool_reservations.sql": {
+    "class": "window"
+  },
+  "0043_erasure_import_link_and_consent_captures.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0044_great_jamie_braddock.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0045_perpetual_glorian.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0046_round_kabuki.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0047_melodic_matthew_murdock.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0048_coupon_data_fixes.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0049_coupon_payment_idempotency.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0050_coupon_amount_currency.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0051_funny_rattler.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0052_flowery_overlord.sql": {
+    "class": "additive-safe"
+  },
+  "0053_living_joshua_kane.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0054_tenant_social_metadata.sql": {
+    "class": "additive-safe"
+  },
+  "0055_post_pinning.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0056_tenant_support_contact.sql": {
+    "class": "additive-safe"
+  },
+  "0057_chubby_shooting_star.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0058_webhook_claim_leases.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0059_member_erasure_requests.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0060_ses_identity_freshness_and_reputation_alerts.sql": {
+    "class": "additive-safe"
+  },
+  "0061_post_reports.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0062_member_bans.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0063_upcast_lesson_embed_urls.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0064_member_domain_events.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0065_product_metadata.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0066_consent_evidence_retention.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0067_tenant_lifecycle.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0068_branding_social_links.sql": {
+    "class": "window"
+  },
+  "0069_consent_evidence_retention.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0070_tenant_lifecycle.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0071_lesson_attachments.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0072_product_download_assets.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0073_lesson_free_preview.sql": {
+    "class": "window"
+  },
+  "0074_durable_auth_rate_limits.sql": {
+    "class": "alone"
+  },
+  "0075_welcome_sign_in_payload.sql": {
+    "class": "window"
+  },
+  "0076_jazzy_shape.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0077_classy_wrecker.sql": {
+    "class": "additive-safe"
+  },
+  "0078_awesome_gladiator.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0079_panoramic_goblin_queen.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0080_next_martin_li.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0081_rescue_next_martin_li.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0082_space_seen_marks.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0083_public_layer_flags.sql": {
+    "class": "window"
+  },
+  "0084_tenant_composite_ids.sql": {
+    "class": "window"
+  },
+  "0085_direct_messages.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0086_space_events.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0087_processed_events_partial_uidx.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0088_upcast_lesson_document_urls.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0089_rate_limit_buckets.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0090_notification_fanout_jobs.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0091_tenant_logo_dark_url.sql": {
+    "class": "additive-safe"
+  },
+  "0092_platform_audit_events.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0093_member_blocks_and_dm_reports.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0094_impersonation_sessions.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0095_email_language_preferences.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0096_ses_sns_subscription_state.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0097_invoicing_provider_unset.sql": {
+    "class": "window"
+  },
+  "0098_tenant_domain_self_serve.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0099_member_video_autoplay.sql": {
+    "class": "window"
+  },
+  "0100_verify_imported_member_emails.sql": {
+    "class": "window"
+  },
+  "0101_tenant_redirects.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0102_tenant_redirect_origin.sql": {
+    "class": "window"
+  },
+  "0103_tenant_domain_records.sql": {
+    "class": "window"
+  },
+  "0104_storage_cors_checks.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0105_record_skipped_0080.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0106_video_autoplay_policy.sql": {
+    "class": "window"
+  },
+  "0107_member_avatar.sql": {
+    "class": "window"
+  },
+  "0108_checkout_consent_jobs.sql": {
+    "class": "alone"
+  },
+  "0109_tenant_scoped_conflicts.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0110_post_deletion_actor.sql": {
+    "class": "additive-safe"
+  },
+  "0111_grant_event_revision.sql": {
+    "class": "window"
+  },
+  "0112_marketing_contacts.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0113_branding_light_accent.sql": {
+    "class": "additive-safe"
+  },
+  "0114_course_sales_url.sql": {
+    "class": "additive-safe"
+  },
+  "0115_marketing_delivery_durability.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0116_marketing_contact_campaigns.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0117_english_default_language.sql": {
+    "class": "window"
+  },
+  "0118_product_visibility.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0119_post_content_format.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0120_consent_definition_footer_label.sql": {
+    "class": "additive-safe"
+  },
+  "0121_sign_in_notice.sql": {
+    "class": "window"
+  },
+  "0122_scheduler_run_idle.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0123_ses_maintenance_backoff.sql": {
+    "class": "window"
+  },
+  "0124_marketing_signup_forms.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0125_stripe_subscription_adoption.sql": {
+    "class": "window"
+  },
+  "0126_dm_message_content_format.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0127_stripe_test_mode.sql": {
+    "class": "window"
+  },
+  "0128_redirect_print_links.sql": {
+    "class": "window"
+  },
+  "0129_product_download_versions.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0130_product_download_lineage_default.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0131_download_copies.sql": {
+    "class": "alone"
+  },
+  "0132_telemetry_outbox.sql": {
+    "class": "alone"
+  },
+  "0133_lesson_editions.sql": {
+    "class": "window"
+  },
+  "0134_surveys.sql": {
+    "class": "alone"
+  },
+  "0135_product_vat.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0136_order_lines.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0137_sales_links.sql": {
+    "class": "alone"
+  },
+  "0138_order_issues.sql": {
+    "class": "alone"
+  },
+  "0139_ksef_controlled_send.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0140_checkout_appearance.sql": {
+    "class": "additive-safe"
+  },
+  "0141_direct_checkout_sessions.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0142_course_archive.sql": {
+    "class": "additive-safe"
+  },
+  "0143_product_publication_history.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0144_sales_link_cancel_return_url.sql": {
+    "class": "additive-safe"
+  },
+  "0145_order_paid_at.sql": {
+    "class": "additive-safe"
+  },
+  "0146_tenant_analytics.sql": {
+    "class": "window"
+  },
+  "0147_tenant_admin_invitations.sql": {
+    "class": "alone"
+  },
+  "0148_order_attribution.sql": {
+    "class": "additive-safe"
+  },
+  "0149_direct_coupon_checkout_email.sql": {
+    "class": "window"
+  },
+  "0150_product_shipping.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0151_product_stock.sql": {
+    "class": "alone"
+  },
+  "0152_order_fulfilment_compliance.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0153_inpost_shipx.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0154_meta_capi.sql": {
+    "class": "window"
+  },
+  "0155_checkout_client_reference.sql": {
+    "class": "additive-safe"
+  },
+  "0156_checkout_return_address.sql": {
+    "class": "window"
+  },
+  "0157_order_changes.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0158_product_sales_channel.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0159_shop_management_keys.sql": {
+    "class": "alone"
+  },
+  "0160_product_personalization.sql": {
+    "class": "additive-safe"
+  },
+  "0161_organizations_core.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0162_organization_settings_secrets_sources.sql": {
+    "class": "window"
+  },
+  "0163_change_proposals.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0164_change_proposal_operations.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0165_order_out_of_stock_refunds.sql": {
+    "class": "alone"
+  },
+  "0166_order_refund_dispatch.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0167_order_refund_job_changes.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0168_order_staff_refunds.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0169_change_proposal_images.sql": {
+    "class": "alone"
+  },
+  "0170_key_download_files.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0171_product_images.sql": {
+    "class": "window"
+  },
+  "0172_payment_event_rejections.sql": {
+    "class": "alone"
+  },
+  "0173_staff_list_layouts.sql": {
+    "class": "alone"
+  },
+  "0174_order_invoice_requested.sql": {
+    "class": "additive-safe"
+  },
+  "0175_shipx_sending_method.sql": {
+    "class": "window"
+  },
+  "0176_propose_integration_scope.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0177_buyer_order_mail_index.sql": {
+    "class": "window"
+  },
+  "0178_shop_courses_read_scope.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0179_purchase_smoke.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0180_sales_link_variants.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0181_send_ownership.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0182_organization_stripe_endpoints.sql": {
+    "class": "alone"
+  },
+  "0183_external_refund_fulfilment.sql": {
+    "class": "additive-safe"
+  },
+  "0184_staff_refund_packing_choice.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0185_furgonetka_oauth.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0186_furgonetka_shipment_intents.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0187_furgonetka_tracking_webhook.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0188_furgonetka_regulation_intents.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0189_buyer_conversations.sql": {
+    "class": "alone"
+  },
+  "0190_shop_courses_write_scope.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0191_change_proposal_structure_targets.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0192_shop_coupons_scopes.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0193_application_keys.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  },
+  "0194_sign_in_clients.sql": {
+    "class": "alone"
+  },
+  "0195_order_billing_correction.sql": {
+    "class": "additive-safe"
+  },
+  "0196_dns_domain_verification.sql": {
+    "class": "unknown-needs-review",
+    "historical": true
+  }
+}

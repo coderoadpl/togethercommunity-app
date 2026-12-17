@@ -803,7 +803,7 @@ describe('create InPost shipment', () => {
       ok: false,
       error: {
         code: 'integration_not_configured',
-        message: 'Save the InPost ShipX production organization id and token in Settings → Shipping',
+        message: 'Save the InPost ShipX production organization id and token in Integrations → Carriers',
         details: { state: 'setup_missing', reason: 'credentials_missing', environment: 'production' },
       },
     });
@@ -900,7 +900,7 @@ describe('ShipX slot selection', () => {
       ok: false,
       error: {
         code: 'integration_not_configured',
-        message: `Save the InPost ShipX ${missingSlot} organization id and token in Settings → Shipping`,
+        message: `Save the InPost ShipX ${missingSlot} organization id and token in Integrations → Carriers`,
         details: { state: 'setup_missing', reason: 'credentials_missing', environment: missingSlot },
       },
     });

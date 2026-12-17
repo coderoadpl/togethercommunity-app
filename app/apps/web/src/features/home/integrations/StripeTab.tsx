@@ -44,12 +44,14 @@ const StripeConfiguration = ({
     onSuccess: async () => {
       setRestrictedKey('');
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
   });
   const removalCallbacks = {
     onSuccess: () => setConfirmingRemove(false),
     onSettled: async () => {
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+      await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
   };
   const probe = useMutation(actions.probeStripePermissions);
@@ -236,8 +238,8 @@ export const StripeTab = () => {
   const { tenant } = usePanelContext();
   const secrets = useQuery(actions.tenantSecrets);
 
-  const storedSecrets = secrets.data?.secrets;
-  const stripeMode = secrets.data?.stripeMode ?? null;
+  const storedSecrets = secrets.isSuccess ? secrets.data.secrets : undefined;
+  const stripeMode = secrets.isSuccess ? secrets.data.stripeMode : null;
   const stripeReady =
     storedSecrets !== undefined &&
     previewFor(storedSecrets, 'stripe.restrictedKey') !== null &&
@@ -273,6 +275,9 @@ export const StripeTab = () => {
         />
 
         <ProviderTest
+          key={JSON.stringify([stripeMode, storedSecrets
+            ?.filter((secret) => secret.key === 'stripe.restrictedKey' || secret.key === 'stripe.webhookSecret')
+            .map((secret) => [secret.key, secret.updatedAt])])}
           provider="payment"
           ready={stripeReady}
           hint={t.integrations.saveKeysFirst}

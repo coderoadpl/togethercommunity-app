@@ -69,6 +69,12 @@ describe('checkout analytics consent rule', () => {
       }
     }
   });
+  it('does not broaden a consent rule by trimming its required substring', () => {
+    const consentCookieValue = ' analytics:true ';
+    expect(shouldLoadCheckoutAnalytics({ ...config, consentCookieValue }, 'consent=analytics:true')).toBe(false);
+    expect(shouldLoadCheckoutAnalytics({ ...config, consentCookieValue: consentCookieValue.trim() }, 'consent=analytics:true')).toBe(true);
+    expect(shouldLoadCheckoutAnalytics({ ...config, consentCookieValue }, `consent=${encodeURIComponent(consentCookieValue)}`)).toBe(true);
+  });
   it('checks the required fragment after decoding the consent JSON cookie', () => {
     const jsonConfig = { ...config, consentCookieValue: '"choice":"granted"' };
     expect(shouldLoadCheckoutAnalytics(jsonConfig, `consent=${encodeURIComponent('{"choice":"granted","date":"2026-10-14"}')}`)).toBe(true);

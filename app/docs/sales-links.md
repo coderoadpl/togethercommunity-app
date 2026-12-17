@@ -356,7 +356,7 @@ details behind **Details and VAT**, the delivery choice, collapsed invoice and
 discount code rows, a compact product safety line and a pay button with the
 total; see [Layout of the Together checkout page](shop.md#layout-of-the-together-checkout-page).
 
-Owners configure **Integrations → Stripe → Checkout appearance**: display name,
+Owners configure **Integrations → Payments → Checkout appearance**: display name,
 HTTPS logo and icon URLs, background and button hex colours, font and corners.
 Empty overrides use the tenant branding in Settings (name, logo, accent colour
 and favicon). Sales links, single-product checkout and subscriptions send these

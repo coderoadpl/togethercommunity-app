@@ -862,6 +862,7 @@ export const LessonsSection = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.sections.lessons}
       action={<Button component={Link} to="/panel/lessons/new" variant="contained">+ {t.common.add}</Button>}
     >

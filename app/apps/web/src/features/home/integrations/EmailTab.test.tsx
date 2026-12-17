@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
+import { en } from '../../../i18n/en.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { EmailTab } from './EmailTab.js';
 
@@ -78,6 +79,69 @@ const unconfiguredSender = {
 };
 
 describe('email transport wizard', () => {
+  it('uses the platform fallback without implying SMTP or Resend can send campaigns', async () => {
+    server.use(
+      http.get('/api/marketing/ses-settings', () => HttpResponse.json({
+        ...unconfiguredSender,
+        data: { ...unconfiguredSender.data, credentialsConfigured: false },
+      })),
+      http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),
+    );
+    renderWithProviders(<EmailTab />);
+    expect(await screen.findByText(en.marketing.authTransportNotice)).toBeVisible();
+    const pool = screen.getByRole('button', { name: new RegExp(en.marketing.poolTransport) });
+    expect(within(pool).getByText(en.marketing.inUse)).toBeInTheDocument();
+    expect(screen.getByTestId('email-test-connection')).toBeEnabled();
+    await userEvent.click(screen.getByRole('tab', { name: en.marketing.campaignsHeading }));
+    expect(screen.getByText(en.marketing.ownSesRequired)).toBeVisible();
+    expect(within(screen.getByText(en.marketing.identityVerified).closest('li') ?? document.body).getByText(en.marketing.blocked)).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: en.marketing.ownSes }));
+    expect(screen.getByLabelText(en.marketing.accessKeyLabel)).toBeVisible();
+    expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveFocus());
+  });
+
+  it('saves independent preferences immediately without submitting other unsaved drafts', async () => {
+    let settings = { ...sesSettings.data.settings };
+    const updates: unknown[] = [];
+    server.use(
+      http.get('/api/marketing/ses-settings', () => HttpResponse.json({
+        ...sesSettings, data: { ...sesSettings.data, settings },
+      })),
+      http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),
+      http.post('/api/marketing/ses-settings', async ({ request }) => {
+        const body = await request.json();
+        updates.push(body);
+        if (typeof body === 'object' && body !== null && 'trackingEnabled' in body && 'autoPauseOnCritical' in body) {
+          settings = { ...settings, trackingEnabled: body.trackingEnabled === true, autoPauseOnCritical: body.autoPauseOnCritical === true };
+        }
+        return HttpResponse.json({ ok: true, data: { ...sesSettings.data, settings } });
+      }),
+    );
+    renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: en.marketing.campaignsHeading }));
+    fireEvent.change(screen.getByLabelText(en.marketing.fromNameLabel), { target: { value: 'Unsaved sender' } });
+    fireEvent.change(screen.getByLabelText(en.marketing.footerLegalNameLabel), { target: { value: 'Unsaved footer' } });
+    await userEvent.click(screen.getByRole('switch', { name: en.marketing.trackingEnabledLabel }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({
+      fromName: sesSettings.data.settings.fromName,
+      footerLegalName: sesSettings.data.settings.footerLegalName,
+      trackingEnabled: true, autoPauseOnCritical: false,
+    });
+    const autoPause = screen.getByRole('switch', { name: en.marketing.autoPauseOnCriticalLabel });
+    await waitFor(() => expect(autoPause).toBeEnabled());
+    await userEvent.click(autoPause);
+    await waitFor(() => expect(updates).toHaveLength(2));
+    expect(updates[1]).toMatchObject({
+      fromName: sesSettings.data.settings.fromName,
+      footerLegalName: sesSettings.data.settings.footerLegalName,
+      trackingEnabled: true, autoPauseOnCritical: true,
+    });
+    expect(screen.getByLabelText(en.marketing.fromNameLabel)).toHaveValue('Unsaved sender');
+    expect(screen.getByLabelText(en.marketing.footerLegalNameLabel)).toHaveValue('Unsaved footer');
+  });
+
   it('keeps SES onboarding and runs the shared SMTP, SES and Resend test-email flow', async () => {
     const testedTransports: string[] = [];
     server.use(
@@ -122,6 +186,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     expect(within((await screen.findByText("SES configuration set")).closest('li') ?? document.body).getByText("Ready")).toBeInTheDocument();
     expect(within(screen.getByText("SNS subscription").closest('li') ?? document.body).getByText("Ready")).toBeInTheDocument();
@@ -136,6 +201,10 @@ describe('email transport wizard', () => {
       .toHaveTextContent('token.dkim.amazonses.com');
     expect(screen.getByText(/Identity feedback forwarding is disabled/)).toBeInTheDocument();
 
+    await user.click(screen.getByRole('tab', { name: en.marketing.transactionalHeading }));
+    expect(screen.getByText(en.marketing.authTransportNotice)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: `2. ${en.marketing.ownSmtp}` }));
+    await user.click(screen.getByRole('button', { name: `3. ${en.marketing.ownResend}` }));
     const testButtons = screen.getAllByRole('button', { name: "Send test to myself" });
     expect(testButtons).toHaveLength(3);
     for (const button of testButtons) await user.click(button);
@@ -165,6 +234,7 @@ describe('email transport wizard', () => {
       http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),
     );
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     const subscriptionRow = (await screen.findByText("SNS subscription")).closest('li') ?? document.body;
     expect(within(subscriptionRow).getByText("Optional")).toBeInTheDocument();
@@ -203,6 +273,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<LanguageProvider><EmailTab /></LanguageProvider>);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     const identityRow = (await screen.findByText(pl.marketing.identityVerified)).closest('li') ?? document.body;
     expect(within(identityRow).getByText(pl.marketing.identityCheckFailedChip)).toBeInTheDocument();
@@ -240,6 +311,7 @@ describe('email transport wizard', () => {
       http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),
     );
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     expect(await screen.findByText(expectedMessage)).toBeVisible();
   });
@@ -282,6 +354,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     await user.click(await screen.findByRole('button', { name: "Create SES + SNS infrastructure" }));
 
@@ -312,6 +385,7 @@ describe('email transport wizard', () => {
       http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),
     );
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     expect(await screen.findByText(/The webhook address changed/)).toBeInTheDocument();
   }, 15_000);
@@ -328,6 +402,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     await user.click(await screen.findByRole('button', { name: "Create SES + SNS infrastructure" }));
 
@@ -353,6 +428,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     expect(await screen.findByText(/The from address must belong to the tenant\.test domain/, {}, { timeout: 5_000 })).toBeInTheDocument();
     expect(screen.getByLabelText("Verified domain or address")).toHaveValue('tenant.test');
@@ -383,6 +459,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     await user.type(await screen.findByLabelText("Verified domain or address"), 'owner@tenant.test');
 
@@ -397,6 +474,7 @@ describe('email transport wizard', () => {
     );
     const user = userEvent.setup();
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     const senderForm = (await screen.findByText("Sender and identity")).closest('form');
     await user.click(within(senderForm ?? document.body).getByRole('button', { name: "Save settings" }));
@@ -414,6 +492,7 @@ describe('email transport wizard', () => {
       })),
     );
     renderWithProviders(<EmailTab />);
+    await userEvent.click(await screen.findByRole('tab', { name: /Amazon SES/ }));
 
     expect(await screen.findByText(/Add the ses:GetIdentityDkimAttributes/, {}, { timeout: 5_000 })).toBeInTheDocument();
   }, 15_000);

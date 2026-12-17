@@ -602,7 +602,7 @@
     }
   },
   "principal": "creator@together.dev",
-  "route": "/panel/settings",
+  "route": "/panel/settings#domains",
   "scenario": "panel-settings-domains-active",
   "tenant": "studio"
 }

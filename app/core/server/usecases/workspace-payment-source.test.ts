@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ok, type Identity, type StripeMode } from '#core/domain/index.js';
+import { err, internal, ok, type Identity, type StripeMode } from '#core/domain/index.js';
 
 import type { Ctx, OrganizationCtx } from '../context.js';
 import type {
@@ -147,6 +147,16 @@ describe('organization-side payment source switch', () => {
       expect(h.changes).toEqual([]);
       expect(h.proofs).toEqual([]);
     }
+  });
+
+  it('reports an unavailable target endpoint read without changing source or audit evidence', async () => {
+    const h = harness();
+    h.deps.payment.checkOrganizationWebhookEndpoint = async () => err(internal('Private provider diagnostic'));
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps)).toEqual({ ok: false,
+      error: { code: 'integration_unavailable', message: 'Stripe could not be reached to confirm the account' } });
+    expect(h.changes).toEqual([]);
+    expect(h.proofs).toEqual([]);
+    expect(h.events).toEqual(['read:workspace-1:org-1']);
   });
 
   it('passes the fresh path to the transaction without a proof', async () => {

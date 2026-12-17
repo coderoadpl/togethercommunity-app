@@ -1174,8 +1174,10 @@ of the payment source reader). Otherwise the answer is `conflict` with
 Before either a fresh or proven switch to the organization, its own key must
 retrieve its stored endpoint at Stripe: it must be enabled, belong to that
 organization and mode, point to this deployment's organization webhook URL, and
-subscribe to every required event. A failed check is
-`organization_payments_unconfigured`; the provider call is outside the transaction.
+subscribe to every required event. A definite inaccessibility or an endpoint
+that fails these conditions is `organization_payments_unconfigured`. An unavailable
+read (including a malformed response or provider failure) is `integration_unavailable`.
+The provider call is outside the transaction; neither refusal changes a source or audit row.
 
 **Back to the workspace** needs no same-account proof when the same fresh-switch
 check finds no provider objects of that mode and no recent session-less checkout.

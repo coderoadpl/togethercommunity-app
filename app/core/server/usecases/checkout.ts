@@ -55,7 +55,7 @@ import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
-import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
+import { checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
@@ -209,9 +209,9 @@ const selectCheckoutProducts = async (
 
 export const validateCheckoutSelection = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
-  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout'>,
-  options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations' | 'couponCode' | 'email'>,
+  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout' | 'coupons' | 'couponRedemptions' | 'priceHistory'>,
+  options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test'; coupons?: 'apply' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const returns = await resolveCheckoutReturnAddresses(tenantId, input, deps);
   if (!returns.ok) return returns;
@@ -220,7 +220,7 @@ export const validateCheckoutSelection = async (
   const personalized = withCheckoutPersonalizations(selection.value, input.personalizations, deps.clock);
   if (!personalized.ok) return personalized;
   const withReturns = { ...personalized.value, ...returns.value };
-  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode);
+  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode, input, options.coupons === 'apply' ? 'live' : options.mode);
 };
 
 export const priceShippedCheckout = async (
@@ -275,6 +275,9 @@ export const startCheckoutSession = async (
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
   const attribution = fields === undefined || deps.clock === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };
+  const shippingCouponId = initialSelection.shipping === undefined ? undefined : await validatedShippingCouponId(tenant.id, initialSelection, input, deps, mode);
+  const shippingAvailability = await checkSelectedShippingCoupon(tenant.id, initialSelection, deps, shippingCouponId);
+  if (!shippingAvailability.ok) return shippingAvailability;
   const priced = await priceShippedCheckout(tenant.id, input, initialSelection, deps);
   if (!priced.ok) return priced;
   const { selection, coupon: pricedShippingCoupon } = priced.value;
@@ -352,6 +355,8 @@ export const startCheckoutSession = async (
       checkoutSessionId,
     };
   }
+  const appliedShipping = await checkSelectedShippingCoupon(tenant.id, selection, deps, applied?.breakdown.couponId);
+  if (!appliedShipping.ok) return appliedShipping;
   if (totalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
     if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
     if (input.email === undefined) return err(validation('An email is required for free checkout'));

@@ -826,15 +826,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
     const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
     if (!paymentSource.ok) return respondPublic(paymentSource);
-    const resolvedShipping = await withCheckoutShipping(tenant.value.tenant.id, localSelection, request.value.input.shipping, deps, testMode ? 'test' : 'live');
-    if (!resolvedShipping.ok) return respondPublic(resolvedShipping);
-    const selection = resolvedShipping.value;
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
     const stripeTerms = cart || termsOnPage ? undefined : checkoutStripeTerms(await deps.tenants.findSettings(tenant.value.tenant.id), request.value.input.language);
     const buyer = stripeTerms === undefined || testMode || request.value.input.email !== undefined ? null
-      : selection.salesLinkId === undefined ? identity : await checkoutIdentity(c, deps);
+      : localSelection.salesLinkId === undefined ? identity : await checkoutIdentity(c, deps);
     const input = buyer === null ? request.value.input : { ...request.value.input, email: buyer.email };
+    const resolvedShipping = await withCheckoutShipping(tenant.value.tenant.id, localSelection, input.shipping, deps, testMode ? 'test' : 'live', input);
+    if (!resolvedShipping.ok) return respondPublic(resolvedShipping);
+    const selection = resolvedShipping.value;
     if (stripeTerms === undefined) {
       const consent = await validateTermsConsent(
         tenant.value.tenant.id,

@@ -23,6 +23,7 @@ import { validateCartSelection } from './checkout-cart.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '../testing/pickup-point-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { captureCheckoutSelection } from './checkout-lines.js';
+import { checkSelectedShippingCoupon, withCheckoutShipping } from './checkout-selection.js';
 import { createDirectSalesLinkCheckout } from './direct-sales-link-checkout.js';
 import { PICKUP_POINT_LOOKUP_BUDGET_SCOPE, withPickupPointLookupBudget } from './pickup-points.js';
 import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
@@ -142,6 +143,91 @@ const withFreeRate = (h: ReturnType<typeof harness>) => {
   if (h.deps.tenants !== undefined) h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [...rates, freeRate] });
   return h;
 };
+
+describe('coupon-unlocked delivery', () => {
+  it.each(['amount', 'percent'] as const)('applies the smallest %s discount and mirrors its unchanged value to the provider', async (kind) => {
+    const purchased = { ...accessory, priceCents: kind === 'amount' ? 100 : 50 };
+    const h = withCoupon(harness([purchased]));
+    const coupon: Coupon = { ...fullCoupon, code: 'EXAMPLE', kind, value: 1, currency: kind === 'amount' ? 'PLN' : null };
+    if (h.deps.coupons === undefined || h.deps.tenants === undefined) throw new Error('Expected coupon dependencies');
+    h.deps.coupons.findByCode = async () => coupon;
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, unlockedByCouponIds: [coupon.id] })) });
+    const mirror = vi.fn(async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' }));
+    h.deps.payment.ensureCouponPromotion = mirror;
+    expect(await createCheckoutSession(tenant, 'https://alpha.example.com', { productId: purchased.id, email: 'buyer@example.org', couponCode: 'EXAMPLE', shipping: { rateId: 'courier' } }, h.deps))
+      .toMatchObject({ ok: true, value: { coupon: { discountCents: 1, finalCents: purchased.priceCents - 1 } } });
+    expect(mirror).toHaveBeenCalledWith(expect.objectContaining({ kind, value: 1, currency: 'PLN' }));
+    expect(h.calls[0]?.promotionCodeId).toBe('promotion-gift');
+  });
+  const cases = ['no code', 'unknown code', 'unlisted code', 'archived code', 'email required', 'exhausted code', 'expired code', 'wrong products', 'wrong currency', 'accepted'] as const;
+  const paths = ['single product', 'sales link', 'cart', 'preselected session', 'public shipping selection', 'single-product session', 'sales-link session'] as const;
+  for (const path of paths) {
+    it.each(cases)(`${path}: %s only unlocks delivery with an applied eligible coupon`, async (scenario) => {
+      const purchased: Product = { ...accessory, id: '8d0f6c7e-2b1a-4c3d-9e8f-0a1b2c3d4e5f' };
+      const h = withCoupon(harness([purchased], [purchased.id]));
+      const coupon: Coupon = { ...fullCoupon, code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN',
+        ...(scenario === 'archived code' ? { status: 'archived' as const } : {}),
+        ...(scenario === 'email required' ? { maxRedemptionsPerMember: 1 } : {}),
+        ...(scenario === 'exhausted code' ? { maxRedemptions: 1 } : {}),
+        ...(scenario === 'expired code' ? { endsAt: now } : {}),
+        ...(scenario === 'wrong products' ? { scope: { kind: 'products' as const, productIds: ['another-product'] } } : {}),
+        ...(scenario === 'wrong currency' ? { currency: 'EUR' as const } : {}),
+      };
+      if (h.deps.coupons === undefined || h.deps.tenants === undefined || h.deps.couponRedemptions === undefined) throw new Error('Expected coupon dependencies');
+      h.deps.coupons.findByCode = async () => scenario === 'unknown code' ? null : coupon;
+      h.deps.couponRedemptions.counts = async () => ({ total: scenario === 'exhausted code' ? 1 : 0, member: 0 });
+      h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => rate.id === 'courier'
+        ? { ...rate, unlockedByCouponIds: [scenario === 'unlisted code' ? 'different-coupon' : coupon.id] } : rate) });
+      const input = { productId: purchased.id, shipping: { rateId: 'courier' },
+        ...(scenario === 'no code' ? {} : { couponCode: 'EXAMPLE' }),
+        ...(scenario === 'email required' ? {} : { email: 'buyer@example.org' }),
+      };
+      const expected = { ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } };
+      const selected = path === 'cart' ? await validateCartSelection(tenant.id, { ...input, lines: [{ productId: purchased.id, quantity: 2 }] }, h.deps)
+        : path === 'public shipping selection' ? await withCheckoutShipping(tenant.id, { product: purchased, price: null }, input.shipping, h.deps, 'live', input)
+          : await validateCheckoutSelection(tenant.id, { ...input, ...(path === 'sales link' ? { salesLinkId: h.link.id } : {}) }, h.deps);
+      if (path === 'single-product session' || path === 'sales-link session') {
+        const result = await createCheckoutSession(tenant, 'https://alpha.example.com', { ...input, ...(path === 'sales-link session' ? { salesLinkId: h.link.id } : {}) }, h.deps);
+        expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
+      } else if (path === 'preselected session') {
+        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, { product: purchased, price: null,
+          shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps);
+        expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
+      } else if (scenario !== 'accepted') expect(selected).toMatchObject(expected);
+      else {
+        expect(selected.ok).toBe(true);
+        if (!selected.ok) throw new Error('Expected delivery selection');
+        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.value, h.deps);
+        expect(result).toMatchObject({ ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } });
+      }
+      if (scenario === 'accepted') {
+        expect(h.calls).toHaveLength(1);
+        expect(h.calls[0]).toMatchObject({ shipping: { option: { label: 'Courier', amountCents: 1999 } }, promotionCodeId: 'promotion-gift' });
+        expect(h.couponSessions[0]?.couponId).toBe(coupon.id);
+        expect(h.snapshots[0]?.shipping?.rateId).toBe('courier');
+      } else {
+        expect(h.calls).toEqual([]);
+        expect(h.couponSessions).toEqual([]);
+      }
+    });
+  }
+
+  it('fails closed when a preselected delivery cannot be checked against current workspace settings', async () => {
+    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: null,
+      shipping: { rateId: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] },
+    }, {})).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+  });
+
+  it('refuses gated delivery in test mode and when a simulated preselection carries no applied coupon', async () => {
+    const h = withCoupon(harness());
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, unlockedByCouponIds: [fullCoupon.id] })) });
+    expect(await validateCheckoutSelection(tenant.id, { productId: accessory.id, couponCode: 'EXAMPLE', email: 'buyer@example.org', shipping: { rateId: 'courier' } }, h.deps, { shipping: 'resolve', mode: 'test' }))
+      .toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(await checkSelectedShippingCoupon(tenant.id, { product: accessory, price: null, shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps))
+      .toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+  });
+});
 
 describe('checkout delivery selection', () => {
   it.each([

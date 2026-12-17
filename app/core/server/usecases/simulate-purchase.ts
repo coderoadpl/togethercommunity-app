@@ -23,7 +23,7 @@ import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { validateCheckoutSelection } from './checkout.js';
-import type { CheckoutSelection } from './checkout-selection.js';
+import { checkSelectedShippingCoupon, type CheckoutSelection } from './checkout-selection.js';
 import { createOrRenewGrant } from './grant-window.js';
 import { ensureMember } from './ensure-member.js';
 import { appendOrder, startSubscription, type SubscriptionLifecycleDeps } from './subscription-lifecycle.js';
@@ -84,6 +84,8 @@ export const simulateValidatedPurchase = async (
   if (selection.shipping?.carrier === 'furgonetka' && selection.furgonetkaMode !== 'test') {
     return err(validation('Resolve the Furgonetka delivery option in sandbox before simulating payment'));
   }
+  const shippingAvailability = await checkSelectedShippingCoupon(tenantId, selection, deps);
+  if (!shippingAvailability.ok) return shippingAvailability;
   const invoiceRequest = resolveCheckoutInvoiceRequest(input);
   if (!invoiceRequest.ok) return invoiceRequest;
   const invoiceRequested = invoiceRequest.value;

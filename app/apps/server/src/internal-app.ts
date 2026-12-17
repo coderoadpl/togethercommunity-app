@@ -1,6 +1,7 @@
 import { tenantTeamAddSchema, tenantTeamRemoveSchema } from '#core/contract/index.js';
 import { listTenantTeam, addTenantAdmin, removeTenantAdmin } from '#core/server/index.js';
 import { safeErrorMessage } from '#core/server/log-safety.js';
+import { checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 import { registerMetaCapiRoutes } from './meta-capi-routes.js';
 import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
@@ -1080,7 +1081,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       if (!invoiceRequest.ok) return respond(invoiceRequest);
       const invoiceRequested = invoiceRequest.value;
 
-      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test' });
+      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test', coupons: 'apply' });
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
@@ -1143,6 +1144,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
+          const shippingAvailability = await checkSelectedShippingCoupon(tenant.value.tenant.id, checkout, deps, validated.value.coupon.id);
+          if (!shippingAvailability.ok) return respond(shippingAvailability);
           const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
           if (!captured.ok) return respond(captured);
           const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);

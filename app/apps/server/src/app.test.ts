@@ -12420,6 +12420,70 @@ const simulatedShippedBundle = (couponPercent: number, amountCents: number, coup
   }) };
 };
 
+describe('coupon-unlocked delivery over HTTP', () => {
+  const gatedApp = async (scenario: string) => {
+    const h = simulatedShippedBundle(10, 1499);
+    const existing = await h.base.coupons?.findByCode(acme.id, 'BUNDLE');
+    if (existing == null || h.base.coupons === undefined) throw new Error('Expected coupon');
+    const coupon = { ...existing,
+      ...(scenario === 'archived' ? { status: 'archived' as const } : {}),
+      ...(scenario === 'email-required' ? { maxRedemptionsPerMember: 1 } : {}),
+    };
+    h.base.coupons.findByCode = async () => scenario === 'unknown' ? null : coupon;
+    h.base.coupons.findById = async () => coupon;
+    const stored = await h.base.tenants.findSettings(acme.id);
+    if (stored === null) throw new Error('Expected settings');
+    h.base.tenants.findSettings = async () => ({ ...stored, termsUrl: 'https://shop.example.test/terms', privacyUrl: 'https://shop.example.test/privacy', shippingRates: (stored.shippingRates ?? []).map((rate) => ({ ...rate, unlockedByCouponIds: [scenario === 'unlisted' ? 'other-coupon' : coupon.id] })) });
+    h.base.payment.ensureCouponPromotion = async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion' });
+    h.base.tenantSecrets.findByKey = async (tenantId, key) => ({ id: key, tenantId, key, ciphertext: 'cipher', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: h.base.clock.nowIso() });
+    return h;
+  };
+  for (const path of ['public-single', 'public-sales-link', 'simulated'] as const) {
+    it.each(['none', 'unknown', 'unlisted', 'archived', 'email-required', 'accepted'])(`${path} refuses a hidden delivery without a usable code: %s`, async (scenario) => {
+      const h = await gatedApp(scenario);
+      const response = await h.app.request(path === 'simulated' ? API_PATHS.devSimulatePurchase : API_PATHS.checkoutSession, {
+        method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
+        body: JSON.stringify({ productId: 'print', ...(path === 'public-single' ? {} : { salesLinkSlug: h.link.slug }),
+          ...(scenario === 'email-required' ? {} : { email: 'buyer@example.test' }),
+          ...(scenario === 'none' ? {} : { couponCode: 'BUNDLE' }), termsAccepted: true, shipping: { rateId: 'courier' } }),
+      });
+      expect(response.status).toBe(scenario === 'accepted' ? 200 : 400);
+      if (scenario === 'accepted') {
+        expect([...h.couponSessions.values()]).toMatchObject([{ couponId: 'coupon' }]);
+        expect([...h.snapshots.values()]).toMatchObject([{ shipping: { rateId: 'courier' } }]);
+        if (path === 'simulated') expect(h.orders).toMatchObject([{ couponId: 'coupon', shipping: { rateId: 'courier' } }]);
+      } else {
+        const body = await response.json();
+        expect(body).toMatchObject({ ok: false, error: { code: 'validation' } });
+        if (!(path === 'simulated' && scenario === 'email-required')) expect(body.error.message).toBe('The selected delivery option is not available');
+        expect(h.couponSessions.size).toBe(0);
+        expect(h.snapshots.size).toBe(0);
+        expect(h.orders).toEqual([]);
+      }
+    });
+  }
+  it('hides gates from anonymous lists and returns only public unlocked rates after successful coupon validation', async () => {
+    const h = await gatedApp('accepted');
+    for (const path of [API_PATHS.publicPaymentConfig, API_PATHS.publicOffer]) {
+      const response = await h.app.request(path, { headers: { host: 'acme.localhost' } });
+      expect(await response.json()).toMatchObject({ ok: true, data: { shippingRates: [] } });
+    }
+    const response = await h.app.request(API_PATHS.couponCheckoutValidation, { method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ productId: 'print', couponCode: 'BUNDLE' }) });
+    expect(response.status).toBe(200);
+    const packet = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { unlockedShippingRates: [{ id: 'courier' }] } });
+    expect(packet.data.unlockedShippingRates[0]).not.toHaveProperty('unlockedByCouponIds');
+    expect(packet.data.unlockedShippingRates[0]).not.toHaveProperty('code');
+    const coupons = h.base.coupons;
+    const coupon = await coupons?.findByCode(acme.id, 'BUNDLE');
+    if (coupon == null || coupons === undefined) throw new Error('Expected coupon');
+    coupons.findByCode = async () => ({ ...coupon, maxRedemptionsPerMember: 1 });
+    const needsEmail = await h.app.request(API_PATHS.couponCheckoutValidation, { method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ productId: 'print', couponCode: 'BUNDLE' }) });
+    expect(needsEmail.status).toBe(400);
+    expect(await needsEmail.json()).not.toHaveProperty('data.unlockedShippingRates');
+  });
+});
+
 it.each([
   { couponPercent: 100, shippingCents: 1499, netCents: 1219, vatCents: 280, payableCents: 0, discountCents: 2130 },
   { couponPercent: 10, shippingCents: 0, netCents: 0, vatCents: 0, payableCents: 1917, discountCents: 213 },
@@ -12821,11 +12885,35 @@ describe('cart checkout over the public checkout routes', () => {
     const createCheckoutSession = vi.fn(base.payment.createCheckoutSession);
     base.payment = { ...base.payment, createCheckoutSession, ensureCouponPromotion: async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promo-cart' }) };
     const post = (path: string, body: Record<string, unknown>) => buildApp(base).request(path, { method: 'POST', headers, body: JSON.stringify(body) });
-    return { post, createCheckoutSession, snapshots, stock, orders };
+    return { post, createCheckoutSession, snapshots, stock, orders, base, couponSessions };
   };
   const cartLines = [{ productId: poster, quantity: 2 }, { productId: mug, quantity: 1 }];
   const sessionBody = { lines: cartLines, email: 'buyer@example.test', termsAccepted: true, couponCode: 'CART' };
   const couponBody = { lines: cartLines, email: 'buyer@example.test', couponCode: 'CART' };
+
+  it.each(['none', 'unknown', 'unlisted', 'archived', 'email-required', 'accepted'])('checks the cart delivery gate before creating any checkout: %s', async (scenario) => {
+    const h = cartApp({ deliveryCents: 500 });
+    const current = await h.base.tenants.findSettings(acme.id);
+    const original = await h.base.coupons?.findByCode(acme.id, 'CART');
+    if (current === null || original == null || h.base.coupons === undefined) throw new Error('Expected checkout settings');
+    h.base.tenants.findSettings = async () => ({ ...current, shippingRates: (current.shippingRates ?? []).map((rate) => ({ ...rate, unlockedByCouponIds: [scenario === 'unlisted' ? 'other-coupon' : original.id] })) });
+    h.base.coupons.findByCode = async () => scenario === 'unknown' ? null : { ...original,
+      ...(scenario === 'archived' ? { status: 'archived' as const } : {}), ...(scenario === 'email-required' ? { maxRedemptionsPerMember: 1 } : {}),
+    };
+    const response = await h.post(API_PATHS.checkoutSession, { lines: [{ productId: frame, quantity: 1 }], shipping: { rateId: 'courier' }, termsAccepted: true,
+      ...(scenario === 'none' ? {} : { couponCode: 'CART' }), ...(scenario === 'email-required' ? {} : { email: 'buyer@example.test' }),
+    });
+    expect(response.status).toBe(scenario === 'accepted' ? 200 : 400);
+    if (scenario === 'accepted') {
+      expect([...h.couponSessions.values()]).toMatchObject([{ couponId: original.id }]);
+      expect([...h.snapshots.values()]).toMatchObject([{ shipping: { rateId: 'courier' } }]);
+      expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({ promotionCodeId: 'promo-cart', shipping: { option: { amountCents: 500 } } });
+    } else {
+      expect(await response.json()).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+      expect(h.createCheckoutSession).not.toHaveBeenCalled();
+      expect(h.snapshots.size).toBe(0);
+    }
+  });
 
   it('keeps the terms on the cart page when the workspace has legal URLs', async () => {
     const h = cartApp({ legalUrls: true });

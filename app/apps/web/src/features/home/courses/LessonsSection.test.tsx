@@ -159,6 +159,47 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     } else expect(screen.getByRole('alert')).toBeVisible();
   });
 
+  it.each([
+    { mode: 'save', rejected: false }, { mode: 'save', rejected: true },
+    { mode: 'leave', rejected: false }, { mode: 'leave', rejected: true },
+  ])('updates edits made during creation before $mode, rejected=$rejected', async ({ mode, rejected }) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let creates = 0;
+    let current: CourseLesson = { id: 'created-lesson', tenantId: 't1', name: 'Submitted name', isPreview: false, contents: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z' };
+    const updates: unknown[] = [];
+    server.use(
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: creates > 0 ? [current] : [] } })),
+      http.post('/api/lessons', async () => { creates += 1; await held; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(input);
+        if (rejected) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 });
+        current = { ...current, name: input.name ?? current.name };
+        return HttpResponse.json({ ok: true, data: { lesson: current } });
+      }),
+    );
+    const { router } = await renderLessonsAt('/panel/lessons/new');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.lessons.createLesson }));
+    await waitFor(() => expect(creates).toBe(1));
+    fireEvent.change(name, { target: { value: 'Newer name' } });
+    release();
+    await waitFor(() => expect(screen.getByRole('button', { name: en.lessons.createLesson })).toBeEnabled());
+    expect(router.state.location.pathname).toBe('/panel/lessons/new');
+    if (mode === 'leave') void router.navigate({ to: '/panel/lessons' });
+    await userEvent.click(await screen.findByRole('button', { name: mode === 'leave' ? en.studioEditor.saveAndLeave : en.lessons.createLesson }));
+    await waitFor(() => expect(updates).toEqual([{ id: current.id, name: 'Newer name', isPreview: false, contents: [], durationMinutes: null }]));
+    expect(creates).toBe(1);
+    if (rejected) {
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(router.state.location.pathname).toBe('/panel/lessons/new');
+      expect(name).toHaveValue('Newer name');
+      expect(screen.getByRole('alert')).toBeVisible();
+    } else await waitFor(() => expect(router.state.location.pathname).toBe(mode === 'leave' ? '/panel/lessons' : '/panel/lessons/created-lesson'));
+  });
+
   it('uploads an attachment directly to storage and completes the lesson record', async () => {
     const lesson: CourseLesson = {
       id: 'lesson-1',

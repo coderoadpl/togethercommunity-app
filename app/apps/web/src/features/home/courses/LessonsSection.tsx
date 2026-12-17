@@ -547,6 +547,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   const [created, setCreated] = useState<CourseLesson | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
+  const [attached, setAttached] = useState(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -583,9 +584,9 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   };
 
   const attachSaved = async (saved: CourseLesson): Promise<boolean> => {
-    if (target === undefined) return true;
+    if (target === undefined || attached) return true;
     setAttaching(true); setAttachError(null);
-    try { await target.attach(saved.id, saved.name); return true; }
+    try { await target.attach(saved.id, saved.name); setAttached(true); return true; }
     catch (error) { setAttachError(errorMessage(error, t)); return false; }
     finally { setAttaching(false); }
   };
@@ -600,7 +601,8 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
     if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); navigation.cancel(); requestAnimationFrame(() => durationInputRef.current?.focus()); return false; }
     if (!await shared.confirm()) return false;
     try {
-      const saved = created ?? (lesson ? await updateLesson.mutateAsync({ id: lesson.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
+      const existing = created ?? lesson;
+      const saved = created !== null && !dirty ? created : (existing ? await updateLesson.mutateAsync({ id: existing.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
       setBaseline({ name, duration, isPreview, blocks });
       if (lesson === null) setCreated(saved);
       await invalidate();
@@ -612,7 +614,7 @@ export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson |
   };
   const discard = () => { setName(baseline.name); setDuration(baseline.duration); setIsPreview(baseline.isPreview); setBlocks(baseline.blocks); setValidationError(null); };
   const navigation = useEditorNavigation({ dirty, pending, save: () => save(false), discard });
-  if (created !== null && attachError !== null) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography><Button disabled={attaching} onClick={() => { void attachSaved(created).then((attached) => { if (attached && mounted.current) { navigation.allow(); onSaved(created.id); } }); }}>{t.studioEditor.retryAttach}</Button><Button disabled={attaching} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
+  if (created !== null && attachError !== null) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>{mutationError ? <MutationError error={mutationError} /> : null}<Button disabled={pending} onClick={() => { void save(); }}>{t.studioEditor.retryAttach}</Button><Button disabled={pending} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
 
   return <>
     <SectionCard title={t.lessons.detailsHeading} onSubmit={(event) => { event.preventDefault(); void save(); }}>

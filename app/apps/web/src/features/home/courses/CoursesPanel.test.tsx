@@ -24,6 +24,7 @@ import {
   type CourseModule,
 } from '#core/domain/index.js';
 
+import { lessonUpdateInputSchema } from '#core/contract/index.js';
 import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { PanelCourseDetailRoute, PanelModuleCreateRoute } from '../panel-routes.js';
@@ -1171,6 +1172,60 @@ describe('CoursesPanel courses tab', () => {
     await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
     expect(rendered.router.state.location.searchStr).toContain('lesson=lesson-1');
     expect(screen.getByLabelText(en.common.name)).toHaveValue('Intro lesson');
+  });
+
+  it.each([false, true])('saves newer lesson drafts without repeating successful attachment, retry=%s', async (retry) => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let current = lesson({ id: 'saved-lesson', name: 'Submitted name' });
+    let creates = 0;
+    let attachments = 0;
+    const updates: unknown[] = [];
+    let rejectUpdate = true;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: creates > 0 ? [current] : [] } })),
+      http.post('/api/lessons', async () => { creates += 1; await held; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(input);
+        if (rejectUpdate) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 });
+        current = { ...current, name: input.name ?? current.name };
+        return HttpResponse.json({ ok: true, data: { lesson: current } });
+      }),
+      http.post('/api/modules/update', async ({ request }) => {
+        attachments += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        if (retry && attachments === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    await waitFor(() => expect(creates).toBe(1));
+    fireEvent.change(name, { target: { value: 'Newer name' } });
+    release();
+    const saveLabel = retry ? en.studioEditor.retryAttach : en.studioEditor.saveAttach;
+    await waitFor(() => expect(attachments).toBe(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: saveLabel })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: saveLabel }));
+    await waitFor(() => expect(updates).toEqual([{ id: current.id, name: 'Newer name', isPreview: false, contents: [], durationMinutes: null }]));
+    await screen.findByText(en.errors.messageInternal);
+    expect(router.state.location.searchStr).toContain('newLesson=module-1');
+    expect(creates).toBe(1);
+    expect(attachments).toBe(1);
+    rejectUpdate = false;
+    await userEvent.click(screen.getByRole('button', { name: saveLabel }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(updates).toHaveLength(2);
+    expect(current.name).toBe('Newer name');
+    expect(creates).toBe(1);
+    expect(attachments).toBe(retry ? 2 : 1);
   });
 
   it('creates a lesson only on submit and retries attachment with the saved lesson id', async () => {

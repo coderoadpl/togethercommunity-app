@@ -3,6 +3,8 @@ import { checkoutSnapshotSchema, type CheckoutSnapshot } from '#core/domain/inde
 import type { CheckoutSnapshotRepository } from '#core/server/index.js';
 import { checkoutSnapshots } from './checkout-snapshot-schema.js';
 import type { Db } from './client.js';
+import { lockWaitMs } from './bounded-advisory-lock.js';
+import { lockWorkspacePaymentMode } from './workspace-payment-source.js';
 
 const findOne = async (db: Db, ...conditions: SQL[]): Promise<CheckoutSnapshot | null> => {
   const [row] = await db.select().from(checkoutSnapshots).where(and(...conditions)).limit(1);
@@ -13,17 +15,30 @@ const findOne = async (db: Db, ...conditions: SQL[]): Promise<CheckoutSnapshot |
   });
 };
 
-export const createCheckoutSnapshotRepository = (db: Db): CheckoutSnapshotRepository => ({
+export const createCheckoutSnapshotRepository = (db: Db, options: { lockWaitMs?: number } = {}): CheckoutSnapshotRepository => ({
   create: async (tenantId, snapshot) => {
-    await db.insert(checkoutSnapshots).values({ ...snapshot, tenantId });
+    if (snapshot.mode == null) {
+      await db.insert(checkoutSnapshots).values({ ...snapshot, tenantId });
+      return;
+    }
+    const mode = snapshot.mode;
+    await db.transaction(async (tx) => {
+      if (!await lockWorkspacePaymentMode(tx, tenantId, mode, lockWaitMs(options.lockWaitMs), 'shared')) {
+        throw new Error('Checkout payment source lock timed out');
+      }
+      await tx.insert(checkoutSnapshots).values({ ...snapshot, tenantId });
+    }, { isolationLevel: 'read committed' });
   },
-  markProviderPending: async (tenantId, id, mode) => {
-    const [updated] = await db.update(checkoutSnapshots).set({ mode }).where(and(
+  markProviderPending: (tenantId, id, mode) => db.transaction(async (tx) => {
+    if (!await lockWorkspacePaymentMode(tx, tenantId, mode, lockWaitMs(options.lockWaitMs), 'shared')) {
+      throw new Error('Checkout payment source lock timed out');
+    }
+    const [updated] = await tx.update(checkoutSnapshots).set({ mode }).where(and(
       eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),
       isNull(checkoutSnapshots.providerSessionId),
     )).returning({ id: checkoutSnapshots.id });
     if (updated === undefined) throw new Error('Checkout snapshot could not be marked pending');
-  },
+  }, { isolationLevel: 'read committed' }),
   attachProviderSession: async (tenantId, id, providerSessionId) => {
     const [updated] = await db.update(checkoutSnapshots).set({ providerSessionId }).where(and(
       eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),

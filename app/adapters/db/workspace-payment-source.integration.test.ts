@@ -25,6 +25,7 @@ import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
+import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
 import * as paymentEvidence from './payment-source-evidence.js';
@@ -984,6 +985,91 @@ describe('workspace payment source repository', () => {
   });
 
   describe('two connections', () => {
+    it.each(['create', 'mark pending'] as const)('fences checkout %s until an unproven return commits and then reads the new source', async (write) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const snapshots = createCheckoutSnapshotRepository(h.target.db);
+      const snapshot = { id: `${h.tenantId}-checkout`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at };
+      if (write === 'mark pending') await snapshots.create(h.tenantId, snapshot);
+      const entered = deferred();
+      const release = deferred();
+      const client = new pg.Client({ connectionString: h.target.url });
+      await client.connect();
+      const db = drizzle(client, { schema: dbSchema });
+      const transaction = db.transaction.bind(db);
+      const pause = vi.spyOn(db, 'transaction').mockImplementation((operation, config) => transaction(async (tx) => {
+        const result = await operation(tx);
+        if (config?.isolationLevel === 'read committed') {
+          entered.resolve();
+          await release.promise;
+        }
+        return result;
+      }, config));
+      const restoring = h.restore('live', { workspacePaymentSources: createWorkspacePaymentSourceRepository(db) });
+      let checkout: Promise<unknown> | undefined;
+      try {
+        await entered.promise;
+        let committed = false;
+        checkout = (write === 'create' ? snapshots.create(h.tenantId, { ...snapshot, mode: 'live' })
+          : snapshots.markProviderPending(h.tenantId, snapshot.id, 'live')).then(async () => {
+          committed = true;
+          return createPaymentSourceReader(h.target.db, crypto).read(h.tenantId, 'live');
+        });
+        await untilWaiting(h.target.url, 1);
+        expect(committed).toBe(false);
+      } finally {
+        release.resolve();
+        pause.mockRestore();
+      }
+      try {
+        expect(await restoring).toEqual(changed);
+        expect(await checkout).toEqual({ source: 'workspace' });
+      } finally {
+        await client.end();
+      }
+    });
+
+    it.each(['create', 'mark pending'] as const)('refuses an unproven return after checkout %s commits first', async (write) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const client = new pg.Client({ connectionString: h.target.url });
+      await client.connect();
+      try {
+        const snapshots = createCheckoutSnapshotRepository(drizzle(client, { schema: dbSchema }));
+        const snapshot = { id: `${h.tenantId}-checkout`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at };
+        if (write === 'create') await snapshots.create(h.tenantId, { ...snapshot, mode: 'live' });
+        else {
+          await snapshots.create(h.tenantId, snapshot);
+          await snapshots.markProviderPending(h.tenantId, snapshot.id, 'live');
+        }
+        expect(await h.restore()).toEqual(conflict('checkout_in_progress'));
+        expect((await h.state()).sources).toEqual(['payments_live:organization']);
+      } finally {
+        await client.end();
+      }
+    });
+
+    it('never calls the provider when the checkout marker lock wait expires', async () => {
+      const h = await harness();
+      const snapshots = createCheckoutSnapshotRepository(h.target.db, { lockWaitMs: 30 });
+      const id = `${h.tenantId}-pending`;
+      await snapshots.create(h.tenantId, { id, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at });
+      const lock = await holding(h.target.url, async (client) => {
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`workspace-payment-mode:live:${h.tenantId}`]);
+      });
+      const provider = vi.fn(async () => undefined);
+      try {
+        await expect(snapshots.markProviderPending(h.tenantId, id, 'live').then(provider)).rejects.toThrow('Checkout payment source lock timed out');
+        expect(provider).not.toHaveBeenCalled();
+      } finally {
+        await lock.rollback();
+      }
+    });
+
     it.each(['database default', 'repeatable read default'] as const)('refuses a switch that waited for an organization key rotation (%s)', async (isolation) => {
       const target = targetFor(isolation);
       const h = await harness(target);

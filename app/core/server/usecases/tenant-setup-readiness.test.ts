@@ -19,6 +19,8 @@ import {
 import { workspaceEmailTransport } from '../testing/email-transport-fake.js';
 import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
+import { emailTransportStatus, err, integrationUnavailable, tenantSesSettingsSchema, type EmailTransportBundle } from '#core/domain/index.js';
+
 const NOW = '2026-08-01T00:00:00.000Z';
 
 const ctx = (staffRole: StaffRole | null = 'owner', tenantId: string | null = 'tenant-1'): Ctx => ({
@@ -156,6 +158,12 @@ const SMTP_KEYS: TenantSecretKey[] = [
 ];
 
 describe('getTenantSetupReadiness', () => {
+  it.each(['workspace', 'organization'] as const)('keeps %s readiness consistent for unreadable selected mail', async (source) => {
+    const bundle: EmailTransportBundle = { source, settings: tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456' }), secrets: { 'resend.apiKey': err(integrationUnavailable('Unreadable')) } };
+    const result = await getTenantSetupReadiness(ctx(), { ...deps({}), emailTransport: { read: async () => bundle, status: async () => emailTransportStatus(bundle) } });
+    expect(result.ok && result.value.items.find((item) => item.id === 'email_sending')?.configured).toBe(source === 'workspace');
+  });
+
   it('uses the effective bundle status even when workspace email rows are empty', async () => {
     const result = await getTenantSetupReadiness(ctx(), {
       ...deps({}),

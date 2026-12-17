@@ -31,9 +31,41 @@ export const emailTransportSecret = (bundle: EmailTransportBundle, key: EmailTra
     ? err(notFound('Inherited SES is not available'))
     : bundle.secrets[key] ?? err(notFound(`No "${key}" secret is configured for this tenant`));
 
+export const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean =>
+  bundle.settings !== null && (bundle.source === 'workspace'
+    || (bundle.settings.fromName.trim() !== '' && bundle.settings.fromAddress.trim() !== ''));
+
+export const emailTransportSmtpSettings = (bundle: EmailTransportBundle): {
+  host: string; port: number; user: string; password: string; secure: boolean;
+} | null => {
+  if (!emailTransportSenderAvailable(bundle)) return null;
+  const host = emailTransportSecret(bundle, 'smtp.host');
+  const port = emailTransportSecret(bundle, 'smtp.port');
+  const user = emailTransportSecret(bundle, 'smtp.user');
+  const password = emailTransportSecret(bundle, 'smtp.password');
+  const secure = emailTransportSecret(bundle, 'smtp.secure');
+  if (!host.ok || !port.ok || !user.ok || !password.ok || !secure.ok) return null;
+  if (bundle.source === 'organization' && [host.value, user.value, password.value].some((value) => value.trim() === '')) return null;
+  const portNumber = Number(port.value);
+  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65_535) return null;
+  if (secure.value !== 'true' && secure.value !== 'false') return null;
+  return { host: host.value, port: portNumber, user: user.value, password: password.value, secure: secure.value === 'true' };
+};
+
+export const emailTransportResendKey = (bundle: EmailTransportBundle): string | null => {
+  if (!emailTransportSenderAvailable(bundle)) return null;
+  const key = emailTransportSecret(bundle, 'resend.apiKey');
+  return key.ok && (bundle.source === 'workspace' || key.value.trim() !== '') ? key.value : null;
+};
+
 export const emailTransportStatus = (bundle: EmailTransportBundle): EmailTransportStatus => {
-  const present = (key: EmailTransportKey): boolean =>
-    !(bundle.source === 'organization' && key.startsWith('ses.')) && bundle.secrets[key] !== undefined;
+  if (bundle.source === 'organization') {
+    const smtpConfigured = emailTransportSmtpSettings(bundle) !== null;
+    const resendConfigured = emailTransportResendKey(bundle) !== null;
+    return { source: bundle.source, inheritedSesAvailable: false, credentialsConfigured: false,
+      smtpConfigured, resendConfigured, emailSendingConfigured: smtpConfigured || resendConfigured };
+  }
+  const present = (key: EmailTransportKey): boolean => bundle.secrets[key] !== undefined;
   const credentialsConfigured = present('ses.accessKeyId') && present('ses.secretAccessKey') && present('ses.region');
   const smtp = present('smtp.host') && present('smtp.port') && present('smtp.user') && present('smtp.password') && present('smtp.secure');
   const resend = present('resend.apiKey');

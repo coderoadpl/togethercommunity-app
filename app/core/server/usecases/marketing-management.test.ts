@@ -34,6 +34,8 @@ import {
   updateTenantSesMarketingSettings,
 } from './marketing-management.js';
 
+import { emailTransportStatus, err, integrationUnavailable, ok, tenantSesSettingsSchema, type EmailTransportBundle } from '#core/domain/index.js';
+
 const NOW = '2026-07-22T10:00:00.000Z';
 const snsDeliveries = new InMemorySnsWebhookDeliveryRepository();
 
@@ -89,6 +91,27 @@ const secretRepository = (keys: TenantSecretKey[]): TenantSecretRepository => {
 };
 
 describe('marketing management use-cases', () => {
+  it.each(['workspace', 'organization'] as const)('projects %s availability consistently in settings reads and saves', async (source) => {
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456' });
+    const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
+    for (const secrets of [
+      {}, { 'resend.apiKey': err(integrationUnavailable('Unreadable')) },
+      { ...smtp, 'smtp.password': err(integrationUnavailable('Unreadable')) },
+      { ...smtp, 'smtp.port': ok('65536') }, { ...smtp, 'smtp.secure': ok('invalid') },
+    ]) {
+      const bundle: EmailTransportBundle = { source, settings, secrets };
+      const configured = source === 'workspace';
+      const deps = { settings: new InMemoryTenantSesSettingsRepository([settings]),
+        emailTransport: { read: async () => bundle, status: async () => emailTransportStatus(bundle) },
+        pool: { usage: async () => ({ sent: 0, reserved: 0 }), reserve: async () => true, settle: async () => undefined, recordCapExemptSend: async () => undefined },
+        snsDeliveries, tokens: { nextToken: () => 'example-webhook-token-123456' }, clock,
+        webhookBaseUrl: async () => 'https://example.test/api/webhooks/ses' };
+      const expected = { credentialsConfigured: false, smtpConfigured: configured && 'smtp.host' in secrets, resendConfigured: configured && 'resend.apiKey' in secrets };
+      expect(await getTenantSesMarketingSettings(ctx, { webhookBaseUrl: deps.webhookBaseUrl }, deps)).toMatchObject({ ok: true, value: expected });
+      expect(await updateTenantSesMarketingSettings(ctx, settings, deps)).toMatchObject({ ok: true, value: expected });
+    }
+  });
+
   it('requires the declared marketing document write capability', async () => {
     const documents = new InMemoryTenantDocumentRepository();
     const readOnlyCtx: Ctx = {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { err, ok } from './result.js';
 import { integrationUnavailable } from './errors.js';
+import { tenantSesSettingsSchema } from './marketing-email.js';
 import { EMAIL_TRANSPORT_KEYS, emailTransportSecret, emailTransportStatus, type EmailTransportBundle } from './workspace-email-source.js';
 
 const bundle = (source: EmailTransportBundle['source']): EmailTransportBundle => ({
@@ -8,6 +9,28 @@ const bundle = (source: EmailTransportBundle['source']): EmailTransportBundle =>
 });
 
 describe('email transport bundle', () => {
+  it.each(['workspace', 'organization'] as const)('reports only usable inherited keys while preserving %s presence flags', (source) => {
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456' });
+    const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
+    for (const invalid of [
+      { 'smtp.password': err(integrationUnavailable('Unreadable')) },
+      { 'smtp.port': err(integrationUnavailable('Unreadable')) },
+      { 'smtp.secure': err(integrationUnavailable('Unreadable')) },
+      ...['0', '65536', '1.5', 'invalid'].map((value) => ({ 'smtp.port': ok(value) })),
+      { 'smtp.secure': ok('TRUE') }, { 'smtp.password': ok(' ') },
+    ]) {
+      expect(emailTransportStatus({ source, settings, secrets: { ...smtp, ...invalid } }))
+        .toMatchObject({ smtpConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
+    }
+    expect(emailTransportStatus({ source, settings, secrets: smtp })).toMatchObject({ smtpConfigured: true, emailSendingConfigured: true });
+    for (const value of [err(integrationUnavailable('Unreadable')), ok(' ')]) {
+      expect(emailTransportStatus({ source, settings, secrets: { 'resend.apiKey': value } }))
+        .toMatchObject({ resendConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
+    }
+    expect(emailTransportStatus({ source, settings, secrets: {} })).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    expect(emailTransportStatus({ source, settings, secrets: { 'resend.apiKey': ok('example-key') } })).toMatchObject({ resendConfigured: true, emailSendingConfigured: true });
+  });
+
   it('keeps every local credential result without normalizing values', () => {
     const local = bundle('workspace');
     for (const key of EMAIL_TRANSPORT_KEYS) expect(emailTransportSecret(local, key)).toEqual(ok(key));

@@ -1,4 +1,4 @@
-import { emailTransportSecret, type EmailTransportBundle, transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
+import { emailTransportSmtpSettings, emailTransportResendKey, transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
 import type {
   EmailIntegrationTransportResolver,
   EmailPort,
@@ -68,25 +68,6 @@ export const createTenantSesTransactionalResolver = (
   },
 });
 
-const smtpSettings = (bundle: EmailTransportBundle): Omit<SmtpEmailSettings, 'from'> | null => {
-  const host = emailTransportSecret(bundle, 'smtp.host');
-  const port = emailTransportSecret(bundle, 'smtp.port');
-  const user = emailTransportSecret(bundle, 'smtp.user');
-  const password = emailTransportSecret(bundle, 'smtp.password');
-  const secure = emailTransportSecret(bundle, 'smtp.secure');
-  if (!host.ok || !port.ok || !user.ok || !password.ok || !secure.ok) return null;
-  const portNumber = Number(port.value);
-  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65_535) return null;
-  if (secure.value !== 'true' && secure.value !== 'false') return null;
-  return {
-    host: host.value,
-    port: portNumber,
-    user: user.value,
-    password: password.value,
-    secure: secure.value === 'true',
-  };
-};
-
 export const createSmtpTransactionalResolver = (
   transport: EffectiveEmailTransport,
   emailFor: (input: SmtpEmailSettings) => EmailPort = createSmtpEmailPort,
@@ -94,7 +75,7 @@ export const createSmtpTransactionalResolver = (
   resolve: async (tenantId, snapshot) => {
     const bundle = snapshot ?? await transport.read(tenantId);
     const tenantSettings = bundle.settings;
-    const smtp = smtpSettings(bundle);
+    const smtp = emailTransportSmtpSettings(bundle);
     if (tenantSettings === null || smtp === null) return null;
     return emailFor({
       ...smtp,
@@ -110,10 +91,10 @@ export const createResendTransactionalResolver = (
   resolve: async (tenantId, snapshot) => {
     const bundle = snapshot ?? await transport.read(tenantId);
     const tenantSettings = bundle.settings;
-    const apiKey = emailTransportSecret(bundle, 'resend.apiKey');
-    if (tenantSettings === null || !apiKey.ok) return null;
+    const apiKey = emailTransportResendKey(bundle);
+    if (tenantSettings === null || apiKey === null) return null;
     return emailFor({
-      apiKey: apiKey.value,
+      apiKey,
       from: fromLine(tenantSettings.fromName, tenantSettings.fromAddress),
     });
   },

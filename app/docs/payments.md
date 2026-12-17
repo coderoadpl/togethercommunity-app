@@ -1054,8 +1054,8 @@ Known limitations of an inherited mode:
   does not know counts as already cancelled. For an existing payment or
   subscription, that key can belong to another Stripe account than the one
   that holds the object. Old-account objects are not migrated. The switch
-  below checks that a workspace with existing Stripe payment objects is
-  staying on the same Stripe account.
+  below compares the current keys' access to the workspace endpoint; it does
+  not establish which account holds older payment objects.
 - Subscription adoption looks subscriptions up with the workspace's own key
   and does not depend on earlier payments of the workspace. Listing and
   claiming are refused while the live mode is inherited, before the provider call and again

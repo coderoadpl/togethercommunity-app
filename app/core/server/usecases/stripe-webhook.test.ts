@@ -1082,7 +1082,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ completedAt: null }]);
     expect(h.consents).toHaveLength(0);
     expect(resolve).not.toHaveBeenCalled();
-    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`);
+    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`);
   });
 
   it('retries pending consent after an outbox failure without rolling back paid access or duplicating consent', async () => {
@@ -2820,7 +2820,7 @@ describe('fulfillStripeWebhook', () => {
         .toEqual(ok({ received: true, processed: false }));
       expect(read).toHaveBeenCalledTimes(3);
       expect(cancelSubscription).toHaveBeenCalledOnce();
-      expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`]);
+      expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=evt-refund-after-grace type=${event.type}`]);
     }
   });
 
@@ -3127,7 +3127,7 @@ it('releases the claim without applying or recording a delivery refused by the t
   expect(h.refundJobs).toEqual([]);
   expect(record).not.toHaveBeenCalled();
   expect(resolve).not.toHaveBeenCalled();
-  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live`]);
+  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live event=${event.id} type=${event.type}`]);
 });
 
 it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when outcome %s fails', async (failure) => {
@@ -4782,5 +4782,5 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(cancelSubscription).not.toHaveBeenCalled();
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
-  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`]);
+  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`]);
 });

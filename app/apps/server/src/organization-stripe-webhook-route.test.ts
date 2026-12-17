@@ -124,7 +124,7 @@ describe('organization Stripe webhook route', () => {
   it.each(['foreign-workspace', 'own-source-workspace'])('ignores metadata naming %s without workspace writes', async (tenantId) => {
     const t = setup();
     expect(await t.deliver(checkout({ tenantId, productId: 'course-1' }))).toEqual(ignored);
-    t.untouched(tenantId === 'foreign-workspace' ? [] : [`[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=live`]);
+    t.untouched(tenantId === 'foreign-workspace' ? [] : [`[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=live event=evt_paid type=checkout.session.completed`]);
     expect(t.findOwners).not.toHaveBeenCalled();
   });
 
@@ -407,7 +407,7 @@ describe('organization Stripe webhook route', () => {
     expect(t.upsert).not.toHaveBeenCalled();
     expect(t.deps.paymentEventRejections.record).not.toHaveBeenCalled();
     expect(t.deps.paymentEventRejections.resolve).not.toHaveBeenCalled();
-    expect(t.h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live`]);
+    expect(t.h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=evt_paid type=checkout.session.completed`]);
   });
 
   it.each(['inactive source', 'suspended workspace'] as const)('does not look up refund coverage for an %s', async (scenario) => {
@@ -431,7 +431,7 @@ describe('organization Stripe webhook route', () => {
     t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });
     const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
     expect(await t.deliver()).toEqual(ignored);
-    t.untouched([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live`]);
+    t.untouched([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=evt_paid type=checkout.session.completed`]);
     expect(enrich).not.toHaveBeenCalled();
   });
 });

@@ -494,7 +494,7 @@ describe('switching the payment source end to end', () => {
     })).toMatchObject({ ok: true });
     const appDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() }, dispatchOrderRefunds: vi.fn() };
     expect(await deliver('workspace', 'shared', soldOut, appDeps)).toEqual(processed(false));
-    expect(appDeps.logger.error).toHaveBeenCalledExactlyOnceWith('[stripe-webhook] inherited-source tenant=shared mode=live');
+    expect(appDeps.logger.error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] inherited-source tenant=shared mode=live event=${z.object({ id: z.string() }).parse(JSON.parse(soldOut)).id} type=checkout.session.completed`);
     expect(await ordersOf('shared')).toHaveLength(before + 2);
     expect(await refundJobsOf('shared')).toEqual([]);
     expect(appDeps.dispatchOrderRefunds).not.toHaveBeenCalled();

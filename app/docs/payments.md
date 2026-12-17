@@ -1298,6 +1298,11 @@ proof. Workspace staff can use the current payment configuration to cancel
 such a subscription by removing a member, and owners and admins can refund
 such an order. Only a workspace owner can set the workspace signing secret.
 
+A refused delivery gets a success status, so Stripe lists it as delivered;
+operators can find its event id in `[stripe-webhook] inherited-source` or
+`[organization-stripe-webhook] inactive-source` log lines ending in
+`event=<id> type=<type>` and use the resend guidance below.
+
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the
 originating Stripe account and mode to an eligible endpoint registered there,

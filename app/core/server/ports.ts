@@ -1669,6 +1669,7 @@ export interface PaymentProvider {
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
+    admitProviderLookup?: () => Promise<boolean>;
   } & ({
     tenantId: string;
     credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };

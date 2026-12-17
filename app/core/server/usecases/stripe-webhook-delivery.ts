@@ -87,8 +87,11 @@ export const routeWorkspaceStripeWebhook = async (
   const { mode } = input;
   const webhookSecret = await deps.secretResolver.resolve(tenant.id, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
   if (!webhookSecret.ok) return webhookSecret;
-  const event = await deps.payment.verifyWebhookEvent({ ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value });
-  if (!event.ok) return event;
   const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, ...deps };
+  const event = await deps.payment.verifyWebhookEvent({
+    ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value,
+    admitProviderLookup: async () => await admitStripeWebhookSource(tenant.id, admission) !== null,
+  });
+  if (!event.ok) return event;
   return applyStripeWebhookDelivery(tenant, { ...event.value, mode }, admission, deps);
 };

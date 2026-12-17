@@ -8,7 +8,7 @@ import type {
   SecretCrypto, StripeWebhookSourcePort, TenantRepository,
 } from '../ports.js';
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
-import { checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import { admitStripeWebhookSource, checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import type { StripeWebhookDeps } from './stripe-webhook.js';
 
 export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
@@ -104,6 +104,7 @@ export const routeOrganizationStripeWebhook = async (
   if (tenant === null) return ignored;
   const verified = await verify(deps.payment, {
     ...input, tenantId, credentialSource, webhookSecret: inspected.secret,
+    admitProviderLookup: async () => tenant.status === 'active' && await admitStripeWebhookSource(tenantId, admission) !== null,
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };

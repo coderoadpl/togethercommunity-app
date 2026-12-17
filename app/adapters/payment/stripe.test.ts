@@ -1113,6 +1113,20 @@ describe('verifyWebhookEvent', () => {
     data: { object: { id: 'ch_1', payment_intent: 'pi_1', refunded: true, amount: 4900, amount_refunded: 4900, ...chargeFields } },
   });
 
+  it('checks admission only after verifying the signature and skips a refused refund lookup', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ has_more: false, data: [succeededRefund, remainingRefund] }));
+    const payloadRaw = refundWebhook();
+    const admitProviderLookup = vi.fn(async () => false);
+    const input = { tenantId: 'tenant-a', mode: 'live' as const, payloadRaw, webhookSecret, admitProviderLookup };
+    expect(await api.payment.verifyWebhookEvent({ ...input, signatureHeader: 'invalid' })).toMatchObject({ ok: false });
+    expect(admitProviderLookup).not.toHaveBeenCalled();
+    expect(await api.payment.verifyWebhookEvent({ ...input,
+      signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+    })).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    expect(admitProviderLookup).toHaveBeenCalledOnce();
+    expect(api.requests).toEqual([]);
+  });
+
   it.each([
     ['all succeeded', [succeededRefund, remainingRefund], true],
     ['pending', [succeededRefund, { ...remainingRefund, status: 'pending' }], false],

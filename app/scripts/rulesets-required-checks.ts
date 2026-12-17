@@ -35,6 +35,8 @@ export type RulesetComparisonByBranch = Record<RulesetBranch, RulesetComparison>
 export const IGNORED_WORKFLOW_FILES: Readonly<Record<string, string>> = {
   'chromatic.yml':
     'the token-detection job is not a product gate, and the Chromatic job is gated on an optional project token',
+  'oss-hygiene.yml':
+    'pull request checks run on pull_request_target, while push checks use informational names',
 };
 
 const scalarSchema = z.union([z.string(), z.number(), z.boolean()]);

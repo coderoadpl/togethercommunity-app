@@ -8,7 +8,7 @@ import type {
   SecretCrypto, StripeWebhookSourcePort, TenantRepository,
 } from '../ports.js';
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
-import { admitStripeWebhookSource, checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import type { StripeWebhookDeps } from './stripe-webhook.js';
 
 export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
@@ -97,7 +97,7 @@ export const routeOrganizationStripeWebhook = async (
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
   const admission: StripeWebhookAdmission = { endpoint: { kind: 'organization', organizationId }, mode, ...deps };
-  const eligible = (tenantId: string) => checkStripeWebhookSource(tenantId, admission);
+  const eligible = async () => true;
   const tenantId = await resolveTenant(organizationId, mode, inspected.event, eligible, deps);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);

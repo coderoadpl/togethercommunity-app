@@ -462,7 +462,9 @@ describe('workspace payment source repository', () => {
         expect(await applyStripeWebhookDelivery(tenant, event, { ...admission, stripeWebhookSource: realSource }, deps)).toEqual(ignored);
         if (scenario === 'an unlinked workspace') expect(release).not.toHaveBeenCalled();
         else expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
-        expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
+        const refusals = await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id));
+        if (scenario === 'an unlinked workspace') expect(refusals).toEqual([]);
+        else expect(refusals).toMatchObject([{ eventId: event.id, attempts: 2, resolvedAt: null }]);
         expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id))).toEqual([]);
         expect(await paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: 'paid' });
         expect(await tenantSecrets.findByKey(tenant.id, 'stripe.testLastEventAt')).toBeNull();

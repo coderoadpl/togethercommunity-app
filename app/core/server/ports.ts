@@ -2333,6 +2333,11 @@ export interface PaymentEventRejectionRepository {
     tenantId: string,
     rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
   ): Promise<PaymentEventRejection>;
+  recordSourceRefusal(
+    tenantId: string,
+    rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
+    mode: StripeMode,
+  ): Promise<void>;
   resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
 }

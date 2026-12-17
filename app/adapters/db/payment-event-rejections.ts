@@ -6,6 +6,7 @@ import type { PaymentEventRejectionRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { orders } from './app-schema.js';
 import { paymentEventRejections } from './payment-event-rejection-schema.js';
+import { processedPaymentEvents } from './schema.js';
 
 const toRejection = (row: typeof paymentEventRejections.$inferSelect): PaymentEventRejection => paymentEventRejectionSchema.parse({
   ...row,
@@ -42,6 +43,20 @@ export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejec
       .returning();
     if (row === undefined) throw new Error('Payment event rejection upsert returned no row');
     return toRejection(row);
+  },
+  recordSourceRefusal: async (tenantId, rejection, mode) => {
+    const alreadyProcessed = new Error('Payment event was already processed');
+    try {
+      await db.transaction(async (tx) => {
+        await createPaymentEventRejectionRepository(tx).record(tenantId, rejection);
+        const [event] = await tx.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents).where(and(
+          eq(processedPaymentEvents.tenantId, tenantId), eq(processedPaymentEvents.id, mode === 'test' ? `test:${rejection.eventId}` : rejection.eventId),
+        )).for('update');
+        if (event?.status === 'processed') throw alreadyProcessed;
+      }, { isolationLevel: 'read committed' });
+    } catch (cause) {
+      if (cause !== alreadyProcessed) throw cause;
+    }
   },
   resolve: async (tenantId, eventId, resolvedAt) => {
     await db.update(paymentEventRejections)

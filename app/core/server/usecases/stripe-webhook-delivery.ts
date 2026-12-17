@@ -3,17 +3,35 @@ import { appError, err, internal, notFound, ok, type AppError, type Result, type
 import { safeLogMessage } from '../log-safety.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
-import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import { fulfillStripeWebhook, HANDLED_EVENT_TYPES, validateStoredStripeWebhookTenant, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
-const rejectStripeWebhookSource = (tenantId: string, event: PaymentWebhookEvent, admission: StripeWebhookAdmission, logger: StripeWebhookDeps['logger']): DeliveryOutcome => {
+const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhookEvent, admission: StripeWebhookAdmission, deps: StripeWebhookDeps & PaymentEventRejectionDeps, organizationId?: string): Promise<DeliveryOutcome> => {
   const { endpoint, mode } = admission;
-  logger.error(safeLogMessage(endpoint.kind === 'workspace'
+  deps.logger.error(safeLogMessage(endpoint.kind === 'workspace'
     ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode} event=${event.id} type=${event.type}`
     : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode} event=${event.id} type=${event.type}`));
-  return ok({ received: true, processed: false });
+  const ignored = ok({ received: true as const, processed: false });
+  if (!HANDLED_EVENT_TYPES.has(event.type) || event.foreignTenant === true || event.livemode !== (mode === 'live') ||
+    await validateStoredStripeWebhookTenant(tenantId, event, deps) !== 'owned') return ignored;
+  const state = await admission.stripeWebhookSource.read(tenantId, mode, organizationId ?? (endpoint.kind === 'organization' ? endpoint.organizationId : undefined));
+  if (state === null || (endpoint.kind === 'organization' && state.source === 'workspace' && state.latestSwitch?.change?.to !== 'workspace')) return ignored;
+  try {
+    await admission.stripeWebhookSource.run(tenantId, mode, async (tx) => {
+      await tx.paymentEventRejections.recordSourceRefusal(tenantId, {
+        eventId: event.id, eventType: event.type,
+        checkoutSessionId: event.checkoutSession === null ? null : event.objectId,
+        reasonCode: 'conflict',
+        reasonMessage: `Payment event in ${mode} mode arrived on a route that is not the active payment source`,
+        seenAt: deps.clock.nowIso(),
+      }, mode);
+    }, state.organizationId ?? undefined);
+  } catch {
+    return err(internal('Stripe source refusal could not be recorded'));
+  }
+  return ignored;
 };
 
 const enrichStripeWebhookDelivery = (
@@ -37,7 +55,7 @@ export const applyStripeWebhookDelivery = async (
   organizationCredential?: { restrictedKey: string },
 ): Promise<DeliveryOutcome> => {
   const deliveryGuard = await admitStripeWebhookSource(tenant.id, admission);
-  if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, verifiedEvent, admission, deps.logger);
+  if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, verifiedEvent, admission, deps);
   if (admission.endpoint.kind === 'organization' && tenant.status !== 'active') return err(notFound());
   if (verifiedEvent.providerLookupRefused === true) return err(internal('Stripe refund verification must be retried'));
   const fulfillmentError = (error: AppError) => admission.endpoint.kind === 'workspace'
@@ -72,9 +90,9 @@ export const applyStripeWebhookDelivery = async (
     await recordOutcome(err(internal()));
     throw cause;
   });
-  if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, event, admission, deps.logger);
+  if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
   await recordOutcome(outcome);
-  if (sourceDetached) return rejectStripeWebhookSource(tenant.id, event, admission, deps.logger);
+  if (sourceDetached) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
 };
 

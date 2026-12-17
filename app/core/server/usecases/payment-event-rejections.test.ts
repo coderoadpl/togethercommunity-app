@@ -34,6 +34,7 @@ const alertId = (email: string): string => paymentEventRejectedOutboxId(tenant.i
 const createRejectionStore = () => {
   const rows = new Map<string, PaymentEventRejection>();
   const repository: PaymentEventRejectionRepository = {
+    recordSourceRefusal: async (tenantId, rejection) => { await repository.record(tenantId, rejection); },
     record: async (tenantId, rejection) => {
       const key = `${tenantId}:${rejection.eventId}`;
       const existing = rows.get(key);

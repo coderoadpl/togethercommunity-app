@@ -151,6 +151,7 @@ const deliver = async (route: 'organization' | 'workspace', tenantId: string, ra
   return { status: response.status, body: await response.json() };
 };
 const processed = (value: boolean) => ({ status: 200, body: { ok: true, data: { received: true, processed: value } } });
+const rejectionsOf = async (tenantId: string) => database.db.query.paymentEventRejections.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const refundJobsOf = async (tenantId: string) => database.db.query.orderRefundJobs.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const sourcesOf = async (tenantId: string) => database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
@@ -465,22 +466,42 @@ describe('switching the payment source end to end', () => {
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);
     const before = (await ordersOf('shared')).length;
-    const inactiveDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() },
+    const inactiveDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() }, dispatchEmail: vi.fn(),
       payment: { ...deps.payment, cancelSubscription: vi.fn(deps.payment.cancelSubscription) }, dispatchOrderRefunds: vi.fn() };
     const grantsBefore = await database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') });
     const cancellations = JSON.stringify({ id: 'evt_inherited_cancel', type: 'customer.subscription.deleted', livemode: true,
       data: { object: { id: 'sub_inherited', metadata: { tenantId: 'shared' }, status: 'canceled' } } });
     const refund = JSON.stringify({ id: 'evt_inherited_refund', type: 'charge.refunded', livemode: true,
       data: { object: { id: 'ch_inherited', metadata: { tenantId: 'shared' }, amount: 4900, amount_refunded: 4900, refunded: true } } });
+    const unavailable: AppDeps = { ...inactiveDeps, stripeWebhookSource: {
+      ...deps.stripeWebhookSource,
+      run: (tenantId, mode, action, organizationId) => deps.stripeWebhookSource.run(tenantId, mode, (tx) => action({
+        ...tx, paymentEventRejections: { ...tx.paymentEventRejections, recordSourceRefusal: async () => { throw new Error('Storage unavailable'); } },
+      }), organizationId),
+    } };
+    expect(await deliver('workspace', 'shared', first, unavailable)).toMatchObject({ status: 500, body: { ok: false, error: { code: 'internal' } } });
+    expect(await rejectionsOf('shared')).toEqual([]);
     for (const raw of [first, cancellations, refund]) expect(await deliver('workspace', 'shared', raw, inactiveDeps)).toEqual(processed(false));
     expect(await database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') })).toEqual(grantsBefore);
     expect(await refundJobsOf('shared')).toEqual([]);
     expect(inactiveDeps.payment.cancelSubscription).not.toHaveBeenCalled();
     expect(inactiveDeps.dispatchOrderRefunds).not.toHaveBeenCalled();
+    expect(inactiveDeps.dispatchEmail).not.toHaveBeenCalled();
+    expect(await rejectionsOf('shared')).toHaveLength(3);
+    expect(await rejectionsOf('shared')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ eventId: 'evt_inherited_cancel', attempts: 1, resolvedAt: null }),
+      expect.objectContaining({ eventId: 'evt_inherited_refund', attempts: 1, resolvedAt: null }),
+    ]));
     expect(inactiveDeps.logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] inherited-source tenant=shared mode=live'));
     expect(await deliver('workspace', 'shared', first)).toEqual(processed(false));
+    const firstId = z.object({ id: z.string() }).parse(JSON.parse(first)).id;
+    expect((await rejectionsOf('shared')).find((row) => row.eventId === firstId)).toMatchObject({ attempts: 2, resolvedAt: null });
     expect(await ordersOf('shared')).toHaveLength(before);
     expect(await deliver('organization', 'shared', first)).toEqual(processed(true));
+    const resolved = await rejectionsOf('shared');
+    expect(resolved.find((row) => row.eventId === firstId)).toMatchObject({ attempts: 2, resolvedAt: expect.any(String) });
+    expect(await deliver('workspace', 'shared', first)).toEqual(processed(false));
+    expect(await rejectionsOf('shared')).toEqual(resolved);
     expect(await ordersOf('shared')).toHaveLength(before + 1);
 
     const second = await checkout('shared', 'second-buyer@example.test');

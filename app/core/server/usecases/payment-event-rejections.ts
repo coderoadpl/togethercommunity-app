@@ -133,6 +133,10 @@ const recordOutcome = async (
   outcome: Result<{ processed: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
 ): Promise<PaymentEventRejection | undefined> => {
+  if (outcome.ok && outcome.value.processed) {
+    await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+    return;
+  }
   if (!isLivePaidCheckout(event)) return;
   if (outcome.ok) {
     if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {

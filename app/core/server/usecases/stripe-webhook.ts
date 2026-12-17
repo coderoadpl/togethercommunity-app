@@ -1370,7 +1370,7 @@ export const validateStripeInvoiceTenant = async (
   return ok(subscription !== null || order !== null ? 'owned' : 'unknown');
 };
 
-const validateStoredStripeWebhookTenant = async (
+export const validateStoredStripeWebhookTenant = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: Pick<StripeWebhookDeps, 'stripeWebhookOwnership'>,

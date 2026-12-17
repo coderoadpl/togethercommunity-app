@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createPaymentEventRejectionRepository } from './payment-event-rejections.js';
-import { members, orders, paymentEventRejections, products, tenants, user } from './schema.js';
+import { members, orders, paymentEventRejections, processedPaymentEvents, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -35,6 +35,7 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 beforeEach(async () => {
   await database.db.delete(paymentEventRejections);
+  await database.db.delete(processedPaymentEvents);
   await database.db.delete(orders);
 });
 
@@ -44,6 +45,23 @@ const insertOrder = (tenantId: string, checkoutSession: string, mode: 'live' | '
 });
 
 describe('payment event rejection repository', () => {
+  it.each(['live', 'test'] as const)('deduplicates %s source refusals and leaves processed events and resolved records unchanged', async (mode) => {
+    const repository = createPaymentEventRejectionRepository(database.db);
+    const input = rejection('evt_refused', now);
+    await repository.recordSourceRefusal('tenant-acme', input, mode);
+    await repository.recordSourceRefusal('tenant-acme', input, mode);
+    expect(await repository.listUnresolved('tenant-acme', 10)).toMatchObject([{ attempts: 2, resolvedAt: null }]);
+    await database.db.insert(processedPaymentEvents).values({ tenantId: 'tenant-acme', id: mode === 'test' ? 'test:evt_refused' : 'evt_refused',
+      type: input.eventType, objectId: input.checkoutSessionId, processedAt: now });
+    await repository.resolve('tenant-acme', input.eventId, now);
+    const before = await database.db.select().from(paymentEventRejections);
+    await repository.recordSourceRefusal('tenant-acme', input, mode);
+    expect(await database.db.select().from(paymentEventRejections)).toEqual(before);
+    await database.db.delete(paymentEventRejections);
+    await repository.recordSourceRefusal('tenant-acme', input, mode);
+    expect(await database.db.select().from(paymentEventRejections)).toEqual([]);
+  });
+
   it('creates the record on the first refusal and counts later refusals of the same event', async () => {
     const repository = createPaymentEventRejectionRepository(database.db);
 

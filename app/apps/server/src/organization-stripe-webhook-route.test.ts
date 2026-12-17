@@ -77,7 +77,7 @@ const setup = () => {
     organizationStripe: organization.repository, organizationStripeWebhook: { findOwners, isLinked: vi.fn(async (tenantId) => tenantId === legacyTenant.id || tenantId === 'own-source-workspace') },
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, readSource),
     secretCrypto: crypto, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert },
-    paymentEventRejections: { record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
+    paymentEventRejections: { recordSourceRefusal: vi.fn(async (tenantId, input) => { await record(tenantId, input); }), record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
   };
   const app = new Hono<AppVars>();
   const seamFailures: unknown[] = [];
@@ -106,6 +106,21 @@ const setup = () => {
 const ignored = { status: 200, body: { ok: true, data: { received: true, processed: false } } };
 
 describe('organization Stripe webhook route', () => {
+  it('records an unambiguous previous owner without metadata but never an ambiguous owner', async () => {
+    const t = setup();
+    t.readSource.mockResolvedValue({ organizationId: 'org-1', source: 'workspace', credentialDigest: 'digest', observedAt: at,
+      latestSwitch: { id: 'return', organizationId: 'org-1', at, change: { to: 'workspace', sameAccountProof: false } } });
+    t.findOwners.mockResolvedValue([legacyTenant.id]);
+    expect(await t.deliver(invoice())).toEqual(ignored);
+    expect(t.rejections).toMatchObject([{ eventId: 'evt_invoice_paid', eventType: 'invoice.paid', reasonCode: 'conflict' }]);
+    expect(t.claim).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(t.upsert).not.toHaveBeenCalled();
+    t.findOwners.mockResolvedValue([legacyTenant.id, 'other']);
+    expect(await t.deliver(invoice())).toEqual(ignored);
+    expect(t.rejections).toHaveLength(1);
+  });
+
   it('fulfills a signed current-secret event once with the existing fulfillment and duplicate rule', async () => {
     const t = setup();
     expect(await t.deliver()).toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
@@ -446,6 +461,7 @@ describe('organization Stripe webhook route', () => {
 
   it('checks locked admission before enriching or writing a provider event', async () => {
     const t = setup();
+    t.readSource.mockResolvedValue(null);
     t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });
     const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
     expect(await t.deliver()).toEqual(ignored);

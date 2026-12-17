@@ -634,6 +634,7 @@ const deps = (input: {
       release: async () => undefined,
     },
     paymentEventRejections: {
+      recordSourceRefusal: async () => undefined,
       record: async (tenantId, { seenAt, ...rejection }) => ({ tenantId, ...rejection, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }),
       resolve: async () => undefined,
       listUnresolved: async () => [],

@@ -114,10 +114,10 @@ describe('delivery selection', () => {
     expect(selectDelivery(initial, { required: true, rates })).toEqual({ status: 'incomplete', missing: 'rate' });
   });
 
-  it('keeps a stored rate that is still offered and falls back to the only rate when the stored one is gone', () => {
+  it('keeps an offered stored rate but requires reselection when that rate disappears', () => {
     const storedCourier = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'courier' });
     expect(chosenShippingRate(storedCourier, rates)).toBe(courierRate);
-    expect(chosenShippingRate(storedCourier, [lockerRate])).toBe(lockerRate);
+    expect(chosenShippingRate(storedCourier, [lockerRate])).toBeNull();
     const retired = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'retired' });
     expect(chosenShippingRate(retired, rates)).toBeNull();
   });

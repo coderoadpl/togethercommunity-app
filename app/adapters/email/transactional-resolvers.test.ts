@@ -25,7 +25,7 @@ const message = { to: 'member@example.test', subject: 'Test', html: '<p>Test</p>
 
 describe('transactional e-mail transport resolvers', () => {
   it.each(['organization', 'workspace'] as const)('uses the platform pool only for an empty workspace, not a refused %s source', async (source) => {
-    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456' });
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
     const bundle: EmailTransportBundle = { source, settings, secrets: source === 'organization' ? {
       'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
     } : {} };
@@ -317,7 +317,7 @@ describe('transactional e-mail transport resolvers', () => {
   });
 
   it.each(['workspace', 'organization'] as const)('chooses the first real transport with multiple usable %s transports', async (source) => {
-    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456' });
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
     const bundle: EmailTransportBundle = { source, settings, secrets: {
       'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
       'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'), 'resend.apiKey': ok('example-resend-key'),

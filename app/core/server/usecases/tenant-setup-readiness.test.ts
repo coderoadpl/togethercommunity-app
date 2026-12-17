@@ -159,7 +159,7 @@ const SMTP_KEYS: TenantSecretKey[] = [
 
 describe('getTenantSetupReadiness', () => {
   it.each(['workspace', 'organization'] as const)('keeps %s readiness consistent for unreadable selected mail', async (source) => {
-    const bundle: EmailTransportBundle = { source, settings: tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456' }), secrets: { 'resend.apiKey': err(integrationUnavailable('Unreadable')) } };
+    const bundle: EmailTransportBundle = { source, settings: tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456', identityVerifiedAt: null, identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null }), secrets: { 'resend.apiKey': err(integrationUnavailable('Unreadable')) } };
     const result = await getTenantSetupReadiness(ctx(), { ...deps({}), emailTransport: { read: async () => bundle, status: async () => emailTransportStatus(bundle) } });
     expect(result.ok && result.value.items.find((item) => item.id === 'email_sending')?.configured).toBe(source === 'workspace');
   });

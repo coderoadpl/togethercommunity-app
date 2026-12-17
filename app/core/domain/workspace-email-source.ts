@@ -37,7 +37,7 @@ export const emailTransportSecret = (bundle: EmailTransportBundle, key: EmailTra
     ? err(notFound('Inherited SES is not available'))
     : bundle.secrets[key] ?? err(notFound(`No "${key}" secret is configured for this tenant`));
 
-export const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean =>
+const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean =>
   bundle.settings !== null && (bundle.source === 'workspace'
     || (bundle.settings.fromName.trim() !== '' && bundle.settings.fromAddress.trim() !== ''));
 

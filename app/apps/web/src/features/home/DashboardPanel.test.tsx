@@ -46,9 +46,9 @@ const setup = (manual = false) => {
   );
   return pages;
 };
-const renderDashboard = async (role: 'owner' | 'admin' = 'owner', aside = false) => {
+const renderDashboard = async (role: 'owner' | 'admin' = 'owner', aside = false, access: { emailVerified?: boolean; impersonating?: boolean } = {}) => {
   const root = createRootRoute();
-  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true }}><DashboardPanel {...(aside ? { aside: <div data-testid="provided-setup" /> } : {})} /></PanelContextProvider> });
+  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true, ...access }}><DashboardPanel {...(aside ? { aside: <div data-testid="provided-setup" /> } : {})} /></PanelContextProvider> });
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel'] }) });
   await router.load();
   return renderWithProviders(<RouterProvider router={router} />);
@@ -84,6 +84,19 @@ describe('DashboardPanel', () => {
     let requests = 0;
     server.use(http.get('/api/change-proposals/summary', () => { requests += 1; return HttpResponse.json({ ok: true, data: { pending: 9, pendingGroups: 1, hasProposals: true } }); }));
     await renderDashboard('admin');
+    await screen.findByTestId('dashboard-queue-reports');
+    expect(screen.queryByTestId('dashboard-queue-proposals')).not.toBeInTheDocument();
+    expect(requests).toBe(0);
+  });
+
+  it.each([
+    ['before email verification', { emailVerified: false }],
+    ['while impersonating', { impersonating: true }],
+  ])('does not request decisions for an owner %s', async (_case, access) => {
+    setup();
+    let requests = 0;
+    server.use(http.get('/api/change-proposals/summary', () => { requests += 1; return HttpResponse.json({ ok: true, data: { pending: 9, pendingGroups: 1, hasProposals: true } }); }));
+    await renderDashboard('owner', false, access);
     await screen.findByTestId('dashboard-queue-reports');
     expect(screen.queryByTestId('dashboard-queue-proposals')).not.toBeInTheDocument();
     expect(requests).toBe(0);

@@ -36,12 +36,13 @@ const DashboardTile = ({ iconPath, label, value, to, testId }: {
 
 const OperationalQueue = () => {
   const t = useTranslations();
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
+  const decidesProposals = tenant.staffRole === 'owner' && emailVerified && !impersonating;
   const cache = useQueryClient();
   const packing = useQuery(actions.orders({ fulfilmentStatus: 'to_pack', page: 1, pageSize: 1 }));
   const requested = useQuery(actions.orders({ invoiceRequested: 'yes', invoice: 'without', page: 1, pageSize: 1 }));
   const reports = useQuery(actions.reports({ status: 'open' }));
-  const proposals = useQuery({ ...actions.changeProposalSummary, enabled: tenant.staffRole === 'owner' });
+  const proposals = useQuery({ ...actions.changeProposalSummary, enabled: decidesProposals });
   const settings = useQuery(actions.tenantSettings);
   const ksef = settings.data?.settings.invoicingProvider === 'ksef';
   const [scanAttempt, setScanAttempt] = useState(0);
@@ -86,7 +87,7 @@ const OperationalQueue = () => {
     { key: 'packing', label: t.dashboard.toPack, to: '/panel/sales?fulfilmentStatus=to_pack', query: packing, count: packing.data?.total },
     { key: 'requested', label: t.dashboard.invoiceRequests, to: '/panel/sales?invoiceRequested=yes&invoice=without', query: requested, count: requested.data?.total },
     { key: 'reports', label: t.dashboard.contentReports, to: '/panel/reports', query: reports, count: reports.data?.openCount },
-    ...(tenant.staffRole === 'owner' ? [{ key: 'proposals', label: t.dashboard.decisions, to: '/panel/proposals', query: proposals, count: proposals.data?.pending }] : []),
+    ...(decidesProposals ? [{ key: 'proposals', label: t.dashboard.decisions, to: '/panel/proposals', query: proposals, count: proposals.data?.pending }] : []),
   ];
   return (
     <Paper elevation={1} sx={{ p: '1.25rem', minWidth: 0 }}>

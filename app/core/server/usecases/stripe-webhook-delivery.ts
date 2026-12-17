@@ -10,9 +10,11 @@ type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
 const rejectStripeWebhookSource = async (tenantId: string, event: PaymentWebhookEvent, admission: StripeWebhookAdmission, deps: StripeWebhookDeps & PaymentEventRejectionDeps, organizationId?: string): Promise<DeliveryOutcome> => {
   const { endpoint, mode } = admission;
+  const eventId = /^[A-Za-z0-9_]{1,128}$/.test(event.id) ? event.id : 'invalid';
+  const eventType = /^[A-Za-z0-9._-]{1,128}$/.test(event.type) ? event.type : 'invalid';
   deps.logger.error(safeLogMessage(endpoint.kind === 'workspace'
-    ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode} event=${event.id} type=${event.type}`
-    : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode} event=${event.id} type=${event.type}`));
+    ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode} event=${eventId} type=${eventType}`
+    : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode} event=${eventId} type=${eventType}`));
   const ignored = ok({ received: true as const, processed: false });
   if (!HANDLED_EVENT_TYPES.has(event.type) || event.foreignTenant === true || event.livemode !== (mode === 'live') ||
     await validateStoredStripeWebhookTenant(tenantId, event, deps) !== 'owned') return ignored;

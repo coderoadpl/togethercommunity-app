@@ -1083,7 +1083,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ completedAt: null }]);
     expect(h.consents).toHaveLength(0);
     expect(resolve).not.toHaveBeenCalled();
-    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`);
+    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=invalid type=${event.type}`);
   });
 
   it('retries pending consent after an outbox failure without rolling back paid access or duplicating consent', async () => {
@@ -2821,7 +2821,7 @@ describe('fulfillStripeWebhook', () => {
         .toEqual(ok({ received: true, processed: false }));
       expect(read).toHaveBeenCalledTimes(4);
       expect(cancelSubscription).toHaveBeenCalledOnce();
-      expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt-refund-after-grace type=${event.type}`]);
+      expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=invalid type=${event.type}`]);
     }
   });
 
@@ -3128,7 +3128,7 @@ it('releases the claim without applying or recording a delivery refused by the t
   expect(h.refundJobs).toEqual([]);
   expect(record).not.toHaveBeenCalled();
   expect(resolve).not.toHaveBeenCalled();
-  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=${event.id} type=${event.type}`]);
+  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=invalid type=${event.type}`]);
 });
 
 it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when outcome %s fails', async (failure) => {
@@ -4751,6 +4751,29 @@ it('sends no personalisation block when no line is personalised', async () => {
   expect(h.enrollmentEmails[0]?.payload).not.toHaveProperty('purchase.personalizations');
 });
 
+it.each(['workspace', 'organization'] as const)('keeps the %s refusal marker single-line with bounded event identifiers', async (route) => {
+  for (const invalid of ['evt_bad\nforged', 'evt_bad\u0001forged', 'x'.repeat(129)]) {
+    const h = createLegacyCheckoutHarness();
+    const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const recordSourceRefusal = vi.fn(async () => undefined);
+    const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: {
+      recordSourceRefusal, record: async () => { throw new Error('Unexpected outcome'); },
+      resolve: async () => undefined, listUnresolved: async () => [],
+    } };
+    const state: StripeWebhookSourceState = { source: route === 'workspace' ? 'organization' : 'workspace',
+      organizationId: 'org-fixture', latestSwitch: null, credentialDigest: '', observedAt: now };
+    const admission: StripeWebhookAdmission = { endpoint: route === 'workspace' ? { kind: 'workspace' }
+      : { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', secretCrypto,
+      stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state) };
+    const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), id: invalid, type: invalid, livemode: true };
+    expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+    expect(h.errors).toEqual([`[${route === 'workspace' ? 'stripe-webhook] inherited-source' : 'organization-stripe-webhook] inactive-source'} tenant=${legacyTenant.id} mode=live event=invalid type=invalid`]);
+    expect(h.errors.join('')).not.toMatch(/[\r\n\u0000-\u001f]/);
+    expect(recordSourceRefusal).not.toHaveBeenCalled();
+  }
+});
+
 it('refuses an expired grace delivery before contacting the provider or claiming the event', async () => {
   const h = await subscribedHarness();
   const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');
@@ -4784,5 +4807,5 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(cancelSubscription).not.toHaveBeenCalled();
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
-  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`]);
+  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=invalid type=${event.type}`]);
 });

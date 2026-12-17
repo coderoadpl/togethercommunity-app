@@ -431,6 +431,201 @@
         ]
       }
     },
+    "listModules:[]": {
+      "ok": true,
+      "value": {
+        "modules": [
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-demo-video",
+                    "lessonId": "lesson-js-demo-video",
+                    "name": "Video demo (Bunny Stream)"
+                  }
+                ],
+                "id": "chapter-js-demo",
+                "name": "Introduction"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-variables-1",
+                    "lessonId": "lesson-js-variables-1",
+                    "name": "Declaring variables"
+                  },
+                  {
+                    "id": "content-lesson-js-variables-2",
+                    "lessonId": "lesson-js-variables-2",
+                    "name": "Primitive and complex types"
+                  }
+                ],
+                "id": "chapter-js-variables",
+                "name": "Variables and types"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-functions-1",
+                    "lessonId": "lesson-js-functions-1",
+                    "name": "Functions and arguments"
+                  },
+                  {
+                    "id": "content-lesson-js-functions-2",
+                    "lessonId": "lesson-js-functions-2",
+                    "name": "Closures and scope"
+                  }
+                ],
+                "id": "chapter-js-functions",
+                "name": "Functions"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:23.000Z",
+            "id": "module-js-basics",
+            "legacyId": null,
+            "name": "Part 1 - Basics",
+            "prefix": "Part 1",
+            "tenantId": "tenant-studio",
+            "title": "Basics"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-dom-1",
+                    "lessonId": "lesson-js-dom-1",
+                    "name": "Selecting DOM elements"
+                  },
+                  {
+                    "id": "content-lesson-js-dom-2",
+                    "lessonId": "lesson-js-dom-2",
+                    "name": "Events and interaction"
+                  }
+                ],
+                "id": "chapter-js-dom",
+                "name": "DOM manipulation"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:24.000Z",
+            "id": "module-js-dom",
+            "legacyId": null,
+            "name": "Part 2 - DOM",
+            "prefix": "Part 2",
+            "tenantId": "tenant-studio",
+            "title": "DOM"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-project-1",
+                    "lessonId": "lesson-js-project-1",
+                    "name": "Project: a to-do list"
+                  }
+                ],
+                "id": "chapter-js-projects",
+                "name": "Final project"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:25.000Z",
+            "id": "module-js-projects",
+            "legacyId": null,
+            "name": "Part 3 - Projects",
+            "prefix": "Part 3",
+            "tenantId": "tenant-studio",
+            "title": "Projects"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-jsx-1",
+                    "lessonId": "lesson-react-jsx-1",
+                    "name": "What is JSX?"
+                  },
+                  {
+                    "id": "content-lesson-react-jsx-2",
+                    "lessonId": "lesson-react-jsx-2",
+                    "name": "Components and props"
+                  }
+                ],
+                "id": "chapter-react-jsx",
+                "name": "JSX and components"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-state-1",
+                    "lessonId": "lesson-react-state-1",
+                    "name": "Component state with useState"
+                  },
+                  {
+                    "id": "content-lesson-react-state-2",
+                    "lessonId": "lesson-react-state-2",
+                    "name": "Data flow and lifting state up"
+                  }
+                ],
+                "id": "chapter-react-state",
+                "name": "State and props"
+              }
+            ],
+            "courseIds": [
+              "course-react"
+            ],
+            "createdAt": "2026-07-01T12:00:26.000Z",
+            "id": "module-react-fundamentals",
+            "legacyId": null,
+            "name": "Part 1 - Fundamentals",
+            "prefix": "Part 1",
+            "tenantId": "tenant-studio",
+            "title": "Fundamentals"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-hooks-1",
+                    "lessonId": "lesson-react-hooks-1",
+                    "name": "Side effects with useEffect"
+                  },
+                  {
+                    "id": "content-lesson-react-hooks-2",
+                    "lessonId": "lesson-react-hooks-2",
+                    "name": "Creating custom hooks"
+                  }
+                ],
+                "id": "chapter-react-hooks",
+                "name": "Custom hooks"
+              }
+            ],
+            "courseIds": [
+              "course-react"
+            ],
+            "createdAt": "2026-07-01T12:00:27.000Z",
+            "id": "module-react-advanced",
+            "legacyId": null,
+            "name": "Part 2 - Advanced patterns",
+            "prefix": "Part 2",
+            "tenantId": "tenant-studio",
+            "title": "Advanced patterns"
+          }
+        ]
+      }
+    },
     "listReports:[{\"limit\":1,\"status\":\"open\"}]": {
       "ok": true,
       "value": {

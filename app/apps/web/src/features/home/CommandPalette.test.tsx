@@ -74,9 +74,11 @@ describe('CommandPalette', () => {
     await userEvent.type(description, 'Unsaved course one');
     await userEvent.type(await openPalette(), 'Reader course 2');
     await userEvent.click(await screen.findByRole('option', { name: /Reader course 2/ }));
+    const navigationDialog = await screen.findByRole('dialog', { name: en.common.unsavedChanges });
+    await userEvent.click(within(navigationDialog).getByRole('button', { name: en.studioEditor.discard }));
     await waitFor(() => expect(screen.getByLabelText(en.common.description)).toHaveValue('Description c2'));
     await userEvent.type(screen.getByLabelText(en.common.description), ' edited');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(within(screen.getByTestId('editor-save-bar')).getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(saved).toEqual([{ id: 'c2', description: 'Description c2 edited' }]));
   });
 

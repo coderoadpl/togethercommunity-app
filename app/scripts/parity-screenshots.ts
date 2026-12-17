@@ -549,7 +549,7 @@ const captureCreatorPanel = async (
   await page.getByTestId('section-courses').click();
   const courseRow = page.getByTestId('course-row').filter({ hasText: fixture.courseName }).first();
   await courseRow.waitFor({ state: 'visible', timeout: 20000 });
-  await courseRow.getByRole('button', { name: 'Manage' }).click();
+  await courseRow.getByRole('link', { name: 'Manage' }).click();
   await page.getByRole('heading', { name: 'Modules' }).waitFor({ state: 'visible', timeout: 20000 });
   const firstModule = page.getByTestId('module-card').first();
   await firstModule.waitFor({ state: 'visible', timeout: 20000 });
@@ -562,7 +562,7 @@ const captureCreatorPanel = async (
   await page.getByRole('tab', { name: 'Lesson library' }).click();
   const lessonRow = page.getByTestId('lesson-row').filter({ hasText: fixture.mediaLessonName }).first();
   await lessonRow.waitFor({ state: 'visible', timeout: 20000 });
-  await lessonRow.getByRole('button', { name: 'Edit' }).click();
+  await lessonRow.getByRole('link', { name: 'Edit' }).click();
   await page.waitForURL('**/panel/lessons/*', { timeout: 20000 });
   await page.getByRole('heading', { name: fixture.mediaLessonName }).waitFor({ state: 'visible', timeout: 20000 });
   await page.getByTestId('lesson-block').first().waitFor({ state: 'visible', timeout: 20000 });

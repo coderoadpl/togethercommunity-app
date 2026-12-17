@@ -1,4 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { z } from 'zod';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { ProductPrice } from '#core/domain/index.js';
+import { actions } from '../../../api.js';
+import { resolveInvoiceVat } from '#core/domain/index.js';
 import { Alert, Button, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import { SALES_LINK_TIME_ZONE, salesLinkInputSchema, type Product, type SalesLink } from '#core/domain/index.js';
 import { SectionCard } from '../../../components/layout/index.js';
@@ -8,7 +13,25 @@ import { formatValidityTime, parseValidityTime } from './validity-time.js';
 
 type SalesLinkInput = Parameters<typeof salesLinkInputSchema.parse>[0];
 
-export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending = false, error }: {
+const useBundlePrices = (productIds: string[]) => {
+  const queryClient = useQueryClient();
+  const key = JSON.stringify(productIds);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; attempt: number; prices: ProductPrice[][]; error: boolean } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const ids = z.array(z.string()).parse(JSON.parse(key));
+    void Promise.all(ids.map((id) => queryClient.fetchQuery(actions.productPrices(id))))
+      .then((results) => { if (!cancelled) setResult({ key, attempt, prices: results.map((value) => value.prices), error: false }); })
+      .catch(() => { if (!cancelled) setResult({ key, attempt, prices: [], error: true }); });
+    return () => { cancelled = true; };
+  }, [queryClient, key, attempt]);
+  const current = result?.key === key && result.attempt === attempt ? result : null;
+  return { prices: current?.prices ?? [], pending: current === null, error: current?.error === true, retry: () => setAttempt((value) => value + 1) };
+};
+
+export const SalesLinkEditor = ({ salesLink, products, initialProductId, onSave, onCancel, pending = false, error }: {
+  initialProductId?: string | undefined;
   salesLink: SalesLink | null;
   products: Product[];
   onSave: (input: ReturnType<typeof salesLinkInputSchema.parse>) => void;
@@ -21,7 +44,19 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
   const [heading, setHeading] = useState(salesLink?.heading ?? '');
   const [slug, setSlug] = useState(salesLink?.slug ?? '');
   const [description, setDescription] = useState(salesLink?.description ?? '');
-  const [productIds, setProductIds] = useState(salesLink?.productIds ?? []);
+  const [productIds, setProductIds] = useState(salesLink?.productIds ?? (products.some((product) => product.id === initialProductId && product.type !== 'membership') && initialProductId !== undefined ? [initialProductId] : []));
+  const settings = useQuery(actions.tenantSettings);
+  const bundlePrices = useBundlePrices(productIds);
+  const selectedProducts = productIds.map((id) => products.find((product) => product.id === id));
+  const prices = bundlePrices.prices.flatMap((entries) => entries.filter((price) => price.active && !price.imported && price.kind === 'one_time'));
+  const prerequisites = [
+    ...(productIds.length === 0 || selectedProducts.some((product) => product === undefined || !product.published || product.type === 'membership') ? [t.studioEditor.unpublished] : []),
+    ...(bundlePrices.pending || settings.isPending ? [t.studioEditor.checking] : []),
+    ...(bundlePrices.error || settings.isError ? [t.studioEditor.priceUnavailable] : []),
+    ...(!bundlePrices.pending && !bundlePrices.error && (bundlePrices.prices.some((entries) => entries.filter((price) => price.active && !price.imported && price.kind === 'one_time').length !== 1) || prices.length !== productIds.length) ? [t.studioEditor.singlePrice] : []),
+    ...(new Set(prices.map((price) => price.currency)).size > 1 ? [t.studioEditor.currencies] : []),
+    ...(selectedProducts.some((product) => product?.vatRate == null && (settings.data === undefined || !resolveInvoiceVat(settings.data.settings).ok)) ? [t.studioEditor.vatMissing] : []),
+  ];
   const [active, setActive] = useState(salesLink?.active ?? false);
   const [listed, setListed] = useState(salesLink?.listed ?? false);
   const [validFrom, setValidFrom] = useState(formatValidityTime(salesLink?.validFrom ?? null, SALES_LINK_TIME_ZONE));
@@ -47,7 +82,7 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
     };
     const parsed = salesLinkInputSchema.safeParse(input);
     setInvalid(!parsed.success || from === undefined || to === undefined);
-    if (parsed.success && from !== undefined && to !== undefined) onSave(parsed.data);
+    if (parsed.success && from !== undefined && to !== undefined && (!active || prerequisites.length === 0)) onSave(parsed.data);
   };
   return <SectionCard title={salesLink === null ? t.salesLinks.create : t.salesLinks.edit} description={t.salesLinks.activationHelp} onSubmit={(event) => { event.preventDefault(); save(); }} data-testid="sales-link-editor">
     <TextField label={t.salesLinks.internalTitle} value={title} onChange={(event) => setTitle(event.target.value)} required />
@@ -80,9 +115,11 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
     <Typography variant="caption">{t.salesLinks.timezone}: {SALES_LINK_TIME_ZONE}</Typography>
     <TextField label={t.salesLinks.cancelReturnUrl} helperText={t.salesLinks.cancelReturnHelp} value={cancelReturnUrl} onChange={(event) => setCancelReturnUrl(event.target.value)} fullWidth />
     <FormControlLabel control={<Switch checked={listed} onChange={(_, checked) => setListed(checked)} />} label={t.salesLinks.listed} />
-    <FormControlLabel control={<Switch checked={active} onChange={(_, checked) => setActive(checked)} />} label={t.salesLinks.active} />
+    {prerequisites.map((reason) => <Alert role="status" key={reason} severity="info">{reason}</Alert>)}
+    {bundlePrices.error || settings.isError ? <Button onClick={() => { bundlePrices.retry(); void settings.refetch(); }}>{t.common.retry}</Button> : null}
+    <FormControlLabel control={<Switch checked={active} disabled={!active && prerequisites.length > 0} onChange={(_, checked) => setActive(checked)} />} label={t.salesLinks.active} />
     {invalid ? <Alert severity="error">{t.salesLinks.invalid}</Alert> : null}
     {error === undefined ? null : <Alert severity="error">{error}</Alert>}
-    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
+    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending || (active && prerequisites.length > 0)}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
   </SectionCard>;
 };

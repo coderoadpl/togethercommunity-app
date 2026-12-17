@@ -32,6 +32,8 @@ const order = (id: string, fulfilmentStatus: 'to_pack' | 'shipped' | null): Orde
 const panelContext = { tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner' as const, memberId: 'm1' }, email: 'owner@example.com', emailVerified: true };
 
 const chooseFilter = async (label: string, option: string) => {
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
   await userEvent.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
   const dialog = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
   await userEvent.click(within(dialog).getByRole('combobox', { name: label }));
@@ -66,6 +68,54 @@ afterEach(() => {
 });
 
 describe('sales fulfilment', () => {
+  it('waits for carrier data and keeps cached integrated dispatch after a refresh error', async () => {
+    const deliveryOrder = { ...order('o1', 'to_pack'), shipping: { ...shipping, carrier: 'furgonetka', pickupPoint: null, furgonetka: { serviceId: 301, companyId: 901, carrierCode: 'dpd', carrierLabel: 'DPD' } } };
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let fail = false;
+    let reads = 0;
+    server.use(
+      http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: deliveryOrder, invoice: null } })),
+      http.get('/api/orders/o1/furgonetka', async () => {
+        reads += 1;
+        await pending;
+        return fail ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })
+          : HttpResponse.json({ ok: true, data: { state: 'bought', packageId: '47001', format: 'pdf_a6', trackingNumber: 'TRACK001' } });
+      }),
+    );
+    const { queryClient } = await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
+    const delivery = await screen.findByTestId('order-delivery');
+    await waitFor(() => expect(reads).toBe(1));
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+    release();
+    expect(await within(delivery).findByRole('button', { name: en.furgonetkaOrder.markShipped })).toBeVisible();
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+    fail = true;
+    await queryClient.refetchQueries(actions.furgonetka.shipment('o1'));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(within(delivery).getByRole('button', { name: en.furgonetkaOrder.markShipped })).toBeVisible();
+    expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+  });
+
+  it.each(['unavailable', 'bought', 'awaiting_tracking', 'canceled'] as const)('keeps exactly one dispatch path for a %s Furgonetka shipment', async (state) => {
+    const deliveryOrder = { ...order('o1', 'to_pack'), shipping: { ...shipping, carrier: 'furgonetka', pickupPoint: null, furgonetka: { serviceId: 301, companyId: 901, carrierCode: 'dpd', carrierLabel: 'DPD' } } };
+    server.use(
+      http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: deliveryOrder, invoice: null } })),
+      http.get('/api/orders/o1/furgonetka', () => state === 'unavailable'
+        ? HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Not configured' } }, { status: 422 })
+        : HttpResponse.json({ ok: true, data: { state: 'bought', packageId: '47001', format: 'pdf_a6', trackingNumber: state === 'awaiting_tracking' ? null : 'TRACK001', ...(state === 'canceled' ? { trackingState: 'canceled' } : {}) } })),
+    );
+    await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
+    const delivery = await screen.findByTestId('order-delivery');
+    if (state === 'bought') {
+      expect(await within(delivery).findByRole('button', { name: en.furgonetkaOrder.markShipped })).toBeVisible();
+      expect(within(delivery).queryByTestId('order-ship-form')).not.toBeInTheDocument();
+    } else {
+      expect(await within(delivery).findByTestId('order-ship-form')).toBeVisible();
+      expect(within(delivery).queryByRole('button', { name: en.furgonetkaOrder.markShipped })).not.toBeInTheDocument();
+    }
+  });
+
   it('filters by fulfilment status, shows the fulfilment column and downloads the packing list', async () => {
     const listQueries: URLSearchParams[] = [];
     const packingQueries: URLSearchParams[] = [];
@@ -96,26 +146,33 @@ describe('sales fulfilment', () => {
     await waitFor(() => expect(listQueries.at(-1)?.get('fulfilmentStatus')).toBe('to_pack'));
     await waitFor(() => expect(screen.getAllByTestId('sales-row')).toHaveLength(1));
 
-    await userEvent.click(screen.getByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(screen.getByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
     expect(packingQueries.map((params) => [params.get('format'), params.get('fulfilmentStatus'), params.get('mode')])).toEqual([['csv', 'to_pack', 'live']]);
     expect(createObjectURL).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByTestId('sales-packing-list-live-only')).toHaveTextContent(en.shipping.packingListLiveOnly);
 
+    await userEvent.keyboard('{Escape}');
     await chooseFilter(en.sales.mode, en.integrations.stripeTestMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('test'));
-    await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(await screen.findByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
     expect(packingQueries.at(-1)?.get('mode')).toBe('test');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
 
     await chooseFilter(en.sales.mode, en.integrations.stripeLiveMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('live'));
-    await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(await screen.findByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(3));
     expect(packingQueries.at(-1)?.get('mode')).toBe('live');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
   });
 });
@@ -211,6 +268,19 @@ describe('order detail shipment', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('order-shipx-error')).toBeNull();
     expect(views).toEqual(['refreshed']);
+  });
+
+  it('keeps manual dispatch available while InPost awaits payment', async () => {
+    server.use(
+      http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: order('o1', 'to_pack'), invoice: null } })),
+      http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({ ok: true, data: {
+        available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
+        shipment: { shipxShipmentId: '1001', status: 'offer_selected', trackingNumber: null, environment: 'production', createAttemptedAt: null, boughtAt: null, labelFetchedAt: null, createdAt: '2026-11-08T10:00:00.000Z', updatedAt: '2026-11-08T10:00:00.000Z' },
+      } })),
+    );
+    await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
+    expect(await screen.findByTestId('order-shipx-status')).toBeVisible();
+    expect(screen.getByTestId('order-ship-form')).toBeVisible();
   });
 
   it('reads the stored InPost view without the refresh for a viewer who cannot ship', async () => {

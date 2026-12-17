@@ -122,6 +122,8 @@ describe('invoice billing correction in order detail', () => {
     expect(issue).toBeVisible();
     expect(screen.queryByRole('button', { name: copy.action })).not.toBeInTheDocument();
     await user.click(issue);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.issueInvoice }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     const complete = await screen.findByRole('button', { name: copy.action });
     expect(screen.getByText(en.sales.invoiceBillingDetailsIncomplete)).toBeVisible();
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
@@ -150,6 +152,8 @@ describe('invoice billing correction in order detail', () => {
     );
     await renderOrder();
     await user.click(await screen.findByRole('button', { name: en.sales.issueInvoice }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.issueInvoice }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await screen.findByText(notConfigured)).toBeVisible();
 
     await user.click(screen.getByRole('button', { name: copy.edit }));

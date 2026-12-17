@@ -1,5 +1,7 @@
 import { DownloadCopyLookup } from '../downloads/DownloadCopies.js';
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { EditorSaveBar } from '../courses/EditorSaveBar.js';
+import { useEditorNavigation } from '../use-unsaved-changes.js';
 import {
   Alert,
   Box,
@@ -53,12 +55,13 @@ import { ProductGalleryField } from './ProductGalleryField.js';
 import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
+import { CopyField } from '../../../components/ui/CopyField.js';
 import { HtmlEditor } from '../../../components/ui/HtmlEditor.js';
 import type { GalleryAppendFeedback } from '../../../components/ui/ProductGalleryEditor.js';
 import { errorDetailsOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate, formatFileSize, formatPrice } from '../../../lib/format.js';
 import { fieldErrorEntries } from '../../../lib/validation-details.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { ProductAccessEditor } from './ProductAccessEditor.js';
 import { ProductStockSection } from './ProductStockSection.js';
@@ -83,7 +86,7 @@ const sameImages = (left: readonly ProductImage[], right: readonly ProductImage[
 
 type ProductEditorProps = { product: Product; productsDataUpdatedAt: number };
 
-const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditorProps) => {
+const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: ProductEditorProps & { children: (accessEditor: ReactNode) => ReactNode }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [visibilityDraft, setVisibilityDraft] = useState<ProductVisibility | null>(null);
@@ -100,6 +103,8 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
   const [variant, setVariant] = useState({ group: product.variantGroup ?? '', label: product.variantLabel ?? '' });
   const [personalization, setPersonalization] = useState(personalizationDraftFrom(product.personalization));
   const [personalizationTouched, setPersonalizationTouched] = useState(false);
+  const latestPersonalization = useRef(personalization);
+  useLayoutEffect(() => { latestPersonalization.current = personalization; }, [personalization]);
   const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
   const [confirmedGallery, setConfirmedGallery] = useState<{
     images: readonly ProductImage[];
@@ -118,6 +123,34 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
   }>({ imagesDraft: null, appendFeedback: undefined });
   const [galleryIssue, setGalleryIssue] = useState<string | null>(null);
   const galleryUploading = useIsMutating({ mutationKey: actions.uploadProductImage.mutationKey }) > 0;
+  const draft = { title, description, coverUrl, vatRate, vatExemptionBasis, deliveryMethod, parcelTemplate, compliance, variant, personalization, visibility: visibilityDraft ?? product.visibility, salesChannel: salesChannelDraft ?? product.salesChannel };
+  const [savedDraft, setSavedDraft] = useState(draft);
+  const [consents, setConsents] = useState(product.checkoutConsentDefinitionIds ?? []);
+  const [savedConsents, setSavedConsents] = useState(consents);
+  const [partial, setPartial] = useState<string | undefined>();
+  const [accessError, setAccessError] = useState<string | undefined>();
+  const detailsDirty = JSON.stringify({ ...draft, visibility: visibilityDraft ?? savedDraft.visibility, salesChannel: salesChannelDraft ?? savedDraft.salesChannel }) !== JSON.stringify(savedDraft) || (imagesDraft !== null && !sameImages(imagesDraft, storedImages));
+  const consentsDirty = JSON.stringify(consents) !== JSON.stringify(savedConsents);
+  const [accessDraft, setAccessDraft] = useState<Product['accessItems'] | null>(null);
+  const [accessPending, setAccessPending] = useState(false);
+  const accessItems = accessDraft ?? product.accessItems;
+  const accessDirty = JSON.stringify(accessItems) !== JSON.stringify(product.accessItems);
+  const dirty = detailsDirty || consentsDirty || galleryUploading || accessDirty;
+  const consentSave = useMutation({
+    ...actions.updateProductAccessItems,
+    onSuccess: async (_data, variables) => {
+      if (variables.checkoutConsentDefinitionIds !== undefined) setSavedConsents(variables.checkoutConsentDefinitionIds);
+      await queryClient.invalidateQueries(actions.productsInvalidates());
+    },
+  });
+  const prices = useQuery(actions.productPrices(product.id));
+  const spaces = useQuery(actions.staffSpaces);
+  const assets = useQuery({ ...actions.productDownloadAssets(product.id), enabled: product.type === 'digital_download' });
+  const routing = useQuery(actions.tenantRouting);
+  const publish = useMutation({ ...actions.publishProduct, onSuccess: async () => { await queryClient.invalidateQueries(actions.productsInvalidates()); await queryClient.invalidateQueries(actions.publicOfferInvalidates()); } });
+  const unpublish = useMutation({ ...actions.unpublishProduct, onSuccess: async () => { await queryClient.invalidateQueries(actions.productsInvalidates()); await queryClient.invalidateQueries(actions.publicOfferInvalidates()); } });
+  const [publishConfirm, setPublishConfirm] = useState(false);
+  const [unpublishConfirm, setUnpublishConfirm] = useState(false);
   const save = useMutation({
     ...actions.updateProduct,
     onSuccess: async ({ product: savedProduct }, { images }) => {
@@ -129,24 +162,27 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
         queryClient.invalidateQueries(actions.productsInvalidates()),
         queryClient.invalidateQueries(actions.publicOfferInvalidates()),
       ]);
-      setVisibilityDraft(null);
-      setSalesChannelDraft(null);
-      setPersonalizationTouched(false);
     },
   });
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (galleryUploading) return;
+  const saveAll = async (): Promise<boolean> => {
+    if (galleryUploading || title.trim().length === 0 || save.isPending || consentSave.isPending || accessPending) return false;
+    setPartial(undefined);
+    setAccessError(undefined);
+    consentSave.reset();
     const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
     setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
     setComplianceFailing(parsedCompliance.ok ? [] : parsedCompliance.failing);
     const parsedPersonalization = personalizationTouched && product.type !== 'membership' ? personalizationFromDraft(personalization) : null;
     setPersonalizationInvalid(parsedPersonalization?.ok === false);
-    if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return;
+    if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return false;
     const images = imagesDraft !== null && !sameImages(parsedImages.data, storedImages) ? parsedImages.data : undefined;
-    save.mutate({
+    const total = Number(detailsDirty) + Number(consentsDirty || accessDirty);
+    let done = 0;
+    if (detailsDirty) {
+      try {
+        await save.mutateAsync({
       id: product.id,
       title: title.trim(),
       ...(visibilityDraft === null ? {} : { visibility: visibilityDraft }),
@@ -164,15 +200,50 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
       description,
       coverUrl: coverUrl.trim() === '' ? null : coverUrl.trim(),
       ...(images === undefined ? {} : { images }),
-    }, {
-      onSuccess: () => {
-        if (imagesDraft === null) return;
-        setGallery((current) => current.imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft)
-          ? { ...current, imagesDraft: null }
-          : current);
-      },
-    });
+        });
+        if (JSON.stringify(latestPersonalization.current) === JSON.stringify(personalization)) setPersonalizationTouched(false);
+        setVisibilityDraft((current) => current === visibilityDraft ? null : current);
+        setSalesChannelDraft((current) => current === salesChannelDraft ? null : current);
+        setTitle((current) => current === title ? title.trim() : current);
+        setCoverUrl((current) => current === coverUrl ? coverUrl.trim() : current);
+        setSavedDraft({ ...draft, title: title.trim(), coverUrl: coverUrl.trim() });
+        setGallery((current) => current.imagesDraft !== null && imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft) ? { ...current, imagesDraft: null } : current);
+        done += 1;
+      } catch { setPartial(t.studioEditor.partial({ done, total, section: t.products.detailsHeading })); return false; }
+    }
+    if (consentsDirty || accessDirty) {
+      try {
+        const latestProduct = queryClient.getQueryData<{ products: Product[] }>(actions.products.queryKey)?.products.find((entry) => entry.id === product.id) ?? product;
+        await consentSave.mutateAsync({ id: product.id, accessItems: accessDirty ? accessItems : latestProduct.accessItems, ...(consentsDirty ? { checkoutConsentDefinitionIds: consents } : {}) });
+        setAccessDraft((current) => JSON.stringify(current) === JSON.stringify(accessItems) ? null : current);
+      } catch {
+        const message = t.studioEditor.partial({ done, total, section: accessDirty ? t.access.heading : t.products.checkoutConsentsHeading });
+        setPartial(message);
+        if (accessDirty) setAccessError(message);
+        return false;
+      }
+    }
+    return true;
   };
+  const discard = () => {
+    setTitle(savedDraft.title); setDescription(savedDraft.description); setCoverUrl(savedDraft.coverUrl);
+    setVatRate(savedDraft.vatRate); setVatExemptionBasis(savedDraft.vatExemptionBasis);
+    setDeliveryMethod(savedDraft.deliveryMethod); setParcelTemplate(savedDraft.parcelTemplate);
+    setCompliance(savedDraft.compliance); setVariant(savedDraft.variant); setPersonalization(savedDraft.personalization);
+    setVisibilityDraft(null); setSalesChannelDraft(null);
+    setGallery({ imagesDraft: null, appendFeedback: undefined }); setConsents(savedConsents); setAccessDraft(null);
+    setPersonalizationInvalid(false); setComplianceFailing([]); setGalleryIssue(null); setPartial(undefined); setAccessError(undefined);
+    consentSave.reset();
+  };
+  const navigation = useEditorNavigation({ dirty, pending: save.isPending || consentSave.isPending || accessPending, save: saveAll, discard });
+  const spaceCount = spaces.data?.spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id)).length ?? 0;
+  const readyFiles = assets.data?.assets.filter((asset) => asset.status === 'ready' && !asset.supersededAt).length ?? 0;
+  const hasDelivery = product.type === 'physical' || product.accessItems.length > 0 || spaceCount > 0 || readyFiles > 0;
+  const activePrice = prices.data?.prices.find((price) => price.active && !price.imported);
+  const blockers = product.published ? [] : [
+    ...(!hasDelivery ? [spaces.isPending || (product.type === 'digital_download' && assets.isPending) ? t.products.publishCheckingDelivery : spaces.isError || (product.type === 'digital_download' && assets.isError) ? t.studioEditor.deliveryUnknown : t.products.publishNeedsDelivery] : []),
+    ...(prices.isPending ? [t.products.publishCheckingPrice] : prices.isError ? [t.products.publishPriceUnavailable] : activePrice === undefined ? [t.products.publishNeedsActivePrice] : []),
+  ];
 
   const resetFeedback = () => {
     if (save.isSuccess || save.isError) save.reset();
@@ -181,17 +252,10 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
     ? t.productGalleryField.serverInvalid
     : null;
 
-  return (
-    <SectionCard
-      title={t.products.detailsHeading}
-      onSubmit={submit}
-      actions={(
-        <Button type="submit" variant="contained" disabled={save.isPending || galleryUploading || title.trim().length === 0}>
-          {save.isPending ? t.products.savingDetails : t.products.saveDetails}
-        </Button>
-      )}
-      data-testid="product-details-section"
-    >
+  return <>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 760px) minmax(344px, 1fr)' }, gap: 3, alignItems: 'start' }}>
+    <Stack spacing={2} sx={{ maxWidth: 760, minWidth: 0 }}>
+    <SectionCard title={t.studioEditor.basics} onSubmit={(event) => { event.preventDefault(); void saveAll(); }} data-testid="product-details-section">
       <FormControl fullWidth>
         <FormLabel htmlFor="product-title">{t.products.titleLabel}</FormLabel>
         <OutlinedInput
@@ -214,6 +278,8 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
         />
         <FormHelperText id="product-slug-helper">{t.products.slugImmutableHint}</FormHelperText>
       </FormControl>
+    </SectionCard>
+    <SectionCard title={t.studioEditor.sales}>
       <FormControl fullWidth>
         <FormLabel id="product-visibility-label">{t.products.visibilityLabel}</FormLabel>
         <Select
@@ -248,14 +314,16 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
           <FormHelperText id="product-sales-channel-helper">{t.products.salesChannelHelper}</FormHelperText>
         </FormControl>
       )}
+    </SectionCard>
+    <SectionCard title={t.studioEditor.priceVat}>
       <TextField select label={t.salesLinks.vatRate} value={vatRate ?? ''} onChange={(event) => { resetFeedback(); setVatRate(event.target.value === '' ? null : productVatRateSchema.parse(event.target.value === 'exempt' ? 'exempt' : Number(event.target.value))); }}>
         <MenuItem value="">{t.salesLinks.vatDefault}</MenuItem>
         {[5, 8, 23].map((rate) => <MenuItem key={rate} value={rate}>{rate}%</MenuItem>)}
         <MenuItem value="exempt">{t.salesLinks.exempt}</MenuItem>
       </TextField>
       {vatRate === 'exempt' ? <TextField label={t.salesLinks.exemptionBasis} value={vatExemptionBasis} required onChange={(event) => { resetFeedback(); setVatExemptionBasis(event.target.value); }} /> : null}
-      {product.type === 'physical' ? <DeliveryMethodField value={deliveryMethod} onChange={(value) => { resetFeedback(); setDeliveryMethod(value); }} /> : null}
-      {product.type === 'physical' && deliveryMethod === 'shipping' ? <ParcelTemplateField value={parcelTemplate} onChange={(value) => { resetFeedback(); setParcelTemplate(value); }} /> : null}
+    </SectionCard>
+    <SectionCard title={t.common.description}>
       <HtmlEditor
         id="product-description"
         value={description}
@@ -277,6 +345,8 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
         kind="product-cover"
         testId="product-cover"
       />
+    </SectionCard>
+    <SectionCard title={t.productGalleryField.label}>
       <ProductGalleryField
         images={imagesDraft ?? storedImages}
         appendFeedback={appendFeedback}
@@ -292,23 +362,51 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
           });
         }}
       />
-      {product.type === 'physical' ? (
-        <>
-          <ProductVariantFields group={variant.group} label={variant.label} onChange={(value) => { resetFeedback(); setVariant(value); }} />
-          <ProductComplianceFields value={compliance} failing={complianceFailing} onChange={(value) => { resetFeedback(); setComplianceFailing([]); setCompliance(value); }} />
-        </>
-      ) : null}
-      {product.type === 'membership' ? null : (
+    </SectionCard>
+    {product.type === 'physical' ? (
+      <SectionCard title={t.studioEditor.gives}>
+        <DeliveryMethodField value={deliveryMethod} onChange={(value) => { resetFeedback(); setDeliveryMethod(value); }} />
+        {deliveryMethod === 'shipping' ? <ParcelTemplateField value={parcelTemplate} onChange={(value) => { resetFeedback(); setParcelTemplate(value); }} /> : null}
+        <ProductVariantFields group={variant.group} label={variant.label} onChange={(value) => { resetFeedback(); setVariant(value); }} />
+        <ProductComplianceFields value={compliance} failing={complianceFailing} onChange={(value) => { resetFeedback(); setComplianceFailing([]); setCompliance(value); }} />
+      </SectionCard>
+    ) : null}
+    {product.type === 'membership' ? null : (
+      <SectionCard title={t.personalization.heading}>
         <ProductPersonalizationFields
           value={personalization}
           invalid={personalizationInvalid}
           onChange={(value) => { resetFeedback(); setPersonalizationInvalid(false); setPersonalizationTouched(true); setPersonalization(value); }}
         />
-      )}
-      {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
-      {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
-    </SectionCard>
-  );
+      </SectionCard>
+    )}
+    {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
+    {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
+    {children(<><ProductAccessEditor product={product} items={accessItems} onItemsChange={setAccessDraft} onPendingChange={setAccessPending} />{accessError ? <Alert severity="error">{accessError} {localizePanelError(consentSave.error, t)}</Alert> : null}</>)}
+    <CheckoutConsentsSection selected={consents} onChange={setConsents} error={accessError ? null : consentSave.error} />
+    </Stack>
+    <Stack spacing={2} sx={{ position: { lg: 'sticky' }, top: 68, minWidth: 0 }}>
+      <SectionCard title={t.studioEditor.preview}>
+        {coverUrl.trim() ? <Box component="img" src={coverUrl} alt="" sx={{ width: '100%', maxHeight: 240, objectFit: 'cover' }} /> : null}
+        <Typography variant="h6">{title}</Typography>
+        <Chip size="small" label={product.published ? t.products.published : t.products.draft} />
+        <Typography variant="body2">{product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })} · {t.studioEditor.spaces}: {spaceCount} · {t.studioEditor.readyFiles}: {readyFiles}</Typography>
+        {product.type === 'membership' ? <Alert severity="info">{t.studioEditor.subscriptionChannel}</Alert> : null}
+      </SectionCard>
+      <SectionCard title={t.studioEditor.next}>
+        {blockers.map((reason) => <Alert key={reason} severity="warning">{reason}</Alert>)}
+        {dirty ? <Typography>{t.studioEditor.saveFirst}</Typography> : null}
+        {product.published ? <Button color="warning" disabled={dirty || unpublish.isPending} onClick={() => setUnpublishConfirm(true)}>{t.products.unpublish}</Button> : <Button variant="contained" disabled={dirty || blockers.length > 0 || publish.isPending} onClick={() => setPublishConfirm(true)}>{t.products.publish}</Button>}
+        {product.published ? product.salesChannel === 'sales_links_only' ? <PanelTextLink to="/panel/products/sales-links" search={{ new: 1, product: product.id }}>{t.studioEditor.createSalesLink}</PanelTextLink> : <CopyField label={t.studioEditor.share} value={`${routing.data?.routing.canonicalOrigin ?? window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
+        {publish.isError || unpublish.isError ? <Alert severity="error">{localizePanelError(publish.error ?? unpublish.error, t)}</Alert> : null}
+      </SectionCard>
+    </Stack>
+    </Box>
+    <EditorSaveBar dirty={dirty || galleryUploading} pending={save.isPending || consentSave.isPending || accessPending} disabled={galleryUploading || title.trim().length === 0} message={partial} onSave={() => void saveAll()} onDiscard={discard} />
+    {navigation.dialog}
+    <ConfirmDialog open={publishConfirm} title={t.products.publishConfirmTitle} body={t.products.publishConfirmIntro} cancelLabel={t.common.cancel} confirmLabel={t.products.publish} pending={publish.isPending} onClose={() => setPublishConfirm(false)} onConfirm={() => publish.mutate({ id: product.id }, { onSuccess: () => setPublishConfirm(false) })} />
+    <ConfirmDialog open={unpublishConfirm} title={t.products.unpublishConfirmTitle} body={t.products.unpublishConfirmBody} cancelLabel={t.common.cancel} confirmLabel={t.products.unpublish} pending={unpublish.isPending} onClose={() => setUnpublishConfirm(false)} onConfirm={() => unpublish.mutate({ id: product.id }, { onSuccess: () => setUnpublishConfirm(false) })} />
+  </>;
 };
 
 const PriceRow = ({ price, onDeactivate }: { price: ProductPrice; onDeactivate: (price: ProductPrice) => void }) => {
@@ -515,15 +613,9 @@ const PricesSection = ({ product }: { product: Product }) => {
   );
 };
 
-const CheckoutConsentsSection = ({ product }: { product: Product }) => {
+const CheckoutConsentsSection = ({ selected, onChange, error }: { selected: string[]; onChange: (value: string[]) => void; error: unknown }) => {
   const t = useTranslations();
-  const queryClient = useQueryClient();
   const definitions = useQuery(actions.marketingConsents);
-  const [selected, setSelected] = useState<string[]>(product.checkoutConsentDefinitionIds ?? []);
-  const save = useMutation({
-    ...actions.updateProductAccessItems,
-    onSuccess: async () => queryClient.invalidateQueries(actions.productsInvalidates()),
-  });
   const activeDefinitions = (definitions.data?.definitions ?? []).filter((definition) =>
     definition.kind === 'optional_marketing' && definition.status === 'active');
 
@@ -531,19 +623,6 @@ const CheckoutConsentsSection = ({ product }: { product: Product }) => {
     <SectionCard
       title={t.products.checkoutConsentsHeading}
       description={t.products.checkoutConsentsDescription}
-      actions={(
-        <Button
-          variant="contained"
-          disabled={save.isPending}
-          onClick={() => save.mutate({
-            id: product.id,
-            accessItems: product.accessItems,
-            checkoutConsentDefinitionIds: selected,
-          })}
-        >
-          {save.isPending ? t.products.checkoutConsentsSaving : t.products.checkoutConsentsSave}
-        </Button>
-      )}
     >
       <FormControl fullWidth>
         <FormLabel id="product-checkout-consents-label">{t.products.checkoutConsentsLabel}</FormLabel>
@@ -552,7 +631,7 @@ const CheckoutConsentsSection = ({ product }: { product: Product }) => {
           labelId="product-checkout-consents-label"
           value={selected}
           disabled={definitions.isPending}
-          onChange={(event) => setSelected(
+          onChange={(event) => onChange(
             typeof event.target.value === 'string' ? event.target.value.split(',') : event.target.value,
           )}
           renderValue={(ids) => ids.length === 0
@@ -565,7 +644,7 @@ const CheckoutConsentsSection = ({ product }: { product: Product }) => {
         </Select>
       </FormControl>
       {definitions.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(definitions.error, t), retry: { label: t.common.retry, onRetry: () => void definitions.refetch() } }} /> : null}
-      {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
+      {error ? <Alert severity="error">{localizePanelError(error, t)}</Alert> : null}
     </SectionCard>
   );
 };
@@ -717,20 +796,21 @@ export const ProductEditorPage = ({ product, productsDataUpdatedAt }: ProductEdi
 
   return (
     <PanelPage
+      width="wide"
       title={product.title}
       backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>}
-      action={product.published ? undefined : <DeleteProductDraftAction product={product} onDeleted={() => void navigate({ to: '/panel/products' })} />}
     >
-      <ProductDetailsSection product={product} productsDataUpdatedAt={productsDataUpdatedAt} />
+      <ProductDetailsSection key={product.id} product={product} productsDataUpdatedAt={productsDataUpdatedAt}>{(accessEditor) => <>
       <Box id="prices" sx={{ scrollMarginTop: '1rem' }}>
         <PricesSection product={product} />
       </Box>
       {product.type === 'physical' ? <ProductStockSection productId={product.id} /> : null}
       {product.type === 'digital_download' ? <><DownloadAssetsSection productId={product.id} /><DownloadCopyLookup productId={product.id} /></> : null}
-      <CheckoutConsentsSection product={product} />
-      {product.type === 'physical' ? null : <SectionCard title={t.access.heading}>
-        <ProductAccessEditor product={product} />
+      {product.type === 'physical' ? null : <SectionCard title={t.studioEditor.gives}>
+        {accessEditor}
       </SectionCard>}
+      {product.published ? null : <SectionCard title={t.studioEditor.danger}><DeleteProductDraftAction product={product} onDeleted={() => void navigate({ to: '/panel/products' })} /></SectionCard>}
+      </>}</ProductDetailsSection>
     </PanelPage>
   );
 };

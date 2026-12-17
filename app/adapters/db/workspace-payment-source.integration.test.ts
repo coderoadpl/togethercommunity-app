@@ -246,6 +246,22 @@ describe('workspace payment source repository', () => {
       expect(await h.repository.read('missing-workspace')).toMatchObject({ organization: null, modes: { live: { source: 'workspace' }, test: { source: 'workspace' } } });
     });
 
+    it('scopes webhook snapshots and fulfillment rechecks to the route organization in SQL', async () => {
+      const h = await harness();
+      const other = await harness();
+      await other.configureOrganization('live');
+      await other.configureWorkspace('live');
+      const source = createStripeWebhookSourcePort(h.target.db);
+      expect(await source.read(other.tenantId, 'live', other.org)).not.toBeNull();
+      expect(await source.read(other.tenantId, 'live', h.org)).toBeNull();
+      expect(await source.inspect(other.tenantId, 'live', (snapshot) => snapshot, h.org))
+        .toEqual({ state: null, restrictedKey: null });
+      const apply = vi.fn(async () => 'applied');
+      expect(await source.recheckAndRun(other.tenantId, 'live', (state) => state !== null, apply, h.org))
+        .toEqual({ admitted: false });
+      expect(apply).not.toHaveBeenCalled();
+    });
+
     it('reads no credentials for a workspace of another organization', async () => {
       const h = await harness();
       const other = await harness();

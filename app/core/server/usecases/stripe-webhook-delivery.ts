@@ -89,9 +89,10 @@ export const applyStripeWebhookDelivery = async (
   if (!enriched.ok) return fulfillmentError(enriched.error);
   const event = enriched.value;
   let sourceDetached = false;
+  let consumed = false;
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
-      await recordStripeWebhookOutcome(tenant, event, outcome, deps, async (operation) => {
+      await recordStripeWebhookOutcome(tenant, event, outcome.ok ? ok({ ...outcome.value, consumed }) : outcome, deps, async (operation) => {
         const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders }));
         if (!recorded.admitted) sourceDetached = true;
         return recorded.admitted ? recorded.value : undefined;
@@ -110,7 +111,7 @@ export const applyStripeWebhookDelivery = async (
       deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
     }
   };
-  const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard).catch(async (cause: unknown) => {
+  const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard, () => { consumed = true; }).catch(async (cause: unknown) => {
     await recordOutcome(err(internal()));
     throw cause;
   });

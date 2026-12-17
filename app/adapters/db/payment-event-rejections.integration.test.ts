@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createPaymentEventRejectionRepository } from './payment-event-rejections.js';
 import { members, orders, paymentEventRejections, processedPaymentEvents, products, tenants, user } from './schema.js';
@@ -45,6 +46,40 @@ const insertOrder = (tenantId: string, checkoutSession: string, mode: 'live' | '
 });
 
 describe('payment event rejection repository', () => {
+  it('serializes resolution with a refusal paused after finding no processed event', async () => {
+    const blocker = new pg.Client({ connectionString: database.url });
+    await blocker.connect();
+    await blocker.query('begin');
+    await blocker.query('lock table payment_event_rejections in share mode');
+    const repository = createPaymentEventRejectionRepository(database.db);
+    const refused = repository.recordSourceRefusal('tenant-acme', rejection('evt_racing', now), 'live');
+    let completed = Promise.resolve();
+    try {
+      await vi.waitFor(async () => {
+        await blocker.query('select pg_stat_clear_snapshot()');
+        const waiting = await blocker.query<{ found: number }>(`select 1 as found from pg_stat_activity where datname = current_database()
+          and wait_event_type = 'Lock' and query like 'insert into "payment_event_rejections"%'`);
+        expect(waiting.rows.length).toBe(1);
+      });
+      await database.db.insert(processedPaymentEvents).values({ tenantId: 'tenant-acme', id: 'evt_racing',
+        type: 'checkout.session.completed', objectId: 'cs_racing', processedAt: now });
+      completed = repository.resolve('tenant-acme', 'evt_racing', now);
+      await vi.waitFor(async () => {
+        await blocker.query('select pg_stat_clear_snapshot()');
+        const waiting = await blocker.query<{ found: number }>(`select 1 as found from pg_stat_activity where datname = current_database()
+          and wait_event_type = 'Lock' and query like 'select pg_advisory_xact_lock(%'`);
+        expect(waiting.rows.length).toBe(1);
+      });
+    } finally {
+      await blocker.query('commit');
+      await blocker.end();
+      await Promise.all([refused, completed]);
+    }
+    expect(await repository.listUnresolved('tenant-acme', 10)).toEqual([]);
+    const [row] = await database.db.select().from(paymentEventRejections);
+    expect(new Date(row?.resolvedAt ?? '').toISOString()).toBe(now);
+  });
+
   it.each(['live', 'test'] as const)('deduplicates %s source refusals and leaves processed events and resolved records unchanged', async (mode) => {
     const repository = createPaymentEventRejectionRepository(database.db);
     const input = rejection('evt_refused', now);

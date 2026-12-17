@@ -4,6 +4,7 @@ import { paymentEventRejectionSchema, type PaymentEventRejection } from '#core/d
 import type { PaymentEventRejectionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { boundedAdvisoryLock } from './bounded-advisory-lock.js';
 import { orders } from './app-schema.js';
 import { paymentEventRejections } from './payment-event-rejection-schema.js';
 import { processedPaymentEvents } from './schema.js';
@@ -22,6 +23,12 @@ const liveOrderOfSession = (db: Db) => db.select({ id: orders.id }).from(orders)
 ));
 
 const isLatestSighting = sql`excluded.last_seen_at >= ${paymentEventRejections.lastSeenAt}`;
+
+const lockRejection = async (tx: Db, tenantId: string, eventId: string): Promise<void> => {
+  if (!await boundedAdvisoryLock(tx, JSON.stringify(['payment-event-rejection', tenantId, eventId]), { lockWaitMs: 5_000, lockWaitAfterMs: null })) {
+    throw new Error('Payment event rejection lock timed out');
+  }
+};
 
 export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejectionRepository => ({
   record: async (tenantId, { seenAt, ...rejection }) => {
@@ -45,27 +52,26 @@ export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejec
     return toRejection(row);
   },
   recordSourceRefusal: async (tenantId, rejection, mode) => {
-    const alreadyProcessed = new Error('Payment event was already processed');
-    try {
-      await db.transaction(async (tx) => {
-        await createPaymentEventRejectionRepository(tx).record(tenantId, rejection);
-        const [event] = await tx.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents).where(and(
-          eq(processedPaymentEvents.tenantId, tenantId), eq(processedPaymentEvents.id, mode === 'test' ? `test:${rejection.eventId}` : rejection.eventId),
-        )).for('update');
-        if (event?.status === 'processed') throw alreadyProcessed;
-      }, { isolationLevel: 'read committed' });
-    } catch (cause) {
-      if (cause !== alreadyProcessed) throw cause;
-    }
+    await db.transaction(async (tx) => {
+      await lockRejection(tx, tenantId, rejection.eventId);
+      const [event] = await tx.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents).where(and(
+        eq(processedPaymentEvents.tenantId, tenantId), eq(processedPaymentEvents.id, mode === 'test' ? `test:${rejection.eventId}` : rejection.eventId),
+      ));
+      if (event?.status === 'processed') return;
+      await createPaymentEventRejectionRepository(tx).record(tenantId, rejection);
+    }, { isolationLevel: 'read committed' });
   },
   resolve: async (tenantId, eventId, resolvedAt) => {
-    await db.update(paymentEventRejections)
-      .set({ resolvedAt })
-      .where(and(
-        eq(paymentEventRejections.tenantId, tenantId),
-        eq(paymentEventRejections.eventId, eventId),
-        isNull(paymentEventRejections.resolvedAt),
-      ));
+    await db.transaction(async (tx) => {
+      await lockRejection(tx, tenantId, eventId);
+      await tx.update(paymentEventRejections)
+        .set({ resolvedAt })
+        .where(and(
+          eq(paymentEventRejections.tenantId, tenantId),
+          eq(paymentEventRejections.eventId, eventId),
+          isNull(paymentEventRejections.resolvedAt),
+        ));
+    }, { isolationLevel: 'read committed' });
   },
   listUnresolved: async (tenantId, limit) => {
     const rows = await db.select().from(paymentEventRejections)

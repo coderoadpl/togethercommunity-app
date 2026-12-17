@@ -1405,6 +1405,7 @@ export const fulfillStripeWebhook = async (
   deps: StripeWebhookDeps,
   provider: 'stripe' | 'simulated' = 'stripe',
   admission?: AdmittedStripeWebhookSource,
+  onConsumed?: () => void,
 ): Promise<FulfillmentResult> => {
   if (received.providerLookupRefused === true) return err(internal('Stripe refund verification must be retried'));
   const receivedEventId = received.id;
@@ -1462,6 +1463,7 @@ export const fulfillStripeWebhook = async (
     ? { admitted: true, value: await deps.paymentTransaction.run(operation, tenant.id), restrictedKey: null }
     : admission.recheckAndRun(tenant.id, (tx) => tx.paymentTransaction.run(operation, tenant.id));
   if (claimed === 'processed') {
+    onConsumed?.();
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
     const retry = await recheckApplication(async (transaction) => {
       const job = await transaction.checkoutConsentJobs.lockPending(tenant.id, event.objectId ?? '');
@@ -1601,5 +1603,6 @@ export const fulfillStripeWebhook = async (
   if (applied.value.pendingConsent !== undefined) {
     deps.logger.error(`[checkout-consent] pending tenant=${tenant.id} event=${event.id} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${applied.value.pendingConsent}`);
   }
+  if (applied.value.consumed === true) onConsumed?.();
   return ok({ processed: applied.value.processed });
 };

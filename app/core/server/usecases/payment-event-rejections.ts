@@ -131,10 +131,10 @@ const hasLiveOrder = async (tenantId: string, checkoutSessionId: string | null, 
 const recordOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
-  outcome: Result<{ processed: boolean }, AppError>,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
 ): Promise<PaymentEventRejection | undefined> => {
-  if (outcome.ok && outcome.value.processed) {
+  if (outcome.ok && (outcome.value.processed || outcome.value.consumed === true)) {
     await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
     return;
   }
@@ -168,7 +168,7 @@ const recordOutcome = async (
 export const recordStripeWebhookOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
-  outcome: Result<{ processed: boolean }, AppError>,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
   runRecord: (operation: (transaction: PaymentEventRejectionDeps) => Promise<PaymentEventRejection | undefined>) => Promise<PaymentEventRejection | undefined> = (operation) => operation(deps),
 ): Promise<void> => {

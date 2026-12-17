@@ -523,6 +523,43 @@ describe('workspace payment source repository', () => {
       }
     });
 
+    it.each([false, true])('closes a consumed subscription refusal, retrying a failed resolution: %s', async (failResolve) => {
+      const h = await harness();
+      const { db } = h.target;
+      await h.configureWorkspace('live');
+      await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+      await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(productPrices).values({ id: `${h.tenantId}-price`, tenantId: h.tenantId, productId: 'course', kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(memberSubscriptions).values({ id: `${h.tenantId}-subscription`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', priceId: `${h.tenantId}-price`,
+        provider: 'stripe', providerSubscriptionId: `sub_${h.n}`, mode: 'live', status: 'active', currentPeriodEnd: at, createdAt: at, updatedAt: at });
+      const event: PaymentWebhookEvent = { id: 'evt_stale', type: 'customer.subscription.updated', objectId: `sub_${h.n}`,
+        createdAt: '2026-11-24T12:00:00.000Z', mode: 'live', livemode: true, checkoutSession: null };
+      const repository = createPaymentEventRejectionRepository(db);
+      await repository.recordSourceRefusal(h.tenantId, { eventId: event.id, eventType: event.type, checkoutSessionId: null,
+        reasonCode: 'conflict', reasonMessage: 'Payment event in live mode arrived on a route that is not the active payment source', seenAt: at }, 'live');
+      const { webhookDeps } = createLegacyCheckoutHarness();
+      const deps = { ...webhookDeps, subscriptions: createMemberSubscriptionRepository(db), stripeWebhookOwnership: createStripeWebhookOwnershipReader(db),
+        paymentRefunds: createPaymentRefundRepository(db), paymentEventRejections: repository, tenantSecrets: createTenantSecretRepository(db),
+        processedPaymentEvents: createProcessedPaymentEventRepository(db), ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` } };
+      const source = createStripeWebhookSourcePort(db);
+      let refuseResolution = failResolve;
+      const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto: crypto, stripeWebhookSource: {
+        ...source, run: (id, mode, action, organizationId) => source.run(id, mode, (tx) => action({ ...tx, paymentEventRejections: {
+          ...tx.paymentEventRejections, resolve: async (...args) => {
+            if (refuseResolution) { refuseResolution = false; throw new Error('Storage unavailable'); }
+            await tx.paymentEventRejections.resolve(...args);
+          },
+        } }), organizationId),
+      } };
+      const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+      expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+      if (failResolve) {
+        expect(await repository.listUnresolved(tenant.id, 10)).toHaveLength(1);
+        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+      }
+      expect(await repository.listUnresolved(tenant.id, 10)).toEqual([]);
+    });
+
     it('selects the switch of the currently linked organization', async () => {
       const h = await switchForGrace('workspace');
       const other = await harness();

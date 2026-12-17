@@ -164,7 +164,7 @@ describe('workspace payment source routes', () => {
     expect(await stored()).toEqual(before);
     const proofsBefore = proofs;
     expect(await answer(await request('ws-owner', 'POST', API_PATHS.tenantConfigSourceSet, { body: live('workspace'), tenant: 'globex' }))).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(proofs - proofsBefore).toBe(2);
+    expect(proofs - proofsBefore).toBe(0);
     expect(await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') })).toEqual([]);
     const audits = await database.db.query.tenantAuditEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') });
     expect(audits).toEqual([expect.objectContaining({ kind: 'config_source.changed', actorUserId: 'ws-owner', reason: 'payments_live:organization->workspace' })]);

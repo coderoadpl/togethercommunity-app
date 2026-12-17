@@ -192,7 +192,8 @@ const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
 describe('switching the payment source end to end', () => {
   it('lets a fresh workspace take payments through the organization', async () => {
     expect(await switchSource('fresh', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' }]);
+    calls.length = 0;
     const event = await checkout('fresh', 'fresh-buyer@example.test');
     expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' }]);
     expect(await deliver('organization', 'fresh', event)).toEqual(processed(true));
@@ -459,6 +460,7 @@ describe('switching the payment source end to end', () => {
     calls.length = 0;
     expect(await switchSource('shared', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([
+      { authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' },
       { authorization: `Bearer ${organizationKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);

@@ -471,8 +471,10 @@ const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
   });
 };
 
-const withoutCredential = (cause: unknown, credential: string): string =>
-  (cause instanceof Error ? cause.message : String(cause)).replaceAll(credential, '[credential]');
+const withoutCredential = (cause: unknown, credential: string): string => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return credential.length === 0 ? message : message.replaceAll(credential, '[credential]');
+};
 
 const PROBE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 

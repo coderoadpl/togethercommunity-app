@@ -40,6 +40,7 @@ import type {
 } from '../ports.js';
 import { minutesBefore } from '../time.js';
 import { workspaceStripeWebhookUrl } from './configure-stripe.js';
+import { organizationStripeWebhookUrl } from './organization-stripe.js';
 
 export interface WorkspacePaymentSourceDeps extends TenantUrlDeps {
   workspacePaymentSources: WorkspacePaymentSourceRepository;
@@ -119,9 +120,9 @@ const prepareProof = async (
     if (check === undefined || workspace.organizationId === null || evidence.organizationEndpoint === null) {
       return err(refusal('organization_payments_unconfigured'));
     }
-    const webhookUrl = `${new URL(deps.appBaseUrl).origin}/api/webhooks/stripe-organization/${encodeURIComponent(workspace.organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
     const endpoint = await check({ organizationId: workspace.organizationId, restrictedKey: organizationKey, mode,
-      webhookEndpointId: evidence.organizationEndpoint.endpointId, webhookUrl });
+      webhookEndpointId: evidence.organizationEndpoint.endpointId,
+      webhookUrl: organizationStripeWebhookUrl(deps.appBaseUrl, workspace.organizationId, mode) });
     if (!endpoint.ok || !endpoint.value.accessible) return err(refusal('organization_payments_unconfigured'));
     if (!holdsOwnCredential(evidence)) return ok(false);
     if (workspaceKey === null || endpointId === null) return err(refusal('workspace_payments_unconfigured'));

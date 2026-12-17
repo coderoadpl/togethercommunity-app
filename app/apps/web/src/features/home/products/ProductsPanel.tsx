@@ -65,7 +65,7 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
         <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
         <Avatar variant="rounded" src={product.coverUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{product.title.slice(0, 1)}</Avatar>
         <Stack sx={{ minWidth: 0, flex: 1 }}>
-          <PanelTextLink to={`/panel/products/${encodeURIComponent(product.id)}`} variant="subtitle2">{product.title}</PanelTextLink>
+          <PanelTextLink to="/panel/products/$productId" params={{ productId: product.id }} variant="subtitle2">{product.title}</PanelTextLink>
           <Typography variant="caption" color="text.secondary" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Typography>
           {stock === undefined ? null : <Typography variant="caption" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
         </Stack>

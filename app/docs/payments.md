@@ -1351,10 +1351,15 @@ retreat, as for a key replacement.
   again on the same account first.
 - The proof shows that both keys reach the same account now. It does not show
   where payment objects older than the workspace's current key were created.
-- The proof cannot verify the stored signing secret: the provider returns an
-  endpoint's secret only when the endpoint is created. A stored secret that is
-  not the endpoint's lets the switch back succeed while the workspace webhook
-  refuses the endpoint's signatures.
+- The same-account proof covers both keys' access to the workspace endpoint,
+  not the origin of its separately stored signing secret: Stripe returns that
+  secret only when creating the endpoint. During the less-than-60-minute grace
+  window, the previous workspace route trusts that stored secret without
+  confirming the event on the active account, because the payment port has no
+  event-by-id read with an explicit active-source key. A forged delivery signed
+  by that secret can affect only the workspace whose signing secret signed it.
+  A stored secret that is not the endpoint's can also let a switch back succeed
+  while the workspace webhook refuses the endpoint's signatures.
 - A change made at the provider to the endpoint between the proof and the
   commit (disabling it, changing its address or events, deleting it) is not
   seen; the transaction compares only the stored rows.

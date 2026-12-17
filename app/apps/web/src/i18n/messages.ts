@@ -1396,6 +1396,14 @@ export interface Messages {
     rateEstimateMin: string;
     rateEstimateMax: string;
     rateActive: string;
+    couponOnly: string;
+    couponOnlyHint: string;
+    couponArchived: string;
+    couponsAllArchived: string;
+    couponsUnavailable: string;
+    withCoupon: string;
+    couponDeliveryUnlocked: string;
+    couponDeliveryCleared: string;
     addRate: string;
     removeRate: string;
     maxRates: string;

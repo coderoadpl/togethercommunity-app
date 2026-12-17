@@ -41,8 +41,9 @@ import {
   type PickedPickupPoint,
 } from './index.web.js';
 
-export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, furgonetkaMap, disabled, layout = 'list' }: {
+export const DeliveryStep = ({ rates, unlockedRateIds = [], productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, furgonetkaMap, disabled, layout = 'list' }: {
   rates: PublicShippingRate[];
+  unlockedRateIds?: string[];
   productsTotalCents: number;
   productsPayableCents: number;
   state: CheckoutState;
@@ -285,6 +286,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
     <>
       <FormControl data-testid="checkout-delivery">
         <FormLabel component="p" id="checkout-delivery-label">{t.shipping.deliveryHeading}</FormLabel>
+        {state.shippingSelectionCleared ? <FormHelperText role="status">{t.shipping.couponDeliveryCleared}</FormHelperText> : null}
         {rates.length === 0 ? (
           <Typography role="alert" color="error">{t.shipping.noDeliveryOptions}</Typography>
         ) : (
@@ -306,7 +308,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
                       disableTypography
                       label={(
                         <CheckoutDeliveryLabel>
-                          <Typography component="span" sx={{ gridArea: 'name', overflowWrap: 'anywhere' }}>{rate.label}</Typography>
+                          <Typography component="span" sx={{ gridArea: 'name', overflowWrap: 'anywhere' }}>{rate.label}{unlockedRateIds.includes(rate.id) ? ` · ${t.shipping.withCoupon}` : ''}</Typography>
                           {' '}<VisuallyHidden>—</VisuallyHidden>{' '}
                           <CheckoutDeliveryPrice data-testid={`checkout-delivery-price-${rate.id}`}>{price}</CheckoutDeliveryPrice>
                           {rate.deliveryEstimateDays === undefined ? null : (
@@ -334,7 +336,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
                       data-testid={`checkout-delivery-${rate.id}`}
                       label={(
                         <Stack useFlexGap spacing="0.1rem">
-                          <Typography>{`${rate.label} — ${price}`}</Typography>
+                          <Typography>{`${rate.label} — ${price}`}{unlockedRateIds.includes(rate.id) ? ` · ${t.shipping.withCoupon}` : ''}</Typography>
                           {rate.deliveryEstimateDays === undefined ? null : (
                             <FinePrint component="span" variant="caption">{t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}</FinePrint>
                           )}

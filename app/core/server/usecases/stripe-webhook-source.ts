@@ -27,7 +27,7 @@ const stripeWebhookSourceAllows = (
 };
 
 export const checkStripeWebhookSource = async (tenantId: string, admission: StripeWebhookAdmission): Promise<boolean> => {
-  const state = await admission.stripeWebhookSource.read(tenantId, admission.mode);
+  const state = await admission.stripeWebhookSource.read(tenantId, admission.mode, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);
   return stripeWebhookSourceAllows(state, admission.endpoint);
 };
 
@@ -47,12 +47,12 @@ export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebh
     return {
       runAdmitted: (requestedTenantId, operation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation);
+        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);
       },
       recheckAndRun: (requestedTenantId, operation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation);
+        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);
       },
       secretCrypto: admission.secretCrypto,
     };
-  });
+  }, admission.endpoint.kind === 'organization' ? admission.endpoint.organizationId : undefined);

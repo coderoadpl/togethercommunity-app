@@ -1054,8 +1054,8 @@ Known limitations of an inherited mode:
   does not know counts as already cancelled. For an existing payment or
   subscription, that key can belong to another Stripe account than the one
   that holds the object. Old-account objects are not migrated. The switch
-  below checks that a workspace with existing Stripe payment objects is
-  staying on the same Stripe account.
+  below compares the current keys' access to the workspace endpoint; it does
+  not establish which account holds older payment objects.
 - Subscription adoption looks subscriptions up with the workspace's own key
   and does not depend on earlier payments of the workspace. Listing and
   claiming are refused while the live mode is inherited, before the provider call and again
@@ -1171,14 +1171,19 @@ of the payment source reader). Otherwise the answer is `conflict` with
   answered `conflict` with `workspace_payments_unconfigured`. The workspace's own
   rows are neither changed nor deleted.
 
-**Back to the workspace** needs the workspace's own key of that mode and its
-own signing secret to decrypt, its endpoint id to be stored
-(`workspace_payments_unconfigured` otherwise), a usable organization key of
-that mode (`organization_payments_unconfigured` otherwise) and the same-account
-proof above. There is no way back for a workspace without its own configuration
-on the same account: it first configures its own Stripe on that account with
-`stripe configure`, which stays allowed while it inherits, and then switches
-back.
+Before either a fresh or proven switch to the organization, its own key must
+retrieve its stored endpoint at Stripe: it must be enabled, belong to that
+organization and mode, point to this deployment's organization webhook URL, and
+subscribe to every required event. A failed check is
+`organization_payments_unconfigured`; the provider call is outside the transaction.
+
+**Back to the workspace** needs no same-account proof when the same fresh-switch
+check finds no provider objects of that mode and no recent session-less checkout.
+This also permits returning to an unconfigured workspace. With provider objects,
+it needs the workspace's own key and signing secret to decrypt, a readable
+endpoint id, a usable organization key of that mode and the same-account proof
+above. If needed, first run `stripe configure` on that account; it stays allowed
+while the workspace inherits.
 
 An unreachable provider, a provider error other than the classified missing
 endpoint, or a malformed successful response to the proof yields
@@ -1208,9 +1213,9 @@ with those the decision was made on; any difference
 answers `conflict` with `configuration_changed`. A request whose snapshot showed
 the requested source in force made no proof and no readiness check, so it never
 reaches the decision. A decision without a proof that finds an own credential of
-the mode, or a way back without a proof, answers `configuration_changed` as
-well. A fresh switch checks for payment objects and recent session-less
-snapshots inside this transaction. If the switch can proceed, it samples the
+the mode when switching to the organization answers `configuration_changed`.
+An unproven switch in either direction checks for payment objects and recent
+session-less snapshots inside this transaction. If the switch can proceed, it samples the
 database clock under the lock. The logical switch time starts at that sample;
 if it would not be later than the previous switch for this workspace and mode,
 it is set to one millisecond after that switch. Both audit entries use the
@@ -1252,8 +1257,8 @@ grant commits. Every other workspace adopts as before.
 
 - No workspace-wide gate around checkout, coupons and adoption. Webhook
   application and switching use a lock scoped to one workspace and mode.
-- No way back without the workspace's own configuration on the same account,
-  and no move of a workspace between different accounts.
+- No move of provider objects between different accounts. A workspace without
+  provider objects can return without configuring the same account.
 - No Studio screen and no translation string.
 - Adoption cursors are not redacted; adoption is refused instead.
 - A workspace configuration that uses the organization's own key is not refused.
@@ -1292,12 +1297,18 @@ delivery that reaches it. An eligible delivery can only affect the workspace's
 own records. Its provider writes are the cancellation of a subscription for
 that workspace's own order and, when a paid order is canceled because its
 product sold out, the refund of that order's payment, which the refund worker
-makes later with the current payment configuration. That configuration
-reaches the same Stripe account: the workspace endpoint needs the switch's
-same-account proof, and every switch back to the workspace requires that
-proof. Workspace staff can use the current payment configuration to cancel
+makes later with the current payment configuration. The same-account proof
+shows only that the keys used at the time of the proof could both access the
+workspace endpoint; it does not establish where older objects were created or
+the origin of the stored signing secret. An empty workspace may return without
+that proof, and later credential changes are not covered by it. Workspace staff can use the current payment configuration to cancel
 such a subscription by removing a member, and owners and admins can refund
 such an order. Only a workspace owner can set the workspace signing secret.
+
+A refused delivery gets a success status, so Stripe lists it as delivered;
+operators can find its event id in `[stripe-webhook] inherited-source` or
+`[organization-stripe-webhook] inactive-source` log lines ending in
+`event=<id> type=<type>` and use the resend guidance below.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the
@@ -1329,21 +1340,27 @@ inheriting workspace then stay undelivered until Stripe stops retrying (for up
 to three days in live mode and three times over a few hours in a sandbox,
 according to Stripe's [webhook documentation](https://docs.stripe.com/webhooks)).
 Before such a retreat every inheriting workspace is switched back, which needs
-its own configuration on the same account, or the retreat is not made. Check
+its own configuration on the same account when provider objects exist, or the
+retreat is not made. Check
 the provider's delivery log and reconcile outstanding deliveries before the
 retreat, as for a key replacement.
 
 ### Known limitations
 
-- Switching back needs both keys to reach the workspace's own endpoint. If that
+- Switching back with provider objects needs both keys to reach the workspace's own endpoint. If that
   endpoint was deleted at the provider, the workspace runs `stripe configure`
   again on the same account first.
 - The proof shows that both keys reach the same account now. It does not show
   where payment objects older than the workspace's current key were created.
-- The proof cannot verify the stored signing secret: the provider returns an
-  endpoint's secret only when the endpoint is created. A stored secret that is
-  not the endpoint's lets the switch back succeed while the workspace webhook
-  refuses the endpoint's signatures.
+- The same-account proof covers both keys' access to the workspace endpoint,
+  not the origin of its separately stored signing secret: Stripe returns that
+  secret only when creating the endpoint. During the less-than-60-minute grace
+  window, the previous workspace route trusts that stored secret without
+  confirming the event on the active account, because the payment port has no
+  event-by-id read with an explicit active-source key. A forged delivery signed
+  by that secret can affect only the workspace whose signing secret signed it.
+  A stored secret that is not the endpoint's can also let a switch back succeed
+  while the workspace webhook refuses the endpoint's signatures.
 - A change made at the provider to the endpoint between the proof and the
   commit (disabling it, changing its address or events, deleting it) is not
   seen; the transaction compares only the stored rows.
@@ -1418,9 +1435,10 @@ marker that operators can search for or attach a log-drain alert to:
 `[payment-webhook-rejected] tenant=<id> event=<id> type=<type> reason=<code>`.
 After the row is written, an outbox that refuses the staff e-mail logs
 `... staff e-mail not queued ...`; the next delivery of the event queues it
-again. The row, its resolution, the staff e-mail and the test receipt are
-written in one transaction. When one of these writes throws, none of them is
-kept and both webhook endpoints log
+again. The rejection record or its resolution commits before the staff
+notification is attempted; a recipient lookup or outbox failure cannot roll
+that record back. The test receipt is written separately. A failure is logged
+by both webhook endpoints as
 `[stripe-webhook] could not record outcome tenant=<id> event=<id>` without the
 error. A refusal still makes Stripe retry, and the retry records the row again.
 After an acceptance Stripe does not retry, so a failed resolution is not

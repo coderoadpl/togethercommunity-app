@@ -14,6 +14,7 @@ const unlinkedMode: WorkspacePaymentModeSnapshot = {
 };
 
 export const unlinkedWorkspacePaymentSources: WorkspacePaymentSourceRepository = {
+  freshSwitchRefusal: async () => null,
   read: async () => ({ workspaceSlug: null, organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
   readInOrganization: async () => null,
   change: async (_tenantId, input) => ({ status: input.source === 'workspace' ? 'unchanged' : 'not_in_organization' }),
@@ -38,9 +39,9 @@ export const createStripeWebhookSourceFake = (
   restrictedKey: () => StoredSecretEnvelope | null = () => null,
 ): StripeWebhookSourcePort => ({
   read,
-  inspect: async (tenantId, mode, decide) => decide({ state: await read(tenantId, mode), restrictedKey: restrictedKey() }),
-  recheckAndRun: async (tenantId, mode, admits, action) => {
-    if (!admits(await read(tenantId, mode))) return { admitted: false };
+  inspect: async (tenantId, mode, decide, organizationId) => decide({ state: await read(tenantId, mode, organizationId), restrictedKey: restrictedKey() }),
+  recheckAndRun: async (tenantId, mode, admits, action, organizationId) => {
+    if (!admits(await read(tenantId, mode, organizationId))) return { admitted: false };
     const key = restrictedKey();
     return { admitted: true, value: await action(dependencies()), restrictedKey: key };
   },

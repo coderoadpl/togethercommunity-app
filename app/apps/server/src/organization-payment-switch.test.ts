@@ -57,6 +57,10 @@ beforeAll(async () => {
       const path = new URL(request.url).pathname;
       calls.push({ authorization: request.headers.get('authorization'), method: request.method, path });
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } });
+      if (request.method === 'GET' && path === '/v1/webhook_endpoints/we_organization_switch') {
+        return json({ id: 'we_organization_switch', object: 'webhook_endpoint', livemode: true, metadata: { organizationId: 'org-1' },
+          status: 'enabled', url: `${baseUrl}/api/webhooks/stripe-organization/org-1`, enabled_events: [...STRIPE_WEBHOOK_EVENTS] });
+      }
       if (request.method === 'GET' && path === `/v1/webhook_endpoints/${sharedEndpoint}`) {
         return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, ...healthyEndpointFor('shared') });
       }
@@ -188,7 +192,8 @@ const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
 describe('switching the payment source end to end', () => {
   it('lets a fresh workspace take payments through the organization', async () => {
     expect(await switchSource('fresh', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' }]);
+    calls.length = 0;
     const event = await checkout('fresh', 'fresh-buyer@example.test');
     expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' }]);
     expect(await deliver('organization', 'fresh', event)).toEqual(processed(true));
@@ -455,6 +460,7 @@ describe('switching the payment source end to end', () => {
     calls.length = 0;
     expect(await switchSource('shared', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([
+      { authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' },
       { authorization: `Bearer ${organizationKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);
@@ -494,7 +500,7 @@ describe('switching the payment source end to end', () => {
     })).toMatchObject({ ok: true });
     const appDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() }, dispatchOrderRefunds: vi.fn() };
     expect(await deliver('workspace', 'shared', soldOut, appDeps)).toEqual(processed(false));
-    expect(appDeps.logger.error).toHaveBeenCalledExactlyOnceWith('[stripe-webhook] inherited-source tenant=shared mode=live');
+    expect(appDeps.logger.error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] inherited-source tenant=shared mode=live event=${z.object({ id: z.string() }).parse(JSON.parse(soldOut)).id} type=checkout.session.completed`);
     expect(await ordersOf('shared')).toHaveLength(before + 2);
     expect(await refundJobsOf('shared')).toEqual([]);
     expect(appDeps.dispatchOrderRefunds).not.toHaveBeenCalled();

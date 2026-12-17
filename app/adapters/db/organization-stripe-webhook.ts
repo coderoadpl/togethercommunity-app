@@ -6,6 +6,8 @@ import type { Db } from './client.js';
 import { members, memberSubscriptions, orders, providerCustomerOwners, tenants } from './schema.js';
 
 export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStripeWebhookReader => ({
+  isLinked: async (tenantId, organizationId) => (await db.select({ id: tenants.id }).from(tenants)
+    .where(and(eq(tenants.id, tenantId), eq(tenants.organizationId, organizationId)))).length === 1,
   findOwners: async (organizationId, mode, ids, eligible) => {
     const inScope = eq(tenants.organizationId, organizationId);
     const eligibleIds = async (rows: { id: string }[]) => {

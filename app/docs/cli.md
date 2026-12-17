@@ -1154,12 +1154,15 @@ pnpm --silent run cli --json tenant config-source list
 owners may, and not while the organization is suspended. The workspace is named
 by its slug among the organization's workspaces. `tenant config-source set`
 switches a mode of the active workspace back to its own configuration; only a
-direct owner of the workspace may, also while the organization is suspended,
+direct owner with a verified e-mail address may, also while the organization is suspended,
 and `--source` accepts only `workspace`. With `--json`, both return
 `{ "changed": true }` in `data` after a switch and `{ "changed": false }` when
 the source was already in force. In human output they print
 `payment source switched` or `payment source already in force`.
-Both require a session, never a key, and take no credential.
+Both require a session, never a key, and take no credential. Returning to the
+workspace needs no same-account proof when the fresh-switch check finds no
+provider objects of that mode and no recent session-less checkout; otherwise
+the workspace must configure its own endpoint on the same account first.
 
 A switch is refused with `conflict` and one of these reasons, printed on stderr
 in human mode and in `error.details.reason` in JSON mode:

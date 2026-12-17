@@ -1122,7 +1122,7 @@ describe('verifyWebhookEvent', () => {
     expect(admitProviderLookup).not.toHaveBeenCalled();
     expect(await api.payment.verifyWebhookEvent({ ...input,
       signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
-    })).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    })).toMatchObject({ ok: true, value: { providerLookupRefused: true } });
     expect(admitProviderLookup).toHaveBeenCalledOnce();
     expect(api.requests).toEqual([]);
   });
@@ -2061,7 +2061,7 @@ const termsCheckout = {
   successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
 };
 it.each(['missing', 'error'] as const)('redacts provider credentials from checkout and %s probe diagnostics', async (status) => {
-  const cause = new Error('Keys sk_live_FixtureAlpha rk_live_FixtureBeta sk_test_FixtureGamma were rejected');
+  const cause = new Error('Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected');
   const refundFailure = status === 'missing' ? Object.assign(new Error(cause.message), { code: 'permission_denied' }) : cause;
   const detail = 'Keys [credential] [credential] [credential] were rejected';
   const client = new Stripe('rk_live_unused', {
@@ -2075,7 +2075,9 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
     resolver: { resolve: async () => ok('rk_live_unused') }, clientFactory: () => client,
   }));
 
-  expect(await payment.createCheckoutSession(termsCheckout)).toEqual(err(validation(`Stripe rejected the checkout request: ${detail}`)));
+  const checkoutResult = await payment.createCheckoutSession(termsCheckout);
+  expect(checkoutResult).toEqual(err(validation(`Stripe rejected the checkout request: ${detail}`)));
+  expect(JSON.stringify(checkoutResult)).not.toMatch(/candidate_private|next-tail|end-tail/);
   expect(await payment.probeStripePermissions?.({ tenantId: 'tenant-a', mode: 'live', origin: 'https://example.test' }))
     .toMatchObject({ ok: true, value: expect.arrayContaining([
       { resource: 'Webhook Endpoints', permission: 'write', status: 'error', detail },

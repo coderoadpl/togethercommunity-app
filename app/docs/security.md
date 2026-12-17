@@ -627,11 +627,15 @@ again. Removal is refused for an inherited mode. These operations do not write
 workspace secrets, select a source, or change workspace webhook verification.
 The organization webhook is authorized by its signing secret, not a session or
 application key. Signature verification precedes workspace resolution and any
-provider lookup. All signed workspace ids must agree and identify a linked
-workspace inheriting the selected mode. With no workspace metadata, stored
-ownership is restricted to this organization's inheriting workspaces and must
-identify exactly one. An unresolved event is acknowledged without workspace
-writes. The current secret and the unexpired previous secret are accepted;
+provider lookup. All signed workspace ids must agree and identify a workspace
+currently linked to the route's organization; this link is checked before any
+tenant read, lock or workspace credential lookup. Admission and fulfillment
+rechecks scope their SQL to that organization and accept its current source or
+valid organization-route grace after a return to the workspace. Without
+workspace metadata, stored ownership supplies candidates only from this
+organization and mode; source eligibility filters them until at most two are
+accepted, and exactly one must remain. An unresolved event is acknowledged
+without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit
 organization key, while the workspace webhook retains its own key and secret.
@@ -654,7 +658,7 @@ configuration. The organization side checks the workspace's link to the
 organization before it reads any of the workspace's credential rows.
 
 A switch never trusts a request value about the provider account. The
-same-account proof retrieves the workspace's stored webhook endpoint with the
+same-account proof, when required, retrieves the workspace's stored webhook endpoint with the
 organization's stored key and with the workspace's stored key, before the
 transaction, and accepts it only with this workspace's id, no organization id,
 the requested mode, an enabled status, this workspace's webhook address built

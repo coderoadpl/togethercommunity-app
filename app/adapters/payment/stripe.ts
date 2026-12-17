@@ -471,6 +471,11 @@ const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
   });
 };
 
+const withoutCredential = (cause: unknown, credential: string): string => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return credential.length === 0 ? message : message.replaceAll(credential, '[credential]');
+};
+
 const PROBE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 // Several times every published minimum charge, including after conversion to the account's settlement currency.
@@ -565,7 +570,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
 
   const confirmChargeRefund = async (
     charge: StripeCharge, event: Stripe.Event, input: Parameters<PaymentProvider['verifyWebhookEvent']>[0],
-  ): Promise<PaymentRefundCoverage> => {
+  ): Promise<PaymentRefundCoverage | 'source_refused'> => {
     const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
     const { amountCents, amountRefundedCents } = coverage;
     const { tenantId, mode, credentialSource } = input;
@@ -573,7 +578,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       charge.id.length === 0 || amountCents === null || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountRefundedCents !== amountCents) return coverage;
     if ((event.account !== undefined && (typeof event.account !== 'string' || event.account.length === 0)) ||
       (event.context !== undefined && (typeof event.context !== 'string' || event.context.length === 0))) return coverage;
-    if (input.admitProviderLookup !== undefined && !await input.admitProviderLookup()) return coverage;
+    if (input.admitProviderLookup !== undefined && !await input.admitProviderLookup()) return 'source_refused';
     const warn = ({ errorClass, errorCode, message }: RefundLookupDiagnostic): PaymentRefundCoverage => {
       console.warn(`[stripe-refund-lookup] tenant=${logSafeId(tenantId)} event=${logSafeId(event.id)} charge=${logSafeId(charge.id)} errorClass=${errorClass} errorCode=${errorCode} message=${message}`);
       return coverage;
@@ -733,7 +738,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
       try {
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
-        return ok({ accessible: organizationEndpointMatches(endpoint, input) });
+        if (input.webhookUrl === undefined) return ok({ accessible: organizationEndpointMatches(endpoint, input) });
+        const parsed = stripeWebhookEndpointProofSchema.safeParse(endpoint);
+        return ok({ accessible: parsed.success && organizationEndpointMatches(endpoint, input)
+          && parsed.data.status === 'enabled' && parsed.data.url === input.webhookUrl
+          && STRIPE_WEBHOOK_EVENTS.every((type) => parsed.data.enabled_events.includes(type)) });
       } catch (cause) {
         return webhookEndpointMissing(cause)
           ? ok({ accessible: false })
@@ -876,7 +885,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         }
         return ok({ webhookEndpointId: endpoint.id, webhookSecret: endpoint.secret });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected webhook registration', cause));
+        return err(asDiagnostic('Stripe rejected webhook registration', withoutCredential(cause, input.restrictedKey)));
       }
     },
     deleteWebhookEndpoint: async (input) => {
@@ -884,7 +893,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await createClient(input.restrictedKey).webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
       } catch (cause) {
-        return err(asDiagnostic('Stripe rejected webhook cleanup', cause));
+        return err(asDiagnostic('Stripe rejected webhook cleanup', withoutCredential(cause, input.restrictedKey)));
       }
     },
     test: async (input) => {
@@ -955,7 +964,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
           return err(stripeTermsUrlMissing());
         }
-        return err(asDiagnostic('Stripe rejected the checkout request', cause));
+        return err(asDiagnostic('Stripe rejected the checkout request', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     expireCheckoutSession: async (input, credential) => {
@@ -965,7 +974,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await client.value.checkout.sessions.expire(input.sessionId);
         return ok({ expired: true });
       } catch (cause) {
-        return err(asDiagnostic('Stripe could not expire the session', cause));
+        return err(asDiagnostic('Stripe could not expire the session', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     cancelSubscription: async (input, credential) => {
@@ -982,7 +991,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (stripeCancelAlreadySettled(cause)) {
           return ok({ canceled: true, alreadySettled: true });
         }
-        return err(asDiagnostic('Stripe could not cancel the subscription', cause));
+        return err(asDiagnostic('Stripe could not cancel the subscription', credential === undefined ? cause : withoutCredential(cause, credential.restrictedKey)));
       }
     },
     createRefund: async (input) => {
@@ -1041,7 +1050,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           input.webhookSecret,
         );
       } catch (cause) {
-        return err(asDiagnostic('Stripe webhook signature verification failed', cause));
+        return err(asDiagnostic('Stripe webhook signature verification failed', withoutCredential(cause, input.webhookSecret)));
       }
       const ownership = stripeWebhookOwnershipSchema.safeParse(event.data.object);
       if (!ownership.success) return err(validation('Stripe event ownership metadata is invalid'));
@@ -1101,15 +1110,19 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       if (event.type === 'charge.refunded') {
         const charge = stripeChargeObjectSchema.safeParse(object);
-        if (charge.success) return ok({
-          ...bareEvent,
-          adjustment: {
-            chargeId: charge.data.id,
-            paymentIntentId: idOrNull(charge.data.payment_intent),
-            invoiceId: idOrNull(charge.data.invoice),
-            refund: await confirmChargeRefund(charge.data, event, input),
-          },
-        });
+        if (charge.success) {
+          const refund = await confirmChargeRefund(charge.data, event, input);
+          if (refund === 'source_refused') return ok({ ...bareEvent, providerLookupRefused: true });
+          return ok({
+            ...bareEvent,
+            adjustment: {
+              chargeId: charge.data.id,
+              paymentIntentId: idOrNull(charge.data.payment_intent),
+              invoiceId: idOrNull(charge.data.invoice),
+              refund,
+            },
+          });
+        }
       }
       if (event.type === 'charge.dispute.created') {
         const mapped = toDisputeEvent(event.id, object);

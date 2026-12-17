@@ -56,7 +56,7 @@ const workspaceKey = alias(tenantSecrets, 'workspace_key');
 const workspaceWebhookSecret = alias(tenantSecrets, 'workspace_webhook_secret');
 const workspaceEndpointId = alias(tenantSecrets, 'workspace_endpoint_id');
 
-export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mode: StripeMode, observeSwitch: boolean) => {
+export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mode: StripeMode, observeSwitch: boolean, organizationId?: string) => {
   const keys = WORKSPACE_STRIPE_KEYS[mode];
   const latest = paymentSwitchRows(db, tenantId, mode, tenants.organizationId).as('latest_switch');
   const link = paymentLinkRevisionRows(db, tenantId).as('payment_link');
@@ -79,7 +79,8 @@ export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mod
     .leftJoin(workspaceWebhookSecret, and(eq(workspaceWebhookSecret.tenantId, tenants.id), eq(workspaceWebhookSecret.key, keys.webhookSecret)))
     .leftJoin(workspaceEndpointId, and(eq(workspaceEndpointId.tenantId, tenants.id), eq(workspaceEndpointId.key, keys.endpointId)))
     .leftJoinLateral(latest, observeSwitch ? sql`true` : sql`false`)
-    .leftJoinLateral(link, observeSwitch ? sql`true` : sql`false`).where(eq(tenants.id, tenantId));
+    .leftJoinLateral(link, observeSwitch ? sql`true` : sql`false`).where(and(eq(tenants.id, tenantId),
+      organizationId === undefined ? undefined : eq(tenants.organizationId, organizationId)));
   return row;
 };
 
@@ -206,6 +207,7 @@ export const lockWorkspacePaymentMode = (
 export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspacePaymentSourceRepository => {
   const waitMs = lockWaitMs(options.lockWaitMs);
   return {
+    freshSwitchRefusal: (tenantId, mode, since) => freshSwitchRefusal(db, tenantId, mode, since),
     read: (tenantId) => db.transaction(async (tx) => snapshotOf(tx, tenantId, await workspaceOf(tx, tenantId)), SNAPSHOT),
     readInOrganization: (tenantId, organizationId) => db.transaction(async (tx) => {
       const workspace = await workspaceOf(tx, tenantId);
@@ -252,7 +254,10 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
           updatedAt: at, updatedByUserId: input.actor.userId,
         });
       } else {
-        if (!input.sameAccountProven) return { status: 'configuration_changed' } as const;
+        if (!input.sameAccountProven) {
+          const refusal = await freshSwitchRefusal(tx, tenantId, input.mode, input.checkoutInFlightSince);
+          if (refusal !== null) return { status: refusal } as const;
+        }
         await tx.delete(tenantConfigSources).where(sourceRow(tenantId, input.mode));
       }
       const group = paymentGroupOfStripeMode(input.mode);

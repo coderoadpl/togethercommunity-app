@@ -40,10 +40,11 @@ import type {
 } from '../ports.js';
 import { minutesBefore } from '../time.js';
 import { workspaceStripeWebhookUrl } from './configure-stripe.js';
+import { organizationStripeWebhookUrl } from './organization-stripe.js';
 
 export interface WorkspacePaymentSourceDeps extends TenantUrlDeps {
   workspacePaymentSources: WorkspacePaymentSourceRepository;
-  payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'>;
+  payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'>;
   secretCrypto: Pick<SecretCrypto, 'decrypt'>;
   clock: Clock;
   ids: IdGenerator;
@@ -104,7 +105,7 @@ const holdsOwnCredential = (evidence: WorkspacePaymentModeSnapshot['evidence']):
 
 const prepareProof = async (
   deps: WorkspacePaymentSourceDeps,
-  workspace: { tenantId: string; slug: string | null },
+  workspace: { tenantId: string; slug: string | null; organizationId: string | null },
   mode: StripeMode,
   source: PaymentSourceChoice,
   state: WorkspacePaymentModeSnapshot,
@@ -115,9 +116,21 @@ const prepareProof = async (
   const endpointId = decrypted(deps.secretCrypto, evidence.workspaceEndpointId);
   if (source === 'organization') {
     if (!organizationReady(deps.secretCrypto, state, mode) || organizationKey === null) return err(refusal('organization_payments_unconfigured'));
+    const check = deps.payment.checkOrganizationWebhookEndpoint;
+    if (check === undefined || workspace.organizationId === null || evidence.organizationEndpoint === null) {
+      return err(refusal('organization_payments_unconfigured'));
+    }
+    const endpoint = await check({ organizationId: workspace.organizationId, restrictedKey: organizationKey, mode,
+      webhookEndpointId: evidence.organizationEndpoint.endpointId,
+      webhookUrl: organizationStripeWebhookUrl(deps.appBaseUrl, workspace.organizationId, mode) });
+    if (!endpoint.ok || !endpoint.value.accessible) return err(refusal('organization_payments_unconfigured'));
     if (!holdsOwnCredential(evidence)) return ok(false);
     if (workspaceKey === null || endpointId === null) return err(refusal('workspace_payments_unconfigured'));
   } else {
+    const freshRefusal = await deps.workspacePaymentSources.freshSwitchRefusal(workspace.tenantId, mode,
+      minutesBefore(deps.clock.nowIso(), CHECKOUT_IN_FLIGHT_WINDOW_MINUTES));
+    if (freshRefusal === null) return ok(false);
+    if (freshRefusal === 'checkout_in_progress') return err(refusal(freshRefusal));
     if (!workspaceReady(deps.secretCrypto, state, mode) || workspaceKey === null || endpointId === null) {
       return err(refusal('workspace_payments_unconfigured'));
     }
@@ -149,7 +162,7 @@ const changeSource = async (
   const state = snapshot.modes[input.mode];
   let sameAccountProven = false;
   if (state.source !== input.source) {
-    const proof = await prepareProof(deps, { tenantId, slug: snapshot.workspaceSlug }, input.mode, input.source, state);
+    const proof = await prepareProof(deps, { tenantId, slug: snapshot.workspaceSlug, organizationId: snapshot.organization?.id ?? null }, input.mode, input.source, state);
     if (!proof.ok) return proof;
     sameAccountProven = proof.value;
   }

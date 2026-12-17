@@ -160,7 +160,8 @@ describe('workspace payment source repository', () => {
     await target.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: workspaceOwner, role: 'owner' });
     let next = 0;
     const proofs: Array<{ restrictedKey: string; webhookEndpointId: string; webhookUrl: string; tenantId: string; mode: StripeMode }> = [];
-    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+      checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
       checkWorkspaceWebhookEndpoint: async (input) => { proofs.push(input); return ok({ accessible: true }); },
     };
     const repository = createWorkspacePaymentSourceRepository(target.db, options);
@@ -245,6 +246,22 @@ describe('workspace payment source repository', () => {
       expect(await h.repository.read('missing-workspace')).toMatchObject({ organization: null, modes: { live: { source: 'workspace' }, test: { source: 'workspace' } } });
     });
 
+    it('scopes webhook snapshots and fulfillment rechecks to the route organization in SQL', async () => {
+      const h = await harness();
+      const other = await harness();
+      await other.configureOrganization('live');
+      await other.configureWorkspace('live');
+      const source = createStripeWebhookSourcePort(h.target.db);
+      expect(await source.read(other.tenantId, 'live', other.org)).not.toBeNull();
+      expect(await source.read(other.tenantId, 'live', h.org)).toBeNull();
+      expect(await source.inspect(other.tenantId, 'live', (snapshot) => snapshot, h.org))
+        .toEqual({ state: null, restrictedKey: null });
+      const apply = vi.fn(async () => 'applied');
+      expect(await source.recheckAndRun(other.tenantId, 'live', (state) => state !== null, apply, h.org))
+        .toEqual({ admitted: false });
+      expect(apply).not.toHaveBeenCalled();
+    });
+
     it('reads no credentials for a workspace of another organization', async () => {
       const h = await harness();
       const other = await harness();
@@ -267,6 +284,40 @@ describe('workspace payment source repository', () => {
         await pool.end();
       }
     });
+  });
+
+  it('keeps a paid checkout rejection committed when the staff outbox throws and counts the retry', async () => {
+    const h = await harness();
+    const { db } = h.target;
+    const base = createLegacyCheckoutHarness();
+    const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+    const enqueue = vi.fn(async () => { throw new Error('Outbox unavailable'); });
+    const deps = {
+      ...base.webhookDeps,
+      tenantAccess: { listStaffForTenant: async () => [{ userId: h.workspaceOwner, email: 'owner@example.test', staffRole: 'owner' as const, language: null }] },
+      emailOutbox: { ...base.webhookDeps.emailOutbox, enqueue },
+      paymentEventRejections: createPaymentEventRejectionRepository(db),
+    };
+    const event: PaymentWebhookEvent = {
+      id: 'evt_rejected_checkout', type: 'checkout.session.completed', objectId: null, mode: 'live', livemode: true,
+      checkoutSession: { email: 'buyer@example.test', subscriptionId: null, paymentStatus: 'paid', metadata: {
+        tenantId: h.tenantId, productId: null, priceId: null, memberEmail: null, language: null,
+      } },
+    };
+    const source = createStripeWebhookSourcePort(db);
+    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto: crypto,
+      stripeWebhookSource: { ...source, run: (tenantId, mode, operation, organizationId) => source.run(tenantId, mode, (tx) => {
+        if (tx.tenantReaders === undefined) throw new Error('Missing transaction readers');
+        return operation({ ...tx, emailOutbox: { ...tx.emailOutbox, enqueue },
+          tenantReaders: { ...tx.tenantReaders, tenantAccess: deps.tenantAccess } });
+      }, organizationId) } };
+    for (const attempts of [1, 2]) {
+      expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id)))
+        .toMatchObject([{ eventId: event.id, attempts, resolvedAt: null }]);
+    }
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(base.errors).toContain(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
   });
 
   describe('webhook source grace', () => {
@@ -392,7 +443,7 @@ describe('workspace payment source repository', () => {
         expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id))).toEqual([]);
         expect(await paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: 'paid' });
         expect(await tenantSecrets.findByKey(tenant.id, 'stripe.testLastEventAt')).toBeNull();
-        expect(errors).toEqual(Array.from({ length: 2 }, () => `[organization-stripe-webhook] inactive-source tenant=${tenant.id} mode=test`));
+        expect(errors).toEqual(Array.from({ length: 2 }, () => `[organization-stripe-webhook] inactive-source tenant=${tenant.id} mode=test event=${event.id} type=${event.type}`));
       } finally {
         await second.end();
       }
@@ -432,7 +483,7 @@ describe('workspace payment source repository', () => {
   });
 
   describe('switching to the organization', () => {
-    it('switches a fresh workspace with both audit rows, repeats without writing and back through the proof', async () => {
+    it('switches an empty workspace in both directions without provider proof and repeats without writing', async () => {
       const h = await harness();
       await h.configureOrganization('live');
       expect(await h.switchTo('organization')).toEqual(changed);
@@ -453,8 +504,9 @@ describe('workspace payment source repository', () => {
       expect(after.tenantAudits[0]?.at).toBe(after.organizationAudits[0]?.at);
       expect(await h.switchTo('organization')).toEqual(unchanged);
       expect(await h.state()).toEqual(after);
-      expect(await h.switchTo('workspace')).toEqual(conflict('workspace_payments_unconfigured'));
-      expect(await h.state()).toEqual(after);
+      expect(await h.switchTo('workspace')).toEqual(changed);
+      expect(h.proofs).toEqual([]);
+      expect((await h.state()).sources).toEqual([]);
       const rows = JSON.stringify(after);
       expect(rows).not.toMatch(/rk_|whsec_|we_/);
     });
@@ -664,7 +716,7 @@ describe('workspace payment source repository', () => {
           checkoutSessionId: 'cs_refused', reasonCode: 'not_found', reasonMessage: 'Refused', firstSeenAt: at, lastSeenAt: at });
       }, ['live']],
       ['a checkout consent capture of a provider session', async (h) => {
-        await h.target.db.execute(sql`insert into checkout_consent_captures (id, tenant_id, capture, created_at) values (${'stripe:cs_consent'}, ${h.tenantId}, '{}'::jsonb, ${at})`);
+        await h.target.db.execute(sql`insert into checkout_consent_captures (id, tenant_id, capture, created_at) values (${`stripe:cs_consent_${h.tenantId}`}, ${h.tenantId}, '{}'::jsonb, ${at})`);
       }, both],
       ['an adopted subscription event', async (h) => {
         const memberId = await member(h);
@@ -687,6 +739,19 @@ describe('workspace payment source repository', () => {
           expect(result).toEqual(changed);
         }
       }
+    });
+
+    it.each(cases)('requires proof on restore for %s in the affected modes', async (_name, arrange, blocked, reason = 'provider_objects_present') => {
+      const h = await harness();
+      for (const mode of MODES) await h.inherit(mode);
+      await arrange(h);
+      for (const mode of MODES) {
+        const result = await h.restore(mode);
+        expect(result).toEqual(blocked.includes(mode)
+          ? conflict(reason === 'checkout_in_progress' ? reason : 'workspace_payments_unconfigured')
+          : changed);
+      }
+      expect(h.proofs).toEqual([]);
     });
 
     it('ignores a fresh session-less checkout snapshot in another workspace', async () => {
@@ -725,6 +790,7 @@ describe('workspace payment source repository', () => {
       const h = await harness(defaultTarget(), { status: 'suspended' });
       await h.configureOrganization('live');
       await h.inherit('live');
+      await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_existing', type: 'invoice.paid', objectId: 'in_existing', processedAt: at });
       expect(await h.restore()).toEqual(conflict('workspace_payments_unconfigured'));
       await h.configureWorkspace('live');
       expect(await h.restore()).toEqual(changed);
@@ -774,7 +840,8 @@ describe('workspace payment source repository', () => {
         await h.configureOrganization('live');
         await h.configureWorkspace('live');
         let calls = 0;
-        const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+        const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+          checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
           checkWorkspaceWebhookEndpoint: async () => {
             if (calls++ !== failing) return ok({ accessible: true });
             return outcome === 'error' ? err(validation('rk_live_private')) : ok({ accessible: false });
@@ -794,7 +861,8 @@ describe('workspace payment source repository', () => {
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
       let calls = 0;
-      const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+      const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+        checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
         checkWorkspaceWebhookEndpoint: async () => {
           if (calls++ !== failing) return ok({ accessible: true });
           throw new Error('adapter defect');
@@ -819,9 +887,13 @@ describe('workspace payment source repository', () => {
           const h = await harness();
           await h.configureOrganization('live');
           await h.configureWorkspace('live');
-          if (direction === 'workspace') await h.inherit('live');
+          if (direction === 'workspace') {
+            await h.inherit('live');
+            await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_existing', type: 'invoice.paid', objectId: 'in_existing', processedAt: at });
+          }
           const before = await h.state();
-          const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+          const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+          checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
             checkWorkspaceWebhookEndpoint: async () => { await replace(h); return ok({ accessible: true }); },
           };
           expect(await h.switchTo(direction, 'live', { payment })).toEqual(conflict('configuration_changed'));
@@ -848,7 +920,7 @@ describe('workspace payment source repository', () => {
       expect(result).toEqual(conflict('configuration_changed'));
       const after = await h.state();
       expect(after.sources).toEqual([]);
-      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: true, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: false, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     });
 
     it('refuses a request whose snapshot showed the workspace in force after a switch to the organization committed', async () => {

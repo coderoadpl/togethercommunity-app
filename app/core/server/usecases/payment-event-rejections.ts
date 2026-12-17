@@ -127,12 +127,12 @@ const hasLiveOrder = async (tenantId: string, checkoutSessionId: string | null, 
   checkoutSessionId !== null &&
   await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, { checkoutSession: checkoutSessionId }, 'live') !== null;
 
-export const recordStripeWebhookOutcome = async (
+const recordOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
   outcome: Result<{ processed: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
-): Promise<void> => {
+): Promise<PaymentEventRejection | undefined> => {
   if (!isLivePaidCheckout(event)) return;
   if (outcome.ok) {
     if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {
@@ -157,7 +157,18 @@ export const recordStripeWebhookOutcome = async (
     await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
     return;
   }
-  if (await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  return rejection;
+};
+
+export const recordStripeWebhookOutcome = async (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  event: PaymentWebhookEvent,
+  outcome: Result<{ processed: boolean }, AppError>,
+  deps: PaymentEventRejectionDeps,
+  runRecord: (operation: (transaction: PaymentEventRejectionDeps) => Promise<PaymentEventRejection | undefined>) => Promise<PaymentEventRejection | undefined> = (operation) => operation(deps),
+): Promise<void> => {
+  const rejection = await runRecord((transaction) => recordOutcome(tenant, event, outcome, transaction));
+  if (rejection !== undefined && await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
 };
 
 export const listPaymentEventRejections = async (

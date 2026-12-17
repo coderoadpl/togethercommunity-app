@@ -55,6 +55,7 @@ const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
     ...snapshot,
   };
   const repository: WorkspacePaymentSourceRepository = {
+    freshSwitchRefusal: async () => 'provider_objects_present',
     read: async (tenantId) => { events.push(`read:${tenantId}`); return state; },
     readInOrganization: async (tenantId, organizationId) => {
       events.push(`read:${tenantId}:${organizationId}`);
@@ -66,7 +67,8 @@ const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
       return { status: state.modes[input.mode].source === input.source ? 'unchanged' : 'changed' };
     },
   };
-  const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+  const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = {
+    checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
     checkWorkspaceWebhookEndpoint: async (input) => { events.push(`proof:${input.restrictedKey}`); proofs.push(input); return ok({ accessible: true }); },
   };
   let next = 0;
@@ -131,6 +133,22 @@ describe('organization-side payment source switch', () => {
     expect(h.changes[0]).toMatchObject({ source: 'organization', expectedSource: 'organization', sameAccountProven: false });
   });
 
+  it.each([false, true])('checks the organization endpoint before switching, with own credentials=%s', async (own) => {
+    for (const reason of ['missing', 'disabled', 'wrong URL']) {
+      const h = harness({ modes: { live: mode(own ? ownConfiguration() : {}), test: mode({}, 'workspace', 'test') } });
+      h.deps.payment.checkOrganizationWebhookEndpoint = async (input) => {
+        expect(input).toMatchObject({ organizationId: 'org-1', restrictedKey: 'rk_live_organization_private',
+          webhookEndpointId: 'we_organization_private', webhookUrl: 'https://app.example.test/api/webhooks/stripe-organization/org-1' });
+        expect(h.changes).toEqual([]);
+        return { ok: true, value: { accessible: reason.length === 0 } };
+      };
+      expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps))
+        .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_payments_unconfigured' } } });
+      expect(h.changes).toEqual([]);
+      expect(h.proofs).toEqual([]);
+    }
+  });
+
   it('passes the fresh path to the transaction without a proof', async () => {
     const h = harness();
     expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps)).toEqual(ok({ changed: true }));
@@ -169,14 +187,14 @@ describe('organization-side payment source switch', () => {
 
   it('lets an unexpected provider rejection reach the error seam', async () => {
     const h = harness({ modes: { live: mode(ownConfiguration()), test: mode({}, 'workspace', 'test') } });
-    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = { checkWorkspaceWebhookEndpoint: async () => { throw new Error('adapter defect'); } };
+    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint' | 'checkOrganizationWebhookEndpoint'> = { ...h.deps.payment, checkWorkspaceWebhookEndpoint: async () => { throw new Error('adapter defect'); } };
     await expect(switchOrganizationWorkspacePaymentSource(octx(), switchInput(), { ...h.deps, payment })).rejects.toThrow('adapter defect');
     expect(h.changes).toEqual([]);
   });
 
   it('answers unavailable when the provider adapter cannot prove an account', async () => {
     const h = harness({ modes: { live: mode(ownConfiguration()), test: mode({}, 'workspace', 'test') } });
-    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), { ...h.deps, payment: {} }))
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), { ...h.deps, payment: { checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }) } }))
       .toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
     expect(h.changes).toEqual([]);
   });
@@ -184,6 +202,17 @@ describe('organization-side payment source switch', () => {
 
 describe('workspace-side payment source switch', () => {
   const inherited = { modes: { live: mode(ownConfiguration(), 'organization'), test: mode({}, 'workspace', 'test') } };
+
+  it.each(['organization', 'workspace'] as const)('returns to an empty workspace source from the %s side without provider proof', async (side) => {
+    const h = harness({ modes: { live: mode({}, 'organization'), test: mode({}, 'workspace', 'test') } });
+    h.deps.workspacePaymentSources.freshSwitchRefusal = async () => null;
+    const result = side === 'workspace'
+      ? await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps)
+      : await switchOrganizationWorkspacePaymentSource(octx(), switchInput('workspace'), h.deps);
+    expect(result).toEqual(ok({ changed: true }));
+    expect(h.proofs).toEqual([]);
+    expect(h.changes[0]).toMatchObject({ sameAccountProven: false, source: 'workspace' });
+  });
 
   it('lets a direct owner switch back through the proof', async () => {
     const h = harness(inherited);

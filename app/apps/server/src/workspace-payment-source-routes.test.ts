@@ -39,7 +39,7 @@ const organizationPath = (organizationId: string, tenantId: string) =>
 beforeAll(async () => {
   database = await createTestDatabase('together_payment_source_routes_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-source-routes-test-secret-32-characters' }), { db: database.db, clock: { nowIso: () => at } });
-  deps.payment = { ...deps.payment, checkWorkspaceWebhookEndpoint: async () => { proofs++; return ok({ accessible: true }); } };
+  deps.payment = { ...deps.payment, checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }), checkWorkspaceWebhookEndpoint: async () => { proofs++; return ok({ accessible: true }); } };
   const db = database.db;
   await db.insert(organizations).values([
     { id: 'org-1', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at },
@@ -164,7 +164,7 @@ describe('workspace payment source routes', () => {
     expect(await stored()).toEqual(before);
     const proofsBefore = proofs;
     expect(await answer(await request('ws-owner', 'POST', API_PATHS.tenantConfigSourceSet, { body: live('workspace'), tenant: 'globex' }))).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(proofs - proofsBefore).toBe(2);
+    expect(proofs - proofsBefore).toBe(0);
     expect(await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') })).toEqual([]);
     const audits = await database.db.query.tenantAuditEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') });
     expect(audits).toEqual([expect.objectContaining({ kind: 'config_source.changed', actorUserId: 'ws-owner', reason: 'payments_live:organization->workspace' })]);

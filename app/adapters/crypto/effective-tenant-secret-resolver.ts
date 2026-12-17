@@ -21,8 +21,8 @@ export const createEffectiveTenantSecretResolver = (
     if (neverInherited.has(key) || !organizationKey.success) return workspaceSecrets.resolve(tenantId, key);
     const inherited = await config.findInheritedSecret(tenantId, organizationKey.data);
     if (inherited.source === 'workspace') return workspaceSecrets.resolve(tenantId, key);
-    // The retained workspace row may belong to another account, so a switched group never falls back to it.
     if (key.startsWith('ses.')) return err(notFound('Inherited SES is not available'));
+    // The retained workspace row may belong to another account, so a switched group never falls back to it.
     if (inherited.value === null) return err(notFound(`No "${key}" secret is configured for this tenant's organization`));
     const { ciphertext, iv, authTag } = inherited.value;
     return crypto.decrypt({ ciphertext, iv, authTag });

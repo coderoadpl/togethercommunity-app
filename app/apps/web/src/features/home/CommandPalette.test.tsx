@@ -82,7 +82,7 @@ describe('CommandPalette', () => {
 
   it('clears the previous member grant draft when the palette changes the member', async () => {
     const saved: unknown[] = [];
-    await renderPalette('owner', '/panel/members/m1', true);
+    const { router } = await renderPalette('owner', '/panel/members/m1?grant=1', true);
     server.use(http.post('/api/grants', async ({ request }) => {
       saved.push(await request.json());
       return HttpResponse.json({ ok: true, data: { memberId: 'm2', grantId: 'g2', renewed: false } });
@@ -90,13 +90,17 @@ describe('CommandPalette', () => {
     await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'Printed workbook' }));
     fireEvent.change(screen.getByLabelText(en.members.expiresOptional), { target: { value: '2027-01-01T12:00' } });
-    await userEvent.type(await openPalette(), 'Jordan');
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByRole('combobox', { name: en.commandPalette.trigger });
+    await userEvent.click(screen.getByRole('option', { name: en.members.grantProduct }));
     await userEvent.click(await screen.findByRole('option', { name: /Jordan Reader/ }));
-    await screen.findByRole('heading', { level: 1, name: secondMember.email });
-    expect(screen.getByRole('combobox', { name: en.members.productLabel })).toHaveTextContent(en.members.selectProduct);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/m2'));
+    expect(new URLSearchParams(router.state.location.searchStr).get('grant')).toBe('1');
+    const product = await screen.findByRole('combobox', { name: en.members.productLabel });
+    expect(product).not.toHaveTextContent('Printed workbook');
     expect(screen.getByLabelText(en.members.expiresOptional)).toHaveValue('');
     expect(screen.getByRole('button', { name: en.members.grant })).toBeDisabled();
-    await userEvent.click(screen.getByRole('combobox', { name: en.members.productLabel }));
+    await userEvent.click(product);
     await userEvent.click(await screen.findByRole('option', { name: 'Printed workbook' }));
     await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
     await waitFor(() => expect(saved).toEqual([{ memberId: 'm2', productId: 'product-1', expiresAt: null }]));

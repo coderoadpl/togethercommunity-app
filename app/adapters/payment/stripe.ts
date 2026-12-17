@@ -568,7 +568,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
 
   const confirmChargeRefund = async (
     charge: StripeCharge, event: Stripe.Event, input: Parameters<PaymentProvider['verifyWebhookEvent']>[0],
-  ): Promise<PaymentRefundCoverage> => {
+  ): Promise<PaymentRefundCoverage | 'source_refused'> => {
     const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
     const { amountCents, amountRefundedCents } = coverage;
     const { tenantId, mode, credentialSource } = input;
@@ -576,7 +576,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       charge.id.length === 0 || amountCents === null || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountRefundedCents !== amountCents) return coverage;
     if ((event.account !== undefined && (typeof event.account !== 'string' || event.account.length === 0)) ||
       (event.context !== undefined && (typeof event.context !== 'string' || event.context.length === 0))) return coverage;
-    if (input.admitProviderLookup !== undefined && !await input.admitProviderLookup()) return coverage;
+    if (input.admitProviderLookup !== undefined && !await input.admitProviderLookup()) return 'source_refused';
     const warn = ({ errorClass, errorCode, message }: RefundLookupDiagnostic): PaymentRefundCoverage => {
       console.warn(`[stripe-refund-lookup] tenant=${logSafeId(tenantId)} event=${logSafeId(event.id)} charge=${logSafeId(charge.id)} errorClass=${errorClass} errorCode=${errorCode} message=${message}`);
       return coverage;
@@ -1108,15 +1108,19 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       if (event.type === 'charge.refunded') {
         const charge = stripeChargeObjectSchema.safeParse(object);
-        if (charge.success) return ok({
+        if (charge.success) {
+          const refund = await confirmChargeRefund(charge.data, event, input);
+          if (refund === 'source_refused') return ok({ ...bareEvent, providerLookupRefused: true });
+          return ok({
           ...bareEvent,
           adjustment: {
             chargeId: charge.data.id,
             paymentIntentId: idOrNull(charge.data.payment_intent),
             invoiceId: idOrNull(charge.data.invoice),
-            refund: await confirmChargeRefund(charge.data, event, input),
+            refund,
           },
-        });
+          });
+        }
       }
       if (event.type === 'charge.dispute.created') {
         const mapped = toDisputeEvent(event.id, object);

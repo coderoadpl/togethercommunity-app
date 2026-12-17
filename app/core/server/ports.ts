@@ -1403,6 +1403,7 @@ export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
 }
 
 export interface PaymentWebhookEvent {
+  providerLookupRefused?: true;
   apiVersion?: string | null;
   foreignTenant?: true;
   tenantIds?: string[];

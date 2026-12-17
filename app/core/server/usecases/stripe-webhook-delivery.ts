@@ -39,6 +39,7 @@ export const applyStripeWebhookDelivery = async (
   const deliveryGuard = await admitStripeWebhookSource(tenant.id, admission);
   if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, verifiedEvent, admission, deps.logger);
   if (admission.endpoint.kind === 'organization' && tenant.status !== 'active') return err(notFound());
+  if (verifiedEvent.providerLookupRefused === true) return err(internal('Stripe refund verification must be retried'));
   const fulfillmentError = (error: AppError) => admission.endpoint.kind === 'workspace'
     ? err(error)
     : err(appError(error.code, `Organization webhook refused: ${error.code}`));

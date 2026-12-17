@@ -426,6 +426,24 @@ describe('organization Stripe webhook route', () => {
     expect(t.h.orders).toEqual([]);
   });
 
+  it('retries a refund without claiming it when lookup was refused before its source became active', async () => {
+    const t = setup();
+    const state = await t.readSource(legacyTenant.id, 'live', 'org-1');
+    t.readSource.mockClear().mockResolvedValueOnce(null).mockResolvedValue(state);
+    const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
+    const body = { id: 'evt_refund_source_changed', type: 'charge.refunded', livemode: true,
+      data: { object: { id: 'ch_paid', metadata: { tenantId: legacyTenant.id }, payment_intent: 'pi_paid',
+        refunded: true, amount: 4900, amount_refunded: 4900 } },
+    };
+    expect(await t.deliver(body)).toMatchObject({ status: 500, body: { ok: false, error: { code: 'internal' } } });
+    expect(t.readSource).toHaveBeenCalledTimes(2);
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(t.claim).not.toHaveBeenCalled();
+    expect(enrich).not.toHaveBeenCalled();
+    expect(t.rejections).toEqual([]);
+    expect(t.h.orders).toEqual([]);
+  });
+
   it('checks locked admission before enriching or writing a provider event', async () => {
     const t = setup();
     t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });

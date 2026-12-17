@@ -937,6 +937,20 @@ describe('workspace payment source repository', () => {
       },
     });
 
+    it('rechecks provider objects inside an unproven return transaction', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const before = await h.state();
+      const result = await h.restore('live', committingFirst(h, async () => {
+        await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_before_return',
+          type: 'invoice.paid', objectId: 'in_before_return', processedAt: at });
+      }));
+      expect(result).toEqual(conflict('provider_objects_present'));
+      expect(await h.state()).toEqual(before);
+    });
+
     it('refuses a request whose snapshot showed the organization in force after a switch back committed', async () => {
       const h = await harness();
       await h.configureOrganization('live');

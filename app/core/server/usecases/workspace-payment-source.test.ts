@@ -44,7 +44,7 @@ const ownConfiguration = (value: StripeMode = 'live') => ({
   workspaceEndpointId: sealed('we_workspace_private'),
 });
 
-const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
+const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}, freshRefusal: 'provider_objects_present' | 'checkout_in_progress' | null = null) => {
   const events: string[] = [];
   const changes: WorkspacePaymentSourceChange[] = [];
   const proofs: Array<Parameters<NonNullable<PaymentProvider['checkWorkspaceWebhookEndpoint']>>[0]> = [];
@@ -55,7 +55,7 @@ const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
     ...snapshot,
   };
   const repository: WorkspacePaymentSourceRepository = {
-    freshSwitchRefusal: async () => 'provider_objects_present',
+    freshSwitchRefusal: async () => freshRefusal,
     read: async (tenantId) => { events.push(`read:${tenantId}`); return state; },
     readInOrganization: async (tenantId, organizationId) => {
       events.push(`read:${tenantId}:${organizationId}`);
@@ -134,19 +134,17 @@ describe('organization-side payment source switch', () => {
   });
 
   it.each([false, true])('checks the organization endpoint before switching, with own credentials=%s', async (own) => {
-    for (const reason of ['missing', 'disabled', 'wrong URL']) {
-      const h = harness({ modes: { live: mode(own ? ownConfiguration() : {}), test: mode({}, 'workspace', 'test') } });
-      h.deps.payment.checkOrganizationWebhookEndpoint = async (input) => {
-        expect(input).toMatchObject({ organizationId: 'org-1', restrictedKey: 'rk_live_organization_private',
-          webhookEndpointId: 'we_organization_private', webhookUrl: 'https://app.example.test/api/webhooks/stripe-organization/org-1' });
-        expect(h.changes).toEqual([]);
-        return { ok: true, value: { accessible: reason.length === 0 } };
-      };
-      expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps))
-        .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_payments_unconfigured' } } });
+    const h = harness({ modes: { live: mode(own ? ownConfiguration() : {}), test: mode({}, 'workspace', 'test') } });
+    h.deps.payment.checkOrganizationWebhookEndpoint = async (input) => {
+      expect(input).toMatchObject({ organizationId: 'org-1', restrictedKey: 'rk_live_organization_private',
+        webhookEndpointId: 'we_organization_private', webhookUrl: 'https://app.example.test/api/webhooks/stripe-organization/org-1' });
       expect(h.changes).toEqual([]);
-      expect(h.proofs).toEqual([]);
-    }
+      return ok({ accessible: false });
+    };
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_payments_unconfigured' } } });
+    expect(h.changes).toEqual([]);
+    expect(h.proofs).toEqual([]);
   });
 
   it('reports an unavailable target endpoint read without changing source or audit evidence', async () => {
@@ -225,7 +223,7 @@ describe('workspace-side payment source switch', () => {
   });
 
   it('lets a direct owner switch back through the proof', async () => {
-    const h = harness(inherited);
+    const h = harness(inherited, 'provider_objects_present');
     expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps)).toEqual(ok({ changed: true }));
     expect(h.events).toEqual(['read:workspace-1', 'proof:rk_live_organization_private', 'proof:rk_live_workspace_private', 'change:workspace-1']);
     expect(h.changes[0]).toMatchObject({ actor: { side: 'workspace', userId: 'workspace-owner' }, sameAccountProven: true, expectedSource: 'organization',
@@ -241,7 +239,7 @@ describe('workspace-side payment source switch', () => {
     ['an impersonated view', { identity: identity({ staffRole: null, tenantAccess: 'member', memberId: 'member-1' }), impersonation }, 'impersonation_read_only'],
   ];
   it.each(refused)('refuses %s before any read', async (_name, ctx, code) => {
-    const h = harness(inherited);
+    const h = harness(inherited, 'provider_objects_present');
     expect(await restoreWorkspacePaymentSource(ctx, { group: 'payments_live', source: 'workspace' }, h.deps)).toMatchObject({ ok: false, error: { code } });
     expect(h.events).toEqual([]);
   });
@@ -255,7 +253,7 @@ describe('workspace-side payment source switch', () => {
     ['an unreadable endpoint ID', { workspaceEndpointId: unreadable }],
   ];
   it.each(invalidOwnCredentials)('refuses to restore live payments with %s before the proof', async (_name, evidence) => {
-    const h = harness({ modes: { ...inherited.modes, live: mode({ ...ownConfiguration(), ...evidence }, 'organization') } });
+    const h = harness({ modes: { ...inherited.modes, live: mode({ ...ownConfiguration(), ...evidence }, 'organization') } }, 'provider_objects_present');
     expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'workspace_payments_unconfigured' } } });
     expect(h.events).toEqual(['read:workspace-1']);
@@ -264,7 +262,7 @@ describe('workspace-side payment source switch', () => {
   });
 
   it('refuses an unusable organization key before the proof', async () => {
-    const h = harness({ modes: { live: mode({ ...ownConfiguration(), organizationKey: sealed('rk_test_wrong_mode') }, 'organization'), test: mode({}, 'workspace', 'test') } });
+    const h = harness({ modes: { live: mode({ ...ownConfiguration(), organizationKey: sealed('rk_test_wrong_mode') }, 'organization'), test: mode({}, 'workspace', 'test') } }, 'provider_objects_present');
     expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_payments_unconfigured' } } });
     expect(h.events).toEqual(['read:workspace-1']);

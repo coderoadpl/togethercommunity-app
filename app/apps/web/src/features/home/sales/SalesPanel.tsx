@@ -192,8 +192,9 @@ export const SalesPanel = () => {
   const listFilters = orderListFilters(filters, debouncedSearch, sort);
   const inspectorQuery = JSON.stringify({ heldView, listFilters });
   const batchQuery = JSON.stringify({ inspectorQuery, search: urlSearchText });
-  const currentBatchView = useRef({ page, pageSize, inspectorId, query: batchQuery });
-  useEffect(() => { currentBatchView.current = { page, pageSize, inspectorId, query: batchQuery }; }, [page, pageSize, inspectorId, batchQuery]);
+  const currentBatchView = useRef({ page, pageSize, inspectorOpen: compact, inspectorLoading, query: batchQuery });
+  useEffect(() => { currentBatchView.current = { page, pageSize, inspectorOpen: compact, inspectorLoading, query: batchQuery }; }, [page, pageSize, compact, inspectorLoading, batchQuery]);
+  if (batchReturn !== null && batchReturn.query !== batchQuery) setBatchReturn(null);
   const [previousInspectorQuery, setPreviousInspectorQuery] = useState({ query: inspectorQuery, hydrated: saved.hydrated });
   if (previousInspectorQuery.query !== inspectorQuery || previousInspectorQuery.hydrated !== saved.hydrated) {
     setPreviousInspectorQuery({ query: inspectorQuery, hydrated: saved.hydrated });
@@ -212,7 +213,7 @@ export const SalesPanel = () => {
   const listLoading = heldView ? scan.isFetching : orders.isPlaceholderData;
   const reconciliation = useQuery(actions.orderReconciliation);
 
-  const resetPage = () => { setPage(0); setSelected([]); selectInspector(null); setBatch(null); };
+  const resetPage = () => { setPage(0); setSelected([]); selectInspector(null); setBatch(null); setBatchReturn(null); };
   const writeUrl = (nextFilters: OrderFilters, nextSearch: string, view?: OrderView) => {
     const value = normalizeOrdersSearchText(nextSearch);
     void navigate({
@@ -259,10 +260,14 @@ export const SalesPanel = () => {
           const current = currentBatchView.current;
           if (current.query === batchQuery) {
             const ids = orderIds.slice(index);
-            setSelected(ids);
-            if ((current.page !== batchPage || current.pageSize !== batchPageSize) && current.inspectorId !== null) {
+            if ((current.page !== batchPage || current.pageSize !== batchPageSize) && current.inspectorOpen) {
               setBatchReturn({ page: batchPage, pageSize: batchPageSize, ids, query: batchQuery });
-            } else { setPageSize(batchPageSize); setPage(batchPage); }
+            } else {
+              if (current.inspectorLoading) { inspectorVersion.current += 1; setInspectorLoading(false); }
+              setSelected(ids);
+              setPageSize(batchPageSize);
+              setPage(batchPage);
+            }
           }
           break;
         }
@@ -747,10 +752,10 @@ export const SalesPanel = () => {
           <Typography>{t.sales.selectedCount({ count: selected.length })}</Typography>
           <Button variant="contained" disabled={sending || searchPending || listLoading || !selectionReady} onClick={() => setSendConfirmation({ ids: selectedHeld, bulk: true })}>{t.sales.sendSelectedToKsef}</Button>
           <Button disabled={sending || (selected.length === 0 && batch === null)} onClick={() => { setSelected([]); setBatch(null); setBatchReturn(null); }}>{t.dataGrid.clearAll}</Button>
-          {batchReturn?.query === batchQuery ? <Button disabled={inspectorId !== null || sending || searchPending} onClick={() => { setPageSize(batchReturn.pageSize); setPage(batchReturn.page); setSelected(batchReturn.ids); setBatchReturn(null); }}>{t.sales.returnToBatch}</Button> : null}
+          {batchReturn?.query === batchQuery ? <Button disabled={compact || sending || searchPending} onClick={() => { selectInspector(null); setPageSize(batchReturn.pageSize); setPage(batchReturn.page); setSelected(batchReturn.ids); setBatchReturn(null); }}>{t.sales.returnToBatch}</Button> : null}
         </Stack>
         {selected.length > 0 && !selectionReady ? <Typography variant="caption">{t.sales.bulkNotReady}</Typography> : null}
-        {batchReturn?.query === batchQuery && inspectorId !== null ? <Typography variant="caption">{t.sales.returnToBatchHint}</Typography> : null}
+        {batchReturn?.query === batchQuery && compact ? <Typography variant="caption">{t.sales.returnToBatchHint}</Typography> : null}
         {batch === null ? null : <Typography role="status">{t.sales.bulkProgress(batch)}</Typography>}
         {batch?.failedId == null ? null : <Alert severity="error">{t.sales.bulkStopped({ id: batch.failedId })}</Alert>}
       </Paper> : null}

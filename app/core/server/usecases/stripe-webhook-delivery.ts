@@ -94,8 +94,9 @@ export const applyStripeWebhookDelivery = async (
   });
   if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
   await recordOutcome(outcome);
+  if (!outcome.ok) return fulfillmentError(outcome.error);
   if (sourceDetached) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
-  return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
+  return ok({ received: true, processed: outcome.value.processed });
 };
 
 export const routeWorkspaceStripeWebhook = async (

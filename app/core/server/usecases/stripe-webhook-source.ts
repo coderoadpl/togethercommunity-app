@@ -42,18 +42,19 @@ export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebh
   admission.stripeWebhookSource.inspect(tenantId, admission.mode, ({ state }) => {
     const admits = (current: StripeWebhookSourceState | null) => stripeWebhookSourceAllows(current, admission.endpoint);
     if (!admits(state)) return null;
+    const linkedOrganization = admission.endpoint.kind === 'organization' ? state?.organizationId ?? undefined : undefined;
     const assertWorkspace = (requestedTenantId: string) => {
       if (requestedTenantId !== tenantId) throw new Error('Stripe webhook admission belongs to another workspace');
     };
     return {
-      organizationId: state?.organizationId ?? null,
+      organizationId: linkedOrganization ?? null,
       runAdmitted: (requestedTenantId, operation, performedCancellation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation, performedCancellation === true ? undefined : state?.organizationId ?? undefined);
+        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation, performedCancellation === true ? undefined : linkedOrganization);
       },
       recheckAndRun: (requestedTenantId, operation) => {
         assertWorkspace(requestedTenantId);
-        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation, state?.organizationId ?? undefined);
+        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation, linkedOrganization);
       },
       secretCrypto: admission.secretCrypto,
     };

@@ -740,7 +740,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
         if (input.webhookUrl === undefined) return ok({ accessible: organizationEndpointMatches(endpoint, input) });
         const parsed = stripeWebhookEndpointProofSchema.safeParse(endpoint);
-        return ok({ accessible: parsed.success && organizationEndpointMatches(endpoint, input)
+        if (!parsed.success) return err(validation('Stripe rejected organization webhook proof'));
+        return ok({ accessible: organizationEndpointMatches(endpoint, input)
           && parsed.data.status === 'enabled' && parsed.data.url === input.webhookUrl
           && STRIPE_WEBHOOK_EVENTS.every((type) => parsed.data.enabled_events.includes(type)) });
       } catch (cause) {

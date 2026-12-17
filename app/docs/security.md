@@ -633,8 +633,9 @@ tenant read, lock or workspace credential lookup. Admission and fulfillment
 rechecks scope their SQL to that organization and accept its current source or
 valid organization-route grace after a return to the workspace. Without
 workspace metadata, stored ownership supplies candidates only from this
-organization and mode; source eligibility filters them until at most two are
-accepted, and exactly one must remain. An unresolved event is acknowledged
+organization and mode; at most two are taken and exactly one must remain.
+Source eligibility is then checked for that one workspace, and a handled
+refusal can be recorded for it. An unresolved event is acknowledged
 without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit

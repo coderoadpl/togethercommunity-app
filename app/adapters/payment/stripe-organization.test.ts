@@ -165,6 +165,12 @@ describe('organization Stripe provider operations', () => {
       .toEqual({ ok: true, value: { accessible } });
   });
 
+  it('reports a malformed destination endpoint as an unavailable proof', async () => {
+    const stored = { ...endpoint, status: 'enabled' };
+    expect(await harness(() => json(stored)).checkOrganizationWebhookEndpoint({ ...input, webhookUrl }))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
   it('refuses a missing organization destination endpoint', async () => {
     const api = harness(() => json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404));
     expect(await api.checkOrganizationWebhookEndpoint({ ...input, webhookUrl })).toEqual({ ok: true, value: { accessible: false } });

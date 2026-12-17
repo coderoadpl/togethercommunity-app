@@ -836,9 +836,9 @@ charge or checkout session, or that will store one of them once another
 recorded or listed event is applied. A payment taken by another system on
 the same Stripe account may be left out when neither applies to it. When it
 is unclear whether an event that the application does not reflect may be
-left out, resend it: an event that resolves to no eligible workspace
+left out, resend it: an event that resolves to no linked workspace
 receives `200` with `processed: false` and writes nothing for a workspace;
-an event that resolves to an eligible workspace is processed as that
+an event that resolves to a linked workspace is handled as that
 workspace's event, and a refusal of it can leave a record and notify staff.
 A successful delivery confirms receipt, not that the event was applied: an
 invoice, refund, dispute or subscription event delivered before the event
@@ -895,16 +895,19 @@ or the retained previous secret strictly before its expiry, unless a later
 rotation has already replaced or cleared that slot. Live and test use
 separate key and endpoint slots. A signed event must match the slot's mode.
 Every workspace id found in signed metadata must name the same workspace.
-The workspace must be linked to this organization and eligible under the same
+The workspace must be linked to this organization. Whether its event is then
+applied follows the same
 [payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
 including grace after switching back. Without workspace metadata, a stored
 subscription takes precedence over customer ownership, as on the workspace route.
-The organization route looks for other stored references only when no eligible
+The organization route looks for other stored references only when no linked
 workspace stores the subscription.
-Zero or multiple eligible owners, or ineligible or conflicting metadata,
+Zero or multiple stored owners, or unlinked or conflicting metadata,
 receive `200` with `processed: false` and write nothing for a workspace.
-For multiple eligible stored owners the route logs
-`[organization-stripe-webhook] owner-conflict` once. If a resolved workspace
+For multiple stored owners the route logs
+`[organization-stripe-webhook] owner-conflict` once. A single linked workspace
+whose payment source does not admit this route also receives `200` with
+`processed: false`, and the refusal can be recorded for that workspace. If a resolved workspace
 exists but is inactive, the route returns the same fixed `404 Not found` as
 the workspace webhook. It neither claims the event nor writes or records
 anything for that workspace, so a later delivery can still be processed.

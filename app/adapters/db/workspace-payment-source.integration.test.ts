@@ -476,6 +476,53 @@ describe('workspace payment source repository', () => {
       }
     });
 
+    it('applies a delivery on the own route when the workspace is unlinked after admission', async () => {
+      const h = await harness();
+      const { db, url } = h.target;
+      const mode = 'test';
+      await h.configureWorkspace(mode);
+      await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+      await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+      await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+        status: 'paid', mode, amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: { charge: 'ch_order' }, createdAt: at });
+      const event: PaymentWebhookEvent = {
+        id: 'evt_own_route_refund', type: 'charge.refunded', objectId: 'ch_order', mode, livemode: false, checkoutSession: null,
+        adjustment: { invoiceId: null, paymentIntentId: null, chargeId: 'ch_order', refund: { full: false, amountRefundedCents: 100, amountCents: 4900 } },
+      };
+      const { webhookDeps } = createLegacyCheckoutHarness();
+      const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds: createPaymentRefundRepository(db), tenantSecrets: createTenantSecretRepository(db),
+        processedPaymentEvents: createProcessedPaymentEventRepository(db),
+        ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
+        paymentEventRejections: createPaymentEventRejectionRepository(db),
+      };
+      const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+      const realSource = createStripeWebhookSourcePort(db);
+      const second = new pg.Client({ connectionString: url });
+      await second.connect();
+      const secondDb = drizzle(second, { schema: dbSchema });
+      try {
+        const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, secretCrypto: crypto,
+          stripeWebhookSource: {
+            ...realSource,
+            inspect: async (tenantId, stripeMode, decide) => {
+              const result = await realSource.inspect(tenantId, stripeMode, decide);
+              expect(result).not.toBeNull();
+              const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(secondDb) };
+              expect(await unlinkOrganizationWorkspace(h.octx, { organizationId: h.org, tenantId: h.tenantId }, linkDeps)).toMatchObject(changed);
+              return result;
+            },
+          },
+        };
+        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: true }));
+        expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
+        expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id)))
+          .toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
+      } finally {
+        await second.end();
+      }
+    });
+
     it('selects the switch of the currently linked organization', async () => {
       const h = await switchForGrace('workspace');
       const other = await harness();

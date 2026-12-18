@@ -12981,6 +12981,20 @@ describe('cart checkout over the public checkout routes', () => {
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 1500, finalCents: 1350, currency: 'EUR' }]);
   });
 
+  it('refuses a PLN amount cart coupon for the requested EUR prices and keeps PLN without a currency', async () => {
+    const h = cartApp({ perUnitAmount: 1000 });
+    const prices = h.base.prices.listActiveByProducts;
+    h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+      price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 },
+    ]);
+    const mismatch = await h.post(API_PATHS.couponCheckoutValidation, { ...couponBody, currency: 'EUR' });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    const fallback = await h.post(API_PATHS.couponCheckoutValidation, couponBody);
+    expect(fallback.status).toBe(200);
+    expect(await fallback.json()).toMatchObject({ data: { breakdown: { originalCents: 9500, discountCents: 1000, finalCents: 8500, currency: 'PLN' } } });
+  });
+
   it('returns the coupon discount for the cart subtotal', async () => {
     const h = cartApp();
     const response = await h.post(API_PATHS.couponCheckoutValidation, { lines: cartLines, email: 'buyer@example.test', couponCode: 'CART' });

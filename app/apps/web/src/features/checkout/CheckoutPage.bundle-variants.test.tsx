@@ -133,8 +133,7 @@ it('drops a product-scoped coupon unlock when equal-price bundle variants change
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [] } })),
     http.post('/api/public/checkout/coupon', async ({ request }) => {
-      const input = await request.json() as { variantSelections?: unknown[] };
-      expect(input.variantSelections).toBeUndefined();
+      expect(await request.json()).not.toHaveProperty('variantSelections');
       return HttpResponse.json({ ok: true, data: {
         breakdown: { couponId: 'black-only', code: 'BLACK', originalCents: 1230, discountCents: 1, finalCents: 1229, lowestPriceLast30DaysCents: 1230, currency: 'PLN' },
         recurringDuration: 'first_invoice', unlockedShippingRates: [invited],

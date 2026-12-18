@@ -12465,12 +12465,14 @@ describe('coupon-unlocked delivery over HTTP', () => {
   it.each(['archived coupon', 'changed terms'])('refuses simulated delivery after reservation changes %s', async (scenario) => {
     const h = await gatedApp('accepted');
     const reserve = h.stock.repository.reserve;
+    const coupons = h.base.coupons;
+    if (coupons === undefined) throw new Error('Expected coupons');
     h.stock.repository.reserve = async (tenantId, input) => {
       const reserved = await reserve(tenantId, input);
       if (scenario === 'archived coupon') {
-        const coupon = await h.base.coupons!.findByCode(acme.id, 'BUNDLE');
+        const coupon = await coupons.findByCode(acme.id, 'BUNDLE');
         if (coupon === null) throw new Error('Expected coupon');
-        h.base.coupons!.findByCode = async () => ({ ...coupon, status: 'archived' });
+        coupons.findByCode = async () => ({ ...coupon, status: 'archived' });
       } else {
         const settings = await h.base.tenants.findSettings(acme.id);
         if (settings === null) throw new Error('Expected settings');

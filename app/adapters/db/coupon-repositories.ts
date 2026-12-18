@@ -251,7 +251,7 @@ export const createProductPriceHistoryRepository = (
 export const createCouponStatsRepository = (db: Db): CouponStatsRepository => ({
   listOptions: async (tenantId) => {
     const rows = await db
-      .select({ id: coupons.id, code: coupons.code })
+      .select({ id: coupons.id, code: coupons.code, status: coupons.status })
       .from(coupons)
       .where(eq(coupons.tenantId, tenantId))
       .orderBy(asc(coupons.code));

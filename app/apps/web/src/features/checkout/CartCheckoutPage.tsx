@@ -54,6 +54,7 @@ import { CardTitle, CartStockNote, CheckoutFieldset, DataValue, EmberCtaButton, 
 import { CheckoutPage } from './CheckoutPage.js';
 import { checkoutRefusal, checkoutSessionError, completeEmail, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { DeliveryStep } from './DeliveryStep.js';
+import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
@@ -296,7 +297,14 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const currencyRefusal = requestedCurrency === undefined && currencies.length > 1 ? checkoutRefusal(CART_CURRENCY_MISMATCH_MESSAGE, t) : null;
   const subtotalCents = readyItems.reduce((total, item) => total + item.unitCents * item.quantity, 0);
   const shippingRequired = readyItems.some((item) => item.product.deliveryMethod === 'shipping');
-  const shippingRates = paymentConfig.data?.shippingRates ?? [];
+  const couponValidation = useMutation({ ...actions.validateCartCouponForCheckout });
+  const couponValidatedFor = couponValidation.variables === undefined ? null : formatCartLinesParam(couponValidation.variables.lines);
+  const cartCoupon = couponValidation.isSuccess && couponValidatedFor === cartKey && couponValidation.variables.couponCode === couponCode
+    && (couponValidation.variables.email ?? '') === email
+    && couponValidation.data.breakdown.currency === currency
+    && couponValidation.data.breakdown.originalCents === subtotalCents ? couponValidation.data : undefined;
+  const appliedCoupon = testEnabled ? undefined : cartCoupon;
+  const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
@@ -312,14 +320,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     onSuccess: (data) => window.location.assign(data.url),
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
+      if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
       if (error.appError.code === 'sold_out') for (const { offer } of offers) void offer.refetch();
     },
   });
-  const couponValidation = useMutation({ ...actions.validateCartCouponForCheckout });
-  const couponValidatedFor = couponValidation.variables === undefined ? null : formatCartLinesParam(couponValidation.variables.lines);
-  const cartCoupon = couponValidatedFor === cartKey && couponValidation.data?.breakdown.currency === currency &&
-    couponValidation.data.breakdown.originalCents === subtotalCents ? couponValidation.data : undefined;
-  const appliedCoupon = testEnabled ? undefined : cartCoupon;
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
   const autoValidationKey = `${email}|${cartKey}|${currency ?? ''}|${String(subtotalCents)}`;
@@ -562,6 +566,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         {shippingRequired && currency !== null ? (
           <DeliveryStep
             rates={shippingRates}
+            unlockedRateIds={unlockedRateIds}
             productsTotalCents={subtotalCents}
             productsPayableCents={productsPayableCents}
             state={checkoutState}

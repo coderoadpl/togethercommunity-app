@@ -2920,6 +2920,19 @@ describe('shipping CLI', () => {
     expect(h.exportOrders).toHaveBeenCalledExactlyOnceWith({ format: 'csv', fulfilmentStatus: 'to_pack' });
   });
 
+  it('round-trips coupon gates from settings JSON into a full shipping-rate write', async () => {
+    const rates = [{ id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] }];
+    h.getTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: rates } }));
+    await run('--json', 'tenant', 'settings');
+    const printed = logSpy.mock.calls.at(-1)?.[0];
+    if (typeof printed !== 'string') throw new Error('Expected JSON settings');
+    const envelope = JSON.parse(printed);
+    expect(envelope.data.settings.shippingRates).toEqual(rates);
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: rates } }));
+    await run('--json', 'tenant', 'settings-set', '--shipping-rates', JSON.stringify(envelope.data.settings.shippingRates));
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ shippingRates: rates });
+  });
+
   it('sets shipping rates from inline JSON and the parcel locker map token', async () => {
     const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: [{ ...rates[0], vatRatePercent: 23 }], inpostGeowidgetToken: 'public-token' } }));

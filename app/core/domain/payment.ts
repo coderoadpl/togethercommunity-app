@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { salesLinkVariantSelectionSchema } from './sales-link-variants.js';
 import { attributionSchema } from './attribution.js';
+import { storableText } from './storable-text.js';
 
 import { languageSchema } from './language.js';
 import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
@@ -29,7 +30,7 @@ export const checkoutSessionInputSchema = z.object({
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
-  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
+  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).refine(storableText).optional(),
   billing: billingDataSchema.optional(),
   invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),

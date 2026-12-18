@@ -3,6 +3,34 @@
 Run commands from `app` with `pnpm --silent run cli`. Use `--help` at any command
 level to list its options.
 
+## Coupon-gated shipping settings
+
+`tenant settings` in JSON mode returns each stored rate's optional
+`unlockedByCouponIds`. Pass that field unchanged in the JSON supplied to
+`tenant settings-set --shipping-rates` to preserve it. It is a list of 1–20
+unique nonempty ids of coupons in the selected workspace; the server rejects
+foreign or missing ids, even if the JSON is otherwise valid. Archived owned
+coupons may stay configured but cannot unlock delivery. The same applies to
+shop-key settings and manifest apply.
+
+A full `--shipping-rates` list replaces the old list: omitting
+`unlockedByCouponIds` from a rate makes it public. Omit the flag entirely on
+unrelated writes to preserve all stored rates. Anonymous public reads omit gated
+rates; a successful public coupon check returns `unlockedShippingRates` only
+for a selection with a shipped product and at least one matching active rate,
+and a checkout must send that same code again to apply its discount.
+
+Codes must have a positive discount (minimum fixed amount: one minor currency
+unit; minimum percentage: integer 1%, nonzero only from a 50-minor-unit subtotal).
+Stripe test mode cannot use coupons or gated rates; the development simulated
+route can use validated, applied coupons, not coupon-less simulation. Existing
+free-order restrictions and payment-time attribution behavior are unchanged.
+**Rollback limit:** the preceding release drops the new key on read, offers the
+rate publicly and erases its gate on a full shipping-settings write. Use a
+coordinated window and disable gated rates before rollback. Paid orders retain
+their snapshotted delivery even when coupon attribution later fails; see
+[delivery limits](shop.md#coupon-unlocked-delivery).
+
 ## Connection and authentication
 
 API origin selection resolves `--api-url`, then `TOGETHER_CLI_API_URL`, the

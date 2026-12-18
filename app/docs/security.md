@@ -1148,11 +1148,18 @@ scopes on every shop key.
   function for single and grouped proposals, each enforce it; for a coupon
   proposal the use-case checks `coupon:catalog:read`, and the
   `shop:catalog:read` beside it rests on the creation schema and the database
-  check. Whether a dry run
-  accepts or refuses a proposal depends on live state (a negative stock
-  adjustment, the effect size), so a write-only key could otherwise probe
-  values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope.
+  check. A settings write or proposal that introduces an unlocking coupon id
+  not already stored on the delivery option with the same id also requires
+  `coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+  lookup, identically for an own, missing or foreign id. Existing stored ids
+  may be retained on that same option or removed without that capability.
+  Retention is checked again under the settings lock, after earlier items of
+  the same group; a direct settings write may by then have verified ownership
+  of an id it retained at first. Whether a dry run accepts
+  or refuses a proposal depends on live state (a negative stock adjustment, the
+  effect size), so a write-only key could otherwise probe values it cannot read;
+  with the rule, a propose-mode key learns nothing from a refused or accepted
+  proposal that it could not read with its read scope.
   The course, module and lesson checks of a product's access list therefore run
   only at the approval, for every propose-mode key, whether or not it holds
   `shop:courses:read`: the submission picks the approval-time check from its
@@ -2032,8 +2039,9 @@ server call a third party on an anonymous request. Its limits:
   blocking the sale.
 - The answer is parsed with zod and reduced to the code, a name, an address and
   a usable verdict; nothing else from the carrier reaches the caller.
-- The route answers only in a workspace with an active parcel locker option (a
-  `not_found` error otherwise, with no carrier call), is same-origin only (no
+- The route answers only in a workspace with an active parcel locker option
+  offered without a discount code (a `not_found` error otherwise, with no
+  carrier call; a code-only locker option does not open it), is same-origin only (no
   open CORS), returns `Cache-Control: no-store` and is limited per client
   address (`parcel-locker:ip`, 30 per minute) and per workspace
   (`parcel-locker:tenant`, 600 per minute). The per-address bucket keys a

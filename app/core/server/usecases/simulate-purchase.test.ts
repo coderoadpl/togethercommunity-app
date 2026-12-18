@@ -238,6 +238,22 @@ it.each([undefined, 'EUR'] as const)('records a fixed-currency simulated order w
 });
 
 describe('simulatePurchase', () => {
+  it('refuses coupon-gated delivery on both coupon-less simulation entry points before any side effects', async () => {
+    const shipped: Product = { ...product('printed', 'tenant-1', true), type: 'physical', deliveryMethod: 'shipping', vatRate: 23 };
+    const h = harness({ products: [shipped] });
+    const initialized = vi.spyOn(h.deps.authPort, 'initialize');
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+      { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] },
+    ] });
+    const input = { productId: shipped.id, email: 'buyer@example.test', shipping: { rateId: 'invited' } };
+    expect(await simulatePurchase('tenant-1', input, h.deps)).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(await simulateValidatedPurchase('tenant-1', input, { product: shipped, price: null,
+      shipping: { rateId: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] },
+    }, h.deps)).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.orders).toEqual([]);
+    expect(initialized).not.toHaveBeenCalled();
+  });
+
   it.each([
     { input: { invoiceRequested: false }, expected: false },
     { input: { billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' } }, expected: true },

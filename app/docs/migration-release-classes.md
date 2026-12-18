@@ -48,6 +48,17 @@ regardless of the query spelling. `AS` inside a column definition is not a
 query marker. Nested block comments are unsupported and fall back to unknown.
 These conservative limits can over-classify migrations.
 
+## Application-only JSON compatibility
+
+Coupon-unlocked delivery adds `unlockedByCouponIds` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. Its application rollout is a
+**window** change, not additive-safe for mixed-version serving: the preceding
+application strips the unknown key on read and offers the rate to everyone;
+a full shipping-settings write by that application erases the gate. Disable
+gated rates before rollback and retain their configuration separately. The
+shipping rollback test records this limit. SQL class lint does not detect or
+certify application-only compatibility.
+
 ## Add a migration
 
 1. Add the SQL migration and journal entry using the existing migration process.

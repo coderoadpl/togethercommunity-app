@@ -99,6 +99,19 @@ const written = (() => {
 })();
 
 describe('stored shipping-rate rollback compatibility', () => {
+  it('documents that the preceding release drops coupon gates on read and erases them on a full settings write', () => {
+    const stored = shippingRateSchema.parse({
+      id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true,
+      unlockedByCouponIds: ['coupon-a'],
+    });
+    const precedingRate = shippingRateSchema.innerType().omit({ unlockedByCouponIds: true });
+    const read = precedingRate.parse(stored);
+    expect(read).not.toHaveProperty('unlockedByCouponIds');
+    expect(publicShippingRates([read]).map((rate) => rate.id)).toEqual(['invited']);
+    const settingsWrite = updateTenantSettingsInputSchema.parse({ shippingRates: [read] });
+    expect(settingsWrite.shippingRates?.[0]).not.toHaveProperty('unlockedByCouponIds');
+  });
+
   it('lets the previous release read a rate and strip the free-delivery threshold', () => {
     const fields = {
       id: 'courier', label: 'Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none',

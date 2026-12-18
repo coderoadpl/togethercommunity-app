@@ -15,6 +15,35 @@ API key` for it, because those routes look keys up only in `tenant_api_keys`,
 and no session route accepts it. The shop routes look keys up only in
 `shop_management_keys`, so a legacy key never reaches them.
 
+## Coupon-gated delivery settings
+
+Shop settings reads return optional `shippingRates[].unlockedByCouponIds`.
+Settings writes, direct or proposed, accept 1–20 unique nonempty coupon ids per
+rate and check that every id belongs to the key's workspace. Owned archived ids
+may remain configured but cannot unlock delivery. A read/write round trip keeps
+the gate; a full-list write omitting the field deliberately removes it, while
+omitting `shippingRates` entirely leaves the list unchanged. Settings scopes and
+proposal approval rules are unchanged; introducing a new unlocking coupon id
+also needs `coupon:catalog:read`. Use the existing coupon read routes to
+obtain ids; only an eligible validated code, never possession of an id, unlocks
+an option for a buyer.
+
+Anonymous offer/payment-config responses omit gated rates. The public coupon
+check returns `unlockedShippingRates` only for valid codes, in public rate shape;
+the checkout must send and apply that same code. Codes always provide a positive
+discount: fixed amount at least one minor unit, or integer percentage at least
+1% (a 1% code needs at least 50 minor units of products). Stripe test mode rejects
+coupons and gated rates; the development simulated route supports applied
+coupons, while coupon-less simulation cannot unlock delivery. Existing free-order
+delivery restrictions remain unchanged.
+
+**Known limits:** The preceding release strips the new key on read and exposes
+the rate publicly, and a full shipping-settings write erases its gate. Use a
+coordinated window and disable gated rates before rollback. If attribution fails
+at payment time, a paid order still keeps its actual discount and snapshotted
+delivery without claiming a coupon redemption; see [the full fallback and
+rollback behavior](shop.md#coupon-unlocked-delivery).
+
 ## Status
 
 | Surface | Status |
@@ -300,8 +329,16 @@ an approval the id of the applied resource, which the key can already read with
 its read scope; it never carries the effect, a before value or the deciding
 account. Whether a proposal is accepted or refused depends on
 live state, so a propose-mode key always holds the read scope of the family it
-proposes in and learns nothing from a refused or accepted proposal that it
-could not read with that read scope, except for product access lists: a
+proposes in. A settings write or proposal that introduces an unlocking coupon id
+not already stored on the delivery option with the same id also requires
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. The key otherwise learns
+nothing from a refused or accepted proposal that it could not read with that
+read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the
 workspace and whether a module or lesson belongs to the course it named
 ([What the key learns](change-proposals.md#product-access)); and except for

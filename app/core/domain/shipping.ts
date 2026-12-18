@@ -104,6 +104,8 @@ const storedShippingRateFieldsSchema = z.object({
   active: z.boolean(),
   furgonetka: furgonetkaRateSchema.optional(),
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
+  unlockedByCouponIds: z.array(z.string().min(1).refine(storableText)).min(1).max(20)
+    .refine((ids) => new Set(ids).size === ids.length, 'Unlocking coupon ids must be unique').optional(),
 });
 
 export const shippingRateFieldsSchema = storedShippingRateFieldsSchema.extend({
@@ -159,8 +161,29 @@ export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 const isCheckoutRate = (rate: StoredShippingRate): rate is ShippingRate =>
   rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
 
-export const publicShippingRates = (rates: StoredShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }): PublicShippingRate[] =>
-  (rates ?? []).filter(isCheckoutRate).filter((rate) => rate.active && (rate.carrier !== 'furgonetka' ||
+export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds'>;
+
+export const shippingRateAvailable = (rate: Pick<StoredShippingRate, 'unlockedByCouponIds'>, validatedCouponId?: string): boolean =>
+  rate.unlockedByCouponIds === undefined || (validatedCouponId !== undefined && rate.unlockedByCouponIds.includes(validatedCouponId));
+
+export const shippingRateTermsFrom = (rate: StoredShippingRate): ShippingRateTerms => ({
+  label: rate.label,
+  amountCents: rate.amountCents,
+  ...(rate.freeFromCents === undefined ? {} : { freeFromCents: rate.freeFromCents }),
+  vatRatePercent: rate.vatRatePercent,
+  carrier: rate.carrier,
+  pickupPoint: rate.pickupPoint,
+  active: rate.active,
+  ...(rate.furgonetka === undefined ? {} : { furgonetka: structuredClone(rate.furgonetka) }),
+  ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: { ...rate.deliveryEstimateDays } }),
+  ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: [...rate.unlockedByCouponIds] }),
+});
+
+export const shippingRateTermsMatch = (rate: StoredShippingRate, terms: ShippingRateTerms): boolean =>
+  JSON.stringify(shippingRateTermsFrom(rate)) === JSON.stringify(terms);
+
+export const publicShippingRates = (rates: StoredShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }, validatedCouponId?: string): PublicShippingRate[] =>
+  (rates ?? []).filter(isCheckoutRate).filter((rate) => rate.active && shippingRateAvailable(rate, validatedCouponId) && (rate.carrier !== 'furgonetka' ||
     (connected !== undefined && rate.furgonetka?.services[connected.slot]?.companyId === connected.companyId))).map((rate) => ({
     id: rate.id,
     label: rate.label,
@@ -331,13 +354,14 @@ export const resolveCheckoutShipping = (
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
   productsTotalCents: number,
   slot?: FurgonetkaSlot,
+  validatedCouponId?: string,
 ): Result<CheckoutShippingSelection | null, AppError> => {
   const required = products.some(needsShipping);
   if (!required) {
     return input === undefined ? ok(null) : err(validation('Shipping is not available for the selected products'));
   }
   if (input === undefined) return err(appError('shipping_required', 'Choose a delivery option before checkout'));
-  const rate = (rates ?? []).filter(isCheckoutRate).find((candidate) => candidate.id === input.rateId && candidate.active);
+  const rate = (rates ?? []).filter(isCheckoutRate).find((candidate) => candidate.id === input.rateId && candidate.active && shippingRateAvailable(candidate, validatedCouponId));
   if (rate === undefined) return err(validation('The selected delivery option is not available'));
   if (rate.pickupPoint === 'none' && input.pickupPoint !== undefined) {
     return err(validation('The selected delivery option does not use a pickup point'));
@@ -513,7 +537,7 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
 };
 
 export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
-  (rates ?? []).some((rate) => isCheckoutRate(rate) && rate.active && rate.pickupPoint === 'inpost_locker');
+  (rates ?? []).some((rate) => isCheckoutRate(rate) && rate.active && rate.pickupPoint === 'inpost_locker' && shippingRateAvailable(rate));
 
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,

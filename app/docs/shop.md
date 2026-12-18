@@ -36,6 +36,7 @@ one Checkout Session) and the InPost parcel locker map token.
 | `carrier` | `inpost`, `other` or `furgonetka` |
 | `pickupPoint` | `none` (delivery to an address), `inpost_locker` or `furgonetka_point` |
 | `active` | inactive options stay configured but are not offered |
+| `unlockedByCouponIds` | optional list of 1–20 distinct nonempty coupon ids belonging to this workspace; absent means public |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
 
 Options carry no currency: the fee is charged in the checkout currency. The
@@ -44,10 +45,10 @@ allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
 
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
-public offer and payment configuration responses together with the active
+public offer and payment configuration responses together with active ungated
 options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
-`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
-inactive options are not public.
+`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate,
+unlocking coupon lists and inactive options are not public.
 
 Staff settings reads (`GET /api/tenant/settings`) and shop-key settings reads
 (`GET /api/m2m/shop/settings`) can still return stored rates with
@@ -61,6 +62,84 @@ When replacing `shippingRates`, keep the supported rates you want and remove
 or convert every unsupported rate; marking one inactive does not make it valid
 input. Omit `shippingRates` on unrelated settings writes to leave the stored
 list intact. Studio does this when saving only the Geowidget token.
+
+## Coupon-unlocked delivery
+
+Create a normal discount code in **Studio → Coupons → Create coupon**. Choose a
+fixed-amount discount of one minor currency unit (enter `1` in **Value in cents**,
+for example 0.01 PLN), or an integer percentage of at least 1%. A 1% code needs a product subtotal of at least
+50 minor units to round to a nonzero discount. There is no unlock-only coupon
+kind: every working code always discounts products by more than zero.
+
+Open **Studio → Settings → Shipping**, find the delivery option and pick codes
+in **Available only with a discount code**, then **Save**. Empty means public;
+selecting one or more codes hides the option from buyers without a valid matching
+code. Archived selections stay visible, marked archived, and can be removed.
+If all selected codes are archived, nobody can currently choose that option.
+Other coupon restrictions can also make an active code unusable.
+
+Anonymous offer and payment-configuration lists omit gated rates completely.
+`POST /api/public/checkout/coupon` additionally returns `unlockedShippingRates`
+only after validating a code for the requested buyer, products and currency.
+The rates have the public shape, never the unlocking ids or codes, and retain
+active/carrier/Furgonetka-connection filters. A valid-code holder can now discover
+the names, prices and public carrier details of matching hidden options. This is
+not a list of other codes. Delivery-provider map eligibility is computed from
+public options only, so a Furgonetka point option offered only through a code
+uses a typed point code and has no map. The route keeps the existing public-write rate limits
+(production defaults: 30 requests per minute per IP, 300 per workspace, shared
+with other public writes; deployments may override them). A per-member limit
+requires an email; an email-required answer unlocks nothing. Email is supplied
+by the caller, not proof of mailbox ownership.
+
+On hosted single-product, sales-link and cart pages, an accepted typed or `code`
+URL parameter adds options labelled **Available with the code** and a notice near
+the code. Removing, changing or invalidating the code removes the options and
+clears a selected hidden option with a notice. An open page learns about server-side
+expiry, archival or exhaustion on its next validation or submit; it does not poll
+coupons. Checkout revalidates the same code and applies its discount; immediately before
+calling the payment provider, while the stock hold is active, it re-reads the
+current delivery option terms and coupon validity and releases the hold on a
+mismatch. The terms comparison applies to every shipped selection, including
+public options; a preselected shipped checkout without captured rate terms is
+refused. This is the authorization cutoff: changes made after the check do not
+affect a session already created from that accepted selection. A missing, invalid or
+nonmatching code gets the same delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
+rates. The development simulated-payment route supports validated, applied
+coupons, including delivery gates, using sandbox carrier bindings; the standalone
+simulation use-case without coupon input cannot select a gated rate. Orders made
+free by a coupon retain the existing delivery restrictions.
+
+Staff settings, CLI `tenant settings-set`, shop-key settings (including proposals)
+and strict shop manifests preserve the list on reads and writes and validate
+coupon ownership on the server. A full `shippingRates` replacement that omits
+`unlockedByCouponIds` deliberately makes that rate public; omit the entire
+`shippingRates` field to leave the stored list unchanged.
+
+**Known limits:** The preceding release strips `unlockedByCouponIds` when reading
+a stored rate, so rollback offers that rate to everyone; a subsequent full
+shipping-settings write by that release erases the gate permanently. This
+application-only JSON change needs a coordinated **window**, not an additive-safe
+mixed-version rollout; there is no SQL migration or release-class registry entry.
+Disable gated rates before rollback and retain their configuration separately.
+The anonymous parcel-locker lookup is unavailable when all active locker rates are
+coupon-gated, so it returns the same not-found answer and does not call the
+carrier directory; after entering a valid unlock code, the buyer can still type
+a locker code and checkout validates the chosen point at the final selection
+check, but the public lookup does not receive the applied code and therefore
+does not provide carrier lookup details for that gated-only case.
+
+Payment-time attribution is unchanged: `couponStillAttributable` checks validity
+again using the checkout start time for dates and current status/redemption
+limits. If attribution fails after a paid checkout, the ordinary paid-order path
+still records the provider-paid amount, discount and snapshotted delivery and
+fulfils the order without a successful coupon redemption. It does not hide or
+cancel the chosen delivery. Normally the fallback has no coupon id; if the code
+covered all product cost but paid delivery remains, it retains the coupon id and
+logs the over-redemption warning. When coupon context is present, a zero-total
+checkout whose full-cover coupon cannot be attributed is refused with
+`Coupon redemption limit reached`. Missing coupon context uses the ordinary
+fallback instead.
 
 ## Coupon discounts
 
@@ -97,9 +176,13 @@ The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
 pay button. When the checkout offers exactly one delivery option, that option
-is selected when the section renders; with two or more options none is
-selected until the buyer chooses one, and a choice the buyer already made stays
-selected while it is still offered. Preselecting a parcel locker option opens
+is selected when the section renders; with two or more options none is selected
+until the buyer chooses one. If a valid code adds another option, the previously
+effective public option remains selected while it is still offered. When the
+selected option was unlocked by the code and that unlock is lost, automatic
+selection of another delivery option is switched off and the buyer must choose
+again; losing an unlocked option that was not selected leaves the selection as
+it is. Preselecting a parcel locker option opens
 nothing and loads no vendor code: the map still loads only when the buyer opens
 the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
@@ -282,12 +365,12 @@ terms URL and a privacy URL (see
 asks for the email only for a discount code with a per-person limit (the field
 appears inside the code row after the server asks for it, with a line saying that
 without it the buyer pays the full price), and for the email and the terms for
-an order with nothing to pay, which never reaches Stripe. A code from the
-checkout link keeps its discount while the address in the code row is edited and
-is validated again for the new complete address; once that address is cleared
-or no longer complete, the discount is dropped, the pay button shows the full
-amount and sends no code, and the code is validated again by itself when the
-address is complete. A
+an order with nothing to pay, which never reaches Stripe. A discount that was
+validated together with an email belongs to that address: as soon as the address
+in the code row differs from it, the discount and any delivery option the code
+unlocked are dropped, the pay button shows the full amount and sends no code,
+and a code from the checkout link is validated again by itself once the address
+is complete. A
 signed-in buyer is never asked for the email: the account email is sent with the
 request. A workspace without both legal URLs, and the development simulated
 payment, keep the email field and, when a URL is set, the terms checkbox on the
@@ -431,8 +514,9 @@ payment when the locker cannot be verified.
 The page uses `GET /api/public/parcel-lockers/<code>`: it resolves the workspace
 like the other public checkout routes, refuses a code that does not match the
 pattern with `validation` before any carrier call, answers `not_found` without
-a carrier call when the workspace has no active parcel locker option, and
-otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
+a carrier call when the workspace has no active parcel locker option that is
+offered without a discount code (a locker option available only with a code
+does not open the anonymous lookup), and otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
 `{ status: 'not_found' }` or `{ status: 'unavailable' }` with
 `Cache-Control: no-store`. It never forwards a query string or another path. It
 is same-origin only (no open CORS) and limited per client address (30 per

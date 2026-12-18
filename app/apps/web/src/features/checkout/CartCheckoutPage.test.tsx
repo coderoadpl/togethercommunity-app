@@ -170,6 +170,39 @@ const renderCheckoutRoutes = (path: string) => {
 };
 
 describe('hosted cart checkout', () => {
+  it.each(['replace', 'email', 'refused'] as const)('removes unlocked delivery and clears its selection when the coupon becomes invalid by %s', async (change) => {
+    serve({ onlyRate: 'courier' });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'EXAMPLE', originalCents: 9500, discountCents: 1, finalCents: 9499, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
+      recurringDuration: 'first_invoice', unlockedShippingRates: [{ id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' }],
+    } })));
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
+    await screen.findByRole('heading', { name: en.checkout.cartTitle });
+    expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'EXAMPLE');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    const radio = await screen.findByRole('radio', { name: /Invited collection/u });
+    expect(screen.getByText(en.shipping.couponDeliveryUnlocked)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    expect(radio).not.toBeChecked();
+    await userEvent.click(radio);
+    if (change === 'email') await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'x');
+    else if (change === 'replace') await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'X');
+    else {
+      server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } }, { status: 400 })));
+      await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+      expect(await screen.findByTestId('checkout-coupon-error')).toBeInTheDocument();
+    }
+    await waitFor(() => expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument());
+    expect(screen.getByText(en.shipping.couponDeliveryCleared)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Courier/u })).not.toBeChecked();
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    expect(screen.queryByText(en.shipping.couponDeliveryUnlocked)).not.toBeInTheDocument();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     analytics.loadGoogleTag.mockReturnValue(true);
@@ -659,19 +692,19 @@ describe('hosted cart checkout', () => {
     const money = (amount: number) => formatPrice(amount, 'PLN', language);
     serve({ onlyRate: 'courier' });
     server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
-      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 9500, discountCents: 3000, finalCents: 6500, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
+      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 13000, discountCents: 3000, finalCents: 10000, lowestPriceLast30DaysCents: 13000, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     } })));
-    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`, true);
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.3~${ebook}.1`, true);
     await screen.findByRole('heading', { name: t.checkout.cartTitle });
     await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
     await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'PERUNIT');
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
-    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(8499))));
+    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(11999))));
     expect(summaryAmount('discount')).toHaveTextContent(exact(`−${money(3000)}`));
-    expect(summaryAmount('products')).toHaveTextContent(exact(money(9500)));
+    expect(summaryAmount('products')).toHaveTextContent(exact(money(13000)));
     expect(summaryAmount('delivery')).toHaveTextContent(exact(money(1999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(8499) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(11999) })));
   });
 
   it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {

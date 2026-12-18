@@ -1,7 +1,9 @@
 import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
-import type { Clock, TenantRepository } from '../ports.js';
+import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
+import { shippingRateAvailable, shippingRateTermsFrom, shippingRateTermsMatch, type ShippingRateTerms } from '#core/domain/shipping.js';
+import { evaluateCouponForCheckout } from './coupon-checkout.js';
 import { verifyCheckoutPickupPoint, verifyFurgonetkaPickupPoint } from './pickup-points.js';
 
 export interface CheckoutSelection {
@@ -14,6 +16,7 @@ export interface CheckoutSelection {
   variantSelections?: SalesLinkVariantSelection[];
   cartLines?: { productId: string; quantity: number }[];
   shipping?: CheckoutShippingSelection;
+  shippingRateTerms?: ShippingRateTerms;
   furgonetkaMode?: 'live' | 'test';
   returnUrl?: string;
   cancelUrl?: string;
@@ -40,12 +43,83 @@ export const resolveCheckoutReturnAddresses = async (
   return ok(resolved);
 };
 
+export interface ShippingCouponDeps {
+  coupons?: CouponRepository | undefined;
+  couponRedemptions?: CouponRedemptionRepository | undefined;
+  priceHistory?: ProductPriceHistoryRepository | undefined;
+  clock?: Clock | undefined;
+}
+
+export const validatedShippingCouponId = async (
+  tenantId: string,
+  selection: CheckoutSelection,
+  input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
+  deps: ShippingCouponDeps,
+  mode: 'live' | 'test',
+): Promise<string | undefined> => {
+  if (mode === 'test' || input.couponCode === undefined || deps.coupons === undefined || deps.couponRedemptions === undefined || deps.priceHistory === undefined || deps.clock === undefined) return undefined;
+  const pricing = checkoutProductPricing(selection);
+  if (!pricing.ok) return undefined;
+  const evaluated = await evaluateCouponForCheckout(tenantId, {
+    code: input.couponCode,
+    ...(input.email === undefined ? {} : { email: input.email }),
+    productId: selection.product.id,
+    productIds: (selection.products ?? [selection.product]).map((product) => product.id),
+    ...(selection.productPrices === undefined ? {} : { products: selection.productPrices.map((price) => ({
+      productId: price.productId, priceId: price.id, amountCents: price.amountCents, quantity: selectionLineQuantity(selection, price.productId),
+    })) }),
+    priceId: selection.price?.id ?? null,
+    priceKind: selection.price?.kind ?? 'one_time',
+    amountCents: pricing.value.totalCents,
+    currency: selection.productPrices?.[0]?.currency ?? selection.price?.currency ?? selection.product.currency,
+  }, { coupons: deps.coupons, redemptions: deps.couponRedemptions, priceHistory: deps.priceHistory, clock: deps.clock });
+  return evaluated.ok && evaluated.value.kind === 'valid' ? evaluated.value.coupon.id : undefined;
+};
+
+export const checkSelectedShippingCoupon = async (
+  tenantId: string,
+  selection: CheckoutSelection,
+  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined },
+  appliedCouponId?: string,
+): Promise<Result<null, AppError>> => {
+  if (selection.shipping === undefined) return ok(null);
+  const settings = await deps.tenants?.findSettings(tenantId);
+  const rate = settings?.shippingRates?.find((candidate) => candidate.id === selection.shipping?.rateId);
+  return rate === undefined || !rate.active || !shippingRateAvailable(rate, appliedCouponId) ||
+    (selection.shippingRateTerms !== undefined && !shippingRateTermsMatch(rate, selection.shippingRateTerms))
+    ? err(validation('The selected delivery option is not available')) : ok(null);
+};
+
+export const checkCheckoutHandoff = async (
+  tenantId: string,
+  selection: CheckoutSelection,
+  input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
+  appliedCouponId: string | undefined,
+  deps: ShippingCouponDeps & { tenants?: Pick<TenantRepository, 'findSettings'> | undefined },
+  mode: 'live' | 'test' = 'live',
+): Promise<Result<null, AppError>> => {
+  if (selection.shipping !== undefined && selection.shippingRateTerms === undefined) {
+    return err(validation('The selected delivery option is not available'));
+  }
+  const freshCouponId = input.couponCode === undefined
+    ? undefined
+    : await validatedShippingCouponId(tenantId, selection, input, deps, mode);
+  const availability = await checkSelectedShippingCoupon(tenantId, selection, deps, freshCouponId);
+  if (!availability.ok) return availability;
+  if (selection.shipping !== undefined && freshCouponId !== appliedCouponId) {
+    return err(validation('The selected delivery option is not available'));
+  }
+  return ok(null);
+};
+
 export const withCheckoutShipping = async (
   tenantId: string,
   selection: CheckoutSelection,
   shipping: CheckoutSessionInput['shipping'],
-  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined; pickupPoints?: PickupPointDirectory | undefined; furgonetkaCheckout?: FurgonetkaCheckoutDirectory | undefined },
+  deps: ShippingCouponDeps & { tenants?: Pick<TenantRepository, 'findSettings'> | undefined; pickupPoints?: PickupPointDirectory | undefined; furgonetkaCheckout?: FurgonetkaCheckoutDirectory | undefined },
   mode: 'live' | 'test' = 'live',
+  couponInput: Pick<CheckoutSessionInput, 'couponCode' | 'email'> = {},
+  couponMode: 'live' | 'test' = mode,
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const shippingInput = shipping === undefined ? undefined : checkoutShippingInputSchema.safeParse(shipping);
   if (shippingInput !== undefined && !shippingInput.success) return err(validation('Invalid delivery selection', shippingInput.error.flatten()));
@@ -54,13 +128,18 @@ export const withCheckoutShipping = async (
   const slot = mode === 'test' ? 'sandbox' : 'production';
   const pricing = checkoutProductPricing(selection);
   if (!pricing.ok) return pricing;
-  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot);
+  const couponId = couponInput.couponCode === undefined
+    ? undefined
+    : await validatedShippingCouponId(tenantId, selection, couponInput, deps, couponMode);
+  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot, couponId);
   if (!resolved.ok) return resolved;
-  if (resolved.value === null) return ok(selection);
+  const resolvedShipping = resolved.value;
+  if (resolvedShipping === null) return ok(selection);
   const point = shippingInput?.data.pickupPoint;
-  const verified = resolved.value.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolved.value, deps.pickupPoints)
-    : await verifyFurgonetkaPickupPoint(tenantId, slot, resolved.value, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
-  return verified.ok ? ok({ ...selection, shipping: verified.value, ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
+  const selectedRate = settings?.shippingRates?.find((rate) => rate.id === resolvedShipping.rateId);
+  const verified = resolvedShipping.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolvedShipping, deps.pickupPoints)
+    : await verifyFurgonetkaPickupPoint(tenantId, slot, resolvedShipping, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
+  return verified.ok ? ok({ ...selection, shipping: verified.value, ...(selectedRate === undefined ? {} : { shippingRateTerms: shippingRateTermsFrom(selectedRate) }), ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
 };
 
 export const withCheckoutPersonalizations = (

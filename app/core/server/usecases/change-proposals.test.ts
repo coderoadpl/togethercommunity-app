@@ -335,6 +335,94 @@ describe('submitChangeProposal dry run', () => {
   let h: Harness;
   beforeEach(() => { h = harness(); });
 
+  it.each(['delivery-a', 'delivery-b', 'delivery-c'])('refuses newly associated delivery coupons before the proposal dry run lookup on %s', async (rateId) => {
+    const answers = [];
+    const lookups: string[] = [];
+    for (const id of ['coupon-live', 'coupon-owned', 'coupon-missing', 'coupon-foreign']) {
+      if (rateId === 'delivery-a' && id === 'coupon-live') continue;
+      h = harness();
+      const [existingCoupon] = h.state.coupons;
+      if (existingCoupon === undefined) throw new Error('Expected coupon');
+      h.state.coupons.push({ ...existingCoupon, id: 'coupon-owned', code: 'OWNED' }, { ...existingCoupon, id: 'coupon-foreign', code: 'FOREIGN', tenantId: NEIGHBOUR });
+      const dryRun = h.transaction.dryRun;
+      h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
+        const findById = scope.repositories.coupons.findById;
+        scope.repositories.coupons.findById = (workspaceId, couponId) => {
+          lookups.push(couponId);
+          return findById(workspaceId, couponId);
+        };
+        return operation(scope);
+      }, options);
+      const [stored] = h.state.settings;
+      if (stored === undefined) throw new Error('Expected settings');
+      stored.settings = shopSettings({ shippingRates: [
+        { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
+        { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+      ] });
+      answers.push(await submitChangeProposal(keyCtx([...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write']), {
+        operation: 'settings.update',
+        input: { shippingRates: [{ id: rateId, label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }] },
+      }, h.submitDeps));
+      expect(h.store.proposals).toEqual([]);
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(answers).toHaveLength(rateId === 'delivery-a' ? 3 : 4);
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
+    expect(lookups).toEqual([]);
+
+    h = harness();
+    const [retainedStored] = h.state.settings;
+    if (retainedStored === undefined) throw new Error('Expected settings');
+    retainedStored.settings = shopSettings({ shippingRates: [
+      { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
+    ] });
+    const retained = await submitChangeProposal(keyCtx(['shop:settings:read', 'shop:settings:write']), {
+      operation: 'settings.update',
+      input: { shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }] },
+    }, h.submitDeps);
+    expect(retained).toMatchObject({ ok: true, value: { status: 'pending' } });
+    expect(h.store.proposals).toHaveLength(1);
+
+    const allowed = await submitChangeProposal(keyCtx(FULL_PROPOSER), {
+      operation: 'settings.update',
+      input: { shippingRates: [{ id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }] },
+    }, h.submitDeps);
+    expect(allowed).toMatchObject({ ok: true, value: { status: 'pending' } });
+    expect(h.store.proposals).toHaveLength(2);
+  });
+
+  it('rechecks a retained delivery coupon under the settings lock', async () => {
+    const rate = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const submit = async (capabilities: ShopManagementScope[]) => {
+      h = harness();
+      const lookups: string[] = [];
+      const [stored] = h.state.settings;
+      if (stored === undefined) throw new Error('Expected settings');
+      stored.settings = shopSettings({ shippingRates: [{ ...rate, unlockedByCouponIds: ['coupon-live'] }] });
+      const dryRun = h.transaction.dryRun;
+      h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
+        const findById = scope.repositories.coupons.findById;
+        scope.repositories.coupons.findById = (workspaceId, couponId) => {
+          lookups.push(couponId);
+          return findById(workspaceId, couponId);
+        };
+        const lock = scope.repositories.targets.lock;
+        scope.repositories.targets.lock = async (workspaceId, target, purpose) => {
+          if (target.kind === 'settings') await scope.repositories.tenants.changeSettings(workspaceId, async () => ok({ shippingRates: [rate] }));
+          return lock(workspaceId, target, purpose);
+        };
+        return operation(scope);
+      }, options);
+      const result = await submitChangeProposal(keyCtx(capabilities), {
+        operation: 'settings.update',
+        input: { shippingRates: [{ ...rate, unlockedByCouponIds: ['coupon-live'] }] },
+      }, h.submitDeps);
+      return { result, lookups, proposals: h.store.proposals.length };
+    };
+    expect(await submit(['shop:settings:read', 'shop:settings:write'])).toMatchObject({ result: { ok: false, error: { code: 'forbidden' } }, lookups: [], proposals: 0 });
+    expect(await submit(FULL_PROPOSER)).toMatchObject({ result: { ok: true, value: { status: 'pending' } }, proposals: 1 });
+  });
+
   it.each(changeProposalOperationSchema.options)('%s stores a pending proposal and changes no live state', async (operation) => {
     const before = liveState(h.state);
 

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
@@ -171,6 +171,34 @@ it.each(['simulate', 'checkout', 'coupon', 'auto-coupon'] as const)('passes effe
   }
   await waitFor(() => expect(payload).toMatchObject({ productId: 'black', salesLinkSlug: 'stand-offer', variantSelections: [{ productId: 'black', variantProductId: 'white' }] }));
   expect(await screen.findByRole('alert')).toBeVisible();
+});
+
+it('drops a product-scoped coupon unlock when equal-price bundle variants change', async () => {
+  const invited = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
+  let productId = 'black';
+  server.use(
+    http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: {
+      ...offer, lines: [{ ...line, productId, deliveryMethod: 'shipping' }], totalCents: 1230,
+    } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [] } })),
+    http.post('/api/public/checkout/coupon', async ({ request }) => {
+      expect(await request.json()).not.toHaveProperty('variantSelections');
+      return HttpResponse.json({ ok: true, data: {
+        breakdown: { couponId: 'black-only', code: 'BLACK', originalCents: 1230, discountCents: 1, finalCents: 1229, lowestPriceLast30DaysCents: 1230, currency: 'PLN' },
+        recurringDuration: 'first_invoice', unlockedShippingRates: [invited],
+      } });
+    }),
+  );
+  const view = renderOffer();
+  await userEvent.click(await screen.findByTestId('checkout-coupon-reveal'));
+  await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'BLACK');
+  await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+  expect(await screen.findByTestId('checkout-coupon-remove')).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /Invited collection/u })).toBeInTheDocument();
+  productId = 'white';
+  await act(async () => { await view.queryClient.invalidateQueries(); });
+  await waitFor(() => expect(screen.queryByRole('radio', { name: /Invited collection/u })).not.toBeInTheDocument());
+  expect(screen.queryByTestId('checkout-coupon-remove')).not.toBeInTheDocument();
 });
 
 it('omits the selection payload when no line was swapped', async () => {

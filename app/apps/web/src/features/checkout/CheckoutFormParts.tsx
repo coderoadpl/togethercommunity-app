@@ -18,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { localizeError, useTranslations } from '../../i18n/index.js';
@@ -180,7 +180,7 @@ export const StripeTestModeControls = ({ testConfigured, testEnabled, disabled, 
 
 type CouponValidation = {
   isPending: boolean;
-  data: { breakdown: CouponCheckoutBreakdown; recurringDuration: 'first_invoice' | 'forever' } | undefined;
+  data: { breakdown: CouponCheckoutBreakdown; recurringDuration: 'first_invoice' | 'forever'; unlockedShippingRates?: PublicShippingRate[] | undefined } | undefined;
   error: unknown;
 };
 
@@ -296,6 +296,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
         </FormControl>
       ) : null}
       {children}
+      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {row !== null && applied !== undefined ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', columnGap: '0.75rem' }}>
           <Typography role="status" data-testid="checkout-coupon-applied" sx={{ overflowWrap: 'anywhere' }}>

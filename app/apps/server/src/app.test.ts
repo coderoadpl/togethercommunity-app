@@ -10080,7 +10080,7 @@ describe('checkout consent ordering', () => {
     webhookDeps.paymentTransaction.run = async () => err(internal('Consent storage unavailable'));
     expect((await deliver()).status).toBe(500);
     expect(logger.error).toHaveBeenCalledWith(
-      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:Consent storage unavailable chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
+      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:failure chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
     );
   });
 

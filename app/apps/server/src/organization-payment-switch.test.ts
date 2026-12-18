@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, members, orders, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets, user,
+  checkoutSnapshots, coupons, members, memberSubscriptions, orders, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets, user,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -223,6 +223,13 @@ describe('switching the payment source end to end', () => {
     expect(await rejectionsOf(tenantId)).toEqual([]);
     expect(await deliver(route, tenantId, refund(tenantId))).toEqual(processed(false));
     expect(await rejectionsOf(tenantId)).toEqual([expect.objectContaining({ eventId: `evt_refund_${tenantId}_${tenantId}`, resolvedAt: null })]);
+    await database.db.insert(productPrices).values({ id: tenantId, tenantId, productId: tenantId, kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
+    await database.db.insert(memberSubscriptions).values({ id: tenantId, tenantId, memberId: `${tenantId}-${tenantId}`, productId: tenantId, priceId: tenantId,
+      provider: 'stripe', providerSubscriptionId: `sub_owned_${route}`, mode: 'live', status: 'active', currentPeriodEnd: at, createdAt: at, updatedAt: at });
+    expect(await deliver(route, tenantId, raw(`evt_subscription_${route}`, 'customer.subscription.deleted', {
+      id: `sub_owned_${route}`, status: 'canceled',
+    }))).toEqual(processed(false));
+    expect(await rejectionsOf(tenantId)).toEqual(expect.arrayContaining([expect.objectContaining({ eventId: `evt_subscription_${route}`, resolvedAt: null })]));
     expect(calls).toHaveLength(callCount);
     calls.length = 0;
   });
@@ -244,7 +251,11 @@ describe('switching the payment source end to end', () => {
     const callCount = calls.length;
     expect(await deliver('workspace', tenantId, raw)).toEqual(processed(false));
     expect(await rejectionsOf(tenantId)).toEqual([]);
+    expect(await ordersOf(tenantId)).toEqual([]);
+    expect(await database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) })).toEqual([]);
+    expect(await database.db.query.productGrants.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) })).toEqual([]);
     expect(calls).toHaveLength(callCount);
+    calls.length = 0;
   });
 
   it('lets a fresh workspace take payments through the organization', async () => {

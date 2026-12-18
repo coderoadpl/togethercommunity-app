@@ -29,11 +29,11 @@ const holding = async (url: string, statements: (client: pg.Client) => Promise<v
   };
 };
 
-const lockQueue = async (url: string): Promise<number> => {
+const lockQueue = async (url: string, advisoryOnly = false): Promise<number> => {
   const observer = new pg.Client({ connectionString: url });
   await observer.connect();
   try {
-    const result = await observer.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()");
+    const result = await observer.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and (not $1::boolean or query like 'select pg_advisory_xact_lock(%')", [advisoryOnly]);
     return result.rows[0]?.count ?? 0;
   } finally {
     await observer.end();
@@ -104,6 +104,7 @@ describe('payment event rejection repository', () => {
   it('serializes ordinary recording before resolution for an existing event row', async () => {
     const repository = createPaymentEventRejectionRepository(database.db);
     await repository.record('tenant-acme', rejection('evt_existing', now));
+    await insertOrder('tenant-acme', 'cs_evt_existing', 'live');
     const blocker = await holding(database.url, async (client) => {
       await client.query('select 1 from payment_event_rejections where tenant_id = $1 and event_id = $2 for update', ['tenant-acme', 'evt_existing']);
     });
@@ -112,7 +113,7 @@ describe('payment event rejection repository', () => {
     try {
       await vi.waitFor(async () => expect(await lockQueue(database.url)).toBeGreaterThanOrEqual(1));
       resolving = repository.resolve('tenant-acme', 'evt_existing', '2026-11-20T12:00:00.000Z');
-      await vi.waitFor(async () => expect(await lockQueue(database.url)).toBeGreaterThanOrEqual(2));
+      await vi.waitFor(async () => expect(await lockQueue(database.url, true)).toBe(1));
     } finally {
       await blocker.commit();
       await Promise.all([recording, resolving ?? Promise.resolve()]);

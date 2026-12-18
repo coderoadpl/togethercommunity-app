@@ -365,6 +365,12 @@ export const startCheckoutSession = async (
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
   let applied: { breakdown: CouponCheckoutBreakdown; discount: CheckoutCouponDiscount; checkoutSessionId: string } | undefined;
+  if (pendingCoupon !== undefined && shipping === undefined) {
+    const checkoutSessionId = await pendingCoupon.capture();
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps, { beforeProvider: markProviderPending });
+    if (!promotion.ok) return promotion;
+    applied = { breakdown: pendingCoupon.breakdown, discount: promotion.value, checkoutSessionId };
+  }
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
   const couponQuery = pendingCoupon === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
@@ -373,7 +379,7 @@ export const startCheckoutSession = async (
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
     const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
     if (!finalShipping.ok) return finalShipping;
-    if (pendingCoupon !== undefined) {
+    if (pendingCoupon !== undefined && applied === undefined) {
       const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps, { beforeProvider: markProviderPending });
       if (!promotion.ok) return promotion;
       const promotedShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon.breakdown.couponId, deps, mode);

@@ -12493,11 +12493,14 @@ describe('coupon-unlocked delivery over HTTP', () => {
 
   it.each(['digital single', 'digital cart', 'mixed cart'] as const)('projects coupon delivery only for shipped selections: %s', async (selection) => {
     const h = await gatedApp('accepted');
+    const digitalId = '00000000-0000-4000-8000-000000000001';
+    const printId = '00000000-0000-4000-8000-000000000002';
+    for (const product of h.products) product.id = product.id === 'digital' ? digitalId : printId;
     const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
       body: JSON.stringify({ couponCode: 'BUNDLE', ...(selection === 'digital single'
-        ? { productId: 'digital' }
-        : { lines: [{ productId: 'digital', quantity: 1 }, ...(selection === 'mixed cart' ? [{ productId: 'print', quantity: 1 }] : [])] }) }),
+        ? { productId: digitalId }
+        : { lines: [{ productId: digitalId, quantity: 1 }, ...(selection === 'mixed cart' ? [{ productId: printId, quantity: 1 }] : [])] }) }),
     });
     expect(response.status).toBe(200);
     const packet = await response.json();

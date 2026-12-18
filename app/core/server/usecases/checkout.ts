@@ -376,7 +376,21 @@ export const startCheckoutSession = async (
   const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
-  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, () => deps.payment.createCheckoutSession({
+  const finalShippingCheck = async (): Promise<Result<null, AppError>> => {
+    const freshCouponId = input.couponCode === undefined
+      ? undefined
+      : await validatedShippingCouponId(tenant.id, selection, input, deps, mode);
+    const availability = await checkSelectedShippingCoupon(tenant.id, selection, deps, freshCouponId);
+    if (!availability.ok) return availability;
+    if (selection.shippingRateTerms?.unlockedByCouponIds !== undefined && freshCouponId !== applied?.breakdown.couponId) {
+      return err(validation('The selected delivery option is not available'));
+    }
+    return ok(null);
+  };
+  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
+    const finalShipping = await finalShippingCheck();
+    if (!finalShipping.ok) return finalShipping;
+    return deps.payment.createCheckoutSession({
     tenantId: tenant.id,
     ...(attribution === undefined ? {} : { attribution }),
     ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
@@ -417,7 +431,8 @@ export const startCheckoutSession = async (
           couponCheckoutSessionId: applied.checkoutSessionId,
         }),
     ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
-  }));
+    });
+  });
   if (!created.ok) return created;
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {

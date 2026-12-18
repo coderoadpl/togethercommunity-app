@@ -2,7 +2,7 @@ import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurren
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
-import { shippingRateAvailable } from '#core/domain/shipping.js';
+import { shippingRateAvailable, shippingRateTermsFrom, shippingRateTermsMatch, type ShippingRateTerms } from '#core/domain/shipping.js';
 import { evaluateCouponForCheckout } from './coupon-checkout.js';
 import { verifyCheckoutPickupPoint, verifyFurgonetkaPickupPoint } from './pickup-points.js';
 
@@ -16,6 +16,7 @@ export interface CheckoutSelection {
   variantSelections?: SalesLinkVariantSelection[];
   cartLines?: { productId: string; quantity: number }[];
   shipping?: CheckoutShippingSelection;
+  shippingRateTerms?: ShippingRateTerms;
   furgonetkaMode?: 'live' | 'test';
   returnUrl?: string;
   cancelUrl?: string;
@@ -84,7 +85,8 @@ export const checkSelectedShippingCoupon = async (
   if (selection.shipping === undefined) return ok(null);
   const settings = await deps.tenants?.findSettings(tenantId);
   const rate = settings?.shippingRates?.find((candidate) => candidate.id === selection.shipping?.rateId);
-  return rate === undefined || !rate.active || !shippingRateAvailable(rate, appliedCouponId)
+  return rate === undefined || !rate.active || !shippingRateAvailable(rate, appliedCouponId) ||
+    (selection.shippingRateTerms !== undefined && !shippingRateTermsMatch(rate, selection.shippingRateTerms))
     ? err(validation('The selected delivery option is not available')) : ok(null);
 };
 
@@ -111,9 +113,10 @@ export const withCheckoutShipping = async (
   if (!resolved.ok) return resolved;
   if (resolved.value === null) return ok(selection);
   const point = shippingInput?.data.pickupPoint;
+  const selectedRate = settings?.shippingRates?.find((rate) => rate.id === resolved.value.rateId);
   const verified = resolved.value.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolved.value, deps.pickupPoints)
     : await verifyFurgonetkaPickupPoint(tenantId, slot, resolved.value, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
-  return verified.ok ? ok({ ...selection, shipping: verified.value, ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
+  return verified.ok ? ok({ ...selection, shipping: verified.value, ...(selectedRate === undefined ? {} : { shippingRateTerms: shippingRateTermsFrom(selectedRate) }), ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
 };
 
 export const withCheckoutPersonalizations = (

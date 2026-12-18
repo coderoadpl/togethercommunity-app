@@ -95,9 +95,12 @@ URL parameter adds options labelled **Available with the code** and a notice nea
 the code. Removing, changing or invalidating the code removes the options and
 clears a selected hidden option with a notice. An open page learns about server-side
 expiry, archival or exhaustion on its next validation or submit; it does not poll
-coupons. Checkout revalidates the same code and applies its discount; a missing,
-invalid or nonmatching code gets the same
-delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
+coupons. Checkout revalidates the same code and applies its discount; immediately before
+calling the payment provider, while the stock hold is active, it re-reads the
+current delivery option terms and coupon validity and releases the hold on a
+mismatch. This is the authorization cutoff: changes made after a session is
+created do not affect that already-created session. A missing, invalid or
+nonmatching code gets the same delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
 rates. The development simulated-payment route supports validated, applied
 coupons, including delivery gates, using sandbox carrier bindings; the standalone
 simulation use-case without coupon input cannot select a gated rate. Orders made

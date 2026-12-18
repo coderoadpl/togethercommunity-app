@@ -161,8 +161,26 @@ export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 const isCheckoutRate = (rate: StoredShippingRate): rate is ShippingRate =>
   rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
 
+export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds'>;
+
 export const shippingRateAvailable = (rate: Pick<StoredShippingRate, 'unlockedByCouponIds'>, validatedCouponId?: string): boolean =>
   rate.unlockedByCouponIds === undefined || (validatedCouponId !== undefined && rate.unlockedByCouponIds.includes(validatedCouponId));
+
+export const shippingRateTermsFrom = (rate: StoredShippingRate): ShippingRateTerms => ({
+  label: rate.label,
+  amountCents: rate.amountCents,
+  ...(rate.freeFromCents === undefined ? {} : { freeFromCents: rate.freeFromCents }),
+  vatRatePercent: rate.vatRatePercent,
+  carrier: rate.carrier,
+  pickupPoint: rate.pickupPoint,
+  active: rate.active,
+  ...(rate.furgonetka === undefined ? {} : { furgonetka: rate.furgonetka }),
+  ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
+  ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: rate.unlockedByCouponIds }),
+});
+
+export const shippingRateTermsMatch = (rate: StoredShippingRate, terms: ShippingRateTerms): boolean =>
+  JSON.stringify(shippingRateTermsFrom(rate)) === JSON.stringify(terms);
 
 export const publicShippingRates = (rates: StoredShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }, validatedCouponId?: string): PublicShippingRate[] =>
   (rates ?? []).filter(isCheckoutRate).filter((rate) => rate.active && shippingRateAvailable(rate, validatedCouponId) && (rate.carrier !== 'furgonetka' ||

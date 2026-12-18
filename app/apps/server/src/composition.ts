@@ -297,6 +297,7 @@ import {
 } from '#adapters/email/transactional-resolvers.js';
 import { createSesMarketingSender, readSesQuota } from '#adapters/email/marketing-ses.js';
 import { createDevMarketingSender } from '#adapters/email/dev-marketing.js';
+import type { EffectiveEmailTransport } from '#core/server/index.js';
 import { createMarketingSesCredentialResolver } from '#adapters/email/marketing-credentials.js';
 import { createSesOnboardingControlPlane } from '#adapters/email/ses-onboarding.js';
 import { createSnsVerifier } from '#adapters/crypto/sns.js';
@@ -722,6 +723,7 @@ export interface AppDeps extends SignInClientDeps {
   email: EmailPort;
   emailSender: TransactionalEmailSender;
   emailTransports: EmailIntegrationTransportResolver;
+  emailTransport: EffectiveEmailTransport;
   emailOutbox: EmailOutboxRepository;
   enrollmentTransaction: EnrollmentTransactionPort;
   memberCreation: MemberCreationTransaction;
@@ -801,6 +803,7 @@ export interface AppDeps extends SignInClientDeps {
 }
 
 export interface MarketingAppDeps {
+  emailTransport: EffectiveEmailTransport;
   confirmationTransaction: MarketingSignupTransaction;
   contactAudienceDeps?: MarketingContactAudienceDeps | undefined;
   htmlToText: HtmlToText;
@@ -1305,8 +1308,8 @@ export const createDeps = (
     tenants,
     routing: { appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode },
   });
-  const delivery = createMarketingDeliveryTransaction(db);
-  const deliveryRepos = createMarketingDeliveryRepos(db);
+  const delivery = createMarketingDeliveryTransaction(db, secretCrypto);
+  const deliveryRepos = createMarketingDeliveryRepos(db, secretCrypto);
   const waiter = createMarketingWaiter();
   const marketingThrottle = createMarketingThrottleRepository(db);
   const production = isProductionEnvironment(env);
@@ -1374,29 +1377,28 @@ export const createDeps = (
       client: ksefClient,
     },
   });
-  const tenantMarketingCredentials = createMarketingSesCredentialResolver(secretResolver);
+  const emailTransport = deliveryRepos.emailTransport;
+  const tenantMarketingCredentials = createMarketingSesCredentialResolver(emailTransport);
   const platformTransactionalPool = createPlatformTransactionalPool(db);
   const tenantSesTransactional = createTenantSesTransactionalResolver(
     sesSettings,
-    tenantMarketingCredentials,
+    emailTransport,
     { readiness: { ensure: (_tenantId, credentials, settings) => ensureTransactionalSesConfiguration(credentials, settings, sesOnboardingControlPlane) }, logger },
     production ? createSesEmailPort : () => email,
   );
   const smtpTransactional = createSmtpTransactionalResolver(
-    sesSettings,
-    secretResolver,
+    emailTransport,
     production ? createSmtpEmailPort : () => email,
   );
   const resendTransactional = createResendTransactionalResolver(
-    sesSettings,
-    secretResolver,
+    emailTransport,
     production ? createResendEmailPort : () => email,
   );
   const emailTransports = createEmailIntegrationTransportResolver({
     smtp: smtpTransactional,
     ses: tenantSesTransactional,
     resend: resendTransactional,
-  });
+  }, emailTransport);
   const transactionalEmail = createLayeredTransactionalEmailSender({
     transports: emailTransports,
     platform: email,
@@ -1486,7 +1488,7 @@ export const createDeps = (
     return campaignTick(schedulerContext(tenantId), { campaignId, workerId: randomUUID(), tickSeconds: Math.max(0, Math.min(env.MARKETING_SEND_SECONDS, (Date.parse(deadlineAt) - Date.parse(clock.nowIso())) / 1000)), trigger }, {
       contactAudience: contactAudienceDeps.contactAudience, contacts: marketingContacts.contacts,
       definitions, consents: marketingConsents, campaigns, layouts, sends: campaignSends, events: emailEvents, audience,
-      suppressions, unsubscribes, sesSettings, ses: marketingSes, credentials: marketingCredentials,
+      suppressions, unsubscribes, sesSettings, emailTransport, ses: marketingSes, credentials: marketingCredentials,
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,
       htmlToText: createHtmlToText(), batchCap: env.MARKETING_BATCH_CAP,
       quotaReader, throttle: marketingThrottle, hmac: emailHmac, tenants, ids, tokens, clock,
@@ -1542,6 +1544,7 @@ export const createDeps = (
           schedulerContext(tenantId),
           {
             settings: sesSettings,
+            emailTransport,
             credentials: tenantMarketingCredentials,
             controlPlane: sesOnboardingControlPlane,
             clock,
@@ -1967,6 +1970,7 @@ export const createDeps = (
     email,
     emailSender: transactionalEmail,
     emailTransports,
+    emailTransport,
     emailOutbox,
     enrollmentTransaction: createEnrollmentTransactionPort(db),
     memberCreation: createMemberCreationTransaction(db, (tx) => ({
@@ -2054,6 +2058,7 @@ export const createDeps = (
     marketingDirectoryJobs: createMarketingDirectoryJobs(db),
     marketingImportCronSecret: env.CRON_SECRET,
     marketing: {
+      emailTransport,
       confirmationTransaction: createMarketingSignupTransaction(db, directoryDeps),
       contactAudienceDeps,
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,

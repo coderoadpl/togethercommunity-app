@@ -5,6 +5,7 @@ import {
   campaignCanEditContent,
   emailLayoutSchema,
   err,
+  emailTransportStatus,
   notFound,
   ok,
   requiresConsentVersionBump,
@@ -18,6 +19,7 @@ import {
   type ConsentDocumentRef,
   type ConsentDocumentVersionRef,
   type EmailLayout,
+  type EmailTransportBundle,
   type Result,
   type SnsWebhookDelivery,
   type TenantDocument,
@@ -39,7 +41,7 @@ import type {
   SesOnboardingControlPlane,
   SnsWebhookDeliveryRepository,
   TenantDocumentRepository,
-  TenantSecretRepository,
+  EffectiveEmailTransport,
   TenantSesSettingsRepository,
   TokenGenerator,
 } from '../ports.js';
@@ -290,16 +292,6 @@ export const updateMarketingCampaign = async (
   return updated === null ? err(notFound('Campaign was not found')) : ok({ campaign: updated });
 };
 
-const sesSecretKeys = ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const;
-const smtpSecretKeys = ['smtp.host', 'smtp.port', 'smtp.user', 'smtp.password', 'smtp.secure'] as const;
-const resendSecretKeys = ['resend.apiKey'] as const;
-
-const hasSecrets = (stored: readonly { key: string }[], keys: readonly string[]): boolean =>
-  keys.every((key) => stored.some((secret) => secret.key === key));
-
-const senderIdentityConfigured = (settings: TenantSesSettings | null): boolean =>
-  settings !== null && settings.fromName.trim() !== '' && settings.fromAddress.trim() !== '';
-
 const broadcastsEnabled = (settings: TenantSesSettings, hasCredentials: boolean): boolean =>
   hasCredentials && tenantSesBroadcastsReady(settings);
 
@@ -312,6 +304,7 @@ const checkSesIdentityAfterSave = async (
   tenantId: string,
   settings: TenantSesSettings,
   hasCredentials: boolean,
+  bundle: EmailTransportBundle,
   deps: {
     settings: TenantSesSettingsRepository;
     clock: Clock;
@@ -328,7 +321,7 @@ const checkSesIdentityAfterSave = async (
       controlPlane: sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: deps.webhookBaseUrl,
-    });
+    }, { ...bundle, settings });
   } catch {
     return settings;
   }
@@ -350,25 +343,25 @@ export const getTenantSesMarketingSettings = async (
   input: { webhookBaseUrl: SesWebhookBaseUrlResolver },
   deps: {
     settings: TenantSesSettingsRepository;
-    secrets: TenantSecretRepository;
+    emailTransport: EffectiveEmailTransport;
     pool: PlatformTransactionalPool;
     snsDeliveries: SnsWebhookDeliveryRepository;
   },
 ): Promise<Result<TenantSendingSettingsOutput, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:ses:read');
   if (!tenantId.ok) return tenantId;
-  const [settings, storedSecrets, usage, lastSnsDelivery] = await Promise.all([
-    deps.settings.findByTenant(tenantId.value),
-    deps.secrets.listByTenant(tenantId.value),
+  const [bundle, usage, lastSnsDelivery] = await Promise.all([
+    deps.emailTransport.read(tenantId.value),
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
-  const hasCredentials = hasSecrets(storedSecrets, sesSecretKeys);
-  const hasSenderIdentity = senderIdentityConfigured(settings);
+  const settings = bundle.settings;
+  const status = emailTransportStatus(bundle);
+  const hasCredentials = status.credentialsConfigured;
   const transport = {
     credentialsConfigured: hasCredentials,
-    smtpConfigured: hasSenderIdentity && hasSecrets(storedSecrets, smtpSecretKeys),
-    resendConfigured: hasSenderIdentity && hasSecrets(storedSecrets, resendSecretKeys),
+    smtpConfigured: status.smtpConfigured,
+    resendConfigured: status.resendConfigured,
     platformPool: { used: usage.sent, limit: 1000 as const },
     lastSnsDelivery,
   };
@@ -401,7 +394,7 @@ export const updateTenantSesMarketingSettings = async (
   },
   deps: {
     settings: TenantSesSettingsRepository;
-    secrets: TenantSecretRepository;
+    emailTransport: EffectiveEmailTransport;
     tokens: TokenGenerator;
     clock: Clock;
     webhookBaseUrl: SesWebhookBaseUrlResolver;
@@ -415,13 +408,13 @@ export const updateTenantSesMarketingSettings = async (
   if (input.trackingEnabled && input.configurationSet === null) {
     return err(validation('Open and click tracking requires an SES configuration set'));
   }
-  const [current, storedSecrets, usage, lastSnsDelivery] = await Promise.all([
-    deps.settings.findByTenant(tenantId.value),
-    deps.secrets.listByTenant(tenantId.value),
+  const [bundle, usage, lastSnsDelivery] = await Promise.all([
+    deps.emailTransport.read(tenantId.value),
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
-  const hasCredentials = hasSecrets(storedSecrets, sesSecretKeys);
+  const current = bundle.settings;
+  const hasCredentials = emailTransportStatus(bundle).credentialsConfigured;
   const settings: TenantSesSettings = {
     tenantId: tenantId.value,
     fromAddress: input.fromAddress,
@@ -461,15 +454,16 @@ export const updateTenantSesMarketingSettings = async (
     tenantId.value,
     await deps.settings.upsert(tenantId.value, settings),
     hasCredentials,
+    bundle,
     deps,
   );
-  const hasSenderIdentity = senderIdentityConfigured(stored);
+  const status = emailTransportStatus({ ...bundle, settings: stored });
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId.value)}/${stored.webhookToken}`;
   return ok({
     settings: stored,
     credentialsConfigured: hasCredentials,
-    smtpConfigured: hasSenderIdentity && hasSecrets(storedSecrets, smtpSecretKeys),
-    resendConfigured: hasSenderIdentity && hasSecrets(storedSecrets, resendSecretKeys),
+    smtpConfigured: status.smtpConfigured,
+    resendConfigured: status.resendConfigured,
     platformPool: { used: usage.sent, limit: 1000 as const },
     webhookUrl,
     webhookEndpointStale: staleSesWebhookEndpoint(stored, webhookUrl) !== null,

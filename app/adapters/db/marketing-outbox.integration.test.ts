@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -33,13 +34,13 @@ describe('durable marketing outbox', () => {
     if (scenario === 'erased-member') await fixture.db.update(members).set({ deletedAt: DELIVERY_NOW }).where(eq(members.id, 'member-a'));
     const confirmed = scenario === 'sole' || scenario === 'staff-set-source';
     const owner = { ownerMemberId: confirmed ? 'member-a' : null, ownerContactId: confirmed ? 'contact-a' : null };
-    const result = await sendMarketingMessages(deliveryCtx(), [message(email)], fixture.deps);
+    const result = await sendMarketingMessages(deliveryCtx(), [message(email)], withWorkspaceEmailTransport(fixture.deps));
     expect(result.ok && result.value[0]?.status).toBe('queued');
     expect(await fixture.db.select().from(campaignSends)).toEqual([
       expect.objectContaining({ memberId: null, ...owner, ownerRecordedAt: expect.any(String) }),
     ]);
     await fixture.deps.suppressions.record('delivery-a', { id: 'suppression', tenantId: 'delivery-a', email, emailHmac: fixture.deps.hmac.compute('delivery-a', email), reason: 'manual', sourceRef: null, meta: null, createdAt: DELIVERY_NOW, liftedAt: null, liftedBy: null });
-    const skipped = await sendMarketingMessages(deliveryCtx(), [message(email)], fixture.deps);
+    const skipped = await sendMarketingMessages(deliveryCtx(), [message(email)], withWorkspaceEmailTransport(fixture.deps));
     expect(skipped.ok && skipped.value[0]?.status).toBe('skipped');
     expect(await fixture.db.select().from(campaignSends).where(eq(campaignSends.status, 'skipped'))).toEqual([
       expect.objectContaining({ memberId: null, ...owner, ownerRecordedAt: expect.any(String) }),
@@ -49,7 +50,7 @@ describe('durable marketing outbox', () => {
   it('persists both bodies and Reply-To atomically, and suppresses after enqueue', async () => {
     fixture = await createDeliveryFixture();
     await fixture.consent('member@example.test');
-    const queued = await sendMarketingMessages(deliveryCtx(), [message('member@example.test')], fixture.deps);
+    const queued = await sendMarketingMessages(deliveryCtx(), [message('member@example.test')], withWorkspaceEmailTransport(fixture.deps));
     expect(queued.ok && queued.value[0]?.status).toBe('queued');
     expect(fixture.sent).toHaveLength(0);
     const [row] = await fixture.db.select().from(marketingOutbox);
@@ -67,9 +68,9 @@ describe('durable marketing outbox', () => {
     fixture = await createDeliveryFixture();
     await fixture.consent('member@example.test');
     const delivery = fixture.deps.delivery;
-    await expect(sendMarketingMessages(deliveryCtx(), [message('member@example.test')], { ...fixture.deps,
+    await expect(sendMarketingMessages(deliveryCtx(), [message('member@example.test')], withWorkspaceEmailTransport({ ...fixture.deps,
       delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({ ...repos, marketingOutbox: { ...repos.marketingOutbox, enqueue: async () => { throw new Error('storage failure'); } } })) },
-    })).rejects.toThrow('storage failure');
+    }))).rejects.toThrow('storage failure');
     expect(await fixture.db.select().from(campaignSends)).toHaveLength(0);
     expect(await fixture.db.select().from(unsubscribeTokens)).toHaveLength(0);
     expect(await fixture.db.select().from(emailEvents)).toHaveLength(0);
@@ -81,7 +82,7 @@ describe('durable marketing outbox', () => {
     await fixture.db.insert(user).values({ id: 'user-a', email: 'user-a@example.test', name: 'Member' });
     await fixture.db.insert(members).values({ id: 'member-a', tenantId: 'delivery-a', userId: 'user-a', email: previous, createdAt: DELIVERY_NOW });
     await fixture.consent(previous);
-    const queued = await sendMarketingMessages(deliveryCtx(), [message(previous)], fixture.deps);
+    const queued = await sendMarketingMessages(deliveryCtx(), [message(previous)], withWorkspaceEmailTransport(fixture.deps));
     expect(queued.ok && queued.value[0]?.status).toBe('queued');
     if (scenario === 'erased-owner-contact' || scenario === 'placeholder-owner-contact') {
       const email = scenario === 'erased-owner-contact' ? 'contact@example.test' : 'deleted-contact-a@anonymized.invalid';
@@ -115,7 +116,7 @@ describe('durable marketing outbox', () => {
   it('fences stale claims and retains uncertain acceptance without resending', async () => {
     fixture = await createDeliveryFixture();
     await fixture.consent('member@example.test');
-    await sendMarketingMessages(deliveryCtx(), [message('member@example.test')], fixture.deps);
+    await sendMarketingMessages(deliveryCtx(), [message('member@example.test')], withWorkspaceEmailTransport(fixture.deps));
     const first = await fixture.deps.marketingOutbox.claim('delivery-a', { workerId: 'first', now: DELIVERY_NOW, lockedUntil: '2026-09-09T10:00:01.000Z' });
     const second = await fixture.deps.marketingOutbox.claim('delivery-a', { workerId: 'second', now: '2026-09-09T10:00:02.000Z', lockedUntil: '2026-09-09T10:00:03.000Z' });
     expect(first).not.toBeNull(); expect(second).not.toBeNull();

@@ -287,10 +287,11 @@ const probeSecretDecryption = (tenant: Tenant, deps: DeepHealthDeps): Probe => a
   return 'checked';
 };
 
-const probeEmailTransport = (tenant: Tenant, deps: DeepHealthDeps): Probe => async () =>
-  (await resolveTenantTransactionalTransport(tenant.id, deps.emailTransports)) === null
-    ? 'not-applicable'
-    : 'checked';
+const probeEmailTransport = (tenant: Tenant, deps: DeepHealthDeps): Probe => async () => {
+  const selected = await resolveTenantTransactionalTransport(tenant.id, deps.emailTransports);
+  if (selected.outcome === 'blocked') return { warning: 'an inherited e-mail source has no usable transport' };
+  return selected.outcome === 'workspace_empty' ? 'not-applicable' : 'checked';
+};
 
 const probeStoragePresign = (tenant: Tenant, deps: DeepHealthDeps): Probe => async () => {
   const configuration = await resolveStorageConfiguration(tenant.id, deps.secretResolver);

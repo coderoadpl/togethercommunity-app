@@ -68,6 +68,7 @@ import type {
   MemberErasureRequestsQueryInput,
   MarketingAudiencePreviewInput,
   MarketingCampaignActionInput,
+  MarketingCampaignUncertainInput,
   MarketingCampaignCreateInput,
   MarketingCampaignScheduleInput,
   MarketingCampaignUpdateInput,
@@ -504,6 +505,12 @@ export const scheduleMarketingCampaignMutation = (api: ApiClient) => defineMutat
 });
 export const marketingCampaignActionMutation = (api: ApiClient) => defineMutation({
   mutationKey: [...marketingScopes.campaigns(), 'action'], call: (input: MarketingCampaignActionInput) => api.actOnMarketingCampaign(input),
+});
+export const marketingCampaignUncertainQuery = (api: ApiClient, id: string) => defineQuery({
+  queryKey: [...marketingScopes.campaign(id), 'uncertain'], call: ({ signal }) => api.getMarketingCampaignUncertain(id, signal),
+});
+export const resolveMarketingCampaignUncertainMutation = (api: ApiClient) => defineMutation({
+  mutationKey: [...marketingScopes.campaigns(), 'uncertain'], call: (input: MarketingCampaignUncertainInput) => api.resolveMarketingCampaignUncertain(input),
 });
 export const testMarketingCampaignMutation = (api: ApiClient) => defineMutation({
   mutationKey: [...marketingScopes.campaigns(), 'test'], call: (input: { campaignId: string }) => api.testMarketingCampaign(input),

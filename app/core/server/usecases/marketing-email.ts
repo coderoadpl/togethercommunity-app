@@ -5,8 +5,9 @@ import { scheduleMarketingContactCampaign } from './marketing-contact-campaigns.
 import { prepareMarketingContactAudience } from './marketing-contact-audience.js';
 import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
-import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
+import { DEFAULT_MARKETING_DISPATCH_POLICY, dispatchMarketingOutbox, marketingSendBudget, uncertainCutoff, type MarketingDispatchPolicy } from './marketing-dispatch.js';
 import { createMarketingTickFailures, type MarketingTenantError } from './marketing-tick-failures.js';
+import { marketingOutboxUnresolved } from '#core/domain/marketing-outbox.js';
 import { sesFeedbackRecipient, type SesEventApplication, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingSnsInboxRepository, MarketingOutboxRepository, MarketingWaiter, HtmlToText } from '../marketing-delivery-ports.js';
 import { renderMarketingPayload } from './marketing-render.js';
@@ -21,6 +22,8 @@ import {
   emailEventSchema,
   err,
   forbidden,
+  integrationAuth,
+  integrationUnavailable,
   internal,
   isSmokeTenant,
   liftSuppression,
@@ -46,6 +49,7 @@ import {
   type MarketingConsent,
   type MarketingIneligibilityReason,
   type Result,
+  type SesSendFailure,
   type Suppression,
   type UnsubscribeToken,
 } from '#core/domain/index.js';
@@ -1144,7 +1148,7 @@ const enqueueMarketingMessagesExecution = async (
       },
       payloadPurgedAt: null, status: 'pending', attempts: 0, nextAttemptAt: queuedAt,
       lockedBy: null, lockedUntil: null, claimVersion: 0, sesMessageId: null, lastError: null,
-      createdAt: queuedAt, updatedAt: queuedAt,
+      ...marketingOutboxUnresolved, createdAt: queuedAt, updatedAt: queuedAt,
     });
     results.push({ to: send.email, sendId, status: 'queued' });
   }
@@ -1190,6 +1194,7 @@ interface TickDeps extends SendDeps {
   outbox: EmailOutboxRepository;
   scheduler: SchedulerPort;
   runs: SchedulerRunRepository;
+  marketingDispatch?: MarketingDispatchPolicy | undefined;
   /** Set on production only: the synthetic tenant never reaches a real audience. */
   silenceSmokeTenant?: boolean;
 }
@@ -1307,7 +1312,8 @@ const campaignTickExecution = async (
     metrics.skipped += outcome.value.filter((item) => item.status === 'skipped').length;
     lastCursor = member.cursor;
   }
-  const dispatched = await dispatchMarketingOutbox(ctx, { workerId: input.workerId, deadlineAt, maxSends: budget, ...(input.errorThreshold === undefined ? {} : { errorThreshold: input.errorThreshold }) }, {
+  const policy = deps.marketingDispatch ?? DEFAULT_MARKETING_DISPATCH_POLICY;
+  const dispatched = await dispatchMarketingOutbox(ctx, { workerId: input.workerId, deadlineAt, maxSends: budget, policy, ...(input.errorThreshold === undefined ? {} : { errorThreshold: input.errorThreshold }) }, {
     ...deps,
   });
   if (!dispatched.ok) return dispatched;
@@ -1317,7 +1323,7 @@ const campaignTickExecution = async (
   const current = await deps.campaigns.findById(tenantId.value, campaign.id);
   const reachedEnd = (members.length < budget && lastCursor === members.at(-1)?.cursor) || members.length === 0 || lastCursor === maxMemberId;
   if (current?.status === 'running') {
-    if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id)) {
+    if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id, { uncertainBefore: uncertainCutoff(deps.clock.nowIso(), policy) })) {
       await deps.campaigns.update(tenantId.value, { ...current, status: 'finished', finishedAt: deps.clock.nowIso(), lockedBy: null, lockedUntil: null });
     } else {
       await deps.campaigns.update(tenantId.value, { ...current, lockedBy: null, lockedUntil: deps.clock.nowIso() });
@@ -1488,13 +1494,21 @@ export const testSendCampaignToSelf = async (
     layoutHtml: layout?.bodyHtml ?? null,
   }, deps);
   if (!rendered.ok) return rendered;
-  return deps.ses.send({
+  const sent = await deps.ses.send({
     credentials: credentials.value, from: { address: settings.fromAddress, name: settings.fromName }, to: ctx.identity.email,
     subject: `[TEST] ${rendered.value.subject}`, html: rendered.value.html, text: rendered.value.text,
     headers: rendered.value.headers,
     configurationSet: null,
     replyTo: campaign.replyTo ?? settings.replyTo ?? settings.fromAddress,
   });
+  return sent.ok ? sent : err(sesFailureAppError(sent.error));
+};
+
+const sesFailureAppError = (failure: SesSendFailure): AppError => {
+  if (failure.kind === 'throttled') return appError('rate_limited', failure.detail);
+  if (failure.kind === 'rejected') return validation(failure.detail);
+  if (failure.kind === 'blocked' && failure.cause === 'auth') return integrationAuth(failure.detail);
+  return integrationUnavailable(failure.detail);
 };
 
 export const claimIdempotencyKey = async (
@@ -1584,6 +1598,7 @@ export const applyVerifiedSesEvent = async (
     send = { ...send, status: 'sent', sesMessageId: event.messageId, sentAt: event.occurredAt };
     await deps.marketingOutbox.reconcile(tenantId.value, send, feedbackEvent(deps, tenantId.value, 'marketing', send.id, 'accepted', { sesMessageId: event.messageId }, event.occurredAt));
   }
+  if (event.kind === 'send') return ok(send === null ? { kind: 'ignored', reason: 'Send event has no marketing send' } : { kind: 'applied' });
     if (send === null) {
       if (event.kind === 'open' || event.kind === 'click') return ok({ kind: 'awaiting_correlation' });
       if (deps.outbox.correlateBySesMessageId === undefined || deps.outbox.markDelivery === undefined) {

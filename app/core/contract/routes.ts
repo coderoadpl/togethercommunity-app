@@ -2,6 +2,7 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -1890,6 +1891,26 @@ export const marketingCampaignActionInputSchema = z.object({
   campaignId: z.string().min(1),
   action: z.enum(['pause', 'resume', 'cancel', 'draft']),
 });
+export const marketingCampaignUncertainInputSchema = z.discriminatedUnion('action', [
+  z.object({ campaignId: z.string().min(1), action: z.literal('mark_not_sent'), expectedCount: z.number().int().positive() }),
+  z.object({ campaignId: z.string().min(1), action: z.literal('retry'), expectedCount: z.number().int().positive(), acknowledgeDuplicateRisk: z.literal(true) }),
+]);
+export type MarketingCampaignUncertainInput = z.input<typeof marketingCampaignUncertainInputSchema>;
+export const marketingCampaignUncertainOutputSchema = z.object({
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  byCause: z.record(z.number().int().nonnegative()),
+  oldestUncertainAt: z.string().datetime().nullable(),
+  autoCloseAt: z.string().datetime().nullable(),
+  feedback: z.object({ subscriptionConfirmed: z.boolean(), backlog: z.number().int().nonnegative(), deadLetters: z.number().int().nonnegative() }),
+  retry: z.object({
+    eligible: z.number().int().nonnegative(),
+    candidates: z.number().int().nonnegative(),
+    availableAt: z.string().datetime().nullable(),
+    blockedBy: marketingUncertainGateSchema.nullable(),
+  }),
+});
+export const marketingCampaignUncertainResolveOutputSchema = z.object({ affected: z.number().int().nonnegative(), remaining: z.number().int().nonnegative() });
 export const marketingAudiencePreviewInputSchema = z.object({
   audience: contactCampaignAudienceInputSchema.optional(),
   consentDefinitionId: z.string().min(1),
@@ -2389,6 +2410,8 @@ export const API_ROUTES = {
   marketingCampaignAudience: { method: 'POST', path: '/api/marketing/campaigns/audience' },
   marketingAudiencePreview: { method: 'POST', path: '/api/marketing/audience-preview' },
   marketingCampaign: { method: 'GET', path: '/api/marketing/campaigns/:id' },
+  marketingCampaignUncertain: { method: 'GET', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainResolve: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain' },
   marketingDocuments: { method: 'GET', path: '/api/marketing/documents' },
   marketingDocumentsCreate: { method: 'POST', path: '/api/marketing/documents' },
   marketingDocument: { method: 'GET', path: '/api/marketing/documents/:id' },
@@ -2830,6 +2853,7 @@ export const API_PATHS = {
   marketingCampaignAudience: API_ROUTES.marketingCampaignAudience.path,
   marketingAudiencePreview: API_ROUTES.marketingAudiencePreview.path,
   marketingCampaign: API_ROUTES.marketingCampaign.path,
+  marketingCampaignUncertain: API_ROUTES.marketingCampaignUncertain.path,
   marketingDocuments: API_ROUTES.marketingDocuments.path,
   marketingDocument: API_ROUTES.marketingDocument.path,
   marketingDocumentUpdate: API_ROUTES.marketingDocumentUpdate.path,

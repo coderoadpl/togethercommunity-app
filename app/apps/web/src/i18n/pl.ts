@@ -5210,7 +5210,6 @@ export const pl: Messages = {
     compactResults: ({ delivered, bounced, complained }) => `dostarczone ${delivered} · odbicia ${bounced} · skargi ${complained}`,
     resultsDelivered: 'Dostarczone', resultsBounced: 'Odbicia', resultsComplained: 'Skargi', resultsFailed: 'Nieudane', resultsWaiting: 'Czeka na wysyłkę',
     percentageOfSent: ({ percentage }) => `${percentage} wysłanych`,
-    unresolvedAcceptance: ({ count }) => `Liczba wysyłek bez rozstrzygnięcia przyjęcia przez dostawcę: ${count}. Nie zostaną ponowione automatycznie.`,
     trackingDisabledCampaignMetrics: 'Śledzenie otwarć i kliknięć jest wyłączone. Statystyki zaangażowania kampanii są niedostępne do czasu włączenia śledzenia.',
     trackingDisabledCampaignForm: 'Śledzenie otwarć i kliknięć jest wyłączone — statystyki tej kampanii nie będą zbierane.',
     trackingSettingsLink: 'Integracje → E-mail',
@@ -5232,6 +5231,61 @@ export const pl: Messages = {
     cancelCampaignConfirmBody: 'Pozostałe wiadomości nie zostaną wysłane. Anulowanej kampanii nie można wznowić.',
     testSend: 'Wyślij test do siebie', testing: 'Wysyłanie testu…',
     lockedHint: 'Treść i grupa odbiorców są zablokowane po rozpoczęciu wysyłki.', pausedReason: 'Powód wstrzymania',
+    pausedReasons: {
+      acceptanceUncertain: 'Zbyt wiele wiadomości wysłano bez potwierdzenia przyjęcia przez Amazon SES. Przejrzyj niepotwierdzone wiadomości przed wznowieniem.',
+      sesBlocked: (cause) => {
+        switch (cause) {
+          case 'auth': return 'Amazon SES odrzucił dane dostępowe. Popraw klucze SES w Integracje → E-mail i wznów wysyłkę.';
+          case 'account_paused': return 'Amazon SES wstrzymał wysyłkę na tym koncie. Wyjaśnij status konta w AWS i wznów wysyłkę.';
+          case 'identity': return 'Domena lub adres nadawcy nie są zweryfikowane w Amazon SES. Zweryfikuj je i wznów wysyłkę.';
+          case 'configuration': return 'Brakuje zestawu konfiguracji Amazon SES. Popraw ustawienia e-mail i wznów wysyłkę.';
+          default: return `Amazon SES zablokował wysyłkę (${cause}). Popraw ustawienia e-mail i wznów wysyłkę.`;
+        }
+      },
+    },
+    uncertain: {
+      title: 'Przyjęcie niepotwierdzone',
+      description: 'Amazon SES nie potwierdził, czy przyjął te wiadomości. Część odbiorców mogła je już dostać. Niepotwierdzone wiadomości nigdy nie są ponawiane automatycznie.',
+      loading: 'Wczytywanie niepotwierdzonych wiadomości…',
+      openCount: ({ count }) => `Otwarte: ${count}`,
+      closedCount: ({ count }) => `Zamknięte: ${count}`,
+      autoCloseAt: ({ date }) => `Otwarte wiadomości bez raportu doręczenia zostaną zamknięte jako niewysłane ${date}.`,
+      causesLabel: 'Przyczyny',
+      cause: (cause) => {
+        switch (cause) {
+          case 'timeout': return 'Przekroczony czas';
+          case 'connection_lost': return 'Zerwane połączenie';
+          case 'gateway_error': return 'Błąd bramy';
+          case 'no_message_id': return 'Brak identyfikatora wiadomości';
+          case 'lease_expired': return 'Przerwana praca workera';
+          case 'legacy': return 'Wcześniejsze wysyłki';
+          case 'unknown': return 'Nieznany błąd';
+          default: return cause;
+        }
+      },
+      feedbackConfirmed: 'Raporty doręczeń: subskrypcja potwierdzona',
+      feedbackUnconfirmed: 'Raporty doręczeń: subskrypcja niepotwierdzona',
+      feedbackBacklog: ({ backlog, deadLetters }) => `oczekujące raporty ${backlog} · nieudane raporty ${deadLetters}`,
+      markNotSent: 'Oznacz jako niewysłane',
+      markNotSentTitle: 'Oznaczyć niepotwierdzone wiadomości jako niewysłane?',
+      markNotSentBody: ({ count }) => `Liczba wiadomości liczonych jako nieudane: ${count}. Nie zostaną wysłane ponownie. Raport doręczenia, który przyjdzie później, nadal oznaczy wiadomość jako wysłaną.`,
+      retry: 'Ponów bezpiecznie…',
+      retryTitle: 'Ponowić niepotwierdzone wiadomości?',
+      retryBody: ({ count }) => `Liczba wiadomości do ponownej wysyłki: ${count}. Amazon SES mógł część z nich już przyjąć, więc ci odbiorcy mogą dostać wiadomość dwa razy. Każdą wiadomość można ponowić tylko raz.`,
+      retryConfirm: 'Ponów',
+      retryAvailableAt: ({ date }) => `Ponowienie będzie dostępne od ${date}.`,
+      acknowledgeDuplicateRisk: 'Rozumiem, że część odbiorców może dostać tę wiadomość dwa razy.',
+      typeCount: ({ count }) => `Wpisz ${count}, aby potwierdzić`,
+      blockedBy: {
+        count_mismatch: 'Liczba wiadomości się zmieniła. Odśwież i potwierdź ponownie.',
+        none_eligible: 'Żadnej wiadomości nie można ponowić: każda była już raz ponawiana albo jej treść nie jest już przechowywana.',
+        campaign_state: 'Ponowienie jest dostępne tylko dla kampanii trwających, wstrzymanych lub zakończonych.',
+        sns_subscription_unconfirmed: 'Ponowienie wymaga potwierdzonej subskrypcji raportów doręczeń, aby wykryć duplikat.',
+        feedback_backlog: 'Ponowienie czeka, aż wszystkie raporty doręczeń zostaną przetworzone i żaden nie zakończy się błędem.',
+        quarantine: 'Ponowienie będzie dostępne po okresie oczekiwania na spóźnione raporty doręczeń.',
+      },
+      resolved: ({ affected, remaining }) => remaining === 0 ? `Zaktualizowano wiadomości: ${affected}.` : `Zaktualizowano wiadomości: ${affected}. Pozostało: ${remaining}; powtórz działanie, aby kontynuować.`,
+    },
     cancelledCampaignHint: 'Ta kampania została anulowana. Nie można już przeliczać odbiorców ani wysyłać wiadomości testowych.',
     finishedCampaignHint: 'Ta kampania została zakończona. Jej treść, grupa odbiorców i wysyłki testowe są zablokowane.',
     counters: ({ toSend, sent, failed }) => `do wysłania: ${toSend} · wysłane: ${sent} · nieudane: ${failed}`,

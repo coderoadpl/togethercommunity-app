@@ -398,6 +398,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/marketing/campaigns` | authenticated | mutating | marketing campaigns create |
 | `POST /api/marketing/campaigns/schedule` | authenticated | mutating | marketing campaign schedule |
 | `GET /api/marketing/campaigns/:id` | authenticated | read | marketing campaign |
+| `GET /api/marketing/campaigns/:id/uncertain` | authenticated | read | marketing campaign uncertain |
+| `POST /api/marketing/campaigns/:id/uncertain` | authenticated | mutating | marketing campaign uncertain resolve |
 | `POST /api/marketing/campaigns/update` | authenticated | mutating | marketing campaign update |
 | `POST /api/marketing/campaigns/action` | authenticated | mutating | marketing campaign action |
 | `POST /api/marketing/campaigns/test` | authenticated | mutating | marketing campaign test |

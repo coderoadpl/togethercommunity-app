@@ -2768,11 +2768,20 @@ export const marketingOutbox = pgTable('marketing_outbox', {
   lockedBy: text('locked_by'), lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'string' }),
   claimVersion: integer('claim_version').notNull().default(0),
   sesMessageId: text('ses_message_id'), lastError: text('last_error'),
+  uncertainAt: timestamp('uncertain_at', { withTimezone: true, mode: 'string' }),
+  uncertainCause: text('uncertain_cause'),
+  transientFailures: integer('transient_failures').notNull().default(0),
+  resolution: text('resolution', { enum: ['expired', 'operator_not_sent', 'operator_retry', 'feedback'] }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true, mode: 'string' }),
+  resolvedBy: text('resolved_by'),
+  operatorRetries: integer('operator_retries').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => [
   uniqueIndex('marketing_outbox_send_uidx').on(table.tenantId, table.campaignSendId),
   index('marketing_outbox_worker_idx').on(table.tenantId, table.status, table.nextAttemptAt, table.lockedUntil),
+  index('marketing_outbox_uncertain_idx').on(table.tenantId, table.uncertainAt).where(sql`${table.status} = 'uncertain'`),
+  index('marketing_outbox_resolution_idx').on(table.tenantId, table.resolution).where(sql`${table.resolution} IS NOT NULL`),
 ]);
 
 export const marketingSnsInbox = pgTable('marketing_sns_inbox', {

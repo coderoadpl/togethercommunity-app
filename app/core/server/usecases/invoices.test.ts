@@ -326,6 +326,15 @@ const ctx = {
 };
 
 describe('previewKsefInvoice', () => {
+  it('refuses a non-PLN order ledger before freezing or issuing a KSeF invoice', async () => {
+    const h = harness({ provider: 'ksef' });
+    h.deps.orderDetails.findById = async () => ({ ...order(), currency: 'EUR' });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(err(validation('KSeF invoices require an order ledger amount in PLN')));
+    expect(h.invoices).toEqual([]);
+    expect(h.events).toEqual([]);
+    expect(h.frozenXml()).toBeNull();
+  });
+
   it('preserves the first 20 nonempty XSD diagnostics and limits each to 300 characters', async () => {
     const { deps } = harness({ provider: 'ksef' });
     if (deps.ksef === undefined) throw new Error('Expected KSeF test dependencies');

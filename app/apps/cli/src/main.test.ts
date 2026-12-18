@@ -620,9 +620,15 @@ afterAll(() => {
 
 describe('fixed-amount coupon creation CLI', () => {
   it('sends the currency and nested per-unit mode with a one-time default', async () => {
-    await run('--json', 'coupons', 'create', '--code', 'PERUNIT', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit');
-    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ code: 'PERUNIT', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' }));
+    await run('--tenant', 'studio', '--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ code: 'EACH10', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' }));
     expect(soleJson()).toMatchObject({ ok: true, data: { coupon: { code: 'PERUNIT' } } });
+  });
+
+  it('refuses an unknown coupon mode before sending a request', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'unknown');
+    expect(process.exitCode).toBe(2);
+    expect(h.createCoupon).not.toHaveBeenCalled();
   });
 
   it('keeps an omitted mode absent from the legacy payload', async () => {

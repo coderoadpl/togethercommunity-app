@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { describe, expect, it } from 'vitest';
 
-import { checkoutCartInputSchema, ok, type CheckoutCartInput, type Product, type ProductPrice, type Coupon, type CouponCheckoutSession } from '#core/domain/index.js';
+import { allocatePaidOrderLineGross, calculateDiscount, checkoutCartInputSchema, ok, type CheckoutCartInput, type Product, type ProductPrice, type Coupon, type CouponCheckoutSession } from '#core/domain/index.js';
 import { fulfillStripeWebhook, startCheckoutSession, validateCartSelection, type PaymentProvider } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
@@ -198,6 +198,11 @@ it.each([1000, 4000])('creates one checkout-specific capped coupon and attribute
   expect(h.orders[0]).toMatchObject({ amountCents: paid, discountCents: discount, couponId: coupon.id,
     lines: [{ grossCents: 3500, quantity: 1 }, { grossCents: 7500, quantity: 3 }] });
   expect((h.orders[0]?.amountCents ?? 0) + (h.orders[0]?.discountCents ?? 0)).toBe(original);
+  const order = h.orders[0];
+  if (order?.lines === undefined) throw new Error('Missing paid order lines');
+  const allocated = allocatePaidOrderLineGross(order.lines, order.amountCents);
+  expect(allocated.reduce((sum, amount) => sum + amount, 0)).toBe(paid);
+  expect(allocated).toEqual(value === 1000 ? [2545, 5455] : [1114, 2386]);
   expect(claims).toBe(1);
   expect(await fulfillStripeWebhook(legacyTenant, event.value, h.webhookDeps)).toEqual(ok({ processed: false }));
   expect(claims).toBe(1);
@@ -214,6 +219,41 @@ it.each([{ recurringInterval: 'month' as const }, { promotionCodeId: 'legacy-pro
   });
   expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: 'Per-unit fixed coupons require a one-time checkout without a promotion code' } });
   expect(bodies).toEqual([]);
+});
+
+it('sends an exact aggregate discount while retaining twenty lines and two hundred original units', async () => {
+  const { provider, bodies } = createCartHarness();
+  const lines = Array.from({ length: 20 }, (_, index) => ({
+    productId: `product-${String(index)}`, name: `Product ${String(index)}`, grossCents: 50000, quantity: 10,
+  }));
+  const discountCents = calculateDiscount(lines.map((line) => ({ amountCents: line.grossCents / line.quantity, quantity: line.quantity, eligible: true })), {
+    kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' },
+  });
+  expect(await provider.createCheckoutSession({
+    tenantId: legacyTenant.id, productId: 'product-0', productName: 'Product 0', lines,
+    priceCents: 1000000, currency: 'PLN', successUrl: `${legacyBaseUrl}/success`, cancelUrl: `${legacyBaseUrl}/cancel`,
+    perUnitCoupon: { couponId: 'coupon-1', code: 'EACH10', discountCents, redeemBy: '2026-11-01T10:00:00.000Z' },
+  })).toMatchObject({ ok: true });
+  expect(new URLSearchParams(bodies[0]).get('amount_off')).toBe('200000');
+  const session = new URLSearchParams(bodies[1]);
+  for (let index = 0; index < 20; index += 1) {
+    expect(session.get(`line_items[${String(index)}][quantity]`)).toBe('10');
+    expect(session.get(`line_items[${String(index)}][price_data][unit_amount]`)).toBe('5000');
+  }
+  expect(session.get('discounts[0][coupon]')).toBe('coupon_checkout_once');
+});
+
+it('keeps the whole-order promotion request unchanged', () => {
+  expect(stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Product', priceCents: 4900,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', promotionCodeId: 'promotion-1',
+  })).toEqual({
+    mode: 'payment', payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
+    success_url: 'https://example.test/success', cancel_url: 'https://example.test/cancel',
+    line_items: [{ quantity: 1, price_data: { currency: 'pln', unit_amount: 4900, product_data: { name: 'Product' } } }],
+    metadata: { tenantId: 'tenant-a', productId: 'product-1', priceId: '', memberEmail: '', language: '' },
+    discounts: [{ promotion_code: 'promotion-1' }],
+  });
 });
 
 describe('cart metadata within Stripe limits', () => {

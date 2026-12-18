@@ -56,6 +56,17 @@ describe('fixed-amount coupon modes', () => {
     expect(calculateDiscount(lines, { kind: 'percent', value: 20 })).toBe(3000);
   });
 
+  it.each([1, 3])('caps a unit below the discount amount with quantity %i', (quantity) => {
+    expect(calculateDiscount([{ amountCents: 700, quantity, eligible: true }], {
+      kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' },
+    })).toBe(700 * quantity);
+  });
+
+  it('keeps the aggregate discount exact at twenty lines and two hundred units', () => {
+    const cart = Array.from({ length: 20 }, (_, index) => ({ amountCents: 1001 + index, quantity: 10, eligible: true }));
+    expect(calculateDiscount(cart, { kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' } })).toBe(200000);
+  });
+
   it('caps each eligible unit before multiplying and never discounts an ineligible or free unit', () => {
     expect(calculateDiscount([
       { amountCents: 300, quantity: 2, eligible: true },

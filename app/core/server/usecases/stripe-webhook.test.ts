@@ -3505,6 +3505,26 @@ const defaultVatSettings = tenantSettingsSchema.parse({
   invoiceVatMode: 'rate', invoiceVatRatePercent: 23,
 });
 
+it('queues the paid per-unit line amounts without discounting an ineligible product', async () => {
+  const h = bundlePayment();
+  h.lines.splice(0, h.lines.length,
+    { productId: 'product-1', name: 'Eligible item', productType: 'physical', quantity: 3, grossCents: 7500, discountCents: 3000, netCents: 6944, vatCents: 556, vatRate: 8, vatExemptionBasis: null, issuedCount: 0 },
+    { productId: 'product-2', name: 'Other item', productType: 'course', grossCents: 3500, netCents: 2846, vatCents: 654, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
+  );
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.amountTotalCents = 8000;
+  h.event.checkoutSession.discountTotalCents = 3000;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders[0]?.lines).toEqual(h.lines);
+  const payload = h.enrollmentEmails[0]?.payload;
+  if (payload?.kind !== 'welcome-sign-in' || payload.purchase === undefined) throw new Error('Expected a purchase confirmation');
+  expect(payload.purchase.lines).toEqual([
+    { name: 'Eligible item', quantity: 3, grossCents: 4500, vatRate: 8 },
+    { name: 'Other item', grossCents: 3500, vatRate: 23 },
+  ]);
+  expect(payload.purchase.totalCents).toBe(8000);
+});
+
 it('queues allocated amounts for a coupon-discounted two-line order', async () => {
   const bundle = bundlePayment();
   const lines = bundle.lines.slice(0, 2);

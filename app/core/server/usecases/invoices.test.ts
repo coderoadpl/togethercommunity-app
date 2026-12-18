@@ -474,6 +474,22 @@ describe('correctInvoiceBilling', () => {
 });
 
 describe('requestInvoice', () => {
+  it.each(['ifirma', 'ksef'] as const)('uses the recorded per-unit line discount in mixed-rate %s positions', async (provider) => {
+    const h = harness({ provider });
+    h.deps.orderDetails.findById = async () => ({ ...order(), amountCents: 8000, discountCents: 3000, lines: [
+      { productId: 'p1', name: 'Eligible item', productType: 'physical', quantity: 3, grossCents: 7500, discountCents: 3000, netCents: 6944, vatCents: 556, vatRate: 8, vatExemptionBasis: null, issuedCount: 0 },
+      { productId: 'p2', name: 'Other item', productType: 'course', grossCents: 3500, netCents: 2846, vatCents: 654, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
+    ] });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    const expected = [
+      { name: 'Eligible item', quantity: 3, grossCents: 4500, netCents: 4167, vatCents: 333, vat: { kind: 'rate', percent: 8 } },
+      { name: 'Other item', grossCents: 3500, netCents: 2846, vatCents: 654, vat: { kind: 'rate', percent: 23 } },
+    ];
+    expect(h.events.find((event) => event.type === (provider === 'ksef' ? 'frozen' : 'requested'))?.meta.positions).toEqual(expected);
+    if (provider === 'ksef') expect(h.frozenXml()).toContain('<P_15>80.00</P_15>');
+    else expect(h.issuedPositions()).toEqual(expected);
+  });
+
   it.each(['ifirma', 'ksef'] as const)('freezes mixed-rate discounted positions for %s', async (provider) => {
     const h = harness({ provider });
     h.deps.orderDetails.findById = async () => ({ ...order(), amountCents: 20519, discountCents: 2281, lines: [

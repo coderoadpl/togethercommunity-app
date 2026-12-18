@@ -1070,6 +1070,26 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ webhookEventId: event.id }]);
   });
 
+  it.each([['cs_normal', 'cs_normal'], ['cs_bad\n', 'invalid']])('limits unsafe checkout identifiers in the fulfilled test marker (%j)', async (checkoutId, loggedId) => {
+    const { h, event } = await testCheckout();
+    const pending = h.orders.find((order) => order.id === 'test-order');
+    if (pending === undefined) throw new Error('Missing test order fixture');
+    pending.providerObjectIds = { checkoutSession: checkoutId };
+    event.objectId = checkoutId;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([`[stripe-test] fulfilled tenant=tenant-a checkout=${loggedId}; member email suppressed`]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+    expect(pending.providerObjectIds).toMatchObject({ checkoutSession: checkoutId });
+  });
+
+  it.each([['cs_normal', 'cs_normal'], ['cs_bad\n', 'invalid']])('limits unsafe checkout identifiers in the async failure marker (%j)', async (checkoutId, loggedId) => {
+    const h = harness();
+    const event = completedEvent({ type: 'checkout.session.async_payment_failed', objectId: checkoutId });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([`[stripe-webhook] tenant=tenant-a event=evt_1 checkout=${loggedId} async payment failed`]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+  });
+
   it('limits unsafe pending consent capture identifiers without changing stored captures', async () => {
     const h = await consentHarness();
     delete h.deps.marketing;

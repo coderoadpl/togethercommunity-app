@@ -2,7 +2,7 @@ import { Alert, Button, Stack, TextField } from '@mui/material';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { z } from 'zod';
-import { deliveryCorrectionInputSchema, deliveryCorrectionReasonSchema, normalizeLockerPhone, rateNeedsPolishMobile, orderShipmentAllowed, SHIPX_STATUS_CANCELED, shipxLabelUsable, type DeliveryCorrectionInput, type OrderListItem, type OrderShipping, type ShipxOrderView } from '#core/domain/index.js';
+import { deliveryCorrectionInputSchema, deliveryCorrectionReasonSchema, normalizeInternationalPhone, normalizeLockerPhone, rateNeedsPolishMobile, orderShipmentAllowed, SHIPX_STATUS_CANCELED, shipxLabelUsable, type DeliveryCorrectionInput, type OrderListItem, type OrderShipping, type ShipxOrderView } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { errorCodeOf, errorDetailsOf, localizePanelError, useTranslations, type Messages } from '../../../i18n/index.js';
@@ -50,7 +50,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
   const copy = t.deliveryCorrection;
   const [original] = useState(shipping);
   const [draft, setDraft] = useState(() => draftOf(shipping));
-  const phoneHint = !rateNeedsPolishMobile(original) ? undefined : original.carrier === 'furgonetka' ? t.furgonetka.phoneHint : original.pickupPoint === null ? t.shipping.courierPhoneHint : t.shipping.lockerPhoneHint;
+  const phoneHint = !rateNeedsPolishMobile(original) ? t.shipping.internationalPhoneHint : original.carrier === 'furgonetka' ? t.furgonetka.phoneHint : original.pickupPoint === null ? t.shipping.courierPhoneHint : t.shipping.lockerPhoneHint;
   const input = correctionOf(orderId, original, draft);
   const parsed = deliveryCorrectionInputSchema.safeParse(input);
   const errors: Partial<Record<keyof Draft, string>> = {};
@@ -61,6 +61,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
     }
   }
   if (input.phone !== undefined && rateNeedsPolishMobile(original) && normalizeLockerPhone(draft.phone) === null) errors.phone = original.carrier === 'furgonetka' ? t.furgonetka.phoneHint : t.shipping.inpostPhoneInvalid;
+  if (input.phone !== undefined && !rateNeedsPolishMobile(original) && normalizeInternationalPhone(draft.phone) === null) errors.phone = t.shipping.internationalPhoneHint;
   if (input.address?.postalCode !== undefined && shipping.address.country === 'PL' && !/^\d{2}-\d{3}$/.test(draft.postalCode.trim())) errors.postalCode = copy.postalInvalid;
   const valid = parsed.success && Object.keys(errors).length === 0;
   const field = (name: keyof Draft, label: string, hint?: string) => (

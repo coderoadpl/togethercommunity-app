@@ -11,7 +11,7 @@ import {
   ok,
   orderLineQuantity,
   refundCoverage,
-  SHIPPING_ALLOWED_COUNTRIES,
+  SUPPORTED_SHIPPING_COUNTRIES,
   redactProviderCredentials,
   refundFailure,
   stripeCancelErrorSchema,
@@ -95,10 +95,13 @@ export const STRIPE_WEBHOOK_API_VERSION: Stripe.LatestApiVersion = '2025-09-30.c
 type CreateCheckoutSessionRequest = Parameters<PaymentProvider['createCheckoutSession']>[0];
 type EnsureCouponRequest = Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0];
 
-const STRIPE_SHIPPING_COUNTRIES = SHIPPING_ALLOWED_COUNTRIES satisfies readonly Stripe.Checkout.SessionCreateParams.ShippingAddressCollection.AllowedCountry[];
+const STRIPE_SHIPPING_COUNTRIES = SUPPORTED_SHIPPING_COUNTRIES satisfies readonly Stripe.Checkout.SessionCreateParams.ShippingAddressCollection.AllowedCountry[];
 
-const stripeShippingCountry = (country: string) =>
-  STRIPE_SHIPPING_COUNTRIES.find((allowed) => allowed === country) ?? null;
+const stripeShippingCountry = (country: string): Stripe.Checkout.SessionCreateParams.ShippingAddressCollection.AllowedCountry => {
+  const allowed = STRIPE_SHIPPING_COUNTRIES.find((candidate) => candidate === country);
+  if (allowed === undefined) throw new Error(`Unsupported Stripe shipping country: ${country}`);
+  return allowed;
+};
 
 const checkoutShippingParams = (
   shipping: CreateCheckoutSessionRequest['shipping'],
@@ -107,10 +110,7 @@ const checkoutShippingParams = (
   const estimate = shipping.option.deliveryEstimateDays;
   return {
     shipping_address_collection: {
-      allowed_countries: shipping.allowedCountries.flatMap((country) => {
-        const allowed = stripeShippingCountry(country);
-        return allowed === null ? [] : [allowed];
-      }),
+      allowed_countries: shipping.allowedCountries.map(stripeShippingCountry),
     },
     phone_number_collection: { enabled: shipping.phone },
     shipping_options: [{

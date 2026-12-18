@@ -21,12 +21,12 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { FurgonetkaService } from '#core/domain/furgonetka.js';
-import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
+import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, SHIPPING_EU_COUNTRIES, SUPPORTED_SHIPPING_COUNTRIES, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
-import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 
 type RateDraft = {
   id: string;
@@ -41,6 +41,7 @@ type RateDraft = {
   estimateMax: string;
   active: boolean;
   unlockedByCouponIds: string[];
+  shipsTo?: StoredShippingRate['shipsTo'];
 };
 
 type ShippingDraft = { rates: RateDraft[]; token: string };
@@ -58,6 +59,7 @@ const toDraft = (rate: StoredShippingRate): RateDraft => ({
   estimateMax: rate.deliveryEstimateDays === undefined ? '' : String(rate.deliveryEstimateDays.max),
   active: rate.active,
   unlockedByCouponIds: rate.unlockedByCouponIds ?? [],
+  shipsTo: rate.shipsTo,
 });
 
 const emptyRate = (index: number): RateDraft => ({
@@ -78,12 +80,38 @@ const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.m
     pickupPoint: rate.pickupPoint,
     active: rate.active,
     ...(rate.unlockedByCouponIds.length === 0 ? {} : { unlockedByCouponIds: rate.unlockedByCouponIds }),
+    ...(rate.carrier === 'other' && rate.pickupPoint === 'none' && rate.shipsTo !== undefined ? { shipsTo: rate.shipsTo } : {}),
     ...(rate.carrier === 'furgonetka' ? { furgonetka: rate.furgonetka } : {}),
     ...(rate.estimateMin === '' && rate.estimateMax === '' ? {} : {
       deliveryEstimateDays: { min: Number(rate.estimateMin), max: Number(rate.estimateMax) },
     }),
   };
 }));
+
+const supportedCountry = (country: string): country is typeof SUPPORTED_SHIPPING_COUNTRIES[number] => SUPPORTED_SHIPPING_COUNTRIES.some((supported) => supported === country);
+
+const ShippingDestinationFields = ({ rate, disabled, setRate }: { rate: RateDraft; disabled: boolean; setRate(patch: Partial<RateDraft>): void }) => {
+  const { language, t } = useLanguage();
+  const countries = new Intl.DisplayNames([language], { type: 'region' });
+  const value = rate.shipsTo;
+  const eu = Array.isArray(value) && value.length === SHIPPING_EU_COUNTRIES.length && SHIPPING_EU_COUNTRIES.every((country) => value.includes(country));
+  const choice = value === undefined ? 'pl' : value === 'all' ? 'all' : eu ? 'eu' : 'chosen';
+  return <Stack useFlexGap spacing="0.5rem" sx={{ mt: '0.5rem', minWidth: '15rem' }}>
+    <TextField select size="small" label={t.shipping.shipsTo} value={choice} disabled={disabled}
+      onChange={(event) => setRate({ shipsTo: event.target.value === 'pl' ? undefined : event.target.value === 'all' ? 'all'
+        : event.target.value === 'eu' ? [...SHIPPING_EU_COUNTRIES] : [] })}>
+      <MenuItem value="pl">{t.shipping.polandOnly}</MenuItem>
+      <MenuItem value="eu">{t.shipping.europeanUnion}</MenuItem>
+      <MenuItem value="chosen">{t.shipping.chosenCountries}</MenuItem>
+      <MenuItem value="all">{t.shipping.allCountries}</MenuItem>
+    </TextField>
+    {choice === 'chosen' ? <Autocomplete multiple size="small" disabled={disabled} options={[...SUPPORTED_SHIPPING_COUNTRIES]}
+      value={Array.isArray(value) ? value : []} getOptionLabel={(country) => countries.of(country) ?? country}
+      onChange={(_event, selected) => setRate({ shipsTo: selected.filter(supportedCountry) })}
+      renderInput={(params) => <TextField {...params} label={t.shipping.chosenCountries} />} /> : null}
+    <FormHelperText>{t.shipping.destinationsHint}</FormHelperText>
+  </Stack>;
+};
 
 const serviceSlots = ['production', 'sandbox'] as const;
 const otherSlot = (slot: typeof serviceSlots[number]) => slot === 'production' ? 'sandbox' : 'production';
@@ -158,7 +186,9 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const disabled = !canEdit || unavailable;
   useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
   const setRate = (index: number, patch: Partial<RateDraft>) => {
-    setRates(value.rates.map((rate, position) => position === index ? { ...rate, ...patch } : rate));
+    setRates(value.rates.map((rate, position) => position === index ? { ...rate, ...patch,
+      ...(patch.carrier !== undefined || patch.pickupPoint !== undefined ? { shipsTo: undefined } : {}),
+    } : rate));
   };
 
   return (
@@ -259,6 +289,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
                       {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
+                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
                     <TextField size="small" value={rate.estimateMin} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMin} ${index + 1}`, inputMode: 'numeric' } }}

@@ -15,6 +15,15 @@ API key` for it, because those routes look keys up only in `tenant_api_keys`,
 and no session route accepts it. The shop routes look keys up only in
 `shop_management_keys`, so a legacy key never reaches them.
 
+## Delivery destinations
+
+Shop settings reads and writes preserve optional `shippingRates[].shipsTo`.
+Only a manual address option (`other` with `none`) may set `"all"` or an
+explicit supported-country list; omission means Poland only and integrated
+carriers stay Poland only. A full-list write replaces the list, so omitting the
+field deliberately returns that rate to Poland only. The existing five-rate
+maximum remains enforced by the settings schema.
+
 ## Coupon-gated delivery settings
 
 Shop settings reads return optional `shippingRates[].unlockedByCouponIds`.

@@ -35,6 +35,28 @@ const rate = (overrides: Partial<ShippingRate> = {}): ShippingRate => ({
 });
 
 describe('shipping rates', () => {
+  it('keeps international destinations independent of coupon access and exposes only effective countries', () => {
+    const manual = rate({ carrier: 'other', pickupPoint: 'none', shipsTo: ['DE', 'GB'], unlockedByCouponIds: ['coupon-a'] });
+    const saved = shippingRateSchema.parse(manual);
+    expect(saved.shipsTo).toEqual(['DE', 'GB']);
+    expect(publicShippingRates([saved])).toEqual([]);
+    expect(publicShippingRates([saved], undefined, 'coupon-a')[0]).toMatchObject({ deliveryCountries: ['DE', 'GB'] });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [saved], { rateId: saved.id }, 1000, undefined, 'coupon-a'))
+      .toMatchObject({ ok: true, value: { allowedCountries: ['DE', 'GB'] } });
+  });
+
+  it.each([[[]], [['de']], [['DE', 'DE']], [['XX']], [['XK']], [['ZZ']], [['KP']]])('refuses invalid delivery country list %j', (shipsTo) => {
+    expect(shippingRateSchema.safeParse({ ...rate({ carrier: 'other', pickupPoint: 'none' }), shipsTo }).success).toBe(false);
+  });
+
+  it('rejects country settings on integrated rates and keeps tampered integrated snapshots Poland only', () => {
+    const integrated = rate({ shipsTo: ['DE'] });
+    expect(shippingRateSchema.safeParse(integrated).success).toBe(false);
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [integrated], { rateId: integrated.id, phone: '500000000', pickupPoint: { provider: 'inpost', code: 'ABC01M' } }, 1000))
+      .toMatchObject({ ok: true, value: { allowedCountries: ['PL'] } });
+    expect(shippingRateSchema.safeParse({ ...integrated, carrier: 'other' }).success).toBe(false);
+  });
+
   it('keeps bounded, distinct unlocking coupon ids in stored rates but never in public rates', () => {
     const gated = shippingRateSchema.parse(rate({ unlockedByCouponIds: ['coupon-a', 'coupon-b'] }));
     expect(gated.unlockedByCouponIds).toEqual(['coupon-a', 'coupon-b']);

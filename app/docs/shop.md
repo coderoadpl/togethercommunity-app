@@ -38,10 +38,13 @@ one Checkout Session) and the InPost parcel locker map token.
 | `active` | inactive options stay configured but are not offered |
 | `unlockedByCouponIds` | optional list of 1–20 distinct nonempty coupon ids belonging to this workspace; absent means public |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
+| `shipsTo` | optional `"all"` or a distinct list of supported ISO alpha-2 codes; only manual `other` options with `pickupPoint: "none"` may set it |
 
-Options carry no currency: the fee is charged in the checkout currency. The
-allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
-(`['PL']`) in `core/domain/shipping.ts`; they are not configurable yet.
+Options carry no currency: the fee is charged in the checkout currency. A rate
+without `shipsTo` ships to Poland only. `"all"` means every code in
+`SUPPORTED_SHIPPING_COUNTRIES`; an explicit list names the countries. Integrated
+carriers, including legacy DPD, remain Poland only. The list is checked against
+Stripe's supported shipping-country type before checkout creation.
 
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
@@ -524,7 +527,15 @@ ignores these extra fields and continues to use the phone collected by Stripe
 when fulfilling a snapshot. E-mail payloads carry neither the pickup point's
 verification mark nor the correction history.
 `core/domain/shipping-rollback.test.ts` holds a literal copy of the previous
-release's shipping schemas and proves they parse what this release writes.
+release's shipping schemas and proves they parse what this release writes. The
+previous release drops the unknown `shipsTo` key when it reads a rate, and a
+full settings write through that release erases it, so the option becomes
+Poland-only. A checkout snapshot made by this release keeps its foreign
+`allowedCountries` array; if payment arrives after rollback, the previous
+release reads the array and fulfils the address check against it. Rollback does
+not add support for creating new foreign snapshots or for the setting itself.
+This is a backward-compatible stored-data extension with a rollback limit: the
+new setting is lost on an older settings write.
 
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
@@ -533,7 +544,13 @@ over the product lines with the cumulative rounding used before, while the
 shipping line keeps its face value (`allocatePaidOrderLineGross` in
 `core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
 uninvoiced consumer sales summary use that allocation. The shipping line becomes
-an invoice position named after the option with its own VAT rate.
+an invoice position named after the option with its own VAT rate. Invoice
+handling is unchanged for foreign delivery: `billingDataSchema` accepts a
+foreign billing country and the optional tax number rules are unchanged;
+`checkoutNip` copies only a Stripe tax id with the existing validation. The
+FA(3) generator and iFirma adapter require PLN, while the shipping invoice line
+uses the option's `vatRatePercent`. These paths do not apply a delivery-country
+VAT calculation.
 
 The purchase confirmation e-mail lists the shipping line in its table and adds
 a **Delivery** paragraph with the option label and either the locker code, name
@@ -542,7 +559,7 @@ details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order
 receives the shipping data when the test session completes. Simulated
-purchases accept the same `shipping` input and use a fixed Polish address.
+purchases accept the same `shipping` input and use Poland for Poland-only options; a manual option that excludes Poland uses its first configured destination country.
 They use the required checkout phone for InPost rates and a fixed phone for
 other carriers.
 
@@ -590,7 +607,7 @@ An owner or admin with `order:write` can correct the phone, recipient name,
 address or existing parcel locker in the **Delivery** card before dispatch.
 The delivery option, price, country and member e-mail cannot be changed here.
 The replacement locker must be verified by InPost, and a replacement InPost
-phone follows the [checkout format](#checkout). Delivery correction refuses
+phone follows the [checkout format](#checkout); manual address delivery accepts an optional plus and 6–15 digits, normalising spaces and dashes away. A non-Polish postal code is free text within the length limit. Delivery correction refuses
 an order whose shipping carrier or pickup-point provider is `dpd`, with
 `400 validation`; the stored point is not looked up as an InPost locker.
 
@@ -625,7 +642,7 @@ correction; saving does not replace it.
 | Non-canceled shipment exists or creation is active or unresolved | `delivery_correction_shipment_exists` | 409 | 36 |
 | Member erased | `delivery_correction_member_erased` | 409 | 37 |
 | Stored details differ from `expected`; reload the order before retrying | `delivery_correction_conflict` | 409 | 38 |
-| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
+| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), an integrated-carrier order has a non-Polish country (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
 
 An order that is not paid, has nothing to pack or has no delivery details is a
 `validation` error (400, exit 2).

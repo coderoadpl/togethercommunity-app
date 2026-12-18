@@ -4144,6 +4144,21 @@ describe('external refund fulfilment', () => {
 });
 
 describe('shipped checkout fulfilment', () => {
+  it.each([true, false])('accepts a foreign paid address only when the snapshot allows it: %s', async (allowed) => {
+    const h = shippedPayment(undefined, { ...lockerShipping, carrier: 'other', pickupPoint: null, allowedCountries: allowed ? ['GB'] : ['PL'] });
+    h.session.shipping = { ...collectedShipping, phone: '+44 7700 900000', address: { ...collectedShipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };
+    const result = await fulfillStripeWebhook(tenantA, h.event, h.deps);
+    expect(result.ok).toBe(allowed);
+    if (allowed) {
+      expect(h.orders[0]?.shipping).toMatchObject({ phone: '+44 7700 900000', address: { country: 'GB', postalCode: 'SW1A 1AA' } });
+      expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: { delivery: { address: { country: 'GB', postalCode: 'SW1A 1AA' }, pickupPoint: null } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(h.orders).toHaveLength(0);
+      expect(h.grants.size).toBe(0);
+    }
+  });
+
   it('stores the delivery address, marks the order to pack and grants only purchased products', async () => {
     const h = shippedPayment();
     expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));

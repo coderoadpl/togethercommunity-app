@@ -8,6 +8,14 @@ the trusted operator route to provision missing workspaces. Only
 Stripe webhooks. The tool never uploads images, creates payments or purchases
 shipments.
 
+## Delivery destinations
+
+A manual address rate can set `shipsTo` to `"all"` or a distinct list of
+supported ISO alpha-2 codes. No field means Poland only; integrated carriers
+stay Poland only. The strict schema preserves this field through `shop plan`,
+`shop apply` and `shop drift`. A full replacement of `shippingRates` that omits
+it deliberately returns that rate to Poland only. There are at most five rates.
+
 ## Coupon-gated delivery options
 
 The strict `settings.shippingRates` objects, both company defaults and workspace

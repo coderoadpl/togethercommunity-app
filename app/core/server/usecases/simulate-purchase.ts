@@ -4,7 +4,7 @@ import {
   normalizeEmail,
   ok,
   orderShippingFrom,
-  SIMULATED_SHIPPING_DETAILS,
+  simulatedShippingDetails,
   stockQuantitiesFromLines,
   tenantNotFound,
   validation,
@@ -93,7 +93,7 @@ export const simulateValidatedPurchase = async (
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);
   if (!built.ok) return built;
-  const shipping = selection.shipping === undefined ? null : orderShippingFrom(selection.shipping, SIMULATED_SHIPPING_DETAILS);
+  const shipping = selection.shipping === undefined ? null : orderShippingFrom(selection.shipping, simulatedShippingDetails(selection.shipping.allowedCountries));
   if (shipping !== null && !shipping.ok) return shipping;
   const selectedProducts = selection.products ?? [product];
   const tracked = price?.kind !== 'recurring' && deps.stock !== undefined &&

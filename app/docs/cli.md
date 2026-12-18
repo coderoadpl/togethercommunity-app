@@ -3,6 +3,17 @@
 Run commands from `app` with `pnpm --silent run cli`. Use `--help` at any command
 level to list its options.
 
+## Shipping destinations
+
+A manual address rate (`carrier: other`, `pickupPoint: none`) may carry
+`shipsTo: "all"` or an explicit distinct list of supported ISO alpha-2 codes.
+Omitting it keeps Poland-only behavior. Integrated carriers remain Poland-only.
+`tenant settings` prints the field and `tenant settings-set --shipping-rates`
+preserves it when the full list is read and written back. The flag replaces the
+whole list, so omitting `shipsTo` on a rate intentionally returns that rate to
+Poland only. One rate has one price in every country, and the existing maximum
+of five rates is enforced by the settings schema.
+
 ## Coupon-gated shipping settings
 
 `tenant settings` in JSON mode returns each stored rate's optional

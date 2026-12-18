@@ -144,6 +144,35 @@ const withFreeRate = (h: ReturnType<typeof harness>) => {
   return h;
 };
 
+describe('international delivery checkout paths', () => {
+  it.each(['single product', 'sales link', 'cart', 'staff test'] as const)('%s snapshots and requests exactly the manual option countries', async (path) => {
+    const cartProduct: Product = { ...accessory, id: '8d0f6c7e-2b1a-4c3d-9e8f-0a1b2c3d4e5f' };
+    const h = path === 'cart' ? harness([accessory, course, cartProduct]) : harness();
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => rate.id === 'courier' ? { ...rate, shipsTo: ['DE', 'GB'] } : rate) });
+    const input = { productId: accessory.id, email: 'buyer@example.org', shipping: { rateId: 'courier' }, ...(path === 'sales link' ? { salesLinkId: h.link.id } : {}) };
+    const selected = path === 'cart' ? await validateCartSelection(tenant.id, { lines: [{ productId: cartProduct.id, quantity: 1 }], shipping: input.shipping }, h.deps)
+      : await validateCheckoutSelection(tenant.id, input, h.deps);
+    if (!selected.ok) throw new Error('Expected a valid international selection');
+    expect(selected.value.shipping?.allowedCountries).toEqual(['DE', 'GB']);
+    const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.value, h.deps, undefined,
+      path === 'staff test' ? { mode: 'test', memberId: 'staff-member' } : undefined);
+    expect(result).toMatchObject({ ok: true });
+    expect(h.snapshots[0]?.shipping?.allowedCountries).toEqual(['DE', 'GB']);
+    expect(h.calls[0]?.shipping?.allowedCountries).toEqual(['DE', 'GB']);
+    expect(h.calls[0]?.shipping?.phone).toBe(true);
+  });
+
+  it('keeps coupon-unlocked international delivery countries in the payment request', async () => {
+    const h = withCoupon(harness());
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => rate.id === 'courier' ? { ...rate, shipsTo: ['GB'], unlockedByCouponIds: [fullCoupon.id] } : rate) });
+    expect(await createCheckoutSession(tenant, 'https://alpha.example.com', { productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: 'courier' } }, h.deps)).toMatchObject({ ok: true });
+    expect(h.snapshots[0]?.shipping?.allowedCountries).toEqual(['GB']);
+    expect(h.calls[0]?.shipping?.allowedCountries).toEqual(['GB']);
+  });
+});
+
 describe('coupon-unlocked delivery', () => {
   it.each(['amount', 'percent'] as const)('applies the smallest %s discount and mirrors its unchanged value to the provider', async (kind) => {
     const purchased = { ...accessory, priceCents: kind === 'amount' ? 100 : 50 };

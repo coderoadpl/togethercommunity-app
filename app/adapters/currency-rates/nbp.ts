@@ -18,7 +18,7 @@ const NBP_URL = 'https://api.nbp.pl/api/exchangerates/tables/a/?format=json';
 const nbpRateSchema = z.object({
   currency: z.string(),
   code: z.string().regex(/^[A-Z]{3}$/),
-  mid: z.number().finite(),
+  mid: z.number().finite().positive(),
 }).strict();
 
 const nbpTableSchema = z.object({
@@ -28,14 +28,20 @@ const nbpTableSchema = z.object({
   rates: z.array(nbpRateSchema).min(1),
 }).strict();
 
+const exactMidSchema = z.string().regex(/^\d+(?:\.\d+)?$/).refine((value) => value.replace('.', '').length <= 100);
+
 const rawRateEntries = (body: string): Map<string, string> => {
   const entries = new Map<string, string>();
   for (const match of body.matchAll(/\{[^{}]*\}/g)) {
     const source = match[0];
     const parsed: unknown = JSON.parse(source);
     const rate = nbpRateSchema.parse(parsed);
-    const mid = /"mid"\s*:\s*(?<mid>\d+(?:\.\d+)?)/.exec(source)?.groups?.mid;
-    if (mid === undefined) throw new Error(`Missing exact mid for ${rate.code}`);
+    if (/"(?:[^"\\]|\\.)*\\(?:[^"\\]|\\.)*"\s*:/.test(source)) throw new Error('Escaped keys are unsupported');
+    const mids = [...source.matchAll(/"mid"\s*:\s*([^,}]+)/g)].map((value) => value[1]?.trim());
+    if (mids.length !== 1 || mids[0] === undefined) throw new Error(`Missing exact mid for ${rate.code}`);
+    const mid = exactMidSchema.parse(mids[0]);
+    decimalToRational(mid);
+    if (Number(mid) !== rate.mid) throw new Error(`Inexact mid for ${rate.code}`);
     if (entries.has(rate.code)) throw new Error(`Duplicate currency ${rate.code}`);
     entries.set(rate.code, mid);
   }

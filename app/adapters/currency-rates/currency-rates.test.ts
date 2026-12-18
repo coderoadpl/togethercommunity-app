@@ -50,11 +50,26 @@ describe('createNbpRateProvider', () => {
     ['missing currency', (body: string) => body.replace(/\{"currency":"euro"[^}]+\},?/, '')],
     ['duplicate currency', (body: string) => body.replace(']}]', ',{"currency":"duplicate","code":"EUR","mid":4.4504}]}]')],
     ['non-positive rate', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":0')],
+    ['non-positive unselected rate', (body: string) => body.replace('"code":"THB","mid":0.1221', '"code":"THB","mid":0')],
+    ['lowercase exponent', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504e-2')],
+    ['uppercase exponent', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504E+2')],
+    ['exponent value', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504e1')],
+    ['repeated mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504,"mid":4.4504')],
+    ['escaped mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","m\\u0069d":4.4504')],
+    ['escaped repeated mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504,"m\\u0069d":4.4504')],
   ])('rejects %s', async (_label, change) => {
     const result = await createNbpRateProvider(fetchReturning(response(200, nbpBody(change)))).fetchPublication(NOW);
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected malformed publication');
     expect(result.error.kind).toBe('malformed_publication');
+  });
+
+  it('preserves an exact long decimal that a floating-point round trip cannot represent', async () => {
+    const body = '[{"table":"A","no":"1/A/NBP/2026","effectiveDate":"2026-12-17","rates":[{"currency":"euro","code":"EUR","mid":4.450400000000000001},{"currency":"dollar","code":"USD","mid":4.2300}]}]';
+    const result = await createNbpRateProvider(fetchReturning(response(200, body))).fetchPublication(NOW);
+    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    const publication = result.value;
+    expect(publication.rates[0]).toMatchObject({ numerator: 4_450_400_000_000_000_001n, denominator: 1_000_000_000_000_000_000n });
   });
 
   it('parses exact decimal text including four decimals and trailing zeros', async () => {

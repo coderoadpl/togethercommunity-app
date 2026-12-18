@@ -26,7 +26,7 @@ export const malformedPublication = (cause: unknown): RateProviderError => ({
 
 export const decimalToRational = (value: string): Rational => {
   const match = /^(?<whole>\d+)(?:\.(?<fraction>\d+))?$/.exec(value);
-  if (match === null) throw new Error('Rate must be a positive decimal');
+  if (match === null || value.length > 101) throw new Error('Rate must be a positive decimal');
   const whole = match.groups?.whole;
   const fraction = match.groups?.fraction ?? '';
   if (whole === undefined || BigInt(`${whole}${fraction}`) <= 0n) throw new Error('Rate must be positive');

@@ -328,6 +328,8 @@ export const startCheckoutSession = async (
       amountCents: totalCents, currency,
     }, selection, deps);
     if (!validated.ok) return validated;
+    const validatedShipping = await checkSelectedShippingCoupon(tenant.id, selection, deps, validated.value.breakdown.couponId);
+    if (!validatedShipping.ok) return validatedShipping;
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
@@ -382,7 +384,7 @@ export const startCheckoutSession = async (
       : await validatedShippingCouponId(tenant.id, selection, input, deps, mode);
     const availability = await checkSelectedShippingCoupon(tenant.id, selection, deps, freshCouponId);
     if (!availability.ok) return availability;
-    if (selection.shippingRateTerms?.unlockedByCouponIds !== undefined && freshCouponId !== applied?.breakdown.couponId) {
+    if (selection.shipping !== undefined && freshCouponId !== applied?.breakdown.couponId) {
       return err(validation('The selected delivery option is not available'));
     }
     return ok(null);

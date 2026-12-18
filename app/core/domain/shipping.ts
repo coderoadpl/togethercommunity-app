@@ -174,9 +174,9 @@ export const shippingRateTermsFrom = (rate: StoredShippingRate): ShippingRateTer
   carrier: rate.carrier,
   pickupPoint: rate.pickupPoint,
   active: rate.active,
-  ...(rate.furgonetka === undefined ? {} : { furgonetka: rate.furgonetka }),
-  ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
-  ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: rate.unlockedByCouponIds }),
+  ...(rate.furgonetka === undefined ? {} : { furgonetka: structuredClone(rate.furgonetka) }),
+  ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: { ...rate.deliveryEstimateDays } }),
+  ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: [...rate.unlockedByCouponIds] }),
 });
 
 export const shippingRateTermsMatch = (rate: StoredShippingRate, terms: ShippingRateTerms): boolean =>

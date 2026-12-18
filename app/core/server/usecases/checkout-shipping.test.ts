@@ -145,6 +145,39 @@ const withFreeRate = (h: ReturnType<typeof harness>) => {
 };
 
 describe('coupon-unlocked delivery', () => {
+  it.each(['archived', 'exhausted', 'expired', 'changed unlock list', 'changed terms'] as const)('releases stock and creates no payment session after %s at handoff', async (change) => {
+    const h = withCoupon(harness());
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    let coupon: Coupon = { ...fullCoupon, kind: 'amount', value: 1, currency: 'PLN', maxRedemptions: 1 };
+    let redemptions = 0;
+    let currentRate: ShippingRate = { ...freeRate, unlockedByCouponIds: [coupon.id] };
+    if (h.deps.coupons === undefined || h.deps.tenants === undefined || h.deps.couponRedemptions === undefined) throw new Error('Expected coupon dependencies');
+    h.deps.coupons.findByCode = async () => coupon;
+    h.deps.couponRedemptions.counts = async () => ({ total: redemptions, member: 0 });
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [currentRate] });
+    h.deps.payment.ensureCouponPromotion = async () => {
+      if (change === 'archived') coupon = { ...coupon, status: 'archived' };
+      if (change === 'exhausted') redemptions = 1;
+      if (change === 'expired') coupon = { ...coupon, endsAt: now };
+      return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' });
+    };
+    const reserve = stock.repository.reserve;
+    stock.repository.reserve = async (tenantId, input) => {
+      const held = await reserve(tenantId, input);
+      if (change === 'changed unlock list') currentRate = { ...currentRate, unlockedByCouponIds: ['another-coupon'] };
+      if (change === 'changed terms') currentRate = { ...freeRate, amountCents: 500 };
+      return held;
+    };
+    const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
+      productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: freeRate.id },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
+  });
+
   it.each(['amount', 'percent'] as const)('applies the smallest %s discount and mirrors its unchanged value to the provider', async (kind) => {
     const purchased = { ...accessory, priceCents: kind === 'amount' ? 100 : 50 };
     const h = withCoupon(harness([purchased]));

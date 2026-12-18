@@ -504,7 +504,7 @@ describe('workspace payment source repository', () => {
           expect(await h.switchTo('workspace', mode)).toEqual(changed);
           await unlink();
         }
-        return ok({ canceled: true, alreadySettled: false });
+        return ok({ canceled: true as const, alreadySettled: false });
       });
       const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds: createPaymentRefundRepository(db), tenantSecrets: createTenantSecretRepository(db),
         subscriptions: createMemberSubscriptionRepository(db), payment: { ...webhookDeps.payment, cancelSubscription },

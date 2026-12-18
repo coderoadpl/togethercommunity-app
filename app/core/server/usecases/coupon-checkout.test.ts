@@ -92,6 +92,15 @@ describe('per-unit checkout evaluation', () => {
       .toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
   });
 
+  it.each([
+    { kind: 'percent' as const, value: 20, currency: null },
+    { appliesTo: 'both' as const },
+    { appliesTo: 'recurring' as const },
+  ])('refuses incompatible per-unit coupon fields with a typed result: %j', async (override) => {
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps({ ...fixed, ...override })))
+      .toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
+  });
+
   it('requires an email for the buyer limit and refuses recurring checkout', async () => {
     const withoutEmail = { ...mixed };
     delete withoutEmail.email;

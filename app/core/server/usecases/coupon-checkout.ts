@@ -62,6 +62,7 @@ export const evaluateCouponForCheckout = async (
   const email = input.email === undefined ? '' : normalizeEmail(input.email);
   const counts = await deps.redemptions.counts(tenantId, coupon.id, email);
   const perUnit = coupon.scope.mode === 'per_unit';
+  if (perUnit && (coupon.kind !== 'amount' || coupon.appliesTo !== 'one_time')) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   if (perUnit && input.priceKind === 'recurring') return err(validation('Per-unit fixed coupons are available only for one-time purchases'));
   const eligibleProducts = input.products?.filter((product) =>
     coupon.scope.kind === 'all' || coupon.scope.productIds.includes(product.productId),

@@ -550,6 +550,7 @@ export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.
   variantSelections: true,
   productId: true,
   priceId: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });
@@ -560,6 +561,7 @@ export type CouponCheckoutValidationRequest = z.input<
 
 export const couponCartCheckoutValidationRequestSchema = checkoutCartInputSchema.pick({
   lines: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });

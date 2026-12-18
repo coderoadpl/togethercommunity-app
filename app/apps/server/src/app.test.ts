@@ -12404,6 +12404,39 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
+it('previews every coupon against the selected standalone currency', async () => {
+  const h = simulatedBundleApp();
+  const now = h.base.clock.nowIso();
+  const prices = h.base.prices.listActiveByProducts;
+  h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+    price,
+    { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: price.amountCents + 500 },
+  ]);
+  const coupon = (id: string, code: string, kind: 'percent' | 'amount', value: number, currency?: string) => couponSchema.parse({
+    id, tenantId: acme.id, code, kind, value, ...(currency === undefined ? {} : { currency }), scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null,
+    maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now,
+  });
+  const coupons = {
+    EUR_PERCENT: coupon('coupon-eur-percent', 'EUR_PERCENT', 'percent', 10),
+    EUR_AMOUNT: coupon('coupon-eur-amount', 'EUR_AMOUNT', 'amount', 600, 'EUR'),
+    PLN_AMOUNT: coupon('coupon-pln-amount', 'PLN_AMOUNT', 'amount', 600, 'PLN'),
+  };
+  h.base.coupons = { ...h.base.coupons, findByCode: async (_tenantId, code) => coupons[code as keyof typeof coupons] ?? null };
+  const check = async (couponCode: string, currency?: 'EUR') => {
+    const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ productId: 'print', couponCode, ...(currency === undefined ? {} : { currency }) }),
+    });
+    return { status: response.status, body: await response.json() as { ok: boolean; data?: { breakdown?: { originalCents: number; finalCents: number; currency: string } }; error?: { code: string; message: string } } };
+  };
+  expect(await check('EUR_PERCENT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 1395, currency: 'EUR' } } } });
+  expect(await check('EUR_AMOUNT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 950, currency: 'EUR' } } } });
+  expect(await check('PLN_AMOUNT', 'EUR')).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation', message: expect.any(String) } } });
+  expect((await check('PLN_AMOUNT', 'EUR')).body.error?.message).not.toContain('print');
+  expect((await check('PLN_AMOUNT', 'EUR')).body.error?.message).not.toContain('price-');
+  expect(await check('EUR_PERCENT')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1050, finalCents: 945, currency: 'PLN' } } } });
+});
+
 const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
   const h = simulatedBundleApp(couponScope, couponPercent);
   const print = h.products.find((item) => item.id === 'print');

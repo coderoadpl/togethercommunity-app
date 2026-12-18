@@ -6,6 +6,7 @@ import type { RateProviderPort } from '#core/server/index.js';
 import {
   decimalToRational,
   defaultRateProviderFetch,
+  effectiveDateNotAfterFetchDay,
   fetchedBodyHash,
   isCalendarDate,
   malformedPublication,
@@ -52,7 +53,7 @@ const parsePublication = (body: string, now: string): RatePublication => {
   const parsed: unknown = JSON.parse(body);
   if (!Array.isArray(parsed) || parsed.length !== 1) throw new Error('NBP response must contain one table');
   const table = nbpTableSchema.parse(parsed[0]);
-  if (!isCalendarDate(table.effectiveDate)) throw new Error('Invalid NBP effective date');
+  if (!isCalendarDate(table.effectiveDate) || !effectiveDateNotAfterFetchDay(table.effectiveDate, now)) throw new Error('Invalid NBP effective date');
   const exactMids = rawRateEntries(body);
   const required = ['EUR', 'USD'] as const;
   const rates = required.map((code) => {

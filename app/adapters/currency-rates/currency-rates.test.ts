@@ -57,6 +57,8 @@ describe('createNbpRateProvider', () => {
     ['repeated mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504,"mid":4.4504')],
     ['escaped mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","m\\u0069d":4.4504')],
     ['escaped repeated mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504,"m\\u0069d":4.4504')],
+    ['invalid date', (body: string) => body.replace('2026-12-17', '2026-02-30')],
+    ['future date', (body: string) => body.replace('2026-12-17', '2026-12-19')],
   ])('rejects %s', async (_label, change) => {
     const result = await createNbpRateProvider(fetchReturning(response(200, nbpBody(change)))).fetchPublication(NOW);
     expect(result.ok).toBe(false);
@@ -110,6 +112,12 @@ describe('createEcbRateProvider', () => {
     ['missing currency', (body: string) => body.replace(/\n\s*<Cube currency='PLN'[^>]+\/>/, '')],
     ['duplicate currency', (body: string) => body.replace('</Cube>\n\t</Cube>', "<Cube currency='USD' rate='1.1'/></Cube>\n\t</Cube>")],
     ['non-positive rate', (body: string) => body.replace("currency='PLN' rate='4.4565'", "currency='PLN' rate='0'")],
+    ['two days', (body: string) => body.replace("</Cube>\n\t</Cube>", "<Cube time='2026-12-18'><Cube currency='PLN' rate='4.4'/></Cube></Cube>\n\t</Cube>")],
+    ['foreign root', (body: string) => body.replace('gesmes:Envelope', 'Other')],
+    ['invalid date', (body: string) => body.replace("time='2026-12-17'", "time='2026-02-30'")],
+    ['DOCTYPE', (body: string) => `<!DOCTYPE foo>${body}`],
+    ['ENTITY', (body: string) => `<!ENTITY foo "bar">${body}`],
+    ['future date', (body: string) => body.replace("time='2026-12-17'", "time='2026-12-19'")],
   ])('rejects %s', async (_label, change) => {
     const result = await createEcbRateProvider(fetchReturning(response(200, ecbBody(change)))).fetchPublication(NOW);
     expect(result.ok).toBe(false);
@@ -117,12 +125,12 @@ describe('createEcbRateProvider', () => {
     expect(result.error.kind).toBe('malformed_publication');
   });
 
-  it('parses exact decimal XML attributes', async () => {
-    const body = "<?xml version='1.0'?><Envelope><Cube time='2026-12-17'><Cube currency='PLN' rate='4.2345'/><Cube currency='USD' rate='4.2300'/></Cube></Envelope>";
+  it('reads only direct rate children and validates exact decimal attributes', async () => {
+    const body = "<?xml version='1.0'?><gesmes:Envelope xmlns:gesmes='http://www.gesmes.org/xml/2002-08-01'><Cube><Cube time='2026-12-17'><Cube currency='PLN' rate='4.2345'/><Cube currency='USD' rate='4.2300'><Nested><Cube currency='USD' rate='99'/></Nested></Cube></Cube></Cube></gesmes:Envelope>";
     const result = await createEcbRateProvider(fetchReturning(response(200, body))).fetchPublication(NOW);
-    expect(result.ok).toBe(true);
     if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
-    expect(result.value.rates).toMatchObject([
+    const publication = result.value;
+    expect(publication.rates).toMatchObject([
       { quoteCurrency: 'PLN', numerator: 8469n, denominator: 2000n },
       { quoteCurrency: 'USD', numerator: 423n, denominator: 100n },
     ]);

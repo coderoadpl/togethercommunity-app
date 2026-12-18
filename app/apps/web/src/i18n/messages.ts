@@ -1100,6 +1100,9 @@ export interface Messages {
     couponWhereNoSalesLink: string;
     couponPercentOff: (params: { percent: number }) => string;
     couponAmountOff: (params: { amount: string; currency: string }) => string;
+    couponPerUnitOff: (params: { amount: string; currency: string }) => string;
+    couponScopePerUnitProducts: (params: { products: string }) => string;
+    couponFreePerUnit: string;
     couponProductsTotal: string;
     couponOneTimeOnly: string;
     couponSubscriptionsOnly: string;
@@ -1789,7 +1792,12 @@ export interface Messages {
     orderLines: (params: { count: number }) => string;
     openMemberAccount: (params: { member: string }) => string;
     rejectedPaymentsHeading: string;
+    paymentEventsAttentionHeading: string;
     rejectedPaymentsHint: string;
+    paidCheckoutHint: string;
+    sourceRefusalReason: (params: { mode: 'live' | 'test' }) => string;
+    sourceRefusalsHint: string;
+    mixedSourceRefusalsHint: string;
     rejectedPaymentsReason: string;
     rejectedPaymentsFirstSeen: string;
     rejectedPaymentsLastSeen: string;
@@ -2025,6 +2033,11 @@ export interface Messages {
     partnerFilter: string;
     code: string;
     kindValue: string;
+    mode: string;
+    wholeOrder: string;
+    everyUnit: string;
+    perUnitHelp: string;
+    perUnitExample: string;
     scope: string;
     partner: string;
     status: string;

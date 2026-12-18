@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { ok, type Capability } from '../core/domain/index.js';
+import { ok, requiresVerifiedEmail, type Capability } from '../core/domain/index.js';
 import { authorizeTenant } from '../core/server/index.js';
 import { schedulerContext, snsWebhookContext } from '../apps/server/src/marketing-worker-context.js';
 import { collectPermissionInventory } from '../scripts/permission-inventory.js';
@@ -319,4 +319,15 @@ describe('authorization fail-closed probes', () => {
     expect(audit.excludedPorts).toEqual(['Clock']);
     expect(audit.staleExcludedPorts).toEqual([]);
   });
+});
+
+it('documents linked-workspace webhook admission and the limits of payment account proof', () => {
+  const doc = (name: string) => readFileSync(join(appRoot, 'docs', name), 'utf8').replace(/\s+/g, ' ');
+  expect(doc('security.md')).toContain("currently linked to the route's organization");
+  expect(doc('security.md')).toContain('valid organization-route grace');
+  expect(TENANT_SCOPE_EXCEPTIONS['OrganizationStripeWebhookReader.findOwners']).toContain('valid organization-route grace');
+  expect(doc('payments.md')).toContain('keys used at the time of the proof');
+  expect(doc('payments.md')).not.toContain('That configuration reaches the same Stripe account:');
+  expect(requiresVerifiedEmail('tenant:config-source:write')).toBe(true);
+  expect(doc('cli.md')).toContain('direct owner with a verified e-mail address may');
 });

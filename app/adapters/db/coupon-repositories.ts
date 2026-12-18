@@ -57,7 +57,7 @@ export const createCouponRepository = (db: Db): CouponManagementRepository => ({
     db.transaction(async (tx) => {
       const inserted = await tx
         .insert(coupons)
-        .values({ ...coupon, tenantId })
+        .values({ ...couponSchema.parse(coupon), tenantId })
         .onConflictDoNothing()
         .returning();
       if (inserted[0] === undefined) return null;

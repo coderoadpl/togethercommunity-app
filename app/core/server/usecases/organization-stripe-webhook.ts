@@ -1,14 +1,15 @@
 import {
-  appError, err, internal, notFound, ok, stripeModeFromKey, validation,
+  err, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
 import type {
   OrganizationStripeRepository, OrganizationStripeWebhookReader, PaymentEventRejectionRepository, PaymentProvider, PaymentWebhookEvent,
-  SecretCrypto, TenantRepository, TenantSecretRepository,
+  SecretCrypto, StripeWebhookSourcePort, TenantRepository,
 } from '../ports.js';
-import { recordStripeWebhookOutcome } from './payment-event-rejections.js';
-import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
+import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import type { StripeWebhookDeps } from './stripe-webhook.js';
 
 export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
   organizationStripe: OrganizationStripeRepository;
@@ -17,7 +18,7 @@ export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
   paymentEventRejections: PaymentEventRejectionRepository;
   secretCrypto: SecretCrypto;
   tenants: TenantRepository;
-  tenantSecrets: TenantSecretRepository;
+  stripeWebhookSource: StripeWebhookSourcePort;
 }
 
 const providerIds = (event: PaymentWebhookEvent) => {
@@ -46,8 +47,7 @@ const resolveTenant = async (
   ].filter((id): id is string => typeof id === 'string'))];
   if (metadataIds.length > 0) {
     const tenantId = metadataIds[0];
-    return metadataIds.length === 1 && tenantId !== undefined && await reader.isInheriting(tenantId, organizationId, mode)
-      ? tenantId : null;
+    return metadataIds.length === 1 && tenantId !== undefined && await reader.isLinked(tenantId, organizationId) ? tenantId : null;
   }
   const owners = await reader.findOwners(organizationId, mode, providerIds(event));
   if (owners.length > 1) logger.error('[organization-stripe-webhook] owner-conflict');
@@ -95,30 +95,18 @@ export const routeOrganizationStripeWebhook = async (
   if (inspected === null) return verificationFailed();
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
+  const admission: StripeWebhookAdmission = { endpoint: { kind: 'organization', organizationId }, mode, ...deps };
   const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);
   if (tenant === null) return ignored;
-  if (tenant.status !== 'active') return err(notFound());
   const verified = await verify(deps.payment, {
     ...input, tenantId, credentialSource, webhookSecret: inspected.secret,
-    validateInvoiceTenant: (event) => validateStripeInvoiceTenant(tenantId, { ...event, mode }, deps),
+    admitProviderLookup: async () => tenant.status === 'active' && await admitStripeWebhookSource(tenantId, admission) !== null,
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };
-  if (!await deps.organizationStripeWebhook.isInheriting(tenantId, organizationId, mode)) return ignored;
-  if (mode === 'test' && event.livemode === false) {
-    const now = deps.clock.nowIso();
-    await deps.tenantSecrets.upsert(tenantId, {
-      id: deps.ids.nextId(), tenantId, key: 'stripe.testLastEventAt',
-      ...deps.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
-    });
-  }
-  const fulfilled = await fulfillStripeWebhook(tenant, event, deps).catch(async () => {
-    await recordStripeWebhookOutcome(tenant, event, err(internal()), deps);
+  return applyStripeWebhookDelivery(tenant, event, admission, deps, credentialSource).catch(() => {
     throw new Error('Organization webhook processing failed');
   });
-  await recordStripeWebhookOutcome(tenant, event, fulfilled, deps);
-  return fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed })
-    : err(appError(fulfilled.error.code, `Organization webhook refused: ${fulfilled.error.code}`));
 };

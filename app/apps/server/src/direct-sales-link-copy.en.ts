@@ -1,3 +1,5 @@
+import { DIRECT_CHECKOUT_PROVIDER_FAILURE } from '#core/domain/index.js';
+
 export const directSalesLinkCopyEn = {
   couponUnavailable: 'Coupon cannot be applied.',
   couponApplied: (code: string, discount: string, total: string): string => `Code ${code}: −${discount}, amount to pay ${total}`,
@@ -8,7 +10,7 @@ export const directSalesLinkCopyEn = {
   unavailable: 'This offer has ended or is not available right now.',
   soldOut: 'This offer is sold out.',
   invalidCurrency: 'Choose exactly one supported currency: PLN, EUR or USD.',
-  temporaryProblem: 'The payment could not start because of a temporary problem. Try again in a moment.',
+  temporaryProblem: DIRECT_CHECKOUT_PROVIDER_FAILURE,
   tryAgain: 'Try again',
   homeLink: 'Go to the home page',
   termsAcceptanceMessage: (legal: { termsUrl: string; privacyUrl: string }): string =>

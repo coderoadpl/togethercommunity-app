@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
-import { couponRecurringDurationSchema, type CouponScopeProduct } from './coupon.js';
+import { couponDiscountModeSchema, couponRecurringDurationSchema, type CouponScopeProduct } from './coupon.js';
 import { COUPON_PROPOSAL_LIMITS, proposedCodeSchema, proposedProductIdSchema } from './coupon-proposal.js';
 import { codeUnitOrder } from './course-reach.js';
 import { SUPPORTED_CURRENCIES } from './product.js';
@@ -12,12 +12,13 @@ export type CouponReviewSentence =
   | { kind: 'coupon-where'; salesLink: boolean }
   | { kind: 'percent-off'; percent: number }
   | { kind: 'amount-off'; amountMinor: number; currency: string }
+  | { kind: 'per-unit-off'; amountMinor: number; currency: string }
   | { kind: 'products-total' }
   | { kind: 'purchase-kinds'; appliesTo: 'one_time' | 'recurring' | 'both' }
   | { kind: 'subscription-invoices'; duration: 'first_invoice' | 'forever' }
   | { kind: 'subscription-created' }
   | { kind: 'scope-all' }
-  | { kind: 'scope-products'; products: CouponScopeProduct[] }
+  | { kind: 'scope-products'; products: CouponScopeProduct[]; perUnit?: boolean }
   | { kind: 'total-limit'; count: number | null }
   | { kind: 'buyer-limit'; count: number | null }
   | { kind: 'buyer-limit-email' }
@@ -28,6 +29,7 @@ export type CouponReviewSentence =
   | { kind: 'page-opened'; endsAt: string | null; limited: boolean }
   | { kind: 'free-full' }
   | { kind: 'free-amount'; amountMinor: number; currency: string }
+  | { kind: 'free-per-unit' }
   | { kind: 'free-rounding'; threshold: number }
   | { kind: 'free-shipped' }
   | { kind: 'archive-code'; code: string }
@@ -37,7 +39,7 @@ export type CouponReviewSentence =
   | { kind: 'archive-renewals' }
   | { kind: 'archive-final' };
 
-const WARNING_KINDS: ReadonlySet<CouponReviewSentence['kind']> = new Set(['free-full', 'free-amount', 'free-rounding', 'free-shipped']);
+const WARNING_KINDS: ReadonlySet<CouponReviewSentence['kind']> = new Set(['free-full', 'free-amount', 'free-per-unit', 'free-rounding', 'free-shipped']);
 
 export const isCouponWarning = (sentence: CouponReviewSentence): boolean => WARNING_KINDS.has(sentence.kind);
 
@@ -53,9 +55,10 @@ const storedInstant = z.string().regex(STORED_INSTANT).refine((text) => {
 });
 
 const storedScopeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('all') }).strict(),
+  z.object({ kind: z.literal('all'), mode: couponDiscountModeSchema.optional() }).strict(),
   z.object({
     kind: z.literal('products'),
+    mode: couponDiscountModeSchema.optional(),
     productIds: z.array(proposedProductIdSchema).min(1).max(COUPON_PROPOSAL_LIMITS.scopeProducts).refine((ids) => {
       const submitted = [...new Set(ids)].sort(codeUnitOrder);
       return submitted.length === ids.length && submitted.every((id, index) => id === ids[index]);
@@ -104,7 +107,9 @@ const fitsTogether = (effect: CouponCreateEffect): boolean => {
   const total = effect.maxRedemptions?.after;
   const perBuyer = effect.maxRedemptionsPerMember?.after;
   const limitsFit = total === undefined || perBuyer === undefined || perBuyer <= total;
-  return scopeFits && valueFits && kindsFit && windowFits && limitsFit;
+  const modeFits = (effect.kind.after !== 'percent' || scope.mode === undefined)
+    && (scope.mode !== 'per_unit' || effect.appliesTo.after === 'one_time');
+  return scopeFits && valueFits && kindsFit && windowFits && limitsFit && modeFits;
 };
 
 type StoredCoupon = Pick<ChangeProposal, 'operation' | 'effect'>;
@@ -152,6 +157,7 @@ const ROUNDING_FREE_FROM_PERCENT = 50;
 
 const freeOrderWarnings = (effect: CouponCreateEffect): CouponReviewSentence[] => {
   if (effect.appliesTo.after === 'recurring') return [];
+  if (effect.scope.after.mode === 'per_unit') return [{ kind: 'free-per-unit' }, { kind: 'free-shipped' }];
   const value = effect.value.after;
   const currency = effect.currency?.after;
   const warning: CouponReviewSentence | null = currency !== undefined
@@ -165,7 +171,7 @@ const discountSentence = (effect: CouponCreateEffect): CouponReviewSentence => {
   const currency = effect.currency?.after;
   return currency === undefined
     ? { kind: 'percent-off', percent: effect.value.after }
-    : { kind: 'amount-off', amountMinor: effect.value.after, currency };
+    : { kind: effect.scope.after.mode === 'per_unit' ? 'per-unit-off' : 'amount-off', amountMinor: effect.value.after, currency };
 };
 
 const subscriptionSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
@@ -184,6 +190,7 @@ const scopeSentence = (effect: CouponCreateEffect, products: readonly CouponScop
   const titles = new Map(products.map((product) => [product.id, product.title]));
   return {
     kind: 'scope-products',
+    ...(scope.mode === 'per_unit' ? { perUnit: true } : {}),
     products: [...scope.productIds].sort(codeUnitOrder).map((id) => {
       const title = titles.get(id) ?? null;
       return { id: visibleUntrustedText(id), title: title === null ? null : visibleUntrustedText(title) };

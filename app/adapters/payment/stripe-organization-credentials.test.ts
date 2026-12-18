@@ -5,6 +5,8 @@ import { ok } from '#core/domain/index.js';
 
 import { createStripePaymentProvider } from './stripe.js';
 
+import { verifyAndEnrichStripeFixture } from './stripe-testing.js';
+
 const secret = 'whsec_organization_live';
 const signer = new Stripe('sk_test_unused');
 const invoice = (tenantIds: string[] = []) => JSON.stringify({
@@ -45,7 +47,7 @@ const signed = (payloadRaw: string) => ({
 describe('organization webhook credential source', () => {
   it('inspects signed ownership without resolving a workspace or fetching an invoice', async () => {
     const { provider, resolve, authorizations } = setup();
-    const result = await provider.verifyWebhookEvent({ ...signed(invoice(['studio', 'acme'])), tenantId: null });
+    const result = await verifyAndEnrichStripeFixture(provider, { ...signed(invoice(['studio', 'acme'])), tenantId: null });
     expect(result).toMatchObject({ ok: true, value: {
       tenantIds: ['studio', 'acme'], objectId: 'in_renewal', invoice: { subscriptionId: 'sub_renewal' },
     } });
@@ -55,7 +57,7 @@ describe('organization webhook credential source', () => {
 
   it('enriches a resolved invoice with the explicit organization key only', async () => {
     const { provider, resolve, authorizations } = setup();
-    expect(await provider.verifyWebhookEvent({ ...signed(invoice(['studio'])), tenantId: 'studio' }))
+    expect(await verifyAndEnrichStripeFixture(provider, { ...signed(invoice(['studio'])), tenantId: 'studio' }))
       .toMatchObject({ ok: true, value: { objectId: 'in_renewal' } });
     expect(authorizations).toEqual(['Bearer rk_live_organization']);
     expect(resolve).not.toHaveBeenCalled();
@@ -63,10 +65,10 @@ describe('organization webhook credential source', () => {
 
   it('keeps workspace metadata and invoice ownership checks before organization lookups', async () => {
     const { provider, resolve, authorizations } = setup();
-    expect(await provider.verifyWebhookEvent({ ...signed(invoice(['acme'])), tenantId: 'studio' }))
+    expect(await verifyAndEnrichStripeFixture(provider, { ...signed(invoice(['acme'])), tenantId: 'studio' }))
       .toMatchObject({ ok: true, value: { foreignTenant: true } });
     const validateInvoiceTenant = vi.fn(async () => ok('unknown' as const));
-    expect(await provider.verifyWebhookEvent({ ...signed(invoice()), tenantId: 'studio', validateInvoiceTenant }))
+    expect(await verifyAndEnrichStripeFixture(provider, { ...signed(invoice()), tenantId: 'studio', validateInvoiceTenant }))
       .toMatchObject({ ok: true, value: { invoice: null } });
     expect(validateInvoiceTenant).toHaveBeenCalledOnce();
     expect(authorizations).toEqual([]);
@@ -75,7 +77,7 @@ describe('organization webhook credential source', () => {
 
   it('does not enrich an invoice delivered to the other mode', async () => {
     const { provider, authorizations } = setup();
-    expect(await provider.verifyWebhookEvent({ ...signed(invoice()), tenantId: 'studio', mode: 'test' }))
+    expect(await verifyAndEnrichStripeFixture(provider, { ...signed(invoice()), tenantId: 'studio', mode: 'test' }))
       .toMatchObject({ ok: true });
     expect(authorizations).toEqual([]);
   });

@@ -8,6 +8,7 @@ import {
   ok,
   organizationRoleSchema,
   organizationSecretKeySchema,
+  organizationWorkspacePaymentSourceInputSchema,
   organizationStripeErrorDetailsSchema,
   stripeModeSchema,
   setOrganizationSecretInputSchema,
@@ -18,6 +19,7 @@ import {
 } from '#core/domain/index.js';
 
 import { emit } from './output.js';
+import { paymentSourceChangeText, withPaymentSourceReason } from './payment-source-output.js';
 
 type OrganizationCliContext = {
   api: Pick<
@@ -32,6 +34,7 @@ type OrganizationCliContext = {
     | 'setOrganizationSecret'
     | 'deleteOrganizationSecret'
     | 'getWorkspaceConfigSources'
+    | 'switchOrganizationWorkspacePaymentSource'
     | 'listOrganizationMembers'
     | 'addOrganizationMember'
     | 'setOrganizationMemberRole'
@@ -290,16 +293,33 @@ export const registerOrganizationCommands = (
   workspace.command('unlink <slug>')
     .description('Unlink a linked workspace from the organization (organization owners only)')
     .option(...orgOption).action(change((ctx, input) => ctx.api.unlinkOrganizationWorkspace(input)));
+  const linkedWorkspaceId = async (ctx: OrganizationCliContext, organizationId: string, slug: unknown): Promise<Result<string, AppError>> => {
+    const chosen = selectorSchema.safeParse(slug);
+    if (!chosen.success) return err(validation('Name the workspace by its slug'));
+    const listed = await ctx.api.listOrganizationWorkspaces({ organizationId });
+    if (!listed.ok) return listed;
+    const match = listed.value.workspaces.find((entry) => entry.id === chosen.data || entry.slug === chosen.data.toLowerCase());
+    return match === undefined ? err(notFound('Workspace not found in this organization')) : ok(match.id);
+  };
   workspace.command('sources <slug>')
     .description('Show whether each configuration group of a linked workspace comes from the workspace or the organization')
     .option(...orgOption)
     .action((slug: unknown, raw: unknown) => run(orgOptionSchema, scoped(async (ctx, organizationId) => {
-      const chosen = selectorSchema.safeParse(slug);
-      if (!chosen.success) return err(validation('Name the workspace by its slug'));
-      const listed = await ctx.api.listOrganizationWorkspaces({ organizationId });
-      if (!listed.ok) return listed;
-      const match = listed.value.workspaces.find((entry) => entry.id === chosen.data || entry.slug === chosen.data.toLowerCase());
-      if (match === undefined) return err(notFound('Workspace not found in this organization'));
-      return ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: match.id });
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      return tenantId.ok ? ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: tenantId.value }) : tenantId;
     }), (value) => value.sources.map((entry) => `${entry.group}\t${entry.source}`).join('\n'))(raw));
+  const sourceSetOptions = orgOptionSchema.extend(organizationWorkspacePaymentSourceInputSchema.shape);
+  workspace.command('source').description('Payment source of a linked workspace')
+    .command('set <slug>')
+    .description('Take a payment mode from the organization or back from the workspace (organization owners only)')
+    .option(...orgOption)
+    .requiredOption('--group <group>', 'payments_live or payments_test')
+    .requiredOption('--source <source>', 'organization or workspace')
+    .action((slug: unknown, raw: unknown) => run(sourceSetOptions, scoped(async (ctx, organizationId, options: z.output<typeof sourceSetOptions>) => {
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      if (!tenantId.ok) return tenantId;
+      return withPaymentSourceReason(await ctx.api.switchOrganizationWorkspacePaymentSource({
+        organizationId, tenantId: tenantId.value, group: options.group, source: options.source,
+      }), ctx.json);
+    }), paymentSourceChangeText)(raw));
 };

@@ -19,6 +19,7 @@ import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-
 import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
 import cloverAddressPaid from './fixtures/checkout-completed-2025-09-30-address-paid.json' with { type: 'json' };
 import cloverLockerFree from './fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
+import { verifyAndEnrichStripeFixture } from './stripe-testing.js';
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 const webhookSecret = 'whsec_test_secret';
@@ -82,7 +83,7 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
 
 const webhookProviderOverHttp = (
   respond: (request: Request) => Response,
-  validateInvoiceTenant?: Parameters<PaymentProvider['verifyWebhookEvent']>[0]['validateInvoiceTenant'],
+  validateInvoiceTenant?: Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateInvoiceTenant'],
   resolveRestrictedKey?: TenantSecretResolver['resolve'],
 ) => {
   const requests: Request[] = [];
@@ -105,7 +106,7 @@ const webhookProviderOverHttp = (
   return {
     payment, requests, resolvedSecrets,
     verify: (payloadRaw: string, mode: 'live' | 'test' = 'live', signedPayload = payloadRaw) =>
-      payment.verifyWebhookEvent({
+      verifyAndEnrichStripeFixture(payment, {
         tenantId: 'tenant-a', mode, payloadRaw, webhookSecret,
         ...(validateInvoiceTenant === undefined ? {} : { validateInvoiceTenant }),
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: signedPayload, secret: webhookSecret }),
@@ -872,12 +873,12 @@ describe('verifyWebhookEvent', () => {
         clientFactory,
       });
       const payloadRaw = invoiceWebhook(type);
-      const result = await payment.verifyWebhookEvent({
+      const result = await verifyAndEnrichStripeFixture(payment, {
         tenantId: 'tenant-a', mode: 'live', payloadRaw, webhookSecret,
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
       });
 
-      expect(result).toStrictEqual(err(workspaceError));
+      expect(result).toStrictEqual(err(validation('Stripe invoice enrichment failed')));
       expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith('tenant-a', 'stripe.restrictedKey');
       expect(resolveEffective).not.toHaveBeenCalled();
       expect(clientFactory).not.toHaveBeenCalled();
@@ -897,7 +898,7 @@ describe('verifyWebhookEvent', () => {
       const api = webhookProviderOverHttp(() => stripeJson({
         error: { type: 'api_error', message: 'Invoice payment lookup unavailable' },
       }, status));
-      await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Invoice payment lookup unavailable');
+      expect(await api.verify(invoiceWebhook(type))).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
       expect(api.requests).toHaveLength(1);
     });
 
@@ -907,7 +908,7 @@ describe('verifyWebhookEvent', () => {
       { id: 'in_wrong', payments: { data: [] } },
     ])('rejects an unusable lookup response %j', async (response) => {
       const api = webhookProviderOverHttp(() => stripeJson(response));
-      await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Stripe invoice lookup returned no matching payment list');
+      expect(await api.verify(invoiceWebhook(type))).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
     });
 
     it('allows invoices with no associated payment after lookup', async () => {
@@ -1110,6 +1111,20 @@ describe('verifyWebhookEvent', () => {
     id: 'evt_refund_status', type: 'charge.refunded', api_version: STRIPE_WEBHOOK_API_VERSION, livemode: true,
     ...eventFields,
     data: { object: { id: 'ch_1', payment_intent: 'pi_1', refunded: true, amount: 4900, amount_refunded: 4900, ...chargeFields } },
+  });
+
+  it('checks admission only after verifying the signature and skips a refused refund lookup', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ has_more: false, data: [succeededRefund, remainingRefund] }));
+    const payloadRaw = refundWebhook();
+    const admitProviderLookup = vi.fn(async () => false);
+    const input = { tenantId: 'tenant-a', mode: 'live' as const, payloadRaw, webhookSecret, admitProviderLookup };
+    expect(await api.payment.verifyWebhookEvent({ ...input, signatureHeader: 'invalid' })).toMatchObject({ ok: false });
+    expect(admitProviderLookup).not.toHaveBeenCalled();
+    expect(await api.payment.verifyWebhookEvent({ ...input,
+      signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+    })).toMatchObject({ ok: true, value: { providerLookupRefused: true } });
+    expect(admitProviderLookup).toHaveBeenCalledOnce();
+    expect(api.requests).toEqual([]);
   });
 
   it.each([
@@ -1378,7 +1393,7 @@ it.each([true, false])('preserves the signed event livemode=%s', async (livemode
     .toMatchObject({ ok: true, value: { livemode } });
 });
 
-it('reads adoption state using the tenant key without mutating Stripe', async () => {
+it('reads adoption state using the workspace key without mutating Stripe', async () => {
   const requests: Request[] = [];
   const resolved: string[] = [];
   const httpClient = Stripe.createFetchHttpClient(async (input: string | URL | Request, init?: RequestInit) => {
@@ -1388,15 +1403,18 @@ it('reads adoption state using the tenant key without mutating Stripe', async ()
       items: { data: [{ current_period_end: 904608000, price: { id: 'price_existing', unit_amount: 3500,
         currency: 'eur', recurring: { interval: 'week', interval_count: 2 } } }] } });
   });
-  const adoptionProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async (tenantId) => { resolved.push(tenantId); return ok('rk_live_tenant'); } },
-    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  }));
+  const clientFactory = vi.fn((key: string) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }));
+  const adoptionProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_organization') },
+    workspaceResolver: { scope: 'workspace', resolve: async (tenantId) => { resolved.push(tenantId); return ok('rk_live_tenant'); } },
+    clientFactory,
+  });
   const result = await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_existing');
   expect(result).toMatchObject({ ok: true, value: { id: 'sub_existing', status: 'past_due', cancelAtPeriodEnd: true,
     customerId: 'cus_existing', metadataTenantId: null,
     price: { id: 'price_existing', amountCents: 3500, currency: 'EUR', interval: 'week', intervalCount: 2 } } });
   expect(resolved).toEqual(['tenant-1']);
+  expect(clientFactory).toHaveBeenCalledExactlyOnceWith('rk_live_tenant');
   expect(requests.map((request) => request.method)).toEqual(['GET']);
   expect(requests[0]?.headers.get('authorization')).toBe('Bearer rk_live_tenant');
   expect(requests[0]?.url).toContain('/v1/subscriptions/sub_existing');
@@ -1427,14 +1445,17 @@ it('lists subscriptions with their customer and metadata tenant and the raw page
         items: { object: 'list', data: [] } },
     ] });
   });
-  const listingProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async () => ok('rk_live_tenant') },
-    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  }));
+  const clientFactory = vi.fn((key: string) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }));
+  const listingProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_organization') },
+    workspaceResolver: { scope: 'workspace', resolve: async () => ok('rk_live_tenant') },
+    clientFactory,
+  });
   expect(await listingProvider.listStripeSubscriptions?.('tenant-1', { startingAfter: 'sub_previous' })).toEqual(ok({ subscriptions: [
     { id: 'sub_owned', status: 'active', providerPriceId: 'price_owned', customerId: 'cus_owned', metadataTenantId: 'tenant-1' },
     { id: 'sub_legacy', status: 'past_due', providerPriceId: null, customerId: 'cus_legacy', metadataTenantId: null },
   ], nextCursor: 'sub_legacy' }));
+  expect(clientFactory).toHaveBeenCalledExactlyOnceWith('rk_live_tenant');
   expect(requests.map((request) => request.method)).toEqual(['GET']);
   expect(requests[0]?.url).toContain('starting_after=sub_previous');
 });
@@ -2039,6 +2060,58 @@ const termsCheckout = {
   tenantId: 'tenant-a', productId: 'product-1', productName: 'Course', priceCents: 4900, currency: 'PLN',
   successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
 };
+it.each(['missing', 'error'] as const)('redacts provider credentials from checkout and %s probe diagnostics', async (status) => {
+  const resolvedKey = 'rk_live_resolved_fixture';
+  const cause = new Error(`Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected; embedded=x${resolvedKey}z`);
+  const refundFailure = status === 'missing' ? Object.assign(new Error(cause.message), { code: 'permission_denied' }) : cause;
+  const detail = 'Keys [credential] [credential] [credential] were rejected; embedded=x[credential]z';
+  const client = new Stripe('rk_live_unused', {
+    maxNetworkRetries: 0,
+    httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ object: 'list', data: [], has_more: false })),
+  });
+  vi.spyOn(client.checkout.sessions, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.webhookEndpoints, 'list').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'update').mockRejectedValue(refundFailure);
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok(resolvedKey) }, clientFactory: () => client,
+  }));
+
+  const checkoutResult = await payment.createCheckoutSession(termsCheckout);
+  expect(checkoutResult).toEqual(err(validation(`Stripe rejected the checkout request: ${detail}`)));
+  expect(JSON.stringify(checkoutResult)).not.toMatch(/candidate_private|next-tail|end-tail/);
+  expect(await payment.probeStripePermissions?.({ tenantId: 'tenant-a', mode: 'live', origin: 'https://example.test' }))
+    .toMatchObject({ ok: true, value: expect.arrayContaining([
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'error', detail },
+      { resource: 'Checkout Sessions', permission: 'write', status: 'error', detail },
+      { resource: 'Charges and Refunds', permission: 'write', status, detail },
+    ]) });
+});
+
+it('redacts an embedded resolver key from promotion and refund diagnostics while retaining provider error codes', async () => {
+  const key = 'rk_live_resolved_fixture';
+  const cause = Object.assign(new Error(`embedded=x${key}z`), { code: 'balance_insufficient', statusCode: 400 });
+  const client = new Stripe('rk_live_unused', { maxNetworkRetries: 0 });
+  vi.spyOn(client.promotionCodes, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'retrieve').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'list').mockRejectedValue(cause);
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({ resolver: { resolve: async () => ok(key) }, clientFactory: () => client }));
+  const promotion = await payment.ensureCouponPromotion?.({ tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SAVE', kind: 'percent', value: 10,
+    currency: 'PLN', recurringDuration: 'first_invoice', stripeCouponId: 'coupon_existing', stripePromotionCodeId: null });
+  expect(promotion).toMatchObject({ ok: false, error: { message: 'Stripe rejected the coupon request: embedded=x[credential]z' } });
+  const failures = [
+    await payment.createRefund?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture', amountCents: 100, idempotencyKey: 'refund_fixture', metadata: { orderId: 'order_fixture', reason: 'out_of_stock' } }),
+    await payment.getRefund?.({ tenantId: 'tenant-a', mode: 'live', refundId: 're_fixture' }),
+    await payment.listRefunds?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture' }),
+  ];
+  for (const failure of failures) {
+    expect(failure).toMatchObject({ ok: false, error: { code: 'integration_unavailable', details: {
+      providerCode: 'balance_insufficient', providerMessage: 'embedded=x[credential]z', outcomeUnknown: false,
+    } } });
+    expect(JSON.stringify(failure)).not.toContain(key);
+  }
+});
+
 const legal = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' };
 
 it.each([
@@ -2122,6 +2195,23 @@ it('applies the direct checkout promotion and redemption metadata with manual co
   });
   expect(params.discounts).toEqual([{ promotion_code: 'promo-1' }]);
   expect(params.metadata).toMatchObject({ directCheckout: 'true', salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1' });
+});
+
+it('applies a direct per-unit coupon discount without the manual codes field', () => {
+  const params = stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 15900,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancelled',
+    salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1',
+    perUnitCoupon: { couponId: 'coupon-1', code: 'PERUNIT', discountCents: 1000, redeemBy: '2026-11-01T10:00:00.000Z' },
+    directCheckout: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'I accept the terms and privacy policy.',
+      disclosureMessage: 'Lowest price in the last 30 days: PLN 159' },
+  }, 'coupon_checkout_once');
+  expect(params).not.toHaveProperty('allow_promotion_codes');
+  expect(params.custom_text).toEqual({
+    terms_of_service_acceptance: { message: 'I accept the terms and privacy policy.' },
+    submit: { message: 'Lowest price in the last 30 days: PLN 159' },
+  });
+  expect(params.discounts).toEqual([{ coupon: 'coupon_checkout_once' }]);
 });
 
 it('collects a Polish shipping address with one fixed option and a phone only for couriers', () => {

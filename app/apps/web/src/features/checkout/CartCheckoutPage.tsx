@@ -282,7 +282,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const couponValidation = useMutation({ ...actions.validateCartCouponForCheckout });
   const couponValidatedFor = couponValidation.variables === undefined ? null : formatCartLinesParam(couponValidation.variables.lines);
   const cartCoupon = couponValidation.isSuccess && couponValidatedFor === cartKey && couponValidation.variables.couponCode === couponCode
-    && (couponValidation.variables.email ?? '') === email ? couponValidation.data : undefined;
+    && (couponValidation.variables.email ?? '') === email
+    && couponValidation.data.breakdown.currency === currency
+    && couponValidation.data.breakdown.originalCents === subtotalCents ? couponValidation.data : undefined;
   const appliedCoupon = testEnabled ? undefined : cartCoupon;
   const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });

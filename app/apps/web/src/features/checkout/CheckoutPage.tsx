@@ -252,6 +252,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const appliedCoupon = !testEnabled && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
     && couponValidation.variables.priceId === selectedPrice?.id
     && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
+    && couponValidation.data.breakdown.currency === (selectedPrice?.currency ?? product?.currency ?? '')
+    && couponValidation.data.breakdown.originalCents === selectedAmountCents
     ? couponValidation.data : undefined;
   const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
   const resetCouponOnRefusal = (error: unknown) => {

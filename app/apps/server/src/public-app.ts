@@ -76,8 +76,7 @@ import {
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
-  recordStripeWebhookOutcome,
-  validateStripeInvoiceTenant,
+  routeWorkspaceStripeWebhook,
   getPaymentConfig,
   getCheckoutSessionStatus,
   testCheckoutRejection,
@@ -1033,37 +1032,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       );
       return respond(err(notFound()));
     }
-    await deps.authPort.initialize();
     const mode = c.req.query('mode') === 'test' ? 'test' : 'live';
-    const webhookSecret = await deps.secretResolver.resolve(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
-    if (!webhookSecret.ok) return respond(webhookSecret);
-    const payloadRaw = await c.req.text();
-    const event = await deps.payment.verifyWebhookEvent({
-      tenantId,
-      mode,
-      payloadRaw,
-      signatureHeader: c.req.header('stripe-signature') ?? '',
-      webhookSecret: webhookSecret.value,
-      validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, { ...invoice, mode }, deps),
-    });
-    if (!event.ok) return respond(event);
-    if (mode === 'test' && event.value.livemode === false) {
-      const now = deps.clock.nowIso();
-      await deps.tenantSecrets.upsert(tenantId, {
-        id: deps.ids.nextId(), tenantId, key: 'stripe.testLastEventAt',
-        ...deps.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
-      });
-    }
-    const verified: PaymentWebhookEvent = { ...event.value, mode };
-    const fulfilled = await fulfillStripeWebhook(tenant, verified, {
-      ...deps,
-      exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
-    }).catch(async (cause: unknown) => {
-      await recordStripeWebhookOutcome(tenant, verified, err(internal()), deps);
-      throw cause;
-    });
-    await recordStripeWebhookOutcome(tenant, verified, fulfilled, deps);
-    return respond(fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed }) : fulfilled);
+    const result = await routeWorkspaceStripeWebhook(tenant, {
+      mode, payloadRaw: await c.req.text(), signatureHeader: c.req.header('stripe-signature') ?? '',
+    }, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
+    return respond(result);
   });
 
 };

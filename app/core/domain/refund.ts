@@ -67,7 +67,7 @@ type RefundFailureDiagnostic = { providerMessage: string } | { token: string };
 
 // A refund failure's message is stored on the refund, shown in Studio and copied into staff e-mails, so a key the
 // provider echoes back never gets that far; the provider's object ids stay, because staff look them up.
-const PROVIDER_CREDENTIAL = /\b(?:(?:sk|rk|pk|ek)_(?:live|test)|whsec)_[A-Za-z0-9*]+/gu;
+const PROVIDER_CREDENTIAL = /\b(?:(?:sk|rk|pk|ek)_(?:live|test)|whsec)_[A-Za-z0-9*_-]+|\b(?:cs_(?:live|test)|pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9*_-]+/gu;
 
 export const redactProviderCredentials = (message: string): string => message.replace(PROVIDER_CREDENTIAL, '[credential]');
 
@@ -131,10 +131,10 @@ const stripeRefundFailureKind = (failure: z.infer<typeof stripeApiFailureSchema>
 const stripeOutcomeUnknown = (failure: z.infer<typeof stripeApiFailureSchema>): boolean =>
   failure.statusCode === undefined || failure.code === 'idempotency_key_in_use';
 
-export const stripeRefundFailure = (prefix: string, cause: unknown): AppError => {
+export const stripeRefundFailure = (prefix: string, cause: unknown, redact: (message: string) => string = redactProviderCredentials): AppError => {
   const parsed = stripeApiFailureSchema.safeParse(cause);
   const failure = parsed.success ? parsed.data : {};
-  const reason = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
+  const reason = redact(failure.message ?? (cause instanceof Error ? cause.message : String(cause)));
   const serverError = failure.statusCode !== undefined && failure.statusCode >= 500;
   return refundFailure(stripeRefundFailureKind(failure), `${prefix}: ${reason}`, failure.code ?? null, stripeOutcomeUnknown(failure), serverError, { providerMessage: reason });
 };

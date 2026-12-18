@@ -33,6 +33,8 @@ const safeProvider = async <T>(operation: () => Promise<Result<T, AppError>>): P
 };
 const keyFor = (mode: StripeMode) => mode === 'test' ? 'stripe.testRestrictedKey' as const : 'stripe.restrictedKey' as const;
 const mask = (value: string) => value.length >= 12 ? `••••${value.slice(-4)}` : '••••';
+export const organizationStripeWebhookUrl = (appBaseUrl: string, organizationId: string, mode: StripeMode): string =>
+  `${new URL(appBaseUrl).origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
 const statusOf = (mode: StripeMode, state: OrganizationStripeModeState): OrganizationStripeModeStatus => ({
   mode,
   maskedKeyPreview: state.key?.maskedPreview ?? null,
@@ -179,7 +181,7 @@ export const configureOrganizationStripe = async (
   }
   const oldKey = current.endpoint !== null && current.key !== null ? deps.secretCrypto.decrypt(current.key) : null;
   const oldRestrictedKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : null;
-  const webhookUrl = `${origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
+  const webhookUrl = organizationStripeWebhookUrl(deps.appBaseUrl, organizationId, mode);
   const audit = auditOf(octx, deps, 'stripe.credential_configured', { mode, keyPreview: mask(restrictedKey), rotated: current.endpoint !== null });
   const registration: { endpointId: string | null } = { endpointId: null };
   let committed: OrganizationStripeModeState;

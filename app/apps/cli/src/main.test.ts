@@ -116,6 +116,7 @@ interface Hoisted {
   verifyTotp: ReturnType<typeof vi.fn>;
   verifyBackupCode: ReturnType<typeof vi.fn>;
   configureStripe: ReturnType<typeof vi.fn>;
+  getWorkspacePaymentSources: ReturnType<typeof vi.fn>;
   probeStripePermissions: ReturnType<typeof vi.fn>;
   listTenantTeam: ReturnType<typeof vi.fn>;
   addTenantAdmin: ReturnType<typeof vi.fn>;
@@ -249,6 +250,7 @@ const h = vi.hoisted(
     verifyTotp: vi.fn(),
     verifyBackupCode: vi.fn(),
     configureStripe: vi.fn(),
+    getWorkspacePaymentSources: vi.fn(),
     probeStripePermissions: vi.fn(),
     listTenantTeam: vi.fn(),
     addTenantAdmin: vi.fn(),
@@ -425,6 +427,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     configureStripe: h.configureStripe,
+    getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
     getTenantRouting: h.getTenantRouting,
     getTenantRedirects: h.getTenantRedirects,
@@ -591,6 +594,8 @@ beforeEach(() => {
     mode: 'test',
     webhookUrl: 'https://app.example.test/base/api/webhooks/stripe/tenant-1',
   }));
+  h.getWorkspacePaymentSources.mockReset();
+  h.getWorkspacePaymentSources.mockResolvedValue(ok({ organization: null, payments: [] }));
   h.getTenantRedirects.mockReset();
   h.getTenantRedirects.mockResolvedValue(ok({ redirects: [redirectFixture], total: 1 }));
   h.createTenantRedirect.mockReset();
@@ -2280,9 +2285,29 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_1\tcs_1');
   });
 
-  it('says so when every payment was recorded', async () => {
+  it('labels source refusals by mode without describing them as paid orders', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'conflict',
+      reasonMessage: 'Payment event in test mode arrived on a route that is not the active payment source' }] }));
     await run('orders', 'rejected-payments');
-    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no payments that could not be recorded');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tEvent received at an inactive payment source (test mode)\tevt_1\tcs_1');
+  });
+
+  it('prints control-bearing event and session identifiers on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, eventId: 'evt_line\nbreak', checkoutSessionId: 'cs_control\u001b' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_line\\u000abreak\tcs_control\\u001b');
+  });
+
+  it('prints control-bearing rejection reasons on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'validation\n', reasonMessage: 'Invalid\u001b checkout' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation\\u000a: Invalid\\u001b checkout\tevt_1\tcs_1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toHaveLength(1);
+  });
+
+  it('says so when no rejected event remains open', async () => {
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');
   });
 
   it('rejects a limit that is not a positive integer before calling the API', async () => {

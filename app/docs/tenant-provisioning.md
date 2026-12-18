@@ -71,7 +71,10 @@ A ready inherited slot can be selected for `mode`; live retains precedence over
 test regardless of each slot's source. The organization key and current endpoint
 provide its configuration; see
 [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization).
-The answer has no further field for this.
+The answer has no further field for this. A slot becomes inherited only through
+the payment source switch of an organization owner
+([Switching the payment source](payments.md#switching-the-payment-source));
+provisioning never switches one.
 
 For live launch, all booleans should be true, `mode` should be `live`, and the
 published product count should be positive. Storage and payment setup are optional

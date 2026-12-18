@@ -104,7 +104,7 @@ const storedShippingRateFieldsSchema = z.object({
   active: z.boolean(),
   furgonetka: furgonetkaRateSchema.optional(),
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
-  unlockedByCouponIds: z.array(z.string().min(1)).min(1).max(20)
+  unlockedByCouponIds: z.array(z.string().min(1).refine(storableText)).min(1).max(20)
     .refine((ids) => new Set(ids).size === ids.length, 'Unlocking coupon ids must be unique').optional(),
 });
 

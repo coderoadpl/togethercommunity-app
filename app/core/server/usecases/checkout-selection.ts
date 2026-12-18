@@ -104,8 +104,9 @@ export const withCheckoutShipping = async (
   const slot = mode === 'test' ? 'sandbox' : 'production';
   const pricing = checkoutProductPricing(selection);
   if (!pricing.ok) return pricing;
-  const gated = settings?.shippingRates?.some((rate) => rate.id === shippingInput?.data?.rateId && rate.unlockedByCouponIds !== undefined) ?? false;
-  const couponId = gated ? await validatedShippingCouponId(tenantId, selection, couponInput, deps, couponMode) : undefined;
+  const couponId = couponInput.couponCode === undefined
+    ? undefined
+    : await validatedShippingCouponId(tenantId, selection, couponInput, deps, couponMode);
   const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot, couponId);
   if (!resolved.ok) return resolved;
   if (resolved.value === null) return ok(selection);

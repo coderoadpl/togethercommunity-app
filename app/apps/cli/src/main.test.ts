@@ -2298,6 +2298,13 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_line\\u000abreak\tcs_control\\u001b');
   });
 
+  it('prints control-bearing rejection reasons on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'validation\n', reasonMessage: 'Invalid\u001b checkout' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation\\u000a: Invalid\\u001b checkout\tevt_1\tcs_1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toHaveLength(1);
+  });
+
   it('says so when no rejected event remains open', async () => {
     await run('orders', 'rejected-payments');
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');

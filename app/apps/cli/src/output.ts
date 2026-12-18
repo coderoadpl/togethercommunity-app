@@ -11,7 +11,7 @@ export const orderStatusLabel = (order: { status: string; cancelReason?: string 
 
 export const paymentEventRejectionLine = (row: PaymentEventRejection): string => {
   const mode = parseStripeSourceRefusal(row);
-  const reason = mode === null ? `${row.reasonCode}: ${row.reasonMessage}` : `Event received at an inactive payment source (${mode} mode)`;
+  const reason = mode === null ? terminalSafeText(`${row.reasonCode}: ${row.reasonMessage}`) : `Event received at an inactive payment source (${mode} mode)`;
   return `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${reason}\t${terminalSafeText(row.eventId)}\t${terminalSafeText(row.checkoutSessionId ?? '-')}`;
 };
 

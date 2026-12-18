@@ -246,7 +246,7 @@ export const stripeCheckoutSessionParams = (
     ...(input.directCheckout === undefined ? {} : {
       tax_id_collection: { enabled: true },
       billing_address_collection: 'required' as const,
-      ...(input.promotionCodeId === undefined ? { allow_promotion_codes: false } : {}),
+      ...(input.promotionCodeId === undefined && perUnitCouponId === undefined ? { allow_promotion_codes: false } : {}),
     }),
     success_url: input.successUrl,
     cancel_url: input.cancelUrl,

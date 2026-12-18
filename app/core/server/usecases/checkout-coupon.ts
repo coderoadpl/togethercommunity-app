@@ -68,7 +68,10 @@ export const checkoutSessionExpiry = (
   holdExpiresAt: string | undefined,
   discount: CheckoutCouponDiscount | undefined,
 ): { expiresAt?: string } => {
-  const expiresAt = holdExpiresAt ?? discount?.perUnitCoupon?.redeemBy;
+  const redeemBy = discount?.perUnitCoupon?.redeemBy;
+  const expiresAt = holdExpiresAt !== undefined && redeemBy !== undefined && Date.parse(redeemBy) < Date.parse(holdExpiresAt)
+    ? redeemBy
+    : holdExpiresAt ?? redeemBy;
   return expiresAt === undefined ? {} : { expiresAt };
 };
 

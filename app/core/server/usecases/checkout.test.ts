@@ -1017,6 +1017,16 @@ it('carries a computed per-unit discount through direct checkout without a cache
   expect(h.sessions[0]).toMatchObject({ originalCents: 7000, discountCents: 2000, finalCents: 5000 });
 });
 
+it('expires a per-unit checkout at the earlier of the stock hold and the redemption deadline', async () => {
+  const { checkoutSessionExpiry } = await import('./checkout-coupon.js');
+  const perUnit = { perUnitCoupon: { couponId: 'coupon-1', code: 'SAVE', discountCents: 1000, redeemBy: '2026-10-08T13:00:00.000Z' } };
+  expect(checkoutSessionExpiry('2026-10-08T12:31:00.000Z', perUnit)).toEqual({ expiresAt: '2026-10-08T12:31:00.000Z' });
+  expect(checkoutSessionExpiry('2026-10-08T13:10:00.000Z', perUnit)).toEqual({ expiresAt: '2026-10-08T13:00:00.000Z' });
+  expect(checkoutSessionExpiry(undefined, perUnit)).toEqual({ expiresAt: '2026-10-08T13:00:00.000Z' });
+  expect(checkoutSessionExpiry('2026-10-08T12:31:00.000Z', { promotionCodeId: 'promo-1' })).toEqual({ expiresAt: '2026-10-08T12:31:00.000Z' });
+  expect(checkoutSessionExpiry(undefined, { promotionCodeId: 'promo-1' })).toEqual({});
+});
+
 it('applies a direct bundle coupon with the shared snapshot and Stripe metadata', async () => {
   const h = await directCouponCheckout();
   expect(await h.start(undefined, ' save ')).toEqual(ok({ url: 'https://checkout.stripe.test/bundle' }));

@@ -140,8 +140,9 @@ describe('cart checkout through the Stripe adapter and a signed completion', () 
   });
 });
 
-it.each([1000, 4000])('creates one checkout-specific capped coupon and attributes the mixed cart payment (value %i)', async (value) => {
-  const { h, bodies, idempotencyKeys, inputs, provider } = createCartHarness();
+const createPerUnitCartHarness = (value: number) => {
+  const harness = createCartHarness();
+  const { h } = harness;
   const coupon: Coupon = {
     id: 'coupon-per-unit', tenantId: legacyTenant.id, code: 'PERUNIT', kind: 'amount', value, currency: 'PLN',
     scope: { kind: 'products', productIds: [MUG], mode: 'per_unit' }, appliesTo: 'one_time', recurringDuration: 'first_invoice',
@@ -171,11 +172,17 @@ it.each([1000, 4000])('creates one checkout-specific capped coupon and attribute
   Object.assign(h.webhookDeps, { coupons, couponCheckoutSessions, couponRedemptions: redemptions, priceHistory });
   const transaction = h.webhookDeps.paymentTransaction;
   h.webhookDeps.paymentTransaction = { run: async (operation) => transaction.run((scope) => operation({ ...scope, couponRedemptions: redemptions })) };
+  return { ...harness, coupon, claimCount: () => claims };
+};
+
+const perUnitCart: CheckoutCartInput = { lines: [{ productId: POSTER, quantity: 1 }, { productId: MUG, quantity: 3 }], couponCode: 'PERUNIT', email: 'buyer@example.com', termsAccepted: true };
+
+it.each([1000, 4000])('creates one checkout-specific capped coupon and attributes the mixed cart payment (value %i)', async (value) => {
+  const { h, bodies, idempotencyKeys, inputs, provider, coupon, claimCount } = createPerUnitCartHarness(value);
   const discount = Math.min(value, 2500) * 3;
   const original = 3500 + 2500 * 3;
   const paid = original - discount;
-  expect(await cartCheckout(h, { lines: [{ productId: POSTER, quantity: 1 }, { productId: MUG, quantity: 3 }], couponCode: 'PERUNIT', email: 'buyer@example.com', termsAccepted: true }))
-    .toMatchObject({ ok: true, value: { free: false } });
+  expect(await cartCheckout(h, perUnitCart)).toMatchObject({ ok: true, value: { free: false } });
   expect(bodies).toHaveLength(2);
   expect(Object.fromEntries(new URLSearchParams(bodies[0]))).toEqual({
     amount_off: String(discount), currency: 'pln', duration: 'once', max_redemptions: '1',
@@ -188,6 +195,7 @@ it.each([1000, 4000])('creates one checkout-specific capped coupon and attribute
   expect(sessionBody.get('line_items[0][price_data][unit_amount]')).toBe('3500');
   expect(sessionBody.get('line_items[1][price_data][unit_amount]')).toBe('2500');
   expect(sessionBody.get('line_items[1][quantity]')).toBe('3');
+  expect(sessionBody.get('expires_at')).toBe(String(Date.parse(legacyNow) / 1000 + 3600));
   const input = inputs[0];
   if (input === undefined) throw new Error('Missing checkout request');
   expect(input).not.toHaveProperty('promotionCodeId');
@@ -210,10 +218,19 @@ it.each([1000, 4000])('creates one checkout-specific capped coupon and attribute
   const allocated = allocatePaidOrderLineGross(order.lines, order.amountCents);
   expect(allocated.reduce((sum, amount) => sum + amount, 0)).toBe(paid);
   expect(allocated).toEqual(value === 1000 ? [2545, 5455] : [1114, 2386]);
-  expect(claims).toBe(1);
+  expect(claimCount()).toBe(1);
   expect(await fulfillStripeWebhook(legacyTenant, event.value, h.webhookDeps)).toEqual(ok({ processed: false }));
-  expect(claims).toBe(1);
+  expect(claimCount()).toBe(1);
   expect(h.errors).toEqual([]);
+});
+
+it('keeps the earlier stock expiry on a per-unit checkout that holds stock', async () => {
+  const { h, bodies } = createPerUnitCartHarness(1000);
+  h.stockFake.track(legacyTenant.id, MUG, 5);
+  expect(await cartCheckout(h, perUnitCart)).toMatchObject({ ok: true, value: { free: false } });
+  expect(bodies).toHaveLength(2);
+  expect(new URLSearchParams(bodies[0]).get('redeem_by')).toBe(String(Date.parse(legacyNow) / 1000 + 3600));
+  expect(new URLSearchParams(bodies[1]).get('expires_at')).toBe(String(Date.parse(legacyNow) / 1000 + 31 * 60));
 });
 
 it.each([{ recurringInterval: 'month' as const }, { promotionCodeId: 'legacy-promotion' }])('refuses incompatible per-unit provider requests before network access (%j)', async (incompatible) => {

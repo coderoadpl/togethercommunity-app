@@ -5341,7 +5341,7 @@ proposal and no coupon is stored after a refusal; the key history keeps the
 | `code` | 3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored in capitals |
 | `kind`, `value` | `percent` with a whole number from 1 to 100, or `amount` with a whole number of minor units from 1 to 10,000,000 |
 | `currency` | `PLN`, `EUR` or `USD`; required for `amount`, refused for `percent` |
-| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references) |
+| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references); either form may also carry `mode`, `whole_order` or `per_unit`, for an `amount` coupon only: an omitted mode means the whole order, an explicit `whole_order` is stored as sent, and `per_unit` requires `appliesTo` `one_time` (the discount rule, mixed carts included, is under [Payments](payments.md#direct-sales-link-checkout)) |
 | `appliesTo` | `one_time`, `recurring` or `both` |
 | `recurringDuration` | `first_invoice` or `forever`; required for `recurring` and `both`, refused for `one_time`, which stores `first_invoice` |
 | `startsAt`, `endsAt` | optional or `null`; a UTC instant on a whole minute, such as `2030-01-31T09:30:00Z`, stored with `.000Z`; the start before the end |

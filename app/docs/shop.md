@@ -1971,7 +1971,10 @@ Payment and expiry).
    minutes (passed as `expires_at`; one minute above the Stripe minimum of 30,
    so the clock read and the request time never take it below the minimum) and
    the reservation after 36 minutes. Untracked-only checkouts keep the Stripe
-   default.
+   default, except a per-unit coupon checkout, which expires at the coupon's
+   one-hour redemption deadline (see [Payments](payments.md)). A per-unit
+   coupon checkout that holds stock expires at the earlier of the two
+   deadlines, normally the 31-minute stock expiry.
 4. A failed Stripe session creation, a failure to record the direct handoff
    snapshot, or any other checkout failure after the reservation releases it
    immediately, also when expiring the Stripe session fails as well. A cleanup

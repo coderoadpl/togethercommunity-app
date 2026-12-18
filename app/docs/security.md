@@ -627,16 +627,111 @@ again. Removal is refused for an inherited mode. These operations do not write
 workspace secrets, select a source, or change workspace webhook verification.
 The organization webhook is authorized by its signing secret, not a session or
 application key. Signature verification precedes workspace resolution and any
-provider lookup. All signed workspace ids must agree and identify a linked
-workspace inheriting the selected mode. With no workspace metadata, stored
-ownership is restricted to this organization's inheriting workspaces and must
-identify exactly one. An unresolved event is acknowledged without workspace
-writes. The current secret and the unexpired previous secret are accepted;
+provider lookup. All signed workspace ids must agree and identify a workspace
+currently linked to the route's organization; this link is checked before any
+tenant read, lock or workspace credential lookup. Admission and fulfillment
+rechecks scope their SQL to that organization and accept its current source or
+valid organization-route grace after a return to the workspace. Without
+workspace metadata, stored ownership supplies candidates only from this
+organization and mode; at most two are taken and exactly one must remain.
+The current source is then checked for that workspace, and a handled refusal
+can be recorded for it. Selection precedes admission; only the previous owner
+inside valid grace is admitted despite an inactive current source. A source-inactive
+workspace receives `200` with `processed: false`; failure to save its refusal
+returns a server error so Stripe retries. An unresolved event is acknowledged
+without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit
 organization key, while the workspace webhook retains its own key and secret.
 See [payments](payments.md#organization-stripe-configuration) for configuration,
 readiness and the rollback boundary.
+
+## Workspace payment source switch
+
+Switching a linked workspace's payment mode to the organization is an
+organization-owner action (`organization:config-source:write`); switching it
+back is also open to a direct workspace owner (`tenant:config-source:write`,
+verified e-mail address, owner grant made in the workspace and checked again in
+the transaction). Admins, owners whose role comes only from the organization,
+keys and impersonated views are refused. Both routes pass the unsafe-request
+origin guard: a cookie session needs the first-party origin, and a verified
+explicit bearer session (the CLI) passes without browser origin metadata, with
+its cookies removed (see [Unsafe request origins](#unsafe-request-origins)). The
+workspace side names no workspace and can only choose the workspace's own
+configuration. The organization side checks the workspace's link to the
+organization before it reads any of the workspace's credential rows.
+
+A switch never trusts a request value about the provider account. The
+same-account proof, when required, retrieves the workspace's stored webhook endpoint with the
+organization's stored key and with the workspace's stored key, before the
+transaction, and accepts it only with this workspace's id, no organization id,
+the requested mode, an enabled status, this workspace's webhook address built
+on the server and the platform's event types. The transaction compares the
+stored source and encrypted rows the decision used and makes no provider call.
+Answers and logs carry no raw request body and no provider diagnostic; no
+answer, log, span or audit row carries a key, a signing secret or an endpoint
+id. Refusals of the switch's own preconditions carry a fixed reason token;
+authorization, not-found and provider-unavailable refusals carry their fixed
+message without one. The audit rows record the validated group, the source
+before and after the change (from the locked state), whether the proof was made,
+the subject workspace and the acting user. The stored credential fingerprint is
+internal audit evidence used to check webhook grace; it is never returned,
+exported or logged.
+
+The workspace webhook never fulfills while the mode inherits, even when both
+keys passed same-account proof. Only the previous organization route can have
+grace after a proven return to the workspace, for less than one hour with the
+same credential fingerprint and current organization link. An unproven return
+has no grace. On the organization route, before a new claim, outcome or receipt,
+the transaction locks the workspace row for share and checks the captured link.
+The workspace's own route does not depend on that link. Existing claim release
+and settlement of a provider cancellation already performed remain separate.
+The proof cannot authenticate a separately stored signing secret; a mismatched
+secret can still prevent signatures from working after a return.
+
+A handled source refusal with one confirmed owner commits to the existing
+rejection register before 2xx; a failed write returns 500. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session must carry the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Processed, unsupported, foreign, unknown-owner and ambiguous events create no
+refusal row. Positive ownership requires signed metadata naming exactly this
+workspace or its own stored subscription, invoice, payment intent, charge or
+checkout session in the delivery mode, with no foreign owner in either case.
+Ownership may come from tenantId on a nested object of the signed event.
+Customer ownership alone is not positive evidence. Rows contain fixed reasons,
+not payloads or provider diagnostics, and send no staff e-mail. They appear in
+the existing unresolved Sales alert and CLI list until a proper copy processes
+or terminally consumes the event; proper duplicates retry resolution, and
+inactive duplicates cannot reopen a resolved row. The list excludes rows whose
+checkout session already has a live order. No manual dismissal action exists.
+Resolved and test-mode refusal rows conservatively count as live provider
+objects for switching; returning live after a test refusal still needs an
+enabled workspace endpoint on the same account and same-account proof. Event
+identifiers in source-refusal, rejection, checkout-consent and Stripe fulfillment
+log markers are bounded, single-line and allowlisted; invalid values become
+`invalid`. Stored identifiers are unchanged. Checkout session and consent capture
+identifiers in these markers are bounded the same way; the payment failure
+marker prints only the error code and keeps the message inside the serialized
+error chain.
+
+Ordinary checkout creation and pending markers take the shared workspace-and-mode
+lock in short transactions; switches take it exclusively. The marker commits
+before resolving the effective key or calling Stripe, and a lock timeout makes
+no provider call. This also applies to workspaces that never switch. Purchase
+smoke is the exception: the outer transaction retains its fixture lock across
+the provider call, and nested marker locks last until the outer commit.
+Diagnostics from a resolved payment client redact its exact key before generic
+credential masking; failures before key resolution have no resolved key to mask.
+
+`GET /api/tenant/config-sources` answers only the linked organization's slug and
+name and, per mode, the source and two usability flags; it carries no key,
+preview, endpoint id, member or other workspace. While the live mode is
+inherited, subscription adoption is refused, so a workspace cannot list or
+claim subscriptions of the organization's account through the organization key;
+a claim checks the source again inside its write transaction.
+See [payments](payments.md#switching-the-payment-source).
 
 ## Tenant API keys
 
@@ -1053,11 +1148,18 @@ scopes on every shop key.
   function for single and grouped proposals, each enforce it; for a coupon
   proposal the use-case checks `coupon:catalog:read`, and the
   `shop:catalog:read` beside it rests on the creation schema and the database
-  check. Whether a dry run
-  accepts or refuses a proposal depends on live state (a negative stock
-  adjustment, the effect size), so a write-only key could otherwise probe
-  values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope.
+  check. A settings write or proposal that introduces an unlocking coupon id
+  not already stored on the delivery option with the same id also requires
+  `coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+  lookup, identically for an own, missing or foreign id. Existing stored ids
+  may be retained on that same option or removed without that capability.
+  Retention is checked again under the settings lock, after earlier items of
+  the same group; a direct settings write may by then have verified ownership
+  of an id it retained at first. Whether a dry run accepts
+  or refuses a proposal depends on live state (a negative stock adjustment, the
+  effect size), so a write-only key could otherwise probe values it cannot read;
+  with the rule, a propose-mode key learns nothing from a refused or accepted
+  proposal that it could not read with its read scope.
   The course, module and lesson checks of a product's access list therefore run
   only at the approval, for every propose-mode key, whether or not it holds
   `shop:courses:read`: the submission picks the approval-time check from its
@@ -1937,8 +2039,9 @@ server call a third party on an anonymous request. Its limits:
   blocking the sale.
 - The answer is parsed with zod and reduced to the code, a name, an address and
   a usable verdict; nothing else from the carrier reaches the caller.
-- The route answers only in a workspace with an active parcel locker option (a
-  `not_found` error otherwise, with no carrier call), is same-origin only (no
+- The route answers only in a workspace with an active parcel locker option
+  offered without a discount code (a `not_found` error otherwise, with no
+  carrier call; a code-only locker option does not open it), is same-origin only (no
   open CORS), returns `Cache-Control: no-store` and is limited per client
   address (`parcel-locker:ip`, 30 per minute) and per workspace
   (`parcel-locker:tenant`, 600 per minute). The per-address bucket keys a

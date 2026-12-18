@@ -1100,6 +1100,9 @@ export interface Messages {
     couponWhereNoSalesLink: string;
     couponPercentOff: (params: { percent: number }) => string;
     couponAmountOff: (params: { amount: string; currency: string }) => string;
+    couponPerUnitOff: (params: { amount: string; currency: string }) => string;
+    couponScopePerUnitProducts: (params: { products: string }) => string;
+    couponFreePerUnit: string;
     couponProductsTotal: string;
     couponOneTimeOnly: string;
     couponSubscriptionsOnly: string;
@@ -1805,7 +1808,12 @@ export interface Messages {
     orderLines: (params: { count: number }) => string;
     openMemberAccount: (params: { member: string }) => string;
     rejectedPaymentsHeading: string;
+    paymentEventsAttentionHeading: string;
     rejectedPaymentsHint: string;
+    paidCheckoutHint: string;
+    sourceRefusalReason: (params: { mode: 'live' | 'test' }) => string;
+    sourceRefusalsHint: string;
+    mixedSourceRefusalsHint: string;
     rejectedPaymentsReason: string;
     rejectedPaymentsFirstSeen: string;
     rejectedPaymentsLastSeen: string;
@@ -2041,6 +2049,11 @@ export interface Messages {
     partnerFilter: string;
     code: string;
     kindValue: string;
+    mode: string;
+    wholeOrder: string;
+    everyUnit: string;
+    perUnitHelp: string;
+    perUnitExample: string;
     scope: string;
     partner: string;
     status: string;
@@ -2657,6 +2670,10 @@ export interface Messages {
     pricesHeading: string;
     pricesDescription: string;
     membershipPricesDescription: string;
+    multiCurrencyPricesDescription: string;
+    duplicateCurrencyPriceWarning: string;
+    invoiceCurrencyLimitation: string;
+    deliveryFeeCurrencyLimitation: string;
     checkoutConsentsHeading: string;
     checkoutConsentsDescription: string;
     checkoutConsentsLabel: string;
@@ -3992,6 +4009,10 @@ export interface Messages {
     marketingConsentDocument: string;
     marketingConsentDoiHint: string;
     priceChoiceLabel: string;
+    currencyChoiceLabel: string;
+    invalidCurrency: string;
+    currencyUnavailable: string;
+    priceSelectionRequired: string;
     buyPrice: (params: { price: string }) => string;
     subscribeMonthlyPrice: (params: { price: string }) => string;
     subscribeYearlyPrice: (params: { price: string }) => string;

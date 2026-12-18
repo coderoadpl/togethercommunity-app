@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 
 import {
   couponCheckoutSessionSchema,
@@ -27,6 +27,8 @@ import {
   coupons,
   orders,
   productPriceHistory,
+  productPrices,
+  products,
 } from './app-schema.js';
 
 export const createCouponRepository = (db: Db): CouponManagementRepository => ({
@@ -55,7 +57,7 @@ export const createCouponRepository = (db: Db): CouponManagementRepository => ({
     db.transaction(async (tx) => {
       const inserted = await tx
         .insert(coupons)
-        .values({ ...coupon, tenantId })
+        .values({ ...couponSchema.parse(coupon), tenantId })
         .onConflictDoNothing()
         .returning();
       if (inserted[0] === undefined) return null;
@@ -217,15 +219,27 @@ export const createProductPriceHistoryRepository = (
   db: Db,
 ): ProductPriceHistoryRepository => ({
   lowestSince: async (tenantId, input) => {
+    const [product] = await db.select({ currency: products.currency }).from(products)
+      .where(and(eq(products.tenantId, tenantId), eq(products.id, input.productId))).limit(1);
+    const [price] = input.priceId === null ? [] : await db.select({ currency: productPrices.currency }).from(productPrices)
+      .where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.productId, input.productId), eq(productPrices.id, input.priceId))).limit(1);
+    const currency = input.priceId === null ? product?.currency : price?.currency;
+    if (currency === undefined) return input.currentAmountCents;
     const rows = await db
       .select({
         amountCents: sql<number>`coalesce(min(${productPriceHistory.amountCents}), ${input.currentAmountCents})::int`,
       })
       .from(productPriceHistory)
+      .leftJoin(productPrices, and(
+        eq(productPrices.id, productPriceHistory.priceId),
+        eq(productPrices.tenantId, productPriceHistory.tenantId),
+        eq(productPrices.productId, productPriceHistory.productId),
+      ))
       .where(
         and(
           eq(productPriceHistory.tenantId, tenantId),
           eq(productPriceHistory.productId, input.productId),
+          or(eq(productPrices.currency, currency), product?.currency === currency ? isNull(productPriceHistory.priceId) : undefined),
           sql`${productPriceHistory.effectiveFrom}::timestamptz >= ${input.since}::timestamptz`,
           sql`${productPriceHistory.effectiveFrom}::timestamptz <= ${input.through}::timestamptz`,
         ),

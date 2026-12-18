@@ -6,6 +6,7 @@ import {
   normalizeEmail,
   publicShippingRates,
   ok,
+  perUnitLineDiscounts,
   validateCoupon,
   validation,
   type AppError,
@@ -64,8 +65,14 @@ export interface CouponCheckoutInput {
  */
 export const COUPON_UNAVAILABLE_MESSAGE = 'Coupon cannot be applied';
 
+export interface ValidatedCheckoutCoupon {
+  coupon: Coupon;
+  breakdown: CouponCheckoutBreakdown;
+  lineDiscounts?: { productId: string; discountCents: number }[];
+}
+
 export type CouponCheckoutEvaluation =
-  | { kind: 'valid'; coupon: Coupon; breakdown: CouponCheckoutBreakdown }
+  | ({ kind: 'valid' } & ValidatedCheckoutCoupon)
   | { kind: 'emailRequired' };
 
 export const evaluateCouponForCheckout = async (
@@ -77,19 +84,39 @@ export const evaluateCouponForCheckout = async (
   if (!coupon) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   const email = input.email === undefined ? '' : normalizeEmail(input.email);
   const counts = await deps.redemptions.counts(tenantId, coupon.id, email);
+  const perUnit = coupon.scope.mode === 'per_unit';
+  if (perUnit && (coupon.kind !== 'amount' || coupon.appliesTo !== 'one_time')) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
+  const eligibleProducts = input.products?.filter((product) =>
+    coupon.scope.kind === 'all' || coupon.scope.productIds.includes(product.productId),
+  );
+  const validationProductId = perUnit && eligibleProducts !== undefined
+    ? eligibleProducts[0]?.productId ?? input.productId
+    : input.productId;
   const validated = validateCoupon(coupon, {
     now: deps.clock.nowIso(),
     ...(input.sessionStartedAt === undefined ? {} : { sessionStartedAt: input.sessionStartedAt }),
-    productId: input.productId,
+    productId: validationProductId,
     priceKind: input.priceKind,
     currency: input.currency,
     totalRedemptions: counts.total,
     memberRedemptions: input.email === undefined ? 0 : counts.member,
   });
-  if (coupon.scope.kind === 'products' && input.productIds?.some((id) => coupon.scope.kind === 'products' && !coupon.scope.productIds.includes(id))) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
+  if (!perUnit && coupon.scope.kind === 'products' && input.productIds?.some((id) => coupon.scope.kind === 'products' && !coupon.scope.productIds.includes(id))) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   if (!validated.valid) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
 
-  const discountCents = calculateDiscount(input.amountCents, coupon);
+  const products = input.products ?? [{ productId: input.productId, amountCents: input.amountCents }];
+  const discountLines = products.map((product) => ({
+    amountCents: product.amountCents,
+    quantity: product.quantity ?? 1,
+    eligible: coupon.scope.kind === 'all' || coupon.scope.productIds.includes(product.productId),
+  }));
+  const discounts = perUnit ? perUnitLineDiscounts(discountLines, coupon.value) : undefined;
+  const lineDiscounts = discounts?.flatMap((discountCents, index) => {
+    const product = products[index];
+    return product === undefined || discountCents === 0 ? [] : [{ productId: product.productId, discountCents }];
+  });
+  const discountCents = discounts === undefined ? calculateDiscount(discountLines, coupon)
+    : discounts.reduce((total, amount) => total + amount, 0);
   if (discountCents === 0) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   if (coupon.maxRedemptionsPerMember !== null && input.email === undefined) return ok({ kind: 'emailRequired' });
   const now = deps.clock.nowIso();
@@ -112,20 +139,21 @@ export const evaluateCouponForCheckout = async (
     lowestPriceLast30DaysCents,
     currency: input.currency,
   });
-  return ok({ kind: 'valid', coupon, breakdown });
+  return ok({ kind: 'valid', coupon, breakdown, ...(lineDiscounts === undefined ? {} : { lineDiscounts }) });
 };
 
 export const requireCouponEmail = (
   evaluated: Result<CouponCheckoutEvaluation, AppError>,
-): Result<{ coupon: Coupon; breakdown: CouponCheckoutBreakdown }, AppError> => {
+): Result<ValidatedCheckoutCoupon, AppError> => {
   if (!evaluated.ok) return evaluated;
   if (evaluated.value.kind === 'emailRequired') return err(validation('An email is required to validate this coupon'));
-  return ok({ coupon: evaluated.value.coupon, breakdown: evaluated.value.breakdown });
+  const { coupon, breakdown, lineDiscounts } = evaluated.value;
+  return ok({ coupon, breakdown, ...(lineDiscounts === undefined ? {} : { lineDiscounts }) });
 };
 
 export const validateCouponForCheckout = async (
   tenantId: string,
   input: CouponCheckoutInput,
   deps: CouponCheckoutDeps,
-): Promise<Result<{ coupon: Coupon; breakdown: CouponCheckoutBreakdown }, AppError>> =>
+): Promise<Result<ValidatedCheckoutCoupon, AppError>> =>
   requireCouponEmail(await evaluateCouponForCheckout(tenantId, input, deps));

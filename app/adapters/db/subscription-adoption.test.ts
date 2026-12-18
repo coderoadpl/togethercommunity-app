@@ -15,6 +15,7 @@ import {
   createMemberErasureRepository, createMemberSubscriptionRepository, createPaymentRefundRepository, createProductGrantRepository,
 } from './repositories.js';
 import { createTestDatabase } from './test-database-name.js';
+import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import {
   members, tenants, user, products, productPrices, memberSubscriptions, productGrants, memberEvents, providerCustomerOwners,
@@ -48,6 +49,7 @@ beforeAll(async () => {
   let sequence = 0;
   deps = {
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
+    paymentSource: workspaceOnlyPaymentSource,
     clock: { nowIso: () => now }, ids: { nextId: () => `adoption-${++sequence}` },
     stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
     payment: { retrieveStripeSubscription: async () => ok({ id: input.subscriptionId, status: 'active',
@@ -154,6 +156,7 @@ it('refuses another workspace adopting a different subscription of a customer th
   const listed = await m2mListStripeSubscriptions('t2', {}, {
     payment: { listStripeSubscriptions: async () => ok({ subscriptions: [{ id: second.id, status: second.status,
       providerPriceId: second.price.id, customerId: second.customerId, metadataTenantId: null }], nextCursor: null }) },
+    paymentSource: workspaceOnlyPaymentSource,
     subscriptions: createMemberSubscriptionRepository(database.db),
     stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
   });

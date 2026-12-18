@@ -95,6 +95,17 @@ it('uses the unique active price for offer amounts and currency after repricing'
   expect(await getPublicSalesLink('workspace', link.slug, current)).toMatchObject({ ok: true, value: { totalCents: 4130, currency: 'EUR', lines: [{ grossCents: 2050 }, { grossCents: 2080 }] } });
 });
 
+it('exposes every unambiguous active price currency on the public offer', async () => {
+  const basePrices = await deps.prices.listActiveByProducts('workspace', link.productIds);
+  const prices = [...basePrices, ...basePrices.map((price) => ({ ...price, id: `${price.id}-eur`, amountCents: price.amountCents + 500, currency: 'EUR' }))];
+  const current = { ...deps, prices: { listActiveByProducts: async () => prices } };
+  const result = await getPublicSalesLink('workspace', link.slug, current);
+  expect(result).toMatchObject({ ok: true, value: {
+    currencies: ['PLN', 'EUR'],
+    prices: [{ currency: 'PLN', totalCents: 2130 }, { currency: 'EUR', totalCents: 3130 }],
+  } });
+});
+
 it.each(['missing', 'ambiguous', 'imported', 'inactive', 'currency'])('rejects activation and hides offers with invalid prices: %s', async (reason) => {
   const prices = await deps.prices.listActiveByProducts('workspace', link.productIds);
   const first = prices[0];

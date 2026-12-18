@@ -50,11 +50,18 @@ describe('createEffectiveTenantSecretResolver', () => {
     const resolver = createEffectiveTenantSecretResolver(
       workspaceSecrets, readerFor(allGroups, new Set(organizationSecretKeySchema.options)), crypto,
     );
-    for (const key of organizationSecretKeySchema.options.filter((candidate) => !candidate.startsWith('shipx.'))) {
+    for (const key of organizationSecretKeySchema.options.filter((candidate) => !candidate.startsWith('shipx.') && !candidate.startsWith('ses.'))) {
       expect(await resolver.resolve('acme', key)).toEqual(ok(`decrypted:org:${key}`));
     }
     for (const key of organizationSecretKeySchema.options.filter((candidate) => candidate.startsWith('shipx.'))) {
       expect(await resolver.resolve('acme', key)).toEqual(await workspaceSecrets.resolve('acme', key));
+    }
+  });
+
+  it('refuses inherited SES credentials even when organization and workspace rows both exist', async () => {
+    const resolver = createEffectiveTenantSecretResolver(workspaceSecrets, readerFor(allGroups, new Set(organizationSecretKeySchema.options)), crypto);
+    for (const key of ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const) {
+      expect(await resolver.resolve('acme', key)).toEqual(err(notFound('Inherited SES is not available')));
     }
   });
 

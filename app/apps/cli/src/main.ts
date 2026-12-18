@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -33,7 +33,8 @@ import {
   accessItemSchema,
   appError,
   cartLinesSchema,
-  currencySchema,
+  supportedCurrencySchema,
+  SUPPORTED_CURRENCIES,
   contactCampaignAudienceInputSchema,
   devGrantInputSchema,
   err,
@@ -92,8 +93,9 @@ import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
+import { inheritedConfigurationNotice, paymentSourceChangeText, withPaymentSourceReason, workspacePaymentSourcesText } from './payment-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
-import { emit, orderStatusLabel, terminalSafeText } from './output.js';
+import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
@@ -255,7 +257,7 @@ const productCreateOptionsSchema = z.object({
   title: z.string().trim().min(1).max(200),
   priceCents: centsSchema.optional(),
   price: priceMajorSchema.optional(),
-  currency: currencySchema.optional(),
+  currency: supportedCurrencySchema.optional(),
   description: z.string().optional(),
   coverUrl: z.string().url().optional(),
   accessItems: z.string().optional(),
@@ -367,6 +369,7 @@ const simulatePurchaseOptionsSchema = shippingSelectionOptionsSchema.merge(perso
   email: z.string().email(),
   product: z.string().min(1),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   acceptTerms: z.literal(true).optional(),
 });
 const priceAddOptionsSchema = z.object({
@@ -375,7 +378,7 @@ const priceAddOptionsSchema = z.object({
   interval: z.enum(['month', 'year']).optional(),
   priceCents: centsSchema.optional(),
   price: priceMajorSchema.optional(),
-  currency: currencySchema.optional(),
+  currency: supportedCurrencySchema.optional(),
 });
 const ordersListOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
@@ -441,6 +444,8 @@ const supportMessageOptionsSchema = z.object({
 });
 const couponCreateOptionsSchema = z.object({
   code: z.string().trim().min(1),
+  mode: z.enum(['whole_order', 'per_unit']).optional(),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional(),
   kind: z.enum(['percent', 'amount']),
   value: z.string().regex(/^\d+$/).transform((entry) => Number.parseInt(entry, 10)),
   products: z.array(z.string().min(1)).optional(),
@@ -469,6 +474,7 @@ const checkoutSessionOptionsSchema = shippingSelectionOptionsSchema.merge(person
   line: z.array(checkoutLineOptionSchema).default([]),
   email: z.string().email().optional(),
   language: transactionalLanguageSchema.optional(),
+  currency: supportedCurrencySchema.optional(),
   acceptTerms: z.literal(true).optional(),
   clientReference: z.string().optional(),
 });
@@ -1096,6 +1102,7 @@ checkout
   .option('--line <productId:quantity>', 'a cart line; repeat for each product, without --product or --sales-link', (value: string, previous: string[]) => [...previous, value], [])
   .option('--email <email>')
   .option('--language <language>', 'checkout language (pl or en)')
+  .option('--currency <currency>', 'checkout currency: PLN, EUR or USD')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
   .option('--pickup-point <code>', 'pickup point code for a point delivery option')
   .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
@@ -1119,6 +1126,7 @@ checkout
       const common = {
         ...(options.email === undefined ? {} : { email: options.email }),
         ...(options.language === undefined ? {} : { language: options.language }),
+        ...(options.currency === undefined ? {} : { currency: options.currency }),
         ...(options.acceptTerms === undefined ? {} : { termsAccepted: true }),
         ...(shipping.value === null ? {} : { shipping: shipping.value }),
         ...(options.clientReference === undefined ? {} : { clientReference: options.clientReference }),
@@ -1236,6 +1244,26 @@ tenant
       emit(await ctx.api.unlinkTenantFromOrganization(), ctx.json, (data) =>
         `${data.changed ? 'unlinked' : 'not linked'}: ${data.workspace.name} (${data.workspace.slug})`,
       );
+    }),
+  );
+
+const configSource = tenant.command('config-source').description('Where the active tenant takes its payment configuration from');
+configSource
+  .command('list')
+  .description('Show the organization and the source of both payment modes (staff with secret access)')
+  .action(
+    withInput(z.tuple([noOptionsSchema]), async (ctx) => {
+      emit(withPaymentSourceReason(await ctx.api.getWorkspacePaymentSources(), ctx.json), ctx.json, workspacePaymentSourcesText);
+    }),
+  );
+configSource
+  .command('set')
+  .description('Switch a payment mode back to the workspace configuration on the same Stripe account (direct owners only)')
+  .requiredOption('--group <group>', 'payments_live or payments_test')
+  .requiredOption('--source <source>', 'workspace')
+  .action(
+    withInput(z.tuple([workspacePaymentSourceInputSchema]), async (ctx, [input]) => {
+      emit(withPaymentSourceReason(await ctx.api.restoreWorkspacePaymentSource(input), ctx.json), ctx.json, paymentSourceChangeText);
     }),
   );
 
@@ -2358,7 +2386,7 @@ ordersCommand
 
 ordersCommand
   .command('rejected-payments')
-  .description('List payments Stripe reported as paid that the webhook could not record as an order')
+  .description('List rejected payment events, including deliveries to an inactive payment source')
   .option('--limit <n>')
   .action(
     withInput(z.tuple([rejectedPaymentsOptionsSchema]), async (ctx, [options]) => {
@@ -2367,9 +2395,9 @@ ordersCommand
         ctx.json,
         (data) =>
           data.rejections.length === 0
-            ? 'no payments that could not be recorded'
+            ? 'no rejected payment events'
             : data.rejections
-                .map((row) => `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${row.reasonCode}: ${row.reasonMessage}\t${row.eventId}\t${row.checkoutSessionId ?? '-'}`)
+                .map(paymentEventRejectionLine)
                 .join('\n'),
       );
     }),
@@ -2421,7 +2449,7 @@ couponsCommand
           data.items.length === 0
             ? 'no coupons'
             : data.items.map((item) =>
-                `${item.coupon.code}\t${item.coupon.status}\t${item.redemptions} redemption(s)\t${item.coupon.partnerLabel ?? 'no partner'}\t(${item.coupon.id})`,
+                `${item.coupon.code}\t${item.coupon.status}\t${item.redemptions} redemption(s)\t${item.coupon.partnerLabel ?? 'no partner'}\t(${item.coupon.id})${item.coupon.kind === 'amount' ? `\t${item.coupon.scope.mode ?? 'whole_order'}` : ''}`,
               ).join('\n'),
       );
     }),
@@ -2432,6 +2460,8 @@ couponsCommand
   .requiredOption('--code <code>')
   .requiredOption('--kind <kind>', 'percent or amount')
   .requiredOption('--value <integer>')
+  .option('--currency <code>', 'Required for fixed amounts')
+  .option('--mode <mode>', 'whole_order (default) or per_unit; fixed amounts only')
   .option('--products <ids...>')
   .option('--applies-to <kind>', 'one_time, recurring or both')
   .option('--recurring-duration <duration>', 'first_invoice or forever')
@@ -2447,10 +2477,11 @@ couponsCommand
           code: options.code,
           kind: options.kind,
           value: options.value,
+          ...(options.currency === undefined ? {} : { currency: options.currency }),
           scope: options.products === undefined
-            ? { kind: 'all' }
-            : { kind: 'products', productIds: options.products },
-          appliesTo: options.appliesTo ?? 'both',
+            ? { kind: 'all', ...(options.mode === undefined ? {} : { mode: options.mode }) }
+            : { kind: 'products', productIds: options.products, ...(options.mode === undefined ? {} : { mode: options.mode }) },
+          appliesTo: options.appliesTo ?? (options.mode === 'per_unit' ? 'one_time' : 'both'),
           recurringDuration: options.recurringDuration ?? 'first_invoice',
           startsAt: options.startsAt ?? null,
           endsAt: options.endsAt ?? null,
@@ -3780,6 +3811,7 @@ program
   .requiredOption('--email <email>')
   .requiredOption('--product <id>')
   .option('--price-id <id>', 'buy a specific price; a recurring price starts a simulated subscription')
+  .option('--currency <currency>', 'checkout currency: PLN, EUR or USD')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
   .option('--pickup-point <code>', 'pickup point code for a point delivery option')
   .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
@@ -3809,6 +3841,7 @@ program
           email: options.email,
           productId: options.product,
           ...(options.priceId === undefined ? {} : { priceId: options.priceId }),
+          ...(options.currency === undefined ? {} : { currency: options.currency }),
           ...(options.acceptTerms === undefined ? {} : { termsAccepted: true }),
           ...(shipping.value === null ? {} : { shipping: shipping.value }),
           ...personalizations.value,
@@ -5041,8 +5074,10 @@ stripe
   .description('Store a restricted key and register the tenant webhook')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [restrictedKey]) => {
-      emit(await ctx.api.configureStripe({ restrictedKey }), ctx.json, (data) =>
-        `configured Stripe in ${data.mode} mode\nwebhook ${data.webhookUrl}`,
+      const configured = await ctx.api.configureStripe({ restrictedKey });
+      const notice = configured.ok && !ctx.json ? await inheritedConfigurationNotice(ctx.api, configured.value.mode) : null;
+      emit(configured, ctx.json, (data) =>
+        `configured Stripe in ${data.mode} mode\nwebhook ${data.webhookUrl}${notice === null ? '' : `\n${notice}`}`,
       );
     }),
   );
@@ -5066,7 +5101,9 @@ stripeTestMode.command('status').action(withInput(z.tuple([noOptionsSchema]), as
 }));
 stripeTestMode.command('configure <restrictedKey>').action(
   withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [restrictedKey]) => {
-    emit(await ctx.api.configureStripe({ restrictedKey, mode: 'test' }), ctx.json, (data) => `configured Stripe test mode\nwebhook ${data.webhookUrl}`);
+    const configured = await ctx.api.configureStripe({ restrictedKey, mode: 'test' });
+    const notice = configured.ok && !ctx.json ? await inheritedConfigurationNotice(ctx.api, 'test') : null;
+    emit(configured, ctx.json, (data) => `configured Stripe test mode\nwebhook ${data.webhookUrl}${notice === null ? '' : `\n${notice}`}`);
   }),
 );
 stripeTestMode.command('remove').action(withInput(z.tuple([noOptionsSchema]), async (ctx) => {

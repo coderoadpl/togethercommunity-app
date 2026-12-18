@@ -96,6 +96,7 @@ const harness = (catalog: Product[] = [accessory, course], productIds: string[] 
     checkoutSnapshots: {
       findByProviderSession: async () => null,
       create: async (_tenantId, snapshot) => { snapshots.push(snapshot); },
+      markProviderPending: async () => undefined,
       attachProviderSession: async () => undefined,
       findById: async () => snapshots[0] ?? null,
     },
@@ -174,6 +175,81 @@ describe('international delivery checkout paths', () => {
 });
 
 describe('coupon-unlocked delivery', () => {
+  it('refuses a preselected shipped checkout without accepted rate terms and releases its stock', async () => {
+    const h = withCoupon(harness());
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    const selected = await validateCheckoutSelection(tenant.id, { productId: accessory.id, shipping: { rateId: 'courier' } }, h.deps);
+    if (!selected.ok) throw new Error('Expected delivery selection');
+    const { shippingRateTerms: omitted, ...withoutTerms } = selected.value;
+    expect(omitted).toBeDefined();
+    const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: accessory.id, shipping: { rateId: 'courier' } }, withoutTerms, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
+    expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
+  });
+
+  it.each(['archived', 'exhausted', 'expired', 'changed unlock list', 'changed terms'] as const)('releases stock and creates no payment session after %s at handoff', async (change) => {
+    const h = withCoupon(harness());
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    let coupon: Coupon = { ...fullCoupon, kind: 'amount', value: 1, currency: 'PLN', maxRedemptions: 1 };
+    let redemptions = 0;
+    let currentRate: ShippingRate = { ...freeRate, unlockedByCouponIds: [coupon.id] };
+    if (h.deps.coupons === undefined || h.deps.tenants === undefined || h.deps.couponRedemptions === undefined) throw new Error('Expected coupon dependencies');
+    h.deps.coupons.findByCode = async () => coupon;
+    h.deps.couponRedemptions.counts = async () => ({ total: redemptions, member: 0 });
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [currentRate] });
+    h.deps.payment.ensureCouponPromotion = vi.fn(async () => {
+      if (change === 'archived') coupon = { ...coupon, status: 'archived' };
+      if (change === 'exhausted') redemptions = 1;
+      if (change === 'expired') coupon = { ...coupon, endsAt: now };
+      return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' });
+    });
+    const reserve = stock.repository.reserve;
+    stock.repository.reserve = async (tenantId, input) => {
+      const held = await reserve(tenantId, input);
+      if (change === 'changed unlock list') currentRate = { ...currentRate, unlockedByCouponIds: ['another-coupon'] };
+      if (change === 'changed terms') currentRate = { ...freeRate, amountCents: 500 };
+      return held;
+    };
+    const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
+      productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: freeRate.id },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
+    expect(h.orders).toEqual([]);
+    expect(h.snapshots).toHaveLength(1);
+    expect(h.deps.payment.ensureCouponPromotion).toHaveBeenCalledTimes(change.startsWith('changed') ? 0 : 1);
+    expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
+  });
+
+  it('refuses a public delivery coupon archived during promotion without capturing a coupon checkout', async () => {
+    const h = withCoupon(harness());
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    let coupon: Coupon = { ...fullCoupon, kind: 'amount', value: 1, currency: 'PLN' };
+    if (h.deps.coupons === undefined) throw new Error('Expected coupon dependencies');
+    h.deps.coupons.findByCode = async () => coupon;
+    h.deps.payment.ensureCouponPromotion = async () => {
+      coupon = { ...coupon, status: 'archived' };
+      return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' });
+    };
+    const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
+      productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: 'courier' },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
+    expect(h.orders).toEqual([]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+  });
+
   it.each(['amount', 'percent'] as const)('applies the smallest %s discount and mirrors its unchanged value to the provider', async (kind) => {
     const purchased = { ...accessory, priceCents: kind === 'amount' ? 100 : 50 };
     const h = withCoupon(harness([purchased]));
@@ -219,7 +295,7 @@ describe('coupon-unlocked delivery', () => {
         const result = await createCheckoutSession(tenant, 'https://alpha.example.com', { ...input, ...(path === 'sales-link session' ? { salesLinkId: h.link.id } : {}) }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (path === 'preselected session') {
-        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, { product: purchased, price: null,
+        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.ok ? selected.value : { product: purchased, price: null,
           shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (scenario !== 'accepted') expect(selected).toMatchObject(expected);
@@ -593,7 +669,7 @@ describe('checkout selection capture', () => {
       product: accessory, price: null,
       shipping: { rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: null, allowedCountries: [] },
     }, {
-      checkoutSnapshots: { create, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null },
+      checkoutSnapshots: { create, markProviderPending: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null },
       ids: { nextId: () => 'snapshot-1' }, clock: { nowIso: () => now },
     });
     expect(result).toEqual({ ok: false, error: { code: 'validation', message: 'Checkout shipping selection is invalid' } });

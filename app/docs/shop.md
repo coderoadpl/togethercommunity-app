@@ -87,7 +87,9 @@ only after validating a code for the requested buyer, products and currency.
 The rates have the public shape, never the unlocking ids or codes, and retain
 active/carrier/Furgonetka-connection filters. A valid-code holder can now discover
 the names, prices and public carrier details of matching hidden options. This is
-not a list of other codes. The route keeps the existing public-write rate limits
+not a list of other codes. Delivery-provider map eligibility is computed from
+public options only, so a Furgonetka point option offered only through a code
+uses a typed point code and has no map. The route keeps the existing public-write rate limits
 (production defaults: 30 requests per minute per IP, 300 per workspace, shared
 with other public writes; deployments may override them). A per-member limit
 requires an email; an email-required answer unlocks nothing. Email is supplied
@@ -98,9 +100,14 @@ URL parameter adds options labelled **Available with the code** and a notice nea
 the code. Removing, changing or invalidating the code removes the options and
 clears a selected hidden option with a notice. An open page learns about server-side
 expiry, archival or exhaustion on its next validation or submit; it does not poll
-coupons. Checkout revalidates the same code and applies its discount; a missing,
-invalid or nonmatching code gets the same
-delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
+coupons. Checkout revalidates the same code and applies its discount; immediately before
+calling the payment provider, while the stock hold is active, it re-reads the
+current delivery option terms and coupon validity and releases the hold on a
+mismatch. The terms comparison applies to every shipped selection, including
+public options; a preselected shipped checkout without captured rate terms is
+refused. This is the authorization cutoff: changes made after the check do not
+affect a session already created from that accepted selection. A missing, invalid or
+nonmatching code gets the same delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
 rates. The development simulated-payment route supports validated, applied
 coupons, including delivery gates, using sandbox carrier bindings; the standalone
 simulation use-case without coupon input cannot select a gated rate. Orders made
@@ -118,6 +125,12 @@ shipping-settings write by that release erases the gate permanently. This
 application-only JSON change needs a coordinated **window**, not an additive-safe
 mixed-version rollout; there is no SQL migration or release-class registry entry.
 Disable gated rates before rollback and retain their configuration separately.
+The anonymous parcel-locker lookup is unavailable when all active locker rates are
+coupon-gated, so it returns the same not-found answer and does not call the
+carrier directory; after entering a valid unlock code, the buyer can still type
+a locker code and checkout validates the chosen point at the final selection
+check, but the public lookup does not receive the applied code and therefore
+does not provide carrier lookup details for that gated-only case.
 
 Payment-time attribution is unchanged: `couponStillAttributable` checks validity
 again using the checkout start time for dates and current status/redemption
@@ -130,6 +143,28 @@ logs the over-redemption warning. When coupon context is present, a zero-total
 checkout whose full-cover coupon cannot be attributed is refused with
 `Coupon redemption limit reached`. Missing coupon context uses the ordinary
 fallback instead.
+
+## Coupon discounts
+
+Coupon amounts are integer minor units. A fixed coupon without `scope.mode`, or
+with `scope.mode: "whole_order"`, discounts the eligible order subtotal once;
+a percentage coupon keeps its existing whole-order calculation. A fixed
+`scope.mode: "per_unit"` coupon is one-time only and discounts each eligible
+unit separately, capped at that unit's gross price including tax. Quantity is
+included in the calculation. An unrestricted coupon covers every product line;
+a restricted per-unit coupon permits other products to remain at full price,
+while restricted whole-order and percentage coupons remain all-or-nothing. No
+coupon discounts delivery. The cart preview shows the computed discount for
+the actual cart in the buyer's language.
+
+Staff can choose **Whole order** or **Every unit** when creating a fixed coupon.
+The Studio form explains the cap, mixed-cart behavior and one-time restriction.
+The same mode is preserved in internal reads, shop-key proposals, owner review
+sentences and CLI JSON. The shop CLI uses `--mode whole_order|per_unit`; its
+`--applies-to` remains required and must be `one_time` for per-unit mode. Coupon
+limits, per-member limits, checkout sessions and redemption claims remain the
+same counters and records for both modes. A full or partial refund does not
+remove the recorded coupon use or change the stored original discount.
 
 ## Checkout
 
@@ -144,9 +179,13 @@ The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
 pay button. When the checkout offers exactly one delivery option, that option
-is selected when the section renders; with two or more options none is
-selected until the buyer chooses one, and a choice the buyer already made stays
-selected while it is still offered. Preselecting a parcel locker option opens
+is selected when the section renders; with two or more options none is selected
+until the buyer chooses one. If a valid code adds another option, the previously
+effective public option remains selected while it is still offered. When the
+selected option was unlocked by the code and that unlock is lost, automatic
+selection of another delivery option is switched off and the buyer must choose
+again; losing an unlocked option that was not selected leaves the selection as
+it is. Preselecting a parcel locker option opens
 nothing and loads no vendor code: the map still loads only when the buyer opens
 the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
@@ -293,7 +332,14 @@ step before Stripe with what Together needs before payment:
    during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (Together collects the invoice data
    on this page, not in Stripe) and **I have a discount code** (the coupon rules
-   and the lowest price in the last 30 days are shown before payment).
+   and the lowest price in the last 30 days are shown before payment). The lookup
+   associates history with its price row and compares the selected currency;
+   unlinked legacy history is considered only for the base currency. Historical
+   rows do not snapshot currency changes or a deleted price's currency. Hosted
+   product, sales-link (including bundle) and cart pages show the line when the
+   server preview's currency matches the displayed currency, including non-base
+   currencies. A preview with a different currency or original amount is dropped
+   until the code is validated again.
 5. The workspace purchase consents, the staff test-mode switch for staff, and
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
@@ -301,18 +347,33 @@ step before Stripe with what Together needs before payment:
    delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
+For fixed one-time prices, the page reads the active prices exposed by the
+public offer. It replaces the normal price list with a **Choose currency**
+switch only when the product has at most one active one-time price in each of
+multiple currencies. A selected value is kept in the `currency` query parameter
+and sent to checkout; without that parameter, legacy one-price requests keep
+their original request shape. The cart shows the switch only when every line
+has an unambiguous price in each of at least two common currencies. An
+unavailable requested currency names the affected product. A duplicate active
+price suppresses the standalone switch; the cart excludes that ambiguous
+currency from its choices and can still offer other common currencies.
+Supported new prices are PLN, EUR and USD; stored legacy three-letter currency
+codes remain readable. Invoices currently support PLN order amounts only, and
+delivery fees are one shared configuration charged in the selected checkout
+currency.
+
 The email and the terms acceptance move to Stripe when the workspace has both a
 terms URL and a privacy URL (see
 [Payments](payments.md#terms-acceptance-on-the-together-checkout-page)). The page
 asks for the email only for a discount code with a per-person limit (the field
 appears inside the code row after the server asks for it, with a line saying that
 without it the buyer pays the full price), and for the email and the terms for
-an order with nothing to pay, which never reaches Stripe. A code from the
-checkout link keeps its discount while the address in the code row is edited and
-is validated again for the new complete address; once that address is cleared
-or no longer complete, the discount is dropped, the pay button shows the full
-amount and sends no code, and the code is validated again by itself when the
-address is complete. A
+an order with nothing to pay, which never reaches Stripe. A discount that was
+validated together with an email belongs to that address: as soon as the address
+in the code row differs from it, the discount and any delivery option the code
+unlocked are dropped, the pay button shows the full amount and sends no code,
+and a code from the checkout link is validated again by itself once the address
+is complete. A
 signed-in buyer is never asked for the email: the account email is sent with the
 request. A workspace without both legal URLs, and the development simulated
 payment, keep the email field and, when a URL is set, the terms checkbox on the
@@ -329,7 +390,7 @@ and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
 the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
 for its summary above the pay button, so its coupon panel (`breakdown="discount"`
 on `CouponField`) shows only the discount and the lowest price of the last 30
-days, and otherwise keeps its own layout, a
+days from the currency-matched preview described above, and otherwise keeps its own layout, a
 plain list of delivery options with the parcel locker block (**Choose a parcel
 locker** or the chosen locker, and **I know the code**) directly under the
 locker option, before the next option.
@@ -456,8 +517,9 @@ payment when the locker cannot be verified.
 The page uses `GET /api/public/parcel-lockers/<code>`: it resolves the workspace
 like the other public checkout routes, refuses a code that does not match the
 pattern with `validation` before any carrier call, answers `not_found` without
-a carrier call when the workspace has no active parcel locker option, and
-otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
+a carrier call when the workspace has no active parcel locker option that is
+offered without a discount code (a locker option available only with a code
+does not open the anonymous lookup), and otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
 `{ status: 'not_found' }` or `{ status: 'unavailable' }` with
 `Cache-Control: no-store`. It never forwards a query string or another path. It
 is same-origin only (no open CORS) and limited per client address (30 per
@@ -540,9 +602,10 @@ new setting is lost on an older settings write.
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
 lines only, as in Stripe, so the paid total minus the shipping fee is spread
-over the product lines with the cumulative rounding used before, while the
-shipping line keeps its face value (`allocatePaidOrderLineGross` in
-`core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
+over the product lines, weighted by each line's gross minus any per-unit
+discount recorded on the line (`discountCents`), with the cumulative rounding
+used before, while the shipping line keeps its face value
+(`allocatePaidOrderLineGross` in `core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
 uninvoiced consumer sales summary use that allocation. The shipping line becomes
 an invoice position named after the option with its own VAT rate. Invoice
 handling is unchanged for foreign delivery: `billingDataSchema` accepts a
@@ -2032,7 +2095,10 @@ Payment and expiry).
    minutes (passed as `expires_at`; one minute above the Stripe minimum of 30,
    so the clock read and the request time never take it below the minimum) and
    the reservation after 36 minutes. Untracked-only checkouts keep the Stripe
-   default.
+   default, except a per-unit coupon checkout, which expires at the coupon's
+   one-hour redemption deadline (see [Payments](payments.md)). A per-unit
+   coupon checkout that holds stock expires at the earlier of the two
+   deadlines, normally the 31-minute stock expiry.
 4. A failed Stripe session creation, a failure to record the direct handoff
    snapshot, or any other checkout failure after the reservation releases it
    immediately, also when expiring the Stripe session fails as well. A cleanup

@@ -311,6 +311,10 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       disabled={disabled || !coupons.isSuccess}
                       options={[...new Set([...(coupons.data?.coupons ?? []).filter((coupon) => coupon.status !== 'archived').map((coupon) => coupon.id), ...rate.unlockedByCouponIds])]}
                       value={rate.unlockedByCouponIds}
+                      openText={t.common.open}
+                      closeText={t.common.close}
+                      clearText={t.common.clear}
+                      noOptionsText={t.common.noOptions}
                       getOptionDisabled={(id) => rate.unlockedByCouponIds.length >= 20 && !rate.unlockedByCouponIds.includes(id)}
                       getOptionLabel={(id) => {
                         const coupon = coupons.data?.coupons.find((option) => option.id === id);

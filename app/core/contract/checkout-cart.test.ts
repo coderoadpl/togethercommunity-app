@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   checkoutCartSessionRequestSchema,
   couponCartCheckoutValidationRequestSchema,
+  checkoutSessionRequestSchema,
+  simulatePurchaseInputSchema,
   isCheckoutCartRequest,
 } from './routes.js';
 
@@ -16,6 +18,13 @@ const forbiddenNextToLines = [
 ] as const;
 
 describe('cart coupon validation request', () => {
+  it.each(['BAD\u0000CODE', 'BAD\ud800CODE'])('rejects non-storable coupon text before checkout lookup', (couponCode) => {
+    expect(checkoutCartSessionRequestSchema.safeParse({ lines, couponCode }).success).toBe(false);
+    expect(couponCartCheckoutValidationRequestSchema.safeParse({ lines, couponCode }).success).toBe(false);
+    expect(checkoutSessionRequestSchema.safeParse({ productId: 'product-1', couponCode }).success).toBe(false);
+    expect(simulatePurchaseInputSchema.safeParse({ productId: 'product-1', email: 'buyer@example.test', couponCode }).success).toBe(false);
+  });
+
   const bare = { lines, email: 'buyer@example.test', couponCode: 'SPRING' };
 
   it('accepts the bare cart form with and without an email', () => {

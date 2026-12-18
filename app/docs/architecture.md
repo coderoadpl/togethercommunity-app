@@ -35,6 +35,17 @@ Missing methods are report-only and do not cause a nonzero exit status.
 
 See [CLI usage and lesson preview commands](cli.md).
 
+## Checkout price history
+
+Coupon previews resolve the same product prices and currency as checkout. The
+history repository compares only rows in the selected price's currency;
+unlinked legacy history counts only in the product's base currency. With no
+matching history it uses the current amount. A bundle sums the per-product
+history, and a cart also multiplies each line by its quantity. Hosted product,
+sales-link (including bundle) and cart pages show this line only for a preview
+whose currency and original amount match the displayed selection, including
+non-base currencies. A stale preview is dropped and must be validated again.
+
 ## Course outline UI
 
 The member course outline uses the MIT-licensed `@mui/x-tree-view` community

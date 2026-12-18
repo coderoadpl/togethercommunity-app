@@ -17,11 +17,13 @@ import {
   ok,
   productLines,
   resolveCheckoutBranding,
+  resolveSellableOneTimePrice,
   stripeKeyModeConflicts,
   validation,
   type AppError,
   type CheckoutCartInput,
   type CheckoutSessionInput,
+  type Coupon,
   type CouponCheckoutBreakdown,
   type Product,
   type ProductPrice,
@@ -54,8 +56,8 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
-import { checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
+import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, prepareCouponCheckoutCapture, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { checkCheckoutHandoff, checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
@@ -137,7 +139,7 @@ export const testCheckoutRejection = (
 
 const selectCheckoutProducts = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections'>,
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'currency' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections'>,
   deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'stock' | 'tenants'>,
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const selections = input.variantSelections ?? [];
@@ -167,14 +169,14 @@ const selectCheckoutProducts = async (
       candidates.push(candidate);
     }
     const activePrices = await deps.prices.listActiveByProducts(tenantId, [...new Set([...link.productIds, ...candidates.map((product) => product.id)])]);
-    const basePrices = resolveSalesLinkPrices(bases, activePrices);
+    const basePrices = resolveSalesLinkPrices(bases, activePrices, input.currency);
     if (!basePrices.ok) return basePrices;
     const settings = selections.length === 0 ? null : await deps.tenants?.findSettings(tenantId) ?? null;
     const selected = selectSalesLinkVariants(bases, selections, (base, id) => candidates.find((candidate) =>
       candidate.id === id && salesLinkVariantEligible(base, candidate, activePrices, basePrices.value[0]?.currency ?? '', settings)), true);
     if (!selected.ok) return selected;
     const products = selected.value;
-    const resolvedPrices = resolveSalesLinkPrices(products, activePrices);
+    const resolvedPrices = resolveSalesLinkPrices(products, activePrices, input.currency ?? basePrices.value[0]?.currency);
     if (!resolvedPrices.ok) return resolvedPrices;
     const product = products[0];
     if (product === undefined) return err(notFound('Sales link not found'));
@@ -193,6 +195,18 @@ const selectCheckoutProducts = async (
     if (!price || price.productId !== product.id || !price.active || price.imported === true || (price.interval !== null && price.interval !== 'month' && price.interval !== 'year')) {
       return err(notFound(`No active price "${input.priceId}" for this product`));
     }
+    if (input.currency !== undefined && price.currency !== input.currency) {
+      return err(validation(`Price "${input.priceId}" uses ${price.currency}, but ${input.currency} was requested`));
+    }
+  } else if (input.currency !== undefined) {
+    const activePrices = (await deps.prices.listActiveByProducts(tenantId, [product.id])).filter((price) => price.productId === product.id);
+    const resolution = resolveSellableOneTimePrice(activePrices, input.currency, product.currency);
+    if (resolution.kind === 'selected') price = resolution.price;
+    else if (resolution.kind === 'currency_unavailable' || (resolution.kind === 'missing' && input.currency !== product.currency)) {
+      return err(validation(`No active one-time price for "${product.title}" in ${input.currency}`));
+    } else if (resolution.kind === 'ambiguous') {
+      return err(validation('Product requires an explicit active one-time price'));
+    }
   }
 
   if ((product.type === 'physical' || product.deliveryMethod === 'shipping') && price?.kind === 'recurring') {
@@ -209,7 +223,7 @@ const selectCheckoutProducts = async (
 
 export const validateCheckoutSelection = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations' | 'couponCode' | 'email'>,
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'currency' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations' | 'couponCode' | 'email'>,
   deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout' | 'coupons' | 'couponRedemptions' | 'priceHistory'>,
   options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test'; coupons?: 'apply' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
@@ -282,60 +296,60 @@ export const startCheckoutSession = async (
   if (!priced.ok) return priced;
   const { selection, coupon: pricedShippingCoupon } = priced.value;
   const { product, price, shipping } = selection;
-  const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference);
-  if (!captured.ok) return captured;
-  const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
-  const shippingCents = captured.value.shippingCents ?? 0;
-  const invoiceRequested = invoiceRequest.value;
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);
   }
+  let validatedCoupon: Awaited<ReturnType<typeof validateSelectionCoupon>> | undefined;
+  if (input.couponCode !== undefined) {
+    if (deps.coupons === undefined || deps.couponRedemptions === undefined || deps.couponCheckoutSessions === undefined ||
+      deps.priceHistory === undefined || deps.ids === undefined || deps.clock === undefined) {
+      return err(validation('Coupon checkout is not configured'));
+    }
+    const built = await buildCheckoutLines(tenant.id, selection, deps);
+    if (!built.ok) return built;
+    validatedCoupon = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
+      code: input.couponCode,
+      ...(input.email === undefined ? {} : { email: input.email }),
+      amountCents: built.value.totalCents, currency: built.value.currency,
+    }, selection, deps);
+    if (!validatedCoupon.ok) return validatedCoupon;
+    const shippingAvailability = await checkSelectedShippingCoupon(tenant.id, selection, deps, validatedCoupon.value.breakdown.couponId);
+    if (!shippingAvailability.ok) return shippingAvailability;
+  }
+  const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference,
+    validatedCoupon?.ok === true ? validatedCoupon.value.lineDiscounts : undefined);
+  if (!captured.ok) return captured;
+  const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
+  const shippingCents = captured.value.shippingCents ?? 0;
+  const invoiceRequested = invoiceRequest.value;
   if (testSession !== undefined && (deps.orders === undefined || deps.ids === undefined || deps.clock === undefined)) {
     return err(validation('Test checkout is not configured'));
   }
   const checkoutPath = selection.cartLines !== undefined ? `${tenantBaseUrl}${HOSTED_CART_PATH}`
     : selection.salesLinkSlug === undefined ? `${tenantBaseUrl}/checkout/${encodeURIComponent(product.id)}` : `${tenantBaseUrl}/offer/${encodeURIComponent(selection.salesLinkSlug)}`;
   const cartQuery = selection.cartLines === undefined ? '' : `&${CART_LINES_PARAM}=${encodeURIComponent(formatCartLinesParam(selection.cartLines))}`;
-  const checkoutQuery = selection.salesLinkId === undefined ? '' : `&salesLinkId=${encodeURIComponent(selection.salesLinkId)}`;
+  const checkoutQuery = `${selection.salesLinkId === undefined ? '' : `&salesLinkId=${encodeURIComponent(selection.salesLinkId)}`}${input.currency === undefined ? '' : `&currency=${encodeURIComponent(input.currency)}`}`;
   const campaignQuery = attributionToSearchParams(fields).toString();
   const variantQuery = new URLSearchParams((selection.variantSelections ?? []).map((item) => [SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(item)])).toString();
   const returnQuery = selection.returnUrl === undefined || selection.salesLinkId !== undefined
     ? '' : `&${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(selection.returnUrl)}`;
   const purchaseKind = price?.kind === 'recurring' ? 'subscription' : 'one_time';
   const reserveStock = () => mode === 'test' ? Promise.resolve(ok(null)) : reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.products ?? [product], lines }, deps);
-  let applied:
-    | {
-        breakdown: CouponCheckoutBreakdown;
-        promotionCodeId: string;
-        checkoutSessionId: string;
-      }
-    | undefined;
-  if (input.couponCode !== undefined) {
-    if (
-      deps.coupons === undefined ||
-      deps.couponRedemptions === undefined ||
-      deps.couponCheckoutSessions === undefined ||
-      deps.priceHistory === undefined ||
-      deps.ids === undefined ||
-      deps.clock === undefined
-    ) {
-      return err(validation('Coupon checkout is not configured'));
-    }
-    const validated = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
-      code: input.couponCode,
-      ...(input.email === undefined ? {} : { email: input.email }),
-      amountCents: totalCents, currency,
-    }, selection, deps);
-    if (!validated.ok) return validated;
+  const markProviderPending = async (): Promise<void> => {
+    if (checkoutSnapshotId !== undefined) await deps.checkoutSnapshots?.markProviderPending(tenant.id, checkoutSnapshotId, mode);
+  };
+  let pendingCoupon: { coupon: Coupon; breakdown: CouponCheckoutBreakdown; capture: () => Promise<string> } | undefined;
+  if (validatedCoupon?.ok === true) {
+    const validated = validatedCoupon;
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
     if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
-    const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
-    if (!capturedCoupon.ok) return capturedCoupon;
-    const checkoutSessionId = capturedCoupon.value;
+    const captureCoupon = prepareCouponCheckoutCapture(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
+    if (!captureCoupon.ok) return captureCoupon;
     if (freeCoupon) {
+      const checkoutSessionId = await captureCoupon.value();
       if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
       const freeHold = await reserveStock();
       if (!freeHold.ok) return freeHold;
@@ -347,16 +361,8 @@ export const startCheckoutSession = async (
         free: true,
       });
     }
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, validated.value, deps);
-    if (!promotion.ok) return promotion;
-    applied = {
-      breakdown: validated.value.breakdown,
-      promotionCodeId: promotion.value.stripePromotionCodeId,
-      checkoutSessionId,
-    };
+    pendingCoupon = { ...validated.value, capture: captureCoupon.value };
   }
-  const appliedShipping = await checkSelectedShippingCoupon(tenant.id, selection, deps, applied?.breakdown.couponId);
-  if (!appliedShipping.ok) return appliedShipping;
   if (totalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
     if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
     if (input.email === undefined) return err(validation('An email is required for free checkout'));
@@ -371,60 +377,89 @@ export const startCheckoutSession = async (
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
+  let applied: { breakdown: CouponCheckoutBreakdown; discount: CheckoutCouponDiscount; checkoutSessionId: string } | undefined;
+  if (pendingCoupon !== undefined && shipping === undefined) {
+    const checkoutSessionId = await pendingCoupon.capture();
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps, { beforeProvider: markProviderPending });
+    if (!promotion.ok) return promotion;
+    applied = { breakdown: pendingCoupon.breakdown, discount: promotion.value, checkoutSessionId };
+  }
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
-  const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
+  const couponQuery = pendingCoupon === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
-  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, () => deps.payment.createCheckoutSession({
-    tenantId: tenant.id,
-    ...(attribution === undefined ? {} : { attribution }),
-    ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
-    mode,
-    productId: product.id,
-    productName: product.title,
-    ...(selection.salesLinkId === undefined ? {} : { salesLinkId: selection.salesLinkId }),
-    ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }),
-    ...(selection.products === undefined ? {} : { lines: paymentLines(productLines(lines)) }),
-    ...(shipping === undefined ? {} : {
-      shipping: {
-        allowedCountries: shipping.allowedCountries,
-        phone: true,
-        option: {
-          label: shipping.label,
-          amountCents: shipping.amountCents,
-          currency,
-          ...(shipping.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: shipping.deliveryEstimateDays }),
+  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
+    const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
+    if (!finalShipping.ok) return finalShipping;
+    if (pendingCoupon !== undefined && applied === undefined) {
+      const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps, { beforeProvider: markProviderPending });
+      if (!promotion.ok) return promotion;
+      const promotedShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon.breakdown.couponId, deps, mode);
+      if (!promotedShipping.ok) return promotedShipping;
+      const checkoutSessionId = await pendingCoupon.capture();
+      applied = { breakdown: pendingCoupon.breakdown, discount: promotion.value, checkoutSessionId };
+    }
+    if (applied?.discount.promotionCodeId === undefined) await markProviderPending();
+    return deps.payment.createCheckoutSession({
+      tenantId: tenant.id,
+      ...(attribution === undefined ? {} : { attribution }),
+      ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
+      mode,
+      productId: product.id,
+      productName: product.title,
+      ...(selection.salesLinkId === undefined ? {} : { salesLinkId: selection.salesLinkId }),
+      ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }),
+      ...(selection.products === undefined ? {} : { lines: paymentLines(productLines(lines)) }),
+      ...(shipping === undefined ? {} : {
+        shipping: {
+          allowedCountries: shipping.allowedCountries,
+          phone: true,
+          option: {
+            label: shipping.label,
+            amountCents: shipping.amountCents,
+            currency,
+            ...(shipping.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: shipping.deliveryEstimateDays }),
+          },
         },
-      },
-    }),
-    priceCents: totalCents,
-    currency,
-    successUrl: `${checkoutPath}?status=success${mode === 'test' ? '&test_purchase=1' : ''}&purchase_kind=${purchaseKind}${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
-    ...(input.email === undefined ? {} : { customerEmail: input.email }),
-    ...(input.language === undefined ? {} : { language: input.language }),
-    ...(price === null ? {} : { priceId: price.id }),
-    ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
-      ? { recurringInterval: price.interval }
-      : {}),
-    ...(checkoutConsentCaptureId === undefined ? {} : { checkoutConsentCaptureId }),
-    ...(stripeTerms === undefined ? {} : { stripeTerms }),
-    ...(applied === undefined
-      ? {}
-      : {
-          promotionCodeId: applied.promotionCodeId,
-          couponCheckoutSessionId: applied.checkoutSessionId,
-        }),
-    ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
-  }));
+      }),
+      priceCents: totalCents,
+      currency,
+      successUrl: `${checkoutPath}?status=success${mode === 'test' ? '&test_purchase=1' : ''}&purchase_kind=${purchaseKind}${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
+      ...(input.email === undefined ? {} : { customerEmail: input.email }),
+      ...(input.language === undefined ? {} : { language: input.language }),
+      ...(price === null ? {} : { priceId: price.id }),
+      ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
+        ? { recurringInterval: price.interval }
+        : {}),
+      ...(checkoutConsentCaptureId === undefined ? {} : { checkoutConsentCaptureId }),
+      ...(stripeTerms === undefined ? {} : { stripeTerms }),
+      ...(applied === undefined
+        ? {}
+        : {
+            ...applied.discount,
+            couponCheckoutSessionId: applied.checkoutSessionId,
+          }),
+      ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
+    });
+  });
   if (!created.ok) return created;
+  const expireFailedSession = async () => {
+    const { sessionId } = created.value;
+    try {
+      const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      if (!expired.ok) deps.logger?.error(`[checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+    } catch {
+      deps.logger?.error(`[checkout] Could not expire session=${sessionId}`);
+    }
+  };
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {
       await deps.checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
     } catch (cause) {
       await cleanUpFailedCheckout([
-        () => deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode }),
+        expireFailedSession,
         () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
       ], deps.logger);
       throw cause;
@@ -443,7 +478,7 @@ export const startCheckoutSession = async (
         ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
-      await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });
+      await expireFailedSession();
       throw cause;
     }
   }

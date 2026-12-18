@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { salesLinkVariantSelectionSchema } from './sales-link-variants.js';
 import { attributionSchema } from './attribution.js';
+import { storableText } from './storable-text.js';
 
 import { languageSchema } from './language.js';
 import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
 import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
+import { supportedCurrencySchema } from './product.js';
 import { checkoutReturnUrlSchema } from './checkout-return.js';
 import { checkoutPersonalizationsSchema } from './personalization.js';
 import { integrationNotConfigured, integrationUnavailable, type AppError } from './errors.js';
@@ -23,11 +25,12 @@ export const checkoutSessionInputSchema = z.object({
   salesLinkSlug: z.string().min(1).optional(),
   variantSelections: z.array(salesLinkVariantSelectionSchema).max(50).default([]),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   email: z.string().email().optional(),
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
-  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
+  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).refine(storableText).optional(),
   billing: billingDataSchema.optional(),
   invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
@@ -227,6 +230,15 @@ export const stripeWebhookPayloadSchema = z.object({
   created: z.number().int().nullable().optional(),
 });
 
+export const stripeWebhookEndpointProofSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  url: z.string(),
+  enabled_events: z.array(z.string()),
+  livemode: z.boolean(),
+  metadata: z.record(z.string(), z.string()),
+});
+
 const stripeTenantMetadataSchema = z.object({
   metadata: z.object({ tenantId: z.string().nullish() }).nullish(),
 });
@@ -347,6 +359,8 @@ export const stripeRequestErrorSchema = z.object({
   param: z.string().optional(),
   message: z.string(),
 });
+
+export const DIRECT_CHECKOUT_PROVIDER_FAILURE = 'The payment could not start because of a temporary problem. Try again in a moment.';
 
 const STRIPE_TERMS_URL_MISSING = 'stripe_terms_url_missing';
 export const CHECKOUT_TERMS_PARAM = 'terms';

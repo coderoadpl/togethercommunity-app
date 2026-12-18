@@ -34,6 +34,7 @@ const alertId = (email: string): string => paymentEventRejectedOutboxId(tenant.i
 const createRejectionStore = () => {
   const rows = new Map<string, PaymentEventRejection>();
   const repository: PaymentEventRejectionRepository = {
+    recordSourceRefusal: async (tenantId, rejection) => { await repository.record(tenantId, rejection); },
     record: async (tenantId, rejection) => {
       const key = `${tenantId}:${rejection.eventId}`;
       const existing = rows.get(key);
@@ -129,6 +130,19 @@ type Outcome = Result<{ processed: boolean }, AppError>;
 const refused: Outcome = err(validation('Checkout snapshot not found'));
 
 describe('recordStripeWebhookOutcome', () => {
+  it.each(['evt_marker_ok', 'evt_line\nbreak\u001b'])('logs safe event identifiers without changing the stored identifier: %j', async (eventId) => {
+    const { deps, store, logger } = setup();
+    deps.emailOutbox.enqueue = async () => { throw new Error('Queue unavailable'); };
+    const loggedId = eventId === 'evt_marker_ok' ? eventId : 'invalid';
+    await recordStripeWebhookOutcome(tenant, paidCheckout({ id: eventId }), refused, deps);
+    expect([...store.rows.values()]).toMatchObject([{ eventId }]);
+    expect(logger.error.mock.calls.map(([message]) => message)).toEqual([
+      `[payment-webhook-rejected] tenant=${tenant.id} event=${loggedId} type=checkout.session.completed reason=validation`,
+      `[stripe-webhook] could not notify staff tenant=${tenant.id} event=${loggedId}`,
+    ]);
+    for (const [message] of logger.error.mock.calls) expect(message.split('\n')).toHaveLength(1);
+  });
+
   it('records a refused paid checkout session, logs the operator marker and e-mails the workspace staff', async () => {
     const { deps, store, outbox, logger, dispatchEmail } = setup();
 
@@ -217,13 +231,13 @@ describe('recordStripeWebhookOutcome', () => {
     const enqueue = deps.emailOutbox.enqueue;
     deps.emailOutbox.enqueue = async () => { throw new Error('outbox unavailable'); };
 
-    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps)).resolves.toBeUndefined();
+    await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
+    expect(logger.error).toHaveBeenCalledWith(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=evt_paid`);
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain('could not record outcome');
 
     expect([...store.rows.values()]).toMatchObject([{ eventId: 'evt_paid', attempts: 1, resolvedAt: null }]);
     expect(outbox.size).toBe(0);
     expect(dispatchEmail).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(`[payment-webhook-rejected] notify failed tenant=${tenant.id} event=evt_paid`));
-    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('record failed'));
 
     deps.emailOutbox.enqueue = enqueue;
     advance('2026-11-20T11:00:00.000Z');
@@ -425,26 +439,23 @@ describe('recordStripeWebhookOutcome', () => {
     expect(dispatchEmail).not.toHaveBeenCalled();
   });
 
-  it('swallows a failing record write so the answer to Stripe stays the refusal', async () => {
+  it('propagates a failing refusal record write', async () => {
     const { deps, logger, outbox } = setup();
     deps.paymentEventRejections.record = async () => { throw new Error('database unavailable'); };
 
-    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps)).resolves.toBeUndefined();
+    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps)).rejects.toThrow('database unavailable');
 
     expect(outbox.size).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(
       `[payment-webhook-rejected] tenant=${tenant.id} event=evt_paid type=checkout.session.completed reason=validation`,
     );
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(`[payment-webhook-rejected] record failed tenant=${tenant.id} event=evt_paid`));
   });
 
-  it('swallows a failing resolve write so an accepted delivery stays accepted', async () => {
-    const { deps, logger } = setup();
+  it('propagates a failing refusal resolution write', async () => {
+    const { deps } = setup();
     deps.paymentEventRejections.resolve = async () => { throw new Error('database unavailable'); };
 
-    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), ok({ processed: true }), deps)).resolves.toBeUndefined();
-
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(`[payment-webhook-rejected] resolve failed tenant=${tenant.id} event=evt_paid`));
+    await expect(recordStripeWebhookOutcome(tenant, paidCheckout(), ok({ processed: true }), deps)).rejects.toThrow('database unavailable');
   });
 });
 

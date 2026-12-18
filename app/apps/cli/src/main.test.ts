@@ -88,6 +88,7 @@ interface Hoisted {
   loadError: Error | null;
   saved: CliConfig[];
   createProduct: ReturnType<typeof vi.fn>;
+  createCoupon: ReturnType<typeof vi.fn>;
   updateProduct: ReturnType<typeof vi.fn>;
   uploadProductImage: ReturnType<typeof vi.fn>;
   archiveCourse: ReturnType<typeof vi.fn>;
@@ -116,6 +117,7 @@ interface Hoisted {
   verifyTotp: ReturnType<typeof vi.fn>;
   verifyBackupCode: ReturnType<typeof vi.fn>;
   configureStripe: ReturnType<typeof vi.fn>;
+  getWorkspacePaymentSources: ReturnType<typeof vi.fn>;
   probeStripePermissions: ReturnType<typeof vi.fn>;
   listTenantTeam: ReturnType<typeof vi.fn>;
   addTenantAdmin: ReturnType<typeof vi.fn>;
@@ -221,6 +223,7 @@ const h = vi.hoisted(
     loadError: null,
     saved: [],
     createProduct: vi.fn(),
+    createCoupon: vi.fn(),
     uploadProductImage: vi.fn(),
     updateProduct: vi.fn(),
     archiveCourse: vi.fn(),
@@ -249,6 +252,7 @@ const h = vi.hoisted(
     verifyTotp: vi.fn(),
     verifyBackupCode: vi.fn(),
     configureStripe: vi.fn(),
+    getWorkspacePaymentSources: vi.fn(),
     probeStripePermissions: vi.fn(),
     listTenantTeam: vi.fn(),
     addTenantAdmin: vi.fn(),
@@ -389,6 +393,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     getMarketingSignupForm: h.getMarketingSignupForm,
     createMarketingSignupForm: h.createMarketingSignupForm,
     createProduct: h.createProduct,
+    createCoupon: h.createCoupon,
     uploadProductImage: h.uploadProductImage,
     updateProduct: h.updateProduct,
     archiveCourse: h.archiveCourse,
@@ -425,6 +430,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     configureStripe: h.configureStripe,
+    getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
     getTenantRouting: h.getTenantRouting,
     getTenantRedirects: h.getTenantRedirects,
@@ -539,6 +545,7 @@ beforeEach(() => {
   h.getMarketingSignupForm.mockReset().mockResolvedValue(err(appError('not_found', 'Signup form was not found')));
   h.createMarketingSignupForm.mockReset().mockResolvedValue(ok({ form: { id: 'form-newsletter' } }));
   h.createProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
+  h.createCoupon.mockReset().mockResolvedValue(ok({ coupon: { id: 'coupon-1', code: 'PERUNIT' } }));
   h.updateProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
   h.uploadProductImage.mockReset().mockResolvedValue(ok({ url: '/api/public/assets/product-image/1.png' }));
   h.archiveCourse.mockReset().mockResolvedValue(ok({ course: { id: 'course-1', name: 'Course' } }));
@@ -591,6 +598,8 @@ beforeEach(() => {
     mode: 'test',
     webhookUrl: 'https://app.example.test/base/api/webhooks/stripe/tenant-1',
   }));
+  h.getWorkspacePaymentSources.mockReset();
+  h.getWorkspacePaymentSources.mockResolvedValue(ok({ organization: null, payments: [] }));
   h.getTenantRedirects.mockReset();
   h.getTenantRedirects.mockResolvedValue(ok({ redirects: [redirectFixture], total: 1 }));
   h.createTenantRedirect.mockReset();
@@ -612,6 +621,25 @@ afterEach(() => {
 
 afterAll(() => {
   process.argv = originalArgv;
+});
+
+describe('fixed-amount coupon creation CLI', () => {
+  it('sends the currency and nested per-unit mode with a one-time default', async () => {
+    await run('--tenant', 'studio', '--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ code: 'EACH10', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' }));
+    expect(soleJson()).toMatchObject({ ok: true, data: { coupon: { code: 'PERUNIT' } } });
+  });
+
+  it('refuses an unknown coupon mode before sending a request', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'unknown');
+    expect(process.exitCode).toBe(2);
+    expect(h.createCoupon).not.toHaveBeenCalled();
+  });
+
+  it('keeps an omitted mode absent from the legacy payload', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'PERUNIT', '--kind', 'amount', '--value', '1000', '--currency', 'PLN');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'both' }));
+  });
 });
 
 describe('checkout session-status CLI', () => {
@@ -690,6 +718,20 @@ describe('terms acceptance flag', () => {
     });
     expect(soleJson()).toMatchObject({ ok: true, data: { orderId: 'order-1' } });
     expect(process.exitCode).toBe(0);
+  });
+
+  it('passes an explicit currency through single, cart and simulated checkout', async () => {
+    await run('--json', 'checkout', 'session', '--product', 'product-1', '--currency', 'EUR');
+    expect(h.createCheckoutSession).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', currency: 'EUR' });
+
+    h.createCartCheckoutSession.mockClear();
+    const cartProduct = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+    await run('--json', 'checkout', 'session', '--line', `${cartProduct}:1`, '--currency', 'USD');
+    expect(h.createCartCheckoutSession).toHaveBeenCalledExactlyOnceWith({ lines: [{ productId: cartProduct, quantity: 1 }], currency: 'USD' });
+
+    h.simulatePurchase.mockClear();
+    await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test', '--currency', 'EUR');
+    expect(h.simulatePurchase).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', email: 'buyer@example.test', currency: 'EUR' });
   });
 });
 
@@ -2280,9 +2322,29 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_1\tcs_1');
   });
 
-  it('says so when every payment was recorded', async () => {
+  it('labels source refusals by mode without describing them as paid orders', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'conflict',
+      reasonMessage: 'Payment event in test mode arrived on a route that is not the active payment source' }] }));
     await run('orders', 'rejected-payments');
-    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no payments that could not be recorded');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tEvent received at an inactive payment source (test mode)\tevt_1\tcs_1');
+  });
+
+  it('prints control-bearing event and session identifiers on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, eventId: 'evt_line\nbreak', checkoutSessionId: 'cs_control\u001b' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_line\\u000abreak\tcs_control\\u001b');
+  });
+
+  it('prints control-bearing rejection reasons on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'validation\n', reasonMessage: 'Invalid\u001b checkout' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation\\u000a: Invalid\\u001b checkout\tevt_1\tcs_1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toHaveLength(1);
+  });
+
+  it('says so when no rejected event remains open', async () => {
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');
   });
 
   it('rejects a limit that is not a positive integer before calling the API', async () => {

@@ -1,5 +1,5 @@
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
-import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
+import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
@@ -76,8 +76,7 @@ import {
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
-  recordStripeWebhookOutcome,
-  validateStripeInvoiceTenant,
+  routeWorkspaceStripeWebhook,
   getPaymentConfig,
   getCheckoutSessionStatus,
   testCheckoutRejection,
@@ -582,7 +581,21 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (tenant.value === null) return respondPublic(err(tenantNotFound()));
     if (deps.salesLinkManagement === undefined) return respondPublic(err(internal('Sales links are unavailable')));
-    const result = await getPublicSalesLink(tenant.value.tenant.id, c.req.param('slug') ?? '', deps.salesLinkManagement, parseSalesLinkVariantParams(c.req.queries(SALES_LINK_VARIANT_PARAM) ?? []));
+    const currency = currencyParameterSchema.safeParse(c.req.queries('currency') ?? []);
+    if (!currency.success) return respondPublic(err(validation('Invalid sales-link query')));
+    const query = salesLinkContracts.getPublicSalesLink.input.safeParse({
+      slug: c.req.param('slug') ?? '',
+      variant: c.req.queries(SALES_LINK_VARIANT_PARAM) ?? [],
+      ...(currency.data === undefined ? {} : { currency: currency.data }),
+    });
+    if (!query.success) return respondPublic(err(validation('Invalid sales-link query')));
+    const result = await getPublicSalesLink(
+      tenant.value.tenant.id,
+      query.data.slug,
+      deps.salesLinkManagement,
+      parseSalesLinkVariantParams(query.data.variant ?? []),
+      query.data.currency,
+    );
     if (!result.ok) return respondPublic(result);
     const workspace = tenant.value.tenant;
     const contexts = await Promise.all(result.value.lines.map(({ productId: productRef }) => getPublicOffer(workspace, {
@@ -751,8 +764,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   };
 
   const couponShippingForRequest = async (c: Context<AppVars>, tenantId: string, couponId: string) => {
-    const identity = await checkoutIdentity(c, deps);
-    if (identity?.tenantId === tenantId && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps)) return [];
+    if (await stripeTestCheckoutIdentity(c, tenantId, deps) !== null) return [];
     const config = await getPaymentConfig(tenantId, deps);
     const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
     return unlockedCheckoutShippingRates(tenantId, couponId, deps, simulated ? 'sandbox' : 'production');
@@ -769,7 +781,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const result = await validateCartCoupon(tenantId, { code: parsed.data.couponCode, email: parsed.data.email }, selection.value, {
       coupons: deps.coupons, couponRedemptions: deps.couponRedemptions, priceHistory: deps.priceHistory, clock: deps.clock, payment: deps.payment,
     });
-    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenantId, result.value.coupon.id) : [];
+    const hasShippedProduct = selection.value.products?.some((product) => product.deliveryMethod === 'shipping') ?? selection.value.product.deliveryMethod === 'shipping';
+    const unlockedShippingRates = result.ok && hasShippedProduct ? await couponShippingForRequest(c, tenantId, result.value.coupon.id) : [];
     return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration,
       ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }) }) : result;
   };
@@ -813,7 +826,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         clock: deps.clock,
       },
     );
-    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenant.value.tenant.id, result.value.coupon.id) : [];
+    const hasShippedProduct = selection.value.products?.some((product) => product.deliveryMethod === 'shipping') ?? selection.value.product.deliveryMethod === 'shipping';
+    const unlockedShippingRates = result.ok && hasShippedProduct ? await couponShippingForRequest(c, tenant.value.tenant.id, result.value.coupon.id) : [];
     return respondPublic(
       result.ok
         ? ok({
@@ -1046,37 +1060,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       );
       return respond(err(notFound()));
     }
-    await deps.authPort.initialize();
     const mode = c.req.query('mode') === 'test' ? 'test' : 'live';
-    const webhookSecret = await deps.secretResolver.resolve(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
-    if (!webhookSecret.ok) return respond(webhookSecret);
-    const payloadRaw = await c.req.text();
-    const event = await deps.payment.verifyWebhookEvent({
-      tenantId,
-      mode,
-      payloadRaw,
-      signatureHeader: c.req.header('stripe-signature') ?? '',
-      webhookSecret: webhookSecret.value,
-      validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, { ...invoice, mode }, deps),
-    });
-    if (!event.ok) return respond(event);
-    if (mode === 'test' && event.value.livemode === false) {
-      const now = deps.clock.nowIso();
-      await deps.tenantSecrets.upsert(tenantId, {
-        id: deps.ids.nextId(), tenantId, key: 'stripe.testLastEventAt',
-        ...deps.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
-      });
-    }
-    const verified: PaymentWebhookEvent = { ...event.value, mode };
-    const fulfilled = await fulfillStripeWebhook(tenant, verified, {
-      ...deps,
-      exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
-    }).catch(async (cause: unknown) => {
-      await recordStripeWebhookOutcome(tenant, verified, err(internal()), deps);
-      throw cause;
-    });
-    await recordStripeWebhookOutcome(tenant, verified, fulfilled, deps);
-    return respond(fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed }) : fulfilled);
+    const result = await routeWorkspaceStripeWebhook(tenant, {
+      mode, payloadRaw: await c.req.text(), signatureHeader: c.req.header('stripe-signature') ?? '',
+    }, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
+    return respond(result);
   });
 
 };

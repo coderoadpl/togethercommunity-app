@@ -31,8 +31,8 @@ leaves the list unmanaged. Drift compares the lists, including their coupon ids.
 Archived owned codes remain valid configuration but unlock nothing.
 
 Public lists omit gated rates. Buyers validate a normal, positive-discount code
-and receive public `unlockedShippingRates`, then send that same code with the
-checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
+and, for a selection with a shipped product and a matching active rate, receive
+public `unlockedShippingRates`, then send that same code with the checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
 percentage, requiring at least 50 minor units of products for a nonzero discount.
 Stripe test mode refuses coupons and gated rates; the development simulated
 route can apply coupons, while coupon-less simulation cannot unlock delivery.
@@ -280,6 +280,10 @@ format, not a tax recommendation.
             "safetyWarnings": "Keep packaging away from children."
           },
           "price": { "amountCents": 4900, "currency": "PLN" },
+          "prices": [
+            { "amountCents": 1100, "currency": "EUR" },
+            { "amountCents": 1200, "currency": "USD" }
+          ],
           "stock": { "onHand": 20 },
           "published": true
         }
@@ -629,14 +633,33 @@ basis string explicitly; `"vatRate": "exempt"` with a `null` basis is rejected
 before any request, because the route stores the workspace basis instead of
 `null`.
 
-`price` describes one active, non-imported, one-time sellable price, with an
-integer nonnegative `amountCents` and an uppercase three-letter `currency`.
-Amounts are in minor currency units, not decimal major units. The tool creates a
-new price only when no active usable price has the desired amount and currency;
-it then deactivates other active prices so exactly one remains. The plan lists
-those price IDs under `deactivatePriceIds`. Inactive prices remain in history.
-Product base-price metadata is set on creation, but is not rewritten on existing
-products: the active sellable price is the authoritative managed value.
+`price` describes the required primary active, non-imported, one-time sellable
+price, with an integer nonnegative `amountCents` and an uppercase three-letter
+`currency`. `prices` is optional and contains up to two additional prices, so a
+manifest can publish one fixed price in each of `PLN`, `EUR` and `USD`:
+
+```json
+{
+  "price": { "amountCents": 4900, "currency": "PLN" },
+  "prices": [
+    { "amountCents": 1100, "currency": "EUR" },
+    { "amountCents": 1200, "currency": "USD" }
+  ]
+}
+```
+
+Amounts are in minor currency units, not decimal major units. Every currency may
+appear at most once across `price` and `prices`; duplicate currencies are
+rejected before any request. The tool reconciles each desired amount and
+currency independently: it creates a new active price only when no active usable
+price has that amount and currency, and deactivates active prices that are not
+represented by any desired entry. The plan lists the additions and deactivations
+for all entries, while the legacy single-price `price` status remains available
+for older consumers. Inactive prices remain in history. Product base-price
+metadata is set on creation, but is not rewritten on existing products: the
+active sellable prices are the authoritative managed values. Omitting `prices`
+keeps the legacy one-price manifest behavior and deactivates extra active prices
+not represented by the manifest.
 
 `stock` is optional. When provided, `onHand` is an integer from 0 to 1,000,000.
 The tool enables tracking if needed or applies a delta to reach that on-hand

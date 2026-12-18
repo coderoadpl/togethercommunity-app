@@ -714,6 +714,24 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     expect(screen.getByRole('combobox', { name: en.products.intervalLabel })).toBeInTheDocument();
   });
 
+  it('lists a price row per currency with currency hints and warns only about a duplicate active currency', async () => {
+    const pln: ProductPrice = { id: 'price-pln', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    const eur: ProductPrice = { ...pln, id: 'price-eur', amountCents: 600, currency: 'EUR' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [pln, eur]);
+    const section = await screen.findByTestId('prices-section');
+    expect(await within(section).findAllByTestId('price-row')).toHaveLength(2);
+    expect(within(section).getByText(en.products.multiCurrencyPricesDescription)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.invoiceCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.deliveryFeeCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).queryByText(en.products.duplicateCurrencyPriceWarning)).not.toBeInTheDocument();
+  });
+
+  it('warns when two active one-time prices share a currency', async () => {
+    const eur: ProductPrice = { id: 'price-eur', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 600, currency: 'EUR', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [eur, { ...eur, id: 'price-eur-2', amountCents: 700 }, { ...eur, id: 'price-eur-old', active: false }]);
+    expect(await screen.findByText(en.products.duplicateCurrencyPriceWarning)).toBeInTheDocument();
+  });
+
   it('uploads an asset directly from a digital-download product editor', async () => {
     const baseProduct = initialProducts[0];
     if (baseProduct === undefined) throw new Error('Expected the base product fixture');

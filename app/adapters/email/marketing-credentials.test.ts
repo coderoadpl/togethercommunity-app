@@ -1,3 +1,4 @@
+import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it } from 'vitest';
 
 import type { TenantSecret, TenantSecretKey } from '#core/domain/index.js';
@@ -37,7 +38,7 @@ const sesSecrets = [
 describe('marketing SES credentials', () => {
   it('resolves all three stored secrets', async () => {
     const crypto = createSecretCrypto(masterKey(1));
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(storedSecrets(crypto, sesSecrets), crypto));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(storedSecrets(crypto, sesSecrets), crypto) }));
 
     expect(await credentials.resolve('tenant-1')).toEqual({
       ok: true,
@@ -48,7 +49,7 @@ describe('marketing SES credentials', () => {
   it('reports a missing secret as the tenant configuration gap', async () => {
     const crypto = createSecretCrypto(masterKey(1));
     const withoutRegion = sesSecrets.filter(([key]) => key !== 'ses.region');
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(storedSecrets(crypto, withoutRegion), crypto));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(storedSecrets(crypto, withoutRegion), crypto) }));
 
     expect(await credentials.resolve('tenant-1')).toEqual({
       ok: false,
@@ -58,7 +59,7 @@ describe('marketing SES credentials', () => {
 
   it('keeps a secret that fails integrity verification a platform failure the marketing tick logs and fails on', async () => {
     const stored = storedSecrets(createSecretCrypto(masterKey(1)), sesSecrets);
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(stored, createSecretCrypto(masterKey(2))));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(stored, createSecretCrypto(masterKey(2))) }));
     const errors: string[] = [];
     const warnings: string[] = [];
     const failures = createMarketingTickFailures({

@@ -66,7 +66,7 @@ describe('shipping rates', () => {
     expect(visible?.id).toBe(gated.id);
     expect(visible).not.toHaveProperty('unlockedByCouponIds');
     expect(visible).not.toHaveProperty('code');
-    for (const ids of [[], [''], ['coupon-a', 'coupon-a'], Array.from({ length: 21 }, (_, index) => `coupon-${index}`)]) {
+    for (const ids of [[], [''], ['coupon\u0000a'], ['coupon\ud800a'], ['coupon-a', 'coupon-a'], Array.from({ length: 21 }, (_, index) => `coupon-${index}`)]) {
       expect(shippingRateSchema.safeParse({ ...gated, unlockedByCouponIds: ids }).success).toBe(false);
     }
   });

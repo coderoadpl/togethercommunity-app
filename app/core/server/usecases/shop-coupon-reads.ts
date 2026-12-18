@@ -57,7 +57,9 @@ const projected = (row: StoredShopCoupon): Result<{ coupon: ShopCoupon; position
     kind: row.kind,
     value: row.value,
     currency: row.currency,
-    scope: scope.data.kind === 'all' ? { kind: 'all' } : { kind: 'products', productIds: scope.data.productIds },
+    scope: scope.data.kind === 'all'
+      ? { kind: 'all', ...(scope.data.mode === undefined ? {} : { mode: scope.data.mode }) }
+      : { kind: 'products', productIds: scope.data.productIds, ...(scope.data.mode === undefined ? {} : { mode: scope.data.mode }) },
     appliesTo: row.appliesTo,
     recurringDuration: row.recurringDuration,
     startsAt: row.startsAt,

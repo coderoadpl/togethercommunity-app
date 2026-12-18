@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { afterEach, expect, it } from 'vitest';
 
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
@@ -14,7 +15,7 @@ afterEach(async () => { await fixture?.close(); });
 it('purges completed payloads after retention without discarding send receipts', async () => {
   fixture = await createDeliveryFixture();
   await fixture.consent('member@example.test');
-  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Updates', bodyHtml: '<p>Updates</p>', data: {} }], fixture.deps);
+  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Updates', bodyHtml: '<p>Updates</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
   await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, fixture.deps);
   expect(await fixture.deps.marketingOutbox.purge('delivery-b', '2026-10-10T00:00:00.000Z', '2026-10-11T00:00:00.000Z')).toBe(0);
   expect(await fixture.deps.marketingOutbox.purge('delivery-a', '2026-10-10T00:00:00.000Z', '2026-10-11T00:00:00.000Z')).toBe(1);
@@ -24,7 +25,7 @@ it('purges completed payloads after retention without discarding send receipts',
 it('erases queued bodies and recipient-bearing SNS payloads while preserving audited receipts', async () => {
   fixture = await createDeliveryFixture();
   await fixture.consent('member@example.test');
-  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Updates', bodyHtml: '<p>Updates</p>', data: {} }], fixture.deps);
+  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Updates', bodyHtml: '<p>Updates</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
   const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId: 'provider-id' }, delivery: { timestamp: DELIVERY_NOW, recipients: ['member@example.test'] } });
   await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { type: 'Notification', topicArn: 'topic-a', messageId: 'sns-id', timestamp: DELIVERY_NOW, message, subscribeUrl: null } }, fixture.deps);
   await fixture.db.transaction((tx) => eraseMarketingDeliveryPayloads(tx, 'delivery-b', { memberId: 'member', email: 'member@example.test', deletedAt: DELIVERY_NOW }));

@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { err, internal, ok, SMOKE_TENANT_ID, type EmailOutboxPayload } from '#core/domain/index.js';
@@ -74,7 +75,7 @@ const transportSetup = (configured: 'ses' | 'smtp' | 'resend' | null, smokeTenan
   const settle = vi.fn<PlatformTransactionalPool['settle']>(async () => undefined);
   const recordCapExemptSend = vi.fn<PlatformTransactionalPool['recordCapExemptSend']>(async () => undefined);
   const email = createLayeredTransactionalEmailSender({
-    transports: { resolve },
+    transports: orderedEmailTransports({ resolve }),
     platform: { ...attacker, send: platformSend },
     pool: { usage: async () => ({ sent: 0, reserved: 0 }), reserve, settle, recordCapExemptSend },
     platformLimit: 1000,

@@ -1,7 +1,8 @@
-import { and, asc, count, desc, eq } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, isNotNull } from 'drizzle-orm';
 
 import {
   ORGANIZATION_SECRET_GROUP,
+  EMAIL_TRANSPORT_KEYS,
   organizationAuditEventSchema,
   organizationMemberAccountSchema,
   organizationMemberSchema,
@@ -25,7 +26,8 @@ import type {
 
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
-import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants } from './app-schema.js';
+import { parseSesSettings } from './marketing-repositories.js';
+import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets, tenantSesSettings } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 
 type OrganizationRow = typeof organizations.$inferSelect;
@@ -194,6 +196,30 @@ const sourceRow = (tenantId: string, group: ConfigGroup) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, group));
 
 export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfigReader => ({
+  readEmailTransport: async (tenantId) => {
+    const rows = await db.select({
+      source: tenantConfigSources.source,
+      settings: tenantSesSettings,
+      workspace: tenantSecrets,
+      organization: organizationSecrets,
+    }).from(tenants)
+      .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'email_transport')))
+      .leftJoin(tenantSesSettings, eq(tenantSesSettings.tenantId, tenants.id))
+      .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, EMAIL_TRANSPORT_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, EMAIL_TRANSPORT_KEYS)))
+      .where(eq(tenants.id, tenantId));
+    const source = rows[0]?.source ?? 'workspace';
+    const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readEmailTransport']>>['secrets'] = {};
+    for (const row of rows) {
+      const secret = source === 'organization' ? row.organization : row.workspace;
+      if (secret === null) continue;
+      const key = EMAIL_TRANSPORT_KEYS.find((key) => key === secret.key);
+      if (key === undefined || (source === 'organization' && key.startsWith('ses.'))) continue;
+      secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag };
+    }
+    const settings = rows[0]?.settings;
+    return { source, secrets, settings: settings == null ? null : parseSesSettings(settings) };
+  },
   findInheritedSecret: async (tenantId, key) => {
     const rows = await db.select({ secret: organizationSecrets }).from(tenantConfigSources)
       .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
@@ -321,14 +347,14 @@ const lockWorkspace = async (tx: Db, tenantId: string) => {
   return { organizationId, workspace: organizationWorkspaceSchema.parse(workspace) };
 };
 
-const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
+export const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
   .from(tenantAdmins).where(and(
     eq(tenantAdmins.tenantId, tenantId),
     eq(tenantAdmins.userId, userId),
     eq(tenantAdmins.role, 'owner'),
   )).for('share')).length === 1;
 
-const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
+export const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
   .select({ id: organizationMembers.id }).from(organizationMembers).where(and(
     eq(organizationMembers.organizationId, organizationId),
     eq(organizationMembers.userId, userId),
@@ -365,7 +391,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'linked', workspace: checked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlink: async (tenantId, input) => db.transaction(async (tx) => {
     if ((await lockOrganization(tx, input.organizationId))?.status === 'suspended') return organizationSuspended;
     const locked = await lockWorkspace(tx, tenantId);
@@ -385,7 +411,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'unlinked', workspace: locked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlinkAsWorkspaceOwner: async (tenantId, input) => db.transaction(async (tx) => {
     const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
     const lockedOrganizationId = read?.organizationId ?? null;
@@ -403,7 +429,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, reason: organizationId });
     return { status: 'unlinked', workspace, organizationId } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   list: async (organizationId) => (await db.select(workspaceColumns).from(tenants)
     .where(eq(tenants.organizationId, organizationId))
     .orderBy(asc(tenants.slug)))

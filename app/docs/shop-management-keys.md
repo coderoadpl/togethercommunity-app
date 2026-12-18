@@ -32,7 +32,8 @@ rate and check that every id belongs to the key's workspace. Owned archived ids
 may remain configured but cannot unlock delivery. A read/write round trip keeps
 the gate; a full-list write omitting the field deliberately removes it, while
 omitting `shippingRates` entirely leaves the list unchanged. Settings scopes and
-proposal approval rules are unchanged. Use the existing coupon read routes to
+proposal approval rules are unchanged; introducing a new unlocking coupon id
+also needs `coupon:catalog:read`. Use the existing coupon read routes to
 obtain ids; only an eligible validated code, never possession of an id, unlocks
 an option for a buyer.
 
@@ -337,8 +338,16 @@ an approval the id of the applied resource, which the key can already read with
 its read scope; it never carries the effect, a before value or the deciding
 account. Whether a proposal is accepted or refused depends on
 live state, so a propose-mode key always holds the read scope of the family it
-proposes in and learns nothing from a refused or accepted proposal that it
-could not read with that read scope, except for product access lists: a
+proposes in. A settings write or proposal that introduces an unlocking coupon id
+not already stored on the delivery option with the same id also requires
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. The key otherwise learns
+nothing from a refused or accepted proposal that it could not read with that
+read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the
 workspace and whether a module or lesson belongs to the course it named
 ([What the key learns](change-proposals.md#product-access)); and except for
@@ -1228,7 +1237,10 @@ row. Revoking the key does not take back what it has read.
 A coupon in an answer carries only `id`, `code`, `kind` (`percent` or
 `amount`), `value` (the percent, or the amount in minor units), `currency` (or
 `null`), `scope` (`{ "kind": "all" }` or `{ "kind": "products", "productIds":
-[...] }`), `appliesTo`, `recurringDuration`, `startsAt` and `endsAt` (or
+[...] }`, either with `mode`, `whole_order` or `per_unit`, only when the stored
+fixed-amount coupon declares one; without it the coupon discounts the whole
+order, see [Payments](payments.md#direct-sales-link-checkout)), `appliesTo`,
+`recurringDuration`, `startsAt` and `endsAt` (or
 `null`), `maxRedemptions` and `maxRedemptionsPerMember` (or `null`), `status`
 (`active` or `archived`) and `createdAt`. No answer has a field for a partner
 label, a payment provider id, a redemption or a count, and none about members
@@ -1256,7 +1268,7 @@ id only when it is plain, as the course reads do. A key without the scope gets
 `403` on both reads.
 
 The create route takes the input of a `coupon.create` proposal: the code, the
-discount, the products, the purchase kinds, the subscription rule, the window
+discount and, for a fixed amount, its optional mode, the products, the purchase kinds, the subscription rule, the window
 and the limits, each within the bounds listed under
 [Coupons](change-proposals.md#coupons), which also lists its refusals, what an
 approval writes and what the owner reads. A direct-mode key gets `403` at the

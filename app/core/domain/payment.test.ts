@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { redactProviderCredentials } from './refund.js';
 import { checkoutBillingFromStripe, checkoutShippingFromStripe } from './payment.js';
 
 describe('checkoutBillingFromStripe', () => {
@@ -85,3 +86,9 @@ describe('checkoutShippingFromStripe', () => {
     expect(checkoutShippingFromStripe(null)).toEqual({ shipping: null, shippingCostCents: null });
   });
 });
+
+it.each(['cs_live_Fixture123', 'cs_test_Fixture123', 'pi_Fixture123', 'seti_Fixture123'])(
+  'redacts a client secret for %s but keeps the object id', (id) => {
+    expect(redactProviderCredentials(`Object ${id}: ${id}_secret_FixtureToken123.`)).toBe(`Object ${id}: [credential].`);
+  },
+);

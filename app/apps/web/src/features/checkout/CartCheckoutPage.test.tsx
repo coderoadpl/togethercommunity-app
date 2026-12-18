@@ -2,14 +2,18 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useParams } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CART_CURRENCY_MISMATCH_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
+import { LanguageProvider } from '../../i18n/language.js';
+import { languagePreference } from '../../theme-mode.js';
+import { pl } from '../../i18n/pl.js';
 import { formatPrice } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
-import { server } from '../../test/server.js';
+import { anonymousMe, server } from '../../test/server.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
 
@@ -124,20 +128,24 @@ const serve = (input: {
     }),
     http.post('/api/public/checkout/coupon', async ({ request }) => {
       record(request);
-      input.onCoupon?.(await request.json());
+      const body: unknown = await request.json();
+      input.onCoupon?.(body);
+      const currency = z.object({ currency: z.string().optional() }).parse(body).currency ?? 'PLN';
+      const originalCents = currency === 'EUR' ? 500 : 9500;
       return HttpResponse.json({ ok: true, data: {
-        breakdown: { couponId: 'coupon', code: 'CART', originalCents: 9500, discountCents: 950, finalCents: 8550, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
+        breakdown: { couponId: 'coupon', code: 'CART', originalCents, discountCents: originalCents / 10, finalCents: originalCents * 0.9, lowestPriceLast30DaysCents: originalCents, currency },
         recurringDuration: 'first_invoice',
       } });
     }),
   );
 };
 
-const renderCart = (path: string) => {
+const renderCart = (path: string, localized = false) => {
   window.history.replaceState(null, '', path);
   const root = createRootRoute({ component: CartCheckoutPage });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [path] }) });
-  return renderWithProviders(<RouterProvider router={router} />);
+  const page = <RouterProvider router={router} />;
+  return renderWithProviders(localized ? <LanguageProvider>{page}</LanguageProvider> : page);
 };
 
 const line = (productId: string) => within(screen.getByTestId(`cart-line-${productId}`));
@@ -163,7 +171,7 @@ const renderCheckoutRoutes = (path: string) => {
 
 describe('hosted cart checkout', () => {
   it.each(['replace', 'email', 'refused'] as const)('removes unlocked delivery and clears its selection when the coupon becomes invalid by %s', async (change) => {
-    serve();
+    serve({ onlyRate: 'courier' });
     server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
       breakdown: { couponId: 'coupon', code: 'EXAMPLE', originalCents: 9500, discountCents: 1, finalCents: 9499, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
       recurringDuration: 'first_invoice', unlockedShippingRates: [{ id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' }],
@@ -171,12 +179,15 @@ describe('hosted cart checkout', () => {
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
     await screen.findByRole('heading', { name: en.checkout.cartTitle });
     expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
     await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'EXAMPLE');
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
     const radio = await screen.findByRole('radio', { name: /Invited collection/u });
     expect(screen.getByText(en.shipping.couponDeliveryUnlocked)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    expect(radio).not.toBeChecked();
     await userEvent.click(radio);
     if (change === 'email') await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'x');
     else if (change === 'replace') await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'X');
@@ -187,6 +198,8 @@ describe('hosted cart checkout', () => {
     }
     await waitFor(() => expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument());
     expect(screen.getByText(en.shipping.couponDeliveryCleared)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Courier/u })).not.toBeChecked();
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
     expect(screen.queryByText(en.shipping.couponDeliveryUnlocked)).not.toBeInTheDocument();
   });
 
@@ -198,6 +211,250 @@ describe('hosted cart checkout', () => {
   afterEach(() => {
     document.getElementById('inpost-geowidget-script')?.remove();
     document.getElementById('inpost-geowidget-style')?.remove();
+  });
+
+  it.each(['single', 'cart'] as const)('renders and submits an explicit EUR fixed price on the %s page', async (path) => {
+    const bodies: unknown[] = [];
+    const coupons: unknown[] = [];
+    server.use(anonymousMe());
+    serve({ overrides: { [ebook]: { prices: [...products[ebook].prices,
+      { id: 'price-ebook-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }],
+    } }, onSession: (body) => bodies.push(body), onCoupon: (body) => coupons.push(body) });
+    if (path === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1&currency=EUR`);
+    else {
+      window.history.replaceState(null, '', `/checkout/${ebook}?currency=EUR`);
+      const root = createRootRoute({ component: () => <CheckoutPage productRef={ebook} /> });
+      const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [`/checkout/${ebook}?currency=EUR`] }) });
+      renderWithProviders(<RouterProvider router={router} />);
+    }
+    const choices = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    expect(within(choices).getByRole('radio', { name: /EUR/u })).toBeChecked();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(500));
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ currency: 'EUR' }));
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(coupons[0]).toMatchObject({ currency: 'EUR', couponCode: 'CART' }));
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(450)));
+    expect(await screen.findByText(en.checkout.omnibusLowest({ price: eur(500) }))).toBeVisible();
+  });
+
+  it('requires an explicit choice among duplicate prices in the requested currency', async () => {
+    const bodies: unknown[] = [];
+    serve({ onSession: (body) => bodies.push(body) });
+    renderCheckoutRoutes('/checkout/bag?currency=PLN');
+    const prices = await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
+    expect(within(prices).getAllByRole('radio').every((radio) => !radio.hasAttribute('checked'))).toBe(true);
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    await userEvent.click(within(screen.getByTestId('checkout-price-price-bag-large')).getByRole('radio'));
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large', currency: 'PLN' }));
+  });
+
+  it.each([
+    { name: 'duplicate base-currency prices', slug: 'bag', id: bag, prices: products[bag].prices, expected: 'price-bag-small' },
+    { name: 'a one-time price in another currency listed before the base-currency prices', slug: 'bag', id: bag,
+      prices: [{ id: 'bag-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[bag].prices], expected: 'bag-eur' },
+    { name: 'a one-time price in another currency listed before a recurring base-currency price', slug: 'journal', id: journal,
+      prices: [{ id: 'journal-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[journal].prices.slice(0, 1)], expected: 'journal-eur' },
+    { name: 'a recurring price listed before a one-time price', slug: 'journal', id: journal, prices: products[journal].prices, expected: 'price-journal-monthly' },
+  ])('preselects the first listed price without a named currency: $name', async ({ slug, id, prices, expected }) => {
+    const bodies: unknown[] = [];
+    serve({ onSession: (body) => bodies.push(body), overrides: { [id]: { prices } } });
+    renderCheckoutRoutes(`/checkout/${slug}`);
+    await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
+    expect(within(screen.getByTestId(`checkout-price-${expected}`)).getByRole('radio')).toBeChecked();
+    expect(screen.queryByText(en.checkout.priceSelectionRequired)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: expected }));
+    expect(bodies[0]).not.toHaveProperty('currency');
+  });
+
+  it('blocks payment and coupon previews when the requested currency has no price', async () => {
+    const requests: string[] = [];
+    serve({ requests });
+    renderCheckoutRoutes('/checkout/ebook?currency=USD&code=CART');
+    await screen.findByRole('heading', { name: 'E-book' });
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    expect(screen.getByText('No price is available in the requested currency. Choose another currency.')).toBeVisible();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(en.checkout.currencyChoiceLabel);
+    expect(screen.queryByText(en.common.free)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(requests.some((request) => request.startsWith('POST'))).toBe(false);
+  });
+
+  it('hides delivery rates and offers a way back when the requested currency has no price', async () => {
+    serve({});
+    const location = window.location;
+    const assign = vi.fn();
+    const spy = vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
+    try {
+      renderCheckoutRoutes('/checkout/poster?currency=USD&code=CART');
+      await screen.findByRole('heading', { name: 'Poster' });
+      expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+      expect(screen.queryByText(/Courier/u)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Parcel locker/u)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
+      await userEvent.click(screen.getByTestId('checkout-currency-reset'));
+      expect(assign).toHaveBeenCalledOnce();
+      const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+      expect(url.pathname).toBe('/checkout/poster');
+      expect(url.searchParams.has('currency')).toBe(false);
+      expect(url.searchParams.get('code')).toBe('CART');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each((['single', 'cart'] as const).flatMap((page) => ['currency=', 'currency=EUR&currency=PLN'].map((query) => ({ page, query }))))('refuses an invalid currency on the cancelled-payment return of the $page page: $query', async ({ page, query }) => {
+    serve();
+    const path = page === 'single' ? '/checkout/ebook?status=cancelled' : `${HOSTED_CART_PATH}?lines=${ebook}.1&status=cancelled`;
+    renderCheckoutRoutes(`${path}&${query}`);
+    expect(await screen.findByText(en.checkout.invalidCurrency)).toBeVisible();
+    expect(screen.queryByRole('link', { name: en.checkout.retry })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: en.checkout.retry })).not.toBeInTheDocument();
+  });
+
+  it('keeps the query and submitted currency aligned when selecting a recurring plan', async () => {
+    const bodies: unknown[] = [];
+    serve({ onSession: (body) => bodies.push(body), overrides: { [journal]: { prices: [...products[journal].prices,
+      { id: 'journal-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }] } } });
+    renderCheckoutRoutes('/checkout/journal?currency=EUR');
+    await userEvent.click(within(await screen.findByTestId('checkout-price-price-journal-monthly')).getByRole('radio'));
+    expect(new URLSearchParams(window.location.search).get('currency')).toBe('PLN');
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-journal-monthly', currency: 'PLN' }));
+  });
+
+  it.each((['single', 'cart'] as const).flatMap((page) => ['currency=eur', 'currency=GBP', 'currency=', 'currency=EUR&currency=PLN'].map((query) => ({ page, query }))))('blocks invalid and repeated currency parameters on the $page page: $query', async ({ page, query }) => {
+    serve();
+    const path = page === 'single' ? '/checkout/ebook' : `${HOSTED_CART_PATH}?lines=${ebook}.1`;
+    renderCheckoutRoutes(`${path}${path.includes('?') ? '&' : '?'}${query}`);
+    expect(await screen.findByText('Choose exactly one supported currency: PLN, EUR or USD.')).toBeVisible();
+    expect(screen.queryByTestId('checkout-pay-cta')).not.toBeInTheDocument();
+  });
+
+  it('retains the chosen currency and attribution in standalone variant links', async () => {
+    serve({ overrides: { [ebook]: { variants: [
+      { productId: ebook, slug: 'ebook', label: 'Original', soldOut: false },
+      { productId: organizer, slug: 'cart', label: 'Alternate', soldOut: false },
+    ], prices: [...products[ebook].prices, { id: 'ebook-eur', kind: 'one_time', interval: null, currency: 'EUR', amountCents: 500 }] } } });
+    renderCheckoutRoutes('/checkout/ebook?currency=EUR&utm_source=newsletter');
+    expect(await screen.findByRole('link', { name: 'Alternate' })).toHaveAttribute('href', '/checkout/cart?utm_source=newsletter&currency=EUR');
+  });
+
+  it('switches currency with current quantities, removed lines and unavailable lines preserved', async () => {
+    const prices = (id: typeof poster | typeof ebook) => [...products[id].prices, { id: `${id}-eur`, kind: 'one_time', interval: null, currency: 'EUR', amountCents: 500 }];
+    serve({ missing: [organizer], overrides: { [poster]: { prices: prices(poster), ...lowStock(3) }, [ebook]: { prices: prices(ebook) } } });
+    const location = window.location;
+    const assign = vi.fn();
+    const spy = vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
+    try {
+      const view = renderCart(`${HOSTED_CART_PATH}?lines=${poster}.9~${ebook}.1~${organizer}.1`);
+      await screen.findByRole('heading', { name: en.checkout.cartTitle });
+      await userEvent.click(line(poster).getByRole('button', { name: en.checkout.cartDecrease({ title: 'Poster' }) }));
+      await userEvent.click(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
+      await userEvent.click(screen.getByTestId('cart-currency-EUR'));
+      expect(assign).toHaveBeenCalledOnce();
+      const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+      expect(url.searchParams.get('lines')).toBe(`${poster}.2~${organizer}.1`);
+      expect(url.searchParams.get('currency')).toBe('EUR');
+      view.unmount();
+      spy.mockRestore();
+      renderCart(`${url.pathname}${url.search}`);
+      expect(await screen.findByTestId(`cart-quantity-${poster}`)).toHaveTextContent('2');
+      expect(screen.queryByTestId(`cart-line-${ebook}`)).not.toBeInTheDocument();
+      expect(screen.getByTestId(`cart-line-${organizer}`)).toBeInTheDocument();
+    } finally { spy.mockRestore(); }
+  });
+
+  it.each(['single', 'cart'] as const)('drops and revalidates a stale coupon after the %s offer amount changes', async (page) => {
+    const overrides = { [ebook]: { prices: [{ ...products[ebook].prices[0], amountCents: 9500 }] } };
+    let amount = 9500;
+    const preview = vi.fn();
+    serve({ overrides });
+    server.use(http.post('/api/public/checkout/coupon', () => {
+      preview();
+      return HttpResponse.json({ ok: true, data: { breakdown: { couponId: 'coupon', code: 'CART', originalCents: amount, discountCents: amount / 10, finalCents: amount * 0.9, lowestPriceLast30DaysCents: amount, currency: 'PLN' }, recurringDuration: 'first_invoice' } });
+    }));
+    const view = renderCheckoutRoutes(page === 'cart' ? `${HOSTED_CART_PATH}?lines=${ebook}.1` : '/checkout/ebook');
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(/85[.,]50/u));
+    amount = 12000;
+    overrides[ebook].prices = [{ ...products[ebook].prices[0], amountCents: amount }];
+    await act(async () => { await view.queryClient.invalidateQueries(); });
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(/108[.,]00/u));
+  });
+
+  it.each(['single', 'cart'] as const)('does not apply a coupon preview in another currency on the %s page', async (page) => {
+    serve({ overrides: { [ebook]: { prices: [...products[ebook].prices,
+      { id: 'ebook-eur', kind: 'one_time', interval: null, currency: 'EUR', amountCents: 500 }] } } });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'CART', originalCents: 500, discountCents: 50, finalCents: 450, lowestPriceLast30DaysCents: 500, currency: 'PLN' }, recurringDuration: 'first_invoice',
+    } })));
+    renderCheckoutRoutes(page === 'cart' ? `${HOSTED_CART_PATH}?lines=${ebook}.1&currency=EUR` : '/checkout/ebook?currency=EUR');
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(screen.getByTestId('checkout-coupon-apply')).toBeEnabled());
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(500));
+    expect(screen.queryByTestId(page === 'cart' ? 'cart-summary-discount' : 'checkout-breakdown-discount')).not.toBeInTheDocument();
+  });
+
+  it('keeps a legacy price selectable by id without advertising a legacy currency parameter', async () => {
+    const bodies: unknown[] = [];
+    serve({ onSession: (body) => bodies.push(body), overrides: { [ebook]: { prices: [...products[ebook].prices,
+      { id: 'ebook-gbp', kind: 'one_time', interval: null, currency: 'GBP', amountCents: 500 }] } } });
+    renderCheckoutRoutes('/checkout/ebook');
+    await userEvent.click(within(await screen.findByTestId('checkout-price-ebook-gbp')).getByRole('radio'));
+    expect(screen.queryByTestId('checkout-currency-GBP')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'ebook-gbp' }));
+    expect(bodies[0]).not.toHaveProperty('currency');
+  });
+
+  it('retains the first recurring plan as the default in a mixed-price standalone offer', async () => {
+    serve();
+    renderCheckoutRoutes('/checkout/journal');
+    const monthly = await screen.findByTestId('checkout-price-price-journal-monthly');
+    expect(within(monthly).getByRole('radio')).toBeChecked();
+    expect(within(screen.getByTestId('checkout-price-price-journal')).getByRole('radio')).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: en.checkout.currencyChoiceLabel })).not.toBeInTheDocument();
+  });
+
+  it('offers the unambiguous currency intersection even when another currency has duplicate prices', async () => {
+    const prices = (id: string) => [
+      { id: `${id}-pln-1`, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' },
+      { id: `${id}-pln-2`, kind: 'one_time', interval: null, amountCents: 1200, currency: 'PLN' },
+      { id: `${id}-eur`, kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' },
+      { id: `${id}-usd`, kind: 'one_time', interval: null, amountCents: 600, currency: 'USD' },
+    ];
+    serve({ overrides: { [ebook]: { prices: prices(ebook) }, [organizer]: { prices: prices(organizer) } } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1~${organizer}.1&currency=EUR`);
+    const choices = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    expect(within(choices).getAllByRole('radio')).toHaveLength(2);
+    expect(within(choices).getByRole('radio', { name: 'EUR' })).toBeChecked();
+    expect(within(choices).getByRole('radio', { name: 'USD' })).not.toBeChecked();
+    expect(within(choices).queryByRole('radio', { name: 'PLN' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(1000));
   });
 
   it.each([
@@ -427,6 +684,27 @@ describe('hosted cart checkout', () => {
     expect(screen.queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(9500) })))).not.toBeInTheDocument();
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(0)));
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(8550) })));
+  });
+
+  it.each(['en', 'pl'] as const)('shows the computed per-unit cart discount and unchanged delivery in %s', async (language) => {
+    languagePreference.save(language);
+    const t = language === 'pl' ? pl : en;
+    const money = (amount: number) => formatPrice(amount, 'PLN', language);
+    serve({ onlyRate: 'courier' });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 13000, discountCents: 3000, finalCents: 10000, lowestPriceLast30DaysCents: 13000, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    } })));
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.3~${ebook}.1`, true);
+    await screen.findByRole('heading', { name: t.checkout.cartTitle });
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'PERUNIT');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(11999))));
+    expect(summaryAmount('discount')).toHaveTextContent(exact(`−${money(3000)}`));
+    expect(summaryAmount('products')).toHaveTextContent(exact(money(13000)));
+    expect(summaryAmount('delivery')).toHaveTextContent(exact(money(1999)));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(11999) })));
   });
 
   it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {

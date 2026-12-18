@@ -14,7 +14,7 @@ import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
 import { SHIPX_ROUTES } from './shipx.js';
-import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
+import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema, storableText, supportedCurrencySchema } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
 import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundViewSchema } from '#core/domain/index.js';
 import { SALES_LINK_ROUTES } from './sales-links.js';
@@ -472,6 +472,7 @@ export const publicOfferOutputSchema = z.object({
       vatExemptionBasis: z.string().nullable().optional(),
       priceCents: z.number().int().nonnegative(),
       currency: z.string().regex(/^[A-Z]{3}$/),
+      currencies: z.array(supportedCurrencySchema).default([]),
       prices: z.array(publicOfferPriceSchema),
       stock: publicProductStockSchema.default({ tracked: false, soldOut: false, low: false, available: null }),
       maxQuantity: z.number().int().min(0).default(1),
@@ -549,6 +550,7 @@ export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.
   variantSelections: true,
   productId: true,
   priceId: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });
@@ -559,6 +561,7 @@ export type CouponCheckoutValidationRequest = z.input<
 
 export const couponCartCheckoutValidationRequestSchema = checkoutCartInputSchema.pick({
   lines: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });
@@ -765,10 +768,11 @@ export const simulatePurchaseInputSchema = z.object({
   email: z.string().email(),
   productId: z.string().min(1),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
-  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
+  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).refine(storableText).optional(),
   billing: billingDataSchema.optional(),
   invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
@@ -2889,6 +2893,9 @@ export const API_PATHS = {
   organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
   organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
   tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationWorkspaceSourceSet: API_ROUTES.organizationWorkspaceSourceSet.path,
+  tenantConfigSources: API_ROUTES.tenantConfigSources.path,
+  tenantConfigSourceSet: API_ROUTES.tenantConfigSourceSet.path,
   organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
   organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
   organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,

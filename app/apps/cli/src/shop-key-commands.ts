@@ -669,6 +669,7 @@ const couponQuery = (options: z.output<typeof couponListSchema>) => contractInpu
 
 const couponCreateSchema = keyOnlySchema.extend({
   code: z.string(),
+  mode: z.string().optional(),
   kind: z.string(),
   value: positiveIntSchema,
   currency: z.string().optional(),
@@ -690,7 +691,10 @@ const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
     kind: options.kind,
     value: options.value,
     ...(options.currency === undefined ? {} : { currency: options.currency }),
-    scope: options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products },
+    scope: {
+      ...(options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+    },
     appliesTo: options.appliesTo,
     ...(options.recurringDuration === undefined ? {} : { recurringDuration: options.recurringDuration }),
     ...(options.startsAt === undefined ? {} : { startsAt: options.startsAt }),
@@ -702,7 +706,7 @@ const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
 
 const couponDiscount = (coupon: ShopCoupon): string => coupon.kind === 'percent'
   ? `${String(coupon.value)}% off`
-  : `${String(coupon.value)} minor units of ${coupon.currency === null ? 'no currency' : terminalSafeText(coupon.currency)} off`;
+  : `${String(coupon.value)} minor units of ${coupon.currency === null ? 'no currency' : terminalSafeText(coupon.currency)} off${coupon.scope.mode === 'per_unit' ? ' each eligible unit (capped at its price)' : ''}`;
 
 const couponReach = (coupon: ShopCoupon): string =>
   coupon.appliesTo === 'one_time' ? 'one-time purchases' : `${coupon.appliesTo === 'both' ? 'one-time purchases and ' : ''}subscriptions (${coupon.recurringDuration})`;
@@ -1304,6 +1308,7 @@ export const registerShopKeyCommands = (
     .requiredOption('--kind <kind>', 'percent or amount')
     .requiredOption('--value <integer>', 'the percent (1-100), or the amount in minor units of the currency, e.g. 2500 for 25.00')
     .option('--currency <code>', 'the currency of an amount discount, e.g. PLN')
+    .option('--mode <mode>', 'whole_order (default) or per_unit; fixed amounts only; per_unit requires --applies-to one_time')
     .option('--all-products', 'the discount applies to every product, including products added later; give this or --products')
     .option('--products <ids...>', 'limit the discount to these products (at most 50); give this or --all-products; this command does not accept a value starting with "-"')
     .requiredOption('--applies-to <kind>', 'one_time, recurring or both')

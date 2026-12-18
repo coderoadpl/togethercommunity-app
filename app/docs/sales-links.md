@@ -19,12 +19,19 @@ item in one offer, and sells only the digital item through another offer. Both
 links use the same underlying products. Orders retain the originating sales-link
 identifier, allowing staff to distinguish the two purchase paths.
 
-Activation requires published products in one currency with active one-time
-non-imported prices (exactly one per product) and resolved VAT rates. Recurring membership purchases remain on their
-existing checkout path. Publication changes are checked again when an offer is
-read or checkout begins. Delete is available only before the first paid order;
-after payment, deactivate instead. Refunded orders still preserve that history.
-Edits use a revision check so one editor cannot silently overwrite another.
+Activation requires published products with active non-imported one-time prices
+and resolved VAT rates. Keep at most one active one-time price per currency:
+selection refuses duplicates in the selected currency, not duplicates in other
+currencies. A link can expose PLN, EUR and USD prices independently; a buyer
+selects a currency with `?currency=EUR`, and every selected line must have exactly
+one matching price. Without a requested currency, one-price products keep their
+existing default and several prices prefer the product base currency only when it
+is unambiguous. The link still requires one common currency for the selected
+lines. Recurring membership purchases remain on their existing checkout path.
+Publication changes are checked again when an offer is read or checkout begins.
+Delete is available only before the first paid order; after payment, deactivate
+instead. Refunded orders still preserve that history. Edits use a revision check
+so one editor cannot silently overwrite another.
 
 ## Catalogue variants
 
@@ -310,7 +317,14 @@ items, how they are delivered, and a caption with net, VAT rate and VAT amount.
 A coupon code given in the offer URL as `?code=<code>` is validated server-side,
 previewed on the offer page as the discount, the amount to pay and the lowest
 price of the preceding 30 days, and applied on the Stripe session as a promotion
-code. Buyers cannot type a code on the Stripe page (`allow_promotion_codes`
+code for the legacy whole-order and percentage paths. A fixed coupon with
+`scope.mode: "per_unit"` is one-time only: the preview uses the actual selected
+product quantities, caps the discount at each eligible unit's gross price, and
+allows a mixed selection when at least one eligible unit has a price above
+zero. Delivery remains at
+its configured price. The direct Stripe handoff creates the checkout-specific
+one-off Stripe coupon described in [Payments](payments.md), while a per-unit
+coupon that needs the Together page is calculated there with the same rules. Buyers cannot type a code on the Stripe page (`allow_promotion_codes`
 stays off; Stripe rejects it together with an applied promotion). An unknown,
 archived, expired, exhausted or out-of-scope code, or one longer than the
 100-character coupon code limit, shows "Coupon cannot be applied." and checkout
@@ -336,8 +350,10 @@ POST still applies the code together with the Stripe-page disclosure.
 If any included product has purchase consent checkboxes configured, the offer
 uses the existing Together checkout at `?checkout=together`. Attached marketing
 consents are combined across all products. Its existing billing fields and
-coupons remain available; a product-scoped coupon must cover every included
-product. Success and cancellation return to the Together page without restarting
+coupons remain available; a product-scoped whole-order or percentage coupon
+must cover every included product. A fixed per-unit coupon may instead cover
+only the eligible units in a mixed selection. Success and cancellation return
+to the Together page without restarting
 the automatic handoff.
 
 On that Together page Stripe collects the terms acceptance and, unless Together
@@ -463,6 +479,22 @@ as Studio. `orders issue <orderId> <productId> [--count <n>]` records a physical
 with the same workspace scope, capabilities and payment checks.
 
 ## Rollout
+
+This feature adds no SQL migration: `scope` is existing JSONB. The release-class
+rules classify SQL migrations and do not prove compatibility for a JSON shape
+extension. During a rollback, the baseline coupon reader's non-strict scope
+schema strips the unknown `mode` key and therefore reads a stored per-unit
+coupon as a legacy whole-order coupon; that is a semantic downgrade, not
+behavior-preserving compatibility. Baseline strict proposal/review readers do
+not describe the new mode, and a proposal carrying it must be stopped rather
+than treated as an ordinary whole-order proposal. Before rollback, stop new
+per-unit checkouts, keep the current webhook version until all affected sessions
+have completed or expired, and archive the affected coupons before restoring
+older servers. A per-unit Checkout Session expires no later than its coupon's
+one-hour redemption deadline; the provider coupon object is not deleted. Do not mix old and new servers
+while active per-unit coupons exist. Already paid orders keep their stored
+aggregate amounts and coupon uses. No provider coupon deletion is part of
+rollback.
 
 Keep sales links inactive until every server and webhook worker has finished
 rolling out the bundle-aware release. An older release ignores the checkout

@@ -9,7 +9,6 @@ import {
   memberTombstone,
   ok,
   validation,
-  tenantSettingsSchema,
   shippingRatesSchema,
 } from '#core/domain/index.js';
 import type {
@@ -1303,6 +1302,21 @@ describe('product price history repository', () => {
     expect(lowest).toBe(9900);
   });
 
+  it('compares replacement history only within the selected price currency', async () => {
+    await createProductRepository(db).create(ACME, product({ id: 'prod-currency-history', tenantId: ACME, priceCents: 9900, createdAt: '1998-07-01T00:00:00.000Z' }));
+    const prices = createProductPriceRepository(db);
+    for (const [id, currency, amountCents] of [['pln-old', 'PLN', 9900], ['pln-new', 'PLN', 14900], ['eur-old', 'EUR', 100], ['eur-new', 'EUR', 500], ['usd', 'USD', 25]] as const) {
+      await prices.create(ACME, price({ id: `price-currency-history-${id}`, tenantId: ACME, productId: 'prod-currency-history',
+        kind: 'one_time', interval: null, currency, amountCents, createdAt: '1998-07-17T00:00:00.000Z' }));
+    }
+    const history = createProductPriceHistoryRepository(db);
+    const query = { productId: 'prod-currency-history', since: '1998-06-27T00:00:00.000Z', through: '1998-07-27T23:59:59.999Z' };
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-currency-history-eur-new', currentAmountCents: 500 })).toBe(100);
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-currency-history-pln-new', currentAmountCents: 14900 })).toBe(9900);
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-currency-history-usd', currentAmountCents: 25 })).toBe(25);
+    expect(await history.lowestSince(GLOBEX, { ...query, priceId: 'price-currency-history-eur-new', currentAmountCents: 500 })).toBe(500);
+  });
+
   it('timestamps a price update when the change becomes effective', async () => {
     await db.insert(productPrices).values({
       id: 'price-omnibus-update',
@@ -2051,16 +2065,17 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.claim(ACME, event, lease)).toBe('claimed');
     expect(await repo.claim(ACME, event, lease)).toBe('in_progress');
     expect(await repo.claim(ACME, { ...event, id: 'evt-2' }, lease)).toBe('in_progress');
+    await expect(repo.finalize(ACME, event.id, lease.workerId, () => lease.leaseExpiresAt)).rejects.toThrow('Payment event claim is no longer held');
     const reclaimed = {
       workerId: 'worker-2',
       now: '1998-07-14T10:06:00.000Z',
       leaseExpiresAt: '1998-07-14T10:11:00.000Z',
     };
     expect(await repo.claim(ACME, event, reclaimed)).toBe('claimed');
-    await repo.finalize(ACME, event.id, lease.workerId, reclaimed.now);
+    await expect(repo.finalize(ACME, event.id, lease.workerId, () => reclaimed.now)).rejects.toThrow('Payment event claim is no longer held');
     await repo.release(ACME, event.id, lease.workerId);
     expect(await repo.claim(ACME, event, reclaimed)).toBe('in_progress');
-    await repo.finalize(ACME, event.id, reclaimed.workerId, reclaimed.now);
+    await repo.finalize(ACME, event.id, reclaimed.workerId, () => reclaimed.now);
     expect(
       await repo.claim(ACME, event, {
         ...reclaimed,
@@ -2100,7 +2115,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
 
     expect(await repo.claim(ACME, completed, lease)).toBe('claimed');
     expect(await repo.claim(ACME, { ...completed, id: 'evt-cs-2' }, lease)).toBe('in_progress');
-    await repo.finalize(ACME, completed.id, lease.workerId, NOW);
+    await repo.finalize(ACME, completed.id, lease.workerId, () => NOW);
     expect(await repo.claim(ACME, { ...completed, id: 'evt-cs-2' }, lease)).toBe('processed');
     expect(
       await repo.claim(GLOBEX, { ...completed, id: 'evt-cs-3', tenantId: GLOBEX }, lease),
@@ -2135,16 +2150,13 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       });
       const tenant = await createTenantRepository(db).findById(ACME);
       if (tenant === null) throw new Error('Missing test tenant');
-      const settings = tenantSettingsSchema.parse({
-        name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null,
-        termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
-      });
       const transaction = createPaymentTransactionPort(db);
       const captures = createCheckoutConsentCaptureRepository(db);
       await captures.create(ACME, {
         id: eventId, createdAt: NOW,
         capture: {
-          termsAccepted: true, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
+          termsAccepted: true, termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
+          selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
           collectedAt: NOW, confirmationBaseUrl: 'https://acme.example/marketing/confirm',
         },
       });
@@ -2155,7 +2167,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         expect(claimed).toBe('claimed');
         const result = await transaction.run(async (repositories) => {
           await repositories.orders.create(ACME, paidOrder);
-          await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, NOW);
+          await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, () => NOW);
           if (fail && failurePoint === 'before-consent') throw new Error('Consent processing interrupted');
           const consent = await recordFulfilledCheckoutConsents(tenant, {
             id: eventId, type: event.type, objectId: eventId,
@@ -2168,7 +2180,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
             },
           }, paidOrder, {
             consentTokens: { nextToken: () => `token-${eventId}-${++sequence}` },
-            tenants: { ...createTenantRepository(db), findSettings: async () => settings },
+            tenants: createTenantRepository(db),
             ids: { nextId: () => `${eventId}-${++sequence}` }, clock: { nowIso: () => NOW },
             marketing: { definitions },
             checkoutConsentCaptures: captures,
@@ -2277,7 +2289,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     };
     expect(await transaction.run(async (repositories) => {
       await repositories.orders.create(ACME, paidOrder);
-      await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, NOW);
+      await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, () => NOW);
       const result = await repositories.consentTransaction.run(async (nested) => {
         await nested.consents.record(ACME, consent);
         return err(validation('Marketing definition is unavailable'));
@@ -2483,7 +2495,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         ACME,
         claimedEvent.id,
         claimLease.workerId,
-        NOW,
+        () => NOW,
       );
       await transactionDeps.enrollmentTransaction.run(async (nestedDeps) => {
         await nestedDeps.members.create(ACME, nestedMember);

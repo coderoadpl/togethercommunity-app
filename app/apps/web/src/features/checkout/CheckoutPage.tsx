@@ -27,7 +27,7 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
+import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, resolveSellableOneTimePrice, SALES_LINK_VARIANT_PARAM, SUPPORTED_CURRENCIES, currencyParameterSchema, supportedCurrencySchema } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
@@ -127,10 +127,12 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const t = useTranslations();
   const { language } = useLanguage();
   const search = new URLSearchParams(window.location.search);
+  const currencyQuery = currencyParameterSchema.safeParse(search.getAll('currency'));
+  const requestedCurrency = currencyQuery.success ? currencyQuery.data : undefined;
   const [checkoutStatus, setCheckoutStatus] = useState(() => search.get('status'));
   const statusPage = checkoutStatus === 'success' || checkoutStatus === 'cancelled';
   const singleOffer = useQuery({ ...actions.checkoutOffer(productRef), enabled: !statusPage && salesLinkSlug === undefined });
-  const bundleOffer = useQuery({ ...actions.salesLinks.publicOffer(salesLinkSlug ?? '', search.getAll(SALES_LINK_VARIANT_PARAM)), enabled: !statusPage && salesLinkSlug !== undefined });
+  const bundleOffer = useQuery({ ...actions.salesLinks.publicOffer(salesLinkSlug ?? '', search.getAll(SALES_LINK_VARIANT_PARAM), requestedCurrency), enabled: !statusPage && salesLinkSlug !== undefined });
   const offer = salesLinkSlug === undefined ? singleOffer : bundleOffer;
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const returnParam = salesLinkSlug === undefined ? search.get(CHECKOUT_RETURN_PARAM) : null;
@@ -204,6 +206,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     const search = new URLSearchParams(window.location.search);
     const params = attributionToSearchParams(attributionFromSearchParams(search));
     if (search.get('checkout') === 'together') params.set('checkout', 'together');
+    const currency = supportedCurrencySchema.safeParse(search.get('currency')).data;
+    if (currency !== undefined) params.set('currency', currency);
     const code = search.get('code');
     if (code) params.set('code', code);
     if (search.get('test_purchase') === '1') params.set('test_purchase', '1');
@@ -236,8 +240,26 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ? offerProduct?.compliance == null ? [] : [{ productId: offerProduct.id, title: offerProduct.title, coverUrl: offerProduct.coverUrl, compliance: offerProduct.compliance }]
     : (bundle?.lines ?? []).flatMap((line) => line.compliance == null ? [] : [{ productId: line.productId, title: line.name, coverUrl: line.coverUrl, compliance: line.compliance }]);
   const multiProduct = (bundle?.lines.length ?? 0) > 1;
-  const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? product?.prices[0] ?? null;
-  const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
+  const oneTimePrices = product?.prices.filter((price) => price.kind === 'one_time') ?? [];
+  const currencyPrices = salesLinkSlug === undefined
+    ? SUPPORTED_CURRENCIES.flatMap((currency) => {
+      const resolution = resolveSellableOneTimePrice(oneTimePrices, currency);
+      return resolution.kind === 'selected' ? [resolution.price] : [];
+    })
+    : (bundle?.prices ?? []).filter((price) => supportedCurrencySchema.safeParse(price.currency).success).map((price) => ({ id: price.currency, currency: price.currency, amountCents: price.totalCents }));
+  const currencySwitch = currencyPrices.length > 1 && (salesLinkSlug !== undefined ||
+    (oneTimePrices.length === product?.prices.length && currencyPrices.length === oneTimePrices.length));
+  const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
+  const defaultPrice = requestedCurrency === undefined
+    ? product?.prices[0]
+    : defaultResolution.kind === 'selected' ? defaultResolution.price : undefined;
+  const chosenPrice = product?.prices.find((price) => price.id === selectedPriceId);
+  const selectedPrice = (chosenPrice !== undefined && (requestedCurrency === undefined || chosenPrice.currency === requestedCurrency) ? chosenPrice : defaultPrice) ?? null;
+  const priceBlocked = salesLinkSlug === undefined && requestedCurrency !== undefined && selectedPrice === null;
+  const priceBlockedReason = !priceBlocked ? null : defaultResolution.kind === 'ambiguous' ? t.checkout.priceSelectionRequired : t.checkout.currencyUnavailable;
+  const priceOptions = requestedCurrency !== undefined && oneTimePrices.length === product?.prices.length
+    ? oneTimePrices.filter((price) => price.currency === requestedCurrency) : product?.prices ?? [];
+  const selectedAmountCents = priceBlocked ? 0 : selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const personalization = usePersonalizations(salesLinkSlug === undefined ? offerProduct === undefined || selectedPrice?.kind === 'recurring' ? [] : [{ productId: offerProduct.id, name: offerProduct.title, personalization: offerProduct.personalization }] : bundle?.lines ?? []);
   const shippingRequired = salesLinkSlug === undefined
     ? singleOffer.data?.products.find((candidate) => candidate.id === productId)?.deliveryMethod === 'shipping'
@@ -249,11 +271,19 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       if (couponNeedsEmail(error)) setCouponEmailRequested(true);
     },
   });
-  const appliedCoupon = !testEnabled && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
+  const couponValidatedFor = (couponValidation.variables?.variantSelections ?? []).map(formatSalesLinkVariantParam).sort().join('&');
+  const variantKey = variantSelections.map(formatSalesLinkVariantParam).sort().join('&');
+  const appliedCoupon = !testEnabled && !priceBlocked && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
+    && couponValidatedFor === variantKey
     && couponValidation.variables.priceId === selectedPrice?.id
     && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
+    && couponValidation.data.breakdown.currency === (selectedPrice?.currency ?? requestedCurrency ?? product?.currency ?? '')
+    && couponValidation.data.breakdown.originalCents === selectedAmountCents
     ? couponValidation.data : undefined;
   const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
+  const resetCouponOnRefusal = (error: unknown) => {
+    if (error instanceof ApiError && ['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
+  };
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
@@ -264,6 +294,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       setPurchaseComplete(true);
       setMagicLinkUrl(data.magicLink?.url ?? null);
     },
+    onError: resetCouponOnRefusal,
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -273,13 +304,14 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ...actions.createCheckoutSession,
     onSuccess: (data) => window.location.assign(data.url),
     onError: (error) => {
-      if (error instanceof ApiError && ['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
+      resetCouponOnRefusal(error);
       if (!stripeTermsRefused(error) || termsOnPageFallback) return;
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);
     },
   });
-  const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
+  const selectedCurrency = selectedPrice?.currency ?? requestedCurrency ?? product?.currency ?? '';
+  const checkoutCurrency = requestedCurrency;
   const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
   const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
   const payableCents = productsPayableCents + deliveryCents;
@@ -304,9 +336,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const couponEmail = signedInEmail ?? (emailMattersForCoupon ? typedEmail : undefined);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
-  const autoValidationKey = `${couponEmail ?? ''}|${selectedPrice?.id ?? ''}`;
+  const autoValidationKey = `${couponEmail ?? ''}|${selectedPrice?.id ?? ''}|${selectedCurrency}|${String(selectedAmountCents)}|${JSON.stringify(variantSelections)}`;
   const rememberedCode = autoCouponCode !== '' && couponCode === autoCouponCode;
-  const autoValidationDue = rememberedCode &&
+  const autoValidationDue = currencyQuery.success && !priceBlocked && rememberedCode &&
     (!emailMattersForCoupon || typedEmail !== undefined) && autoValidatedFor !== autoValidationKey;
   const discardCouponResult = () => {
     couponValidation.reset();
@@ -320,6 +352,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       setAutoValidatedFor(autoValidationKey);
       couponValidation.mutate({
         productId,
+        ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
         ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
         ...(variantSelections.length === 0 ? {} : { variantSelections }),
         ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
@@ -328,10 +361,11 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [autoCouponCode, autoValidationDue, autoValidationKey, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
+  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
 
   const purchaseRequest = () => ({
     productId,
+    ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
     ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
     ...(variantSelections.length === 0 ? {} : { variantSelections }),
     language,
@@ -379,7 +413,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     state: checkoutState,
     delivery,
     checkLocker,
-    ready: !couponResolving && delivery.status !== 'incomplete' && !personalization.blocked,
+    ready: currencyQuery.success && !priceBlocked && !couponResolving && delivery.status !== 'incomplete' && !personalization.blocked,
     requestKey: JSON.stringify({ email: buyerEmail ?? email, payableCents, currency: selectedCurrency, testEnabled, stripeConfigured, request: purchaseRequest() }),
     proceed,
   });
@@ -393,6 +427,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   if (togetherCheckout) retryParams.set('checkout', 'together');
   const retryCouponCode = search.get('code');
   if (retryCouponCode !== null && retryCouponCode !== '') retryParams.set('code', retryCouponCode);
+  if (requestedCurrency !== undefined) retryParams.set('currency', requestedCurrency);
   if (returnParam !== null) retryParams.set(CHECKOUT_RETURN_PARAM, returnParam);
   for (const value of search.getAll(SALES_LINK_VARIANT_PARAM)) retryParams.append(SALES_LINK_VARIANT_PARAM, value);
   const retryUrl = `${window.location.pathname}${retryParams.size === 0 ? '' : `?${retryParams.toString()}`}`;
@@ -412,6 +447,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     gutters: 'tight',
     footer: socialFooter,
   } as const;
+
+  if (!currencyQuery.success && checkoutStatus !== 'success') return <FocusCard {...frame} eyebrow={t.checkout.orderEyebrow}><Alert severity="error">{t.checkout.invalidCurrency}</Alert></FocusCard>;
 
   if (checkoutStatus === 'success') {
     const subscriptionSuccess = new URLSearchParams(window.location.search).get('purchase_kind') === 'subscription';
@@ -628,9 +665,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const pending = simulatePurchase.isPending || checkoutSession.isPending || lockerHold.holding;
   const paymentUnavailable = payableCents > 0 && !stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled;
   const testModeFreeOrder = testEnabled && payableCents === 0;
-  const payDisabled = soldOut || pending || testSession.isPending || delivery.status === 'incomplete' ||
+  const payDisabled = priceBlocked || soldOut || pending || testSession.isPending || delivery.status === 'incomplete' ||
     personalization.blocked || couponResolving || testModeFreeOrder || paymentUnavailable;
-  const payBlockedReason = soldOut || pending ? null
+  const payBlockedReason = priceBlockedReason !== null ? priceBlockedReason : soldOut || pending ? null
     : delivery.status === 'incomplete' ? delivery.missing === 'rate' ? t.checkout.payBlockedDelivery
       : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
         : delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected : t.checkout.payBlockedLocker
@@ -639,7 +676,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
           : couponResolving ? t.checkout.payBlockedCoupon
             : testModeFreeOrder ? t.checkout.testModeCouponBlocked
               : null;
-  const payLabel = soldOut ? t.checkout.soldOut
+  const payLabel = priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
+    : soldOut ? t.checkout.soldOut
     : payableCents === 0 ? pending ? t.checkout.freePending : t.checkout.freeOrderIdle
       : stripeConfigured ? checkoutSession.isPending || lockerHold.holding ? t.checkout.payPending : t.checkout.goToPayment({ price: formattedPayable })
         : simulatePurchase.isPending || lockerHold.holding ? t.checkout.submitPending : t.checkout.payIdle({ price: formattedPayable });
@@ -649,7 +687,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     : simulatedPrimary ? t.checkout.simulatedPaymentNote : null;
   const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null ||
     priceBreakdown.lines.length > 1;
-  const couponOffered = selectedAmountCents > 0 || couponCode.trim() !== '';
+  const couponOffered = !priceBlocked && (selectedAmountCents > 0 || couponCode.trim() !== '');
   const removeCoupon = () => {
     dispatchCheckout({ type: 'couponCodeChanged', couponCode: '' });
     discardCouponResult();
@@ -709,7 +747,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             })() : null}
             <CheckoutSummaryRow
               items={t.checkout.itemCount({ count: bundle?.lines.length ?? 1 })}
-              total={formatOfferPrice(payableCents, selectedCurrency, language, t.common.free)}
+              total={priceBlocked ? '—' : formatOfferPrice(payableCents, selectedCurrency, language, t.common.free)}
               detailsLabel={t.checkout.summaryDetails}
               detailsShortLabel={t.checkout.summaryDetailsShort}
             >
@@ -728,7 +766,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                   {product.vatRate == null ? null : (
                     <Typography variant="body2" color="text.secondary">{t.salesLinks.vatRate}: {product.vatRate === 'exempt' ? t.salesLinks.exempt : `${product.vatRate}%`}{product.vatExemptionBasis ? ` · ${product.vatExemptionBasis}` : ''}</Typography>
                   )}
-                  <CheckoutPriceBreakdown {...priceBreakdown} />
+                  {priceBlocked ? null : <CheckoutPriceBreakdown {...priceBreakdown} />}
                 </Stack>
               ) : (
                 <Stack useFlexGap spacing="1rem">
@@ -743,7 +781,11 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             <CheckoutVariantGroup>
               <Stack useFlexGap spacing="0.4rem">
                 <Typography variant="body2" color="text.secondary">{t.productVariants.offerLabel}</Typography>
-                <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} />
+                <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} hrefFor={(variant) => {
+                  const params = attributionToSearchParams(attributionFromSearchParams(search));
+                  if (requestedCurrency !== undefined) params.set('currency', requestedCurrency);
+                  return `/checkout/${encodeURIComponent(variant.slug)}${params.size === 0 ? '' : `?${params}`}`;
+                }} />
               </Stack>
             </CheckoutVariantGroup>
           )}
@@ -759,19 +801,55 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
               </Stack>
             </CheckoutVariantGroup>
           )}
-          {product.prices.length > 1 ? (
+          {currencySwitch ? (
+            <FormControl>
+              <FormLabel id="checkout-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
+              <RadioGroup
+                aria-labelledby="checkout-currency-choice"
+                value={selectedCurrency}
+                onChange={(event) => {
+                  const params = new URLSearchParams(window.location.search);
+                  params.set('currency', event.target.value);
+                  if (salesLinkSlug !== undefined) {
+                    params.delete(SALES_LINK_VARIANT_PARAM);
+                    for (const selection of variantSelections) params.append(SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(selection));
+                  }
+                  window.location.assign(`${window.location.pathname}?${params.toString()}`);
+                }}
+              >
+                {currencyPrices.map((price) => (
+                  <CheckoutPriceOption key={price.id} variant="outlined" selected={price.currency === selectedCurrency} sx={{ px: '0.75rem', my: '0.3rem' }}>
+                    <FormControlLabel
+                      value={price.currency}
+                      control={<Radio />}
+                      label={`${price.currency} — ${formatOfferPrice(price.amountCents, price.currency, language, t.common.free)}`}
+                      data-testid={`checkout-currency-${price.currency}`}
+                    />
+                  </CheckoutPriceOption>
+                ))}
+              </RadioGroup>
+            </FormControl>
+          ) : null}
+          {priceOptions.length > 0 && !currencySwitch && (product.prices.length > 1 || priceBlocked) ? (
             <FormControl>
               <FormLabel id="checkout-price-choice">{t.checkout.priceChoiceLabel}</FormLabel>
               <RadioGroup
                 aria-labelledby="checkout-price-choice"
                 value={selectedPrice?.id ?? ''}
                 onChange={(event) => {
+                  const price = product.prices.find((candidate) => candidate.id === event.target.value);
+                  if (requestedCurrency !== undefined && price !== undefined) {
+                    const params = new URLSearchParams(window.location.search);
+                    if (supportedCurrencySchema.safeParse(price.currency).success) params.set('currency', price.currency);
+                    else params.delete('currency');
+                    window.history.replaceState(null, '', `${window.location.pathname}?${params}`);
+                  }
                   dispatchCheckout({ type: 'priceSelected', priceId: event.target.value });
                   if (appliedCoupon !== undefined) setAutoCouponCode(couponCode);
                   discardCouponResult();
                 }}
               >
-                {product.prices.map((price) => (
+                {priceOptions.map((price) => (
                   <CheckoutPriceOption
                     key={price.id}
                     variant="outlined"
@@ -793,7 +871,20 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
               </RadioGroup>
             </FormControl>
           ) : null}
-          {shippingRequired ? (
+          {priceBlocked && !currencySwitch && priceOptions.length === 0 ? (
+            <Button
+              variant="text"
+              data-testid="checkout-currency-reset"
+              onClick={() => {
+                const params = new URLSearchParams(window.location.search);
+                params.delete('currency');
+                window.location.assign(`${window.location.pathname}?${params.toString()}`);
+              }}
+            >
+              {t.checkout.currencyChoiceLabel}
+            </Button>
+          ) : null}
+          {shippingRequired && !priceBlocked ? (
             <DeliveryStep
               rates={shippingRates}
               unlockedRateIds={unlockedRateIds}
@@ -855,18 +946,25 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                     dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
                     discardCouponResult();
                   }}
-                  onApply={() => couponValidation.mutate({
-                    productId,
-                    ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
-                    ...(variantSelections.length === 0 ? {} : { variantSelections }),
-                    ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
-                    ...(couponEmail === undefined ? {} : { email: couponEmail }),
-                    couponCode,
-                  })}
+                  onApply={() => {
+                    if (priceBlocked) return;
+                    setAutoCouponCode(couponCode);
+                    setAutoValidatedFor(autoValidationKey);
+                    couponValidation.mutate({
+                      productId,
+                      ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
+                      ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
+                      ...(variantSelections.length === 0 ? {} : { variantSelections }),
+                      ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
+                      ...(couponEmail === undefined ? {} : { email: couponEmail }),
+                      couponCode,
+                    });
+                  }}
                   validation={{ ...couponValidation, data: appliedCoupon }}
                   currency={selectedCurrency}
                   language={language}
                   recurring={selectedPrice?.kind === 'recurring'}
+                  showLowestPrice={appliedCoupon?.breakdown.currency === selectedCurrency}
                   variant="row"
                   onRemove={removeCoupon}
                 >
@@ -910,7 +1008,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
               <Button
                 type="button"
                 variant="outlined"
-                disabled={soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
+                disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
                 onClick={simulate}
               >
                 {payableCents === 0

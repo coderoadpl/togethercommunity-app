@@ -86,13 +86,17 @@ at all.
   one commit.
 - Source refusals and their resolution take the same transaction-scoped advisory
   lock keyed by workspace and exact event id before reading or writing rejection
-  state. The source-admission mode lock precedes this event lock. Refusal reads
-  the mode-prefixed processed-event row without locking it; a terminal processed
-  event creates no refusal. Claim and finalization transactions finish before
-  the separate outcome-resolution transaction takes the event lock. Thus no
-  path holds the event lock while waiting for a claim-row lock, or takes a mode
-  lock after the event lock: the two lock orders cannot form a cycle. Resolution
-  also runs for consumed and duplicate deliveries, not every ignored event.
+  state. The single lock order is mode lock, workspace claim row, event lock,
+  then rejection row. Refusal reads the mode-prefixed processed-event row without
+  locking it; a terminal processed event creates no refusal. Claim and finalization
+  transactions finish before the separate outcome-resolution transaction takes the
+  event lock. Ordinary rejection recording takes that event lock in its own
+  transaction before its upsert; nested recording from a refusal re-enters the
+  same transaction-scoped advisory lock on the same connection, which PostgreSQL
+  permits without a second conflicting wait. No path holds the event lock while
+  waiting for a claim-row lock or takes a mode lock after the event lock, so no
+  cycle exists. Resolution also runs for consumed and duplicate deliveries, not
+  every ignored event.
 - Purchase smoke checkouts are the explicit lock-across-provider exception:
   `PurchaseSmokeTransaction.run` takes the smoke fixture advisory lock, re-reads
   the calling key, and writes the consent

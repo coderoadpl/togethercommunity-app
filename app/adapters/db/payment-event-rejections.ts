@@ -31,8 +31,9 @@ const lockRejection = async (tx: Db, tenantId: string, eventId: string): Promise
 };
 
 export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejectionRepository => ({
-  record: async (tenantId, { seenAt, ...rejection }) => {
-    const [row] = await db.insert(paymentEventRejections)
+  record: async (tenantId, { seenAt, ...rejection }) => db.transaction(async (tx) => {
+    await lockRejection(tx, tenantId, rejection.eventId);
+    const [row] = await tx.insert(paymentEventRejections)
       .values({ tenantId, ...rejection, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null })
       .onConflictDoUpdate({
         target: [paymentEventRejections.tenantId, paymentEventRejections.eventId],
@@ -50,7 +51,7 @@ export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejec
       .returning();
     if (row === undefined) throw new Error('Payment event rejection upsert returned no row');
     return toRejection(row);
-  },
+  }, { isolationLevel: 'read committed' }),
   recordSourceRefusal: async (tenantId, rejection, mode) => {
     await db.transaction(async (tx) => {
       await lockRejection(tx, tenantId, rejection.eventId);

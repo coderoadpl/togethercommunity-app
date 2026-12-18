@@ -19,6 +19,27 @@ const rejection = (eventId: string, seenAt: string, reasonMessage = 'Checkout sn
   seenAt,
 });
 
+const holding = async (url: string, statements: (client: pg.Client) => Promise<void>) => {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  await client.query('begin');
+  await statements(client);
+  return {
+    commit: async () => { await client.query('commit'); await client.end(); },
+  };
+};
+
+const lockQueue = async (url: string): Promise<number> => {
+  const observer = new pg.Client({ connectionString: url });
+  await observer.connect();
+  try {
+    const result = await observer.query<{ count: number }>("select count(*)::int as count from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()");
+    return result.rows[0]?.count ?? 0;
+  } finally {
+    await observer.end();
+  }
+};
+
 beforeAll(async () => {
   database = await createTestDatabase('together_payment_event_rejections', baseDatabaseUrl);
   await database.db.insert(tenants).values([
@@ -78,6 +99,27 @@ describe('payment event rejection repository', () => {
     expect(await repository.listUnresolved('tenant-acme', 10)).toEqual([]);
     const [row] = await database.db.select().from(paymentEventRejections);
     expect(new Date(row?.resolvedAt ?? '').toISOString()).toBe(now);
+  });
+
+  it('serializes ordinary recording before resolution for an existing event row', async () => {
+    const repository = createPaymentEventRejectionRepository(database.db);
+    await repository.record('tenant-acme', rejection('evt_existing', now));
+    const blocker = await holding(database.url, async (client) => {
+      await client.query('select 1 from payment_event_rejections where tenant_id = $1 and event_id = $2 for update', ['tenant-acme', 'evt_existing']);
+    });
+    const recording = repository.record('tenant-acme', rejection('evt_existing', '2026-11-20T11:00:00.000Z'));
+    let resolving: Promise<void> | undefined;
+    try {
+      await vi.waitFor(async () => expect(await lockQueue(database.url)).toBeGreaterThanOrEqual(1));
+      resolving = repository.resolve('tenant-acme', 'evt_existing', '2026-11-20T12:00:00.000Z');
+      await vi.waitFor(async () => expect(await lockQueue(database.url)).toBeGreaterThanOrEqual(2));
+    } finally {
+      await blocker.commit();
+      await Promise.all([recording, resolving ?? Promise.resolve()]);
+    }
+    const [row] = await database.db.select().from(paymentEventRejections).where(eq(paymentEventRejections.eventId, 'evt_existing'));
+    expect(row?.attempts).toBe(2);
+    expect(row?.resolvedAt === null ? null : new Date(row?.resolvedAt ?? '').toISOString()).toBe('2026-11-20T12:00:00.000Z');
   });
 
   it.each(['live', 'test'] as const)('deduplicates %s source refusals and leaves processed events and resolved records unchanged', async (mode) => {

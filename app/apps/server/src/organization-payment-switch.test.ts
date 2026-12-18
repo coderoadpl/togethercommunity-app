@@ -463,7 +463,8 @@ describe('switching the payment source end to end', () => {
     expect(ensureCouponPromotion).not.toHaveBeenCalled();
     expect(createCheckoutSession).not.toHaveBeenCalled();
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
-    expect(await switchSource(tenantId, 'organization', '2026-11-25T13:01:00.000Z')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource(tenantId, 'workspace')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
   });
 
   it('blocks a fresh payment source switch while direct checkout is waiting for its provider session', async () => {

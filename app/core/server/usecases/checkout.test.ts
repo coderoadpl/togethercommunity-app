@@ -1042,6 +1042,23 @@ it('marks the per-unit direct snapshot once, after the stock hold and before the
   expect(h.snapshots).toHaveLength(1);
 });
 
+it('marks the per-unit hosted snapshot once, after the stock hold and before the provider session', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const held = trackPrintedItem(h.deps);
+  const create = h.deps.payment.createCheckoutSession;
+  const seen: unknown[] = [];
+  h.deps.payment.createCheckoutSession = async (input) => {
+    seen.push({ modes: h.snapshots.map((snapshot) => snapshot.mode), reserved: held.stock.levels.get(tenant.id, 'physical-1')?.reserved });
+    return create(input);
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+  }, h.deps)).toMatchObject({ ok: true });
+  expect(seen).toEqual([{ modes: ['live'], reserved: 1 }]);
+  expect(h.snapshots).toHaveLength(1);
+});
+
 it('refuses a per-unit direct checkout whose stock is gone at reservation, with no snapshot or provider call', async () => {
   const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
   const stock = createStockRepositoryFake();

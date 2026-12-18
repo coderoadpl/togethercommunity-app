@@ -67,6 +67,7 @@ describe('CheckoutPage', () => {
     );
     renderCheckout('course-1');
     await screen.findByTestId('checkout-delivery');
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
     if (entry === 'prefilled') await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     if (entry === 'typed') {
       expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument();
@@ -76,6 +77,8 @@ describe('CheckoutPage', () => {
     }
     const radio = await screen.findByRole('radio', { name: new RegExp(`Invited collection.*${en.shipping.withCoupon}`, 'u') });
     expect(screen.getByText(en.shipping.couponDeliveryUnlocked)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    expect(radio).not.toBeChecked();
     await userEvent.click(radio);
     expect(radio).toBeChecked();
     await userEvent.click(screen.getByTestId('checkout-coupon-remove'));

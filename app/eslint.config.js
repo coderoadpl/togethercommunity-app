@@ -348,6 +348,7 @@ export default tseslint.config(
             { from: ['core-contract'], allow: ['core-domain', 'core-contract'] },
             { from: ['core-server'], allow: ['core-domain', 'core-server'] },
             { from: ['core-client'], allow: ['core-domain', 'core-contract', 'core-client'] },
+            { from: ['adapter-currency-rates'], allow: ['core-domain', 'core-server', 'adapter-currency-rates'] },
             {
               from: [
                 'adapter-db',
@@ -367,7 +368,6 @@ export default tseslint.config(
                 'adapter-storage',
                 'adapter-telemetry',
                 'adapter-personalisation',
-                'adapter-currency-rates',
               ],
               allow: [
                 'core-domain',
@@ -940,7 +940,7 @@ export default tseslint.config(
             { from: ['adapter-marketing'], allow: ['vitest'] },
             { from: ['adapter-shipx'], allow: ['node:fs', 'node:path', 'vitest', 'zod'] },
             { from: ['adapter-furgonetka'], allow: ['vitest'] },
-            { from: ['adapter-currency-rates'], allow: ['node:fs', 'node:path', 'vitest', 'zod'] },
+            { from: ['adapter-currency-rates'], allow: ['node:fs', 'vitest'] },
           ],
         },
       ],

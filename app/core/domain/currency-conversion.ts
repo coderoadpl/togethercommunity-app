@@ -3,15 +3,15 @@ import { z } from 'zod';
 import { SUPPORTED_CURRENCIES } from './product.js';
 import { err, ok, type Result } from './result.js';
 
-export const supportedCurrencySchema = z.enum(SUPPORTED_CURRENCIES);
+const supportedCurrencySchema = z.enum(SUPPORTED_CURRENCIES);
 
-export type SupportedCurrency = z.infer<typeof supportedCurrencySchema>;
+type SupportedCurrency = z.infer<typeof supportedCurrencySchema>;
 
-export const roundingModeSchema = z.enum(['cent', 'whole', 'ending_90', 'ending_99']);
+const roundingModeSchema = z.enum(['cent', 'whole', 'ending_90', 'ending_99']);
 
-export type RoundingMode = z.infer<typeof roundingModeSchema>;
+type RoundingMode = z.infer<typeof roundingModeSchema>;
 
-export type RateSource = 'nbp' | 'ecb';
+type RateSource = 'nbp' | 'ecb';
 
 export interface Rational {
   numerator: bigint;
@@ -50,12 +50,14 @@ export interface ConversionInput {
   rateEffectiveDate: string;
 }
 
-export interface ConversionResult {
+interface ConversionResult {
   targetAmountMinor: bigint;
   provenance: ConversionProvenance;
 }
 
-export const decimalStringSchema = z.string().regex(/^(0|[1-9]\d*)$/, 'Expected a non-negative decimal integer');
+const decimalStringSchema = z.string().regex(/^(0|[1-9]\d*)$/, 'Expected a non-negative decimal integer');
+
+const positiveDecimalStringSchema = z.string().regex(/^[1-9]\d*$/, 'Expected a positive decimal integer');
 
 const isRealCalendarDate = (value: string): boolean => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -64,8 +66,6 @@ const isRealCalendarDate = (value: string): boolean => {
 };
 
 const calendarDateSchema = z.string().refine(isRealCalendarDate, 'Expected a real calendar date');
-
-const positiveDecimalStringSchema = z.string().regex(/^[1-9]\d*$/, 'Expected a positive decimal integer');
 
 export const conversionProvenanceSchema = z.object({
   sourceAmountMinor: positiveDecimalStringSchema,
@@ -82,9 +82,9 @@ export const conversionProvenanceSchema = z.object({
   roundingMode: roundingModeSchema,
 });
 
-export type ConversionProvenance = z.infer<typeof conversionProvenanceSchema>;
+type ConversionProvenance = z.infer<typeof conversionProvenanceSchema>;
 
-export type ConversionRefusal =
+type ConversionRefusal =
   | { kind: 'unsupported_currency'; currency: string }
   | { kind: 'equal_currencies'; currency: string }
   | { kind: 'rate_direction_mismatch' }
@@ -97,7 +97,7 @@ export type ConversionRefusal =
   | { kind: 'result_below_one_minor_unit' }
   | { kind: 'result_above_maximum'; maximum: bigint };
 
-export type PublicationNormalizationError = { kind: 'malformed_publication' };
+type PublicationNormalizationError = { kind: 'malformed_publication' };
 
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const MAX_MARKUP_BPS = 10_000n;
@@ -105,6 +105,7 @@ const MAX_SIGNED_BIGINT = 9_223_372_036_854_775_807n;
 const MAX_EFFECTIVE_DATE_AGE_DAYS = 7;
 const MAX_FETCH_AGE_HOURS = 72;
 const WARSAW_TIME_ZONE = 'Europe/Warsaw';
+
 const isSupportedCurrency = (value: string): value is SupportedCurrency =>
   SUPPORTED_CURRENCIES.some((currency) => currency === value);
 
@@ -310,7 +311,7 @@ export const normalizePublication = (
   return ok(rates);
 };
 
-export interface RateFreshnessInput {
+interface RateFreshnessInput {
   effectiveDate: string;
   lastSuccessfulFetchAt: string;
   now: string;

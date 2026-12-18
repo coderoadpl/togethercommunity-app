@@ -146,7 +146,7 @@ const withFreeRate = (h: ReturnType<typeof harness>) => {
 
 describe('coupon-unlocked delivery', () => {
   it('refuses a preselected shipped checkout without accepted rate terms and releases its stock', async () => {
-    const h = harness();
+    const h = withCoupon(harness());
     const stock = createStockRepositoryFake();
     stock.track(tenant.id, accessory.id, 5);
     h.deps.stock = stock.repository;
@@ -157,6 +157,7 @@ describe('coupon-unlocked delivery', () => {
     const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: accessory.id, shipping: { rateId: 'courier' } }, withoutTerms, h.deps);
     expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
     expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
     expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
   });
 
@@ -172,12 +173,12 @@ describe('coupon-unlocked delivery', () => {
     h.deps.coupons.findByCode = async () => coupon;
     h.deps.couponRedemptions.counts = async () => ({ total: redemptions, member: 0 });
     h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [currentRate] });
-    h.deps.payment.ensureCouponPromotion = async () => {
+    h.deps.payment.ensureCouponPromotion = vi.fn(async () => {
       if (change === 'archived') coupon = { ...coupon, status: 'archived' };
       if (change === 'exhausted') redemptions = 1;
       if (change === 'expired') coupon = { ...coupon, endsAt: now };
       return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' });
-    };
+    });
     const reserve = stock.repository.reserve;
     stock.repository.reserve = async (tenantId, input) => {
       const held = await reserve(tenantId, input);
@@ -192,6 +193,8 @@ describe('coupon-unlocked delivery', () => {
     expect(h.calls).toEqual([]);
     expect(h.couponSessions).toEqual([]);
     expect(h.orders).toEqual([]);
+    expect(h.snapshots).toHaveLength(1);
+    expect(h.deps.payment.ensureCouponPromotion).toHaveBeenCalledTimes(change.startsWith('changed') ? 0 : 1);
     expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
   });
 

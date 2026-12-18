@@ -33,7 +33,6 @@ import {
   accessItemSchema,
   appError,
   cartLinesSchema,
-  currencySchema,
   supportedCurrencySchema,
   SUPPORTED_CURRENCIES,
   contactCampaignAudienceInputSchema,

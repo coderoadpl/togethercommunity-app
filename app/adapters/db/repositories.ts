@@ -3994,6 +3994,18 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  attachPaymentReferences: async (tenantId, orderId, references) => {
+    if (Object.keys(references).length === 0) return;
+    const additions = JSON.stringify(references);
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${additions}::jsonb || ${orders.providerObjectIds}` })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
+      ));
+  },
   markOrderPartiallyRefunded: async (tenantId, orderId) => {
     const rows = await db
       .update(orders)

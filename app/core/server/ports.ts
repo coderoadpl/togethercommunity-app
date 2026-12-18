@@ -1432,6 +1432,7 @@ export interface PaymentWebhookEvent {
     paymentStatus?: 'paid' | 'unpaid' | 'no_payment_required' | null;
     subscriptionId: string | null;
     paymentIntentId?: string | null;
+    chargeId?: string | null;
     invoiceId?: string | null;
     amountTotalCents?: number | null;
     discountTotalCents?: number | null;
@@ -2297,6 +2298,7 @@ export interface PaymentRefundRepository {
   ): Promise<Order[]>;
   markOrderRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
+  attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
 }
 
 export interface MemberSubscriptionRepository {

@@ -332,7 +332,14 @@ const toCheckoutSessionEvent = (
   },
 });
 
-const mostRecentInvoicePayment = (payments: ReturnType<typeof stripeInvoiceObjectSchema.parse>['payments']) =>
+type StripeInvoice = ReturnType<typeof stripeInvoiceObjectSchema.parse>;
+type InvoiceEnrichmentInput = Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1];
+
+const checkoutNeedsInvoicePayment = (session: PaymentWebhookEvent['checkoutSession']): boolean =>
+  session !== null && session.subscriptionId !== null && session.invoiceId != null && session.paymentIntentId == null &&
+  session.paymentStatus === 'paid';
+
+const mostRecentInvoicePayment = (payments: StripeInvoice['payments']) =>
   payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
@@ -688,6 +695,39 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     mode: 'live' | 'test';
     webhookEndpointId: string;
   }): boolean => endpoint.id === input.webhookEndpointId && organizationEndpointOwned(endpoint, input);
+
+  const retrieveInvoicePayments = async (invoiceId: string, input: InvoiceEnrichmentInput): Promise<Result<StripeInvoice, AppError>> => {
+    const message = 'Stripe invoice enrichment failed';
+    try {
+      const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
+      if (!client.ok) return err(appError(client.error.code, message));
+      const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.client.invoices.retrieve(invoiceId, { expand: ['payments'] }));
+      if (!retrieved.success || retrieved.data.id !== invoiceId || retrieved.data.payments == null) return err(internal(message));
+      return ok(retrieved.data);
+    } catch {
+      return err(internal(message));
+    }
+  };
+
+  const enrichCheckoutInvoicePayment = async (
+    event: PaymentWebhookEvent,
+    session: NonNullable<PaymentWebhookEvent['checkoutSession']>,
+    input: InvoiceEnrichmentInput,
+  ): Promise<Result<PaymentWebhookEvent, AppError>> => {
+    if (session.invoiceId == null || event.foreignTenant === true || session.metadata.tenantId !== input.tenantId ||
+      event.livemode !== (input.mode === 'live')) return ok(event);
+    const retrieved = await retrieveInvoicePayments(session.invoiceId, input);
+    if (!retrieved.ok) return retrieved;
+    const invoiceSubscription = idOrNull(retrieved.value.subscription) ?? idOrNull(retrieved.value.parent?.subscription_details?.subscription);
+    const paid = retrieved.value.payments?.data.some((entry) => entry.status === 'paid') === true;
+    if (!paid || invoiceSubscription !== session.subscriptionId) return ok(event);
+    const payment = mostRecentInvoicePayment(retrieved.value.payments);
+    return ok({ ...event, checkoutSession: {
+      ...session,
+      paymentIntentId: idOrNull(payment?.payment_intent),
+      chargeId: idOrNull(payment?.charge),
+    } });
+  };
 
   return {
     probeStripePermissions: async (input) => {
@@ -1103,7 +1143,12 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         event.type === 'checkout.session.async_payment_succeeded' ||
         event.type === 'checkout.session.async_payment_failed'
       ) {
-        return ok({ ...toCheckoutSessionEvent(event.id, event.type, event.data.object), ...tenantMetadata, livemode: event.livemode });
+        const mapped = toCheckoutSessionEvent(event.id, event.type, event.data.object);
+        return ok({
+          ...mapped, ...tenantMetadata, livemode: event.livemode,
+          ...(event.type !== 'checkout.session.async_payment_failed' && checkoutNeedsInvoicePayment(mapped.checkoutSession)
+            ? { invoiceNeedsPaymentLookup: true as const } : {}),
+        });
       }
       if (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed') {
         const invoice = stripeInvoiceObjectSchema.safeParse(object);
@@ -1150,6 +1195,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     },
     enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, invoice, ...bare }, input) => {
       const event = invoice === undefined ? bare : { ...bare, invoice };
+      if (event.checkoutSession !== null) {
+        return invoiceNeedsPaymentLookup === true ? enrichCheckoutInvoicePayment(event, event.checkoutSession, input) : ok(event);
+      }
       if (invoice == null || event.objectId === null || event.foreignTenant === true) return ok(event);
       if (input.validateInvoiceTenant !== undefined) {
         const ownership = await input.validateInvoiceTenant(event);
@@ -1159,21 +1207,14 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
       }
       if (invoiceNeedsPaymentLookup !== true || event.livemode !== (input.mode === 'live')) return ok(event);
-      const message = 'Stripe invoice enrichment failed';
-      try {
-        const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
-        if (!client.ok) return err(appError(client.error.code, message));
-        const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.client.invoices.retrieve(event.objectId, { expand: ['payments'] }));
-        if (!retrieved.success || retrieved.data.id !== event.objectId || retrieved.data.payments == null) return err(internal(message));
-        const payment = mostRecentInvoicePayment(retrieved.data.payments);
-        return ok({ ...event, invoice: {
-          ...invoice,
-          chargeId: idOrNull(payment?.charge) ?? invoice.chargeId ?? null,
-          paymentIntentId: idOrNull(payment?.payment_intent) ?? invoice.paymentIntentId ?? null,
-        } });
-      } catch {
-        return err(internal(message));
-      }
+      const retrieved = await retrieveInvoicePayments(event.objectId, input);
+      if (!retrieved.ok) return retrieved;
+      const payment = mostRecentInvoicePayment(retrieved.value.payments);
+      return ok({ ...event, invoice: {
+        ...invoice,
+        chargeId: idOrNull(payment?.charge) ?? invoice.chargeId ?? null,
+        paymentIntentId: idOrNull(payment?.payment_intent) ?? invoice.paymentIntentId ?? null,
+      } });
     },
   };
 };

@@ -711,7 +711,13 @@ key for the webhook's live or test slot. The key needs read
 access to Invoices. Only the payment references are taken from the lookup; the
 original event supplies the invoice amounts, currency and billing period.
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
-disputes can find them. Lookup failures fail webhook processing for retry instead
+disputes can find them. A subscription Checkout Session carries no payment
+intent in Clover, so for a paid subscription checkout Together retrieves the
+session's first invoice the same way and stores its paid payment's references on
+the first order. The first `invoice.paid`, matched to that order by invoice ID,
+adds any payment-intent or charge ID the order still lacks and never replaces one
+it holds, so a refund or dispute of the first payment finds the order in either
+delivery order. Lookup failures fail webhook processing for retry instead
 of acknowledging an event without its payment references. Existing pre-Clover
 top-level payment references remain supported for older events, and every
 Checkout Session delivery address location is read for the same reason (see
@@ -1800,8 +1806,9 @@ body keeps the full order id on the order-number line so the seller can match
 it. The payment-failed, direct-message and community notification subjects end
 with " — <workspace>".
 
-When a subscription payment fails, the e-mail says the access ends on the period
-end unless the payment goes through. It links the workspace billing portal when
+When a subscription payment fails, the e-mail says the access ends at the end of
+the last paid period plus the grace days unless the payment goes through; a
+`past_due` or `unpaid` subscription update never moves that date forward. It links the workspace billing portal when
 one is configured. Otherwise it asks the member to contact the workspace to
 settle the payment and links, in this order, the account page with its support
 form open (`/account?support=open`) when the workspace has a support e-mail, the

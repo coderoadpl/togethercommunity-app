@@ -247,6 +247,9 @@ export const failSubscriptionPayment = async (
   return { subscription, order };
 };
 
+export const paidPeriodEnd = (subscription: Pick<MemberSubscription, 'currentPeriodEnd'>, providerPeriodEnd: string | null): string =>
+  providerPeriodEnd !== null && providerPeriodEnd < subscription.currentPeriodEnd ? providerPeriodEnd : subscription.currentPeriodEnd;
+
 export const updateSubscriptionFromProvider = async (
   tenantId: string,
   input: {
@@ -262,7 +265,7 @@ export const updateSubscriptionFromProvider = async (
     ...input.subscription,
     cancelAtPeriodEnd: input.cancelAtPeriodEnd,
     status: input.canceled === true ? 'canceled' : input.subscription.status,
-    currentPeriodEnd: input.currentPeriodEnd ?? input.subscription.currentPeriodEnd,
+    currentPeriodEnd: paidPeriodEnd(input.subscription, input.currentPeriodEnd ?? null),
     updatedAt: input.updatedAt ?? deps.clock.nowIso(),
   };
   await deps.subscriptions.update(tenantId, subscription);
@@ -285,7 +288,7 @@ export const syncGrantToSubscription = async (
   if (alreadyExpired) return null;
   const computedExpiry =
     subscription.status === 'canceled'
-      ? paidThrough ?? subscription.currentPeriodEnd
+      ? paidPeriodEnd(subscription, paidThrough)
       : subscription.cancelAtPeriodEnd
         ? subscription.currentPeriodEnd
         : graceExpiresAt(subscription.currentPeriodEnd);

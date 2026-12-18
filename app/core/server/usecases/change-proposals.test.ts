@@ -391,6 +391,38 @@ describe('submitChangeProposal dry run', () => {
     expect(h.store.proposals).toHaveLength(2);
   });
 
+  it('rechecks a retained delivery coupon under the settings lock', async () => {
+    const rate = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const submit = async (capabilities: ShopManagementScope[]) => {
+      h = harness();
+      const lookups: string[] = [];
+      const [stored] = h.state.settings;
+      if (stored === undefined) throw new Error('Expected settings');
+      stored.settings = shopSettings({ shippingRates: [{ ...rate, unlockedByCouponIds: ['coupon-live'] }] });
+      const dryRun = h.transaction.dryRun;
+      h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
+        const findById = scope.repositories.coupons.findById;
+        scope.repositories.coupons.findById = (workspaceId, couponId) => {
+          lookups.push(couponId);
+          return findById(workspaceId, couponId);
+        };
+        const lock = scope.repositories.targets.lock;
+        scope.repositories.targets.lock = async (workspaceId, target, purpose) => {
+          if (target.kind === 'settings') await scope.repositories.tenants.changeSettings(workspaceId, async () => ok({ shippingRates: [rate] }));
+          return lock(workspaceId, target, purpose);
+        };
+        return operation(scope);
+      }, options);
+      const result = await submitChangeProposal(keyCtx(capabilities), {
+        operation: 'settings.update',
+        input: { shippingRates: [{ ...rate, unlockedByCouponIds: ['coupon-live'] }] },
+      }, h.submitDeps);
+      return { result, lookups, proposals: h.store.proposals.length };
+    };
+    expect(await submit(['shop:settings:read', 'shop:settings:write'])).toMatchObject({ result: { ok: false, error: { code: 'forbidden' } }, lookups: [], proposals: 0 });
+    expect(await submit(FULL_PROPOSER)).toMatchObject({ result: { ok: true, value: { status: 'pending' } }, proposals: 1 });
+  });
+
   it.each(changeProposalOperationSchema.options)('%s stores a pending proposal and changes no live state', async (operation) => {
     const before = liveState(h.state);
 

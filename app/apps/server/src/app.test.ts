@@ -10434,7 +10434,7 @@ describe('checkout consent ordering', () => {
     async (type) => {
       const base = deps({ tenants: [acme] });
       const event = {
-        id: 'evt-initial-subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
+        id: 'evt_initial_subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
         livemode: true, checkoutSession: null,
         ...(type.startsWith('invoice.') ? {
           invoice: { subscriptionId: 'sub-initial', chargeId: null, paymentIntentId: null, amountCents: null, currency: null, periodEnd: null },

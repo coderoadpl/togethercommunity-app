@@ -13,6 +13,8 @@ const inputWith = (overrides: Partial<ConversionInput> = {}): ConversionInput =>
   sourceCurrency: 'PLN',
   targetCurrency: 'EUR',
   sourceAmountMinor: 1234n,
+  rateBaseCurrency: 'PLN',
+  rateQuoteCurrency: 'EUR',
   rateNumerator: 1n,
   rateDenominator: 1n,
   rateSource: 'nbp',
@@ -74,13 +76,24 @@ describe('convertPrice', () => {
     expect(resultAmount(inputWith({ sourceAmountMinor: 100n, markupBps: 10_000n }))).toBe(200n);
   });
 
-  it('supports both directions of a normalized pair', () => {
+  it('applies the direction named by the rate', () => {
     const normalized = normalizePublication(nbpPublication);
     const eurToUsd = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD');
     const usdToEur = normalized.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'EUR');
     expect(eurToUsd).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross' });
     expect(usdToEur).toMatchObject({ numerator: 41587n, denominator: 44504n, derivation: 'cross' });
-    expect(resultAmount(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', sourceAmountMinor: 44504n, rateNumerator: 41587n, rateDenominator: 44504n }))).toBe(41587n);
+    if (eurToUsd === undefined || usdToEur === undefined) throw new Error('expected cross rates');
+    expect(resultAmount(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', sourceAmountMinor: 41587n, rateBaseCurrency: eurToUsd.baseCurrency, rateQuoteCurrency: eurToUsd.quoteCurrency, rateNumerator: eurToUsd.numerator, rateDenominator: eurToUsd.denominator }))).toBe(44504n);
+    expect(resultAmount(inputWith({ sourceCurrency: 'USD', targetCurrency: 'EUR', sourceAmountMinor: 44504n, rateBaseCurrency: usdToEur.baseCurrency, rateQuoteCurrency: usdToEur.quoteCurrency, rateNumerator: usdToEur.numerator, rateDenominator: usdToEur.denominator }))).toBe(41587n);
+    expect(convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', rateBaseCurrency: usdToEur.baseCurrency, rateQuoteCurrency: usdToEur.quoteCurrency, rateNumerator: usdToEur.numerator, rateDenominator: usdToEur.denominator }))).toEqual({ ok: false, error: { kind: 'rate_direction_mismatch' } });
+  });
+
+  it('converts an ECB cross-rate with independently derived amounts', () => {
+    const normalized = normalizePublication(ecbPublication);
+    const plnToUsd = normalized.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD');
+    expect(plnToUsd).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross' });
+    if (plnToUsd === undefined) throw new Error('expected cross rate');
+    expect(resultAmount(inputWith({ sourceCurrency: 'PLN', targetCurrency: 'USD', sourceAmountMinor: 44565n, rateBaseCurrency: plnToUsd.baseCurrency, rateQuoteCurrency: plnToUsd.quoteCurrency, rateNumerator: plnToUsd.numerator, rateDenominator: plnToUsd.denominator, rateSource: 'ecb' }))).toBe(10711n);
   });
 
   it('keeps inverse-rate round trips within one minor unit over representative amounts', () => {
@@ -91,10 +104,10 @@ describe('convertPrice', () => {
     expect(plnToEur).toBeDefined();
     if (eurToPln === undefined || plnToEur === undefined) throw new Error('expected inverse rates');
     for (const amount of [1n, 99n, 100n, 1234n, 49_999n, 2_000_000n]) {
-      const converted = convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'PLN', sourceAmountMinor: amount, rateNumerator: eurToPln.numerator, rateDenominator: eurToPln.denominator }));
+      const converted = convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'PLN', sourceAmountMinor: amount, rateBaseCurrency: eurToPln.baseCurrency, rateQuoteCurrency: eurToPln.quoteCurrency, rateNumerator: eurToPln.numerator, rateDenominator: eurToPln.denominator }));
       expect(converted.ok).toBe(true);
       if (!converted.ok) continue;
-      const returned = convertPrice(inputWith({ sourceCurrency: 'PLN', targetCurrency: 'EUR', sourceAmountMinor: converted.value.targetAmountMinor, rateNumerator: plnToEur.numerator, rateDenominator: plnToEur.denominator }));
+      const returned = convertPrice(inputWith({ sourceCurrency: 'PLN', targetCurrency: 'EUR', sourceAmountMinor: converted.value.targetAmountMinor, rateBaseCurrency: plnToEur.baseCurrency, rateQuoteCurrency: plnToEur.quoteCurrency, rateNumerator: plnToEur.numerator, rateDenominator: plnToEur.denominator }));
       expect(returned.ok).toBe(true);
       if (!returned.ok) continue;
       const difference = returned.value.targetAmountMinor > amount

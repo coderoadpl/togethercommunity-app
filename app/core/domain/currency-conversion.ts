@@ -40,6 +40,8 @@ export interface ConversionInput {
   sourceCurrency: string;
   targetCurrency: string;
   sourceAmountMinor: bigint;
+  rateBaseCurrency: string;
+  rateQuoteCurrency: string;
   rateNumerator: bigint;
   rateDenominator: bigint;
   markupBps?: bigint;
@@ -60,6 +62,8 @@ export const conversionProvenanceSchema = z.object({
   sourceCurrency: supportedCurrencySchema,
   targetAmountMinor: decimalStringSchema,
   targetCurrency: supportedCurrencySchema,
+  rateBaseCurrency: supportedCurrencySchema,
+  rateQuoteCurrency: supportedCurrencySchema,
   rateNumerator: decimalStringSchema,
   rateDenominator: decimalStringSchema,
   rateSource: z.enum(['nbp', 'ecb']),
@@ -73,6 +77,7 @@ export type ConversionProvenance = z.infer<typeof conversionProvenanceSchema>;
 export type ConversionRefusal =
   | { kind: 'unsupported_currency'; currency: string }
   | { kind: 'equal_currencies'; currency: string }
+  | { kind: 'rate_direction_mismatch' }
   | { kind: 'zero_amount' }
   | { kind: 'negative_amount' }
   | { kind: 'negative_markup' }
@@ -116,6 +121,9 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   if (!isSupportedCurrency(input.sourceCurrency)) return err({ kind: 'unsupported_currency', currency: input.sourceCurrency });
   if (!isSupportedCurrency(input.targetCurrency)) return err({ kind: 'unsupported_currency', currency: input.targetCurrency });
   if (input.sourceCurrency === input.targetCurrency) return err({ kind: 'equal_currencies', currency: input.sourceCurrency });
+  if (input.rateBaseCurrency !== input.sourceCurrency || input.rateQuoteCurrency !== input.targetCurrency) {
+    return err({ kind: 'rate_direction_mismatch' });
+  }
   if (input.sourceAmountMinor < 0n) return err({ kind: 'negative_amount' });
   if (input.sourceAmountMinor === 0n) return err({ kind: 'zero_amount' });
   if (input.markupBps !== undefined && input.markupBps < 0n) return err({ kind: 'negative_markup' });
@@ -136,6 +144,8 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
     sourceCurrency: input.sourceCurrency,
     targetAmountMinor: targetAmountMinor.toString(),
     targetCurrency: input.targetCurrency,
+    rateBaseCurrency: input.rateBaseCurrency,
+    rateQuoteCurrency: input.rateQuoteCurrency,
     rateNumerator: input.rateNumerator.toString(),
     rateDenominator: input.rateDenominator.toString(),
     rateSource: input.rateSource,

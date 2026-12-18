@@ -59,7 +59,7 @@ import type {
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
-import { serializeErrorChain } from '../log-safety.js';
+import { serializeErrorChain, webhookLogIdentifier } from '../log-safety.js';
 import type { AdmittedStripeWebhookSource } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
@@ -129,7 +129,7 @@ const ignorePaymentMode = (
   deps: StripeWebhookDeps,
   reason: string,
 ): Result<EventApplication, AppError> => {
-  deps.logger.warn(`[stripe-webhook] ignored tenant=${tenant.id} event=${event.id} mode=${event.mode ?? 'live'} reason=${reason}`);
+  deps.logger.warn(`[stripe-webhook] ignored tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} mode=${event.mode ?? 'live'} reason=${reason}`);
   return ok({ processed: false });
 };
 
@@ -138,7 +138,7 @@ const ignoreForeignTenant = (
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
 ): Result<{ processed: boolean }, AppError> => {
-  deps.logger.warn(`[stripe-webhook] ignored tenant=${tenant.id} event=${event.id} reason=foreign tenant`);
+  deps.logger.warn(`[stripe-webhook] ignored tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} reason=foreign tenant`);
   return ok({ processed: false });
 };
 
@@ -147,7 +147,7 @@ const ignoreOwnershipConflict = (
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
 ): Result<{ processed: boolean }, AppError> => {
-  deps.logger.error(`[stripe-webhook] ignored tenant=${tenant.id} event=${event.id} reason=ownership conflict`);
+  deps.logger.error(`[stripe-webhook] ignored tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} reason=ownership conflict`);
   return ok({ processed: false });
 };
 
@@ -702,7 +702,7 @@ const applyCheckoutCompleted = async (
     return err(validation('Coupon redemption limit reached'));
   }
   const product = await deps.products.findById(tenant.id, metadata.productId);
-  if (event.mode === 'test') deps.logger.warn(`[stripe-test] fulfilled tenant=${tenant.id} checkout=${event.objectId}; member email suppressed`);
+  if (event.mode === 'test') deps.logger.warn(`[stripe-test] fulfilled tenant=${tenant.id} checkout=${webhookLogIdentifier(event.objectId ?? 'unknown')}; member email suppressed`);
   if (completedTestOrder === null && discounted === null) {
     await appendOrder(
       tenant.id,
@@ -747,7 +747,7 @@ const applyCheckoutCompleted = async (
   );
   if (paidOrder === null) return err(internal('Paid checkout order is missing'));
   if (couponOverRedeemed !== null) {
-    deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${event.id} session=${event.objectId} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
+    deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} session=${event.objectId} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
   }
   if (outOfStock) {
     if (snapshot !== null && deps.stock !== undefined) {
@@ -975,7 +975,7 @@ const queueExternalRefundStockReview = async (
   const recipients = readers.tenantAccess === undefined ? []
     : await tenantStaffRecipients(tenant.id, { tenants: readers.tenants, tenantAccess: readers.tenantAccess });
   if (recipients.length === 0) {
-    deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${eventId}`);
+    deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${webhookLogIdentifier(eventId)}`);
     return ok(false);
   }
   const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
@@ -1009,11 +1009,11 @@ const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event
   if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
   const reviewReason = outcome === 'label_bought' ? 'shipment_exists' : outcome;
   if (reviewReason === 'refund_success_unconfirmed' || reviewReason === 'issued_stock_unmapped' || reviewReason === 'shipment_exists') {
-    deps.logger.warn(`[order-refund] external refund needs a stock decision tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+    deps.logger.warn(`[order-refund] external refund needs a stock decision tenant=${tenant.id} order=${order.id} event=${webhookLogIdentifier(event.id)} reason=${outcome}`);
     return queueExternalRefundStockReview(tenant, order, event.id, reviewReason, deps);
   }
   if (outcome !== 'applied' && outcome !== 'already_applied') {
-    deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+    deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${webhookLogIdentifier(event.id)} reason=${outcome}`);
   }
   return ok(false);
 };
@@ -1091,10 +1091,10 @@ const applyPaymentAdjustment = async (
   } else if (event.type === 'charge.refunded') {
     const noted = await deps.orderRefundJobs.noteChargeRefunded(tenant.id, order.id, deps.clock.nowIso());
     if (noted?.status === 'resolved_externally') {
-      deps.logger.warn(`[order-refund] resolved externally tenant=${tenant.id} order=${order.id} job=${noted.id} event=${event.id}`);
+      deps.logger.warn(`[order-refund] resolved externally tenant=${tenant.id} order=${order.id} job=${noted.id} event=${webhookLogIdentifier(event.id)}`);
     } else if (noted !== null) {
       refundQueued = true;
-      deps.logger.warn(`[order-refund] refund list due again after charge.refunded tenant=${tenant.id} order=${order.id} job=${noted.id} event=${event.id}`);
+      deps.logger.warn(`[order-refund] refund list due again after charge.refunded tenant=${tenant.id} order=${order.id} job=${noted.id} event=${webhookLogIdentifier(event.id)}`);
     }
   }
 
@@ -1117,7 +1117,7 @@ const asyncPaymentFailed = (
   deps: StripeWebhookDeps,
 ): Result<EventApplication, AppError> => {
   deps.logger.warn(
-    `[stripe-webhook] tenant=${tenant.id} event=${event.id} checkout=${event.objectId ?? 'unknown'} async payment failed`,
+    `[stripe-webhook] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} checkout=${webhookLogIdentifier(event.objectId ?? 'unknown')} async payment failed`,
   );
   return ok({ processed: true });
 };
@@ -1173,7 +1173,7 @@ const applySubscriptionEvent = async (
 };
 
 const logPaymentFailure = (tenant: Tenant, event: PaymentWebhookEvent, deps: StripeWebhookDeps, error: AppError): void => {
-  deps.logger.error(`[stripe-webhook] tenant=${tenant.id} event=${event.id} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${error.code}:${error.message} chain=${serializeErrorChain(error)}`);
+  deps.logger.error(`[stripe-webhook] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${error.code}:${error.message} chain=${serializeErrorChain(error)}`);
 };
 
 const processCapturedCheckoutConsent = async (
@@ -1601,7 +1601,7 @@ export const fulfillStripeWebhook = async (
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
   }
   if (applied.value.pendingConsent !== undefined) {
-    deps.logger.error(`[checkout-consent] pending tenant=${tenant.id} event=${event.id} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${applied.value.pendingConsent}`);
+    deps.logger.error(`[checkout-consent] pending tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${applied.value.pendingConsent}`);
   }
   if (applied.value.consumed === true) onConsumed?.();
   return ok({ processed: applied.value.processed });

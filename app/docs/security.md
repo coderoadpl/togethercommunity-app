@@ -707,9 +707,10 @@ inactive duplicates cannot reopen a resolved row. The list excludes rows whose
 checkout session already has a live order. No manual dismissal action exists.
 Resolved and test-mode refusal rows conservatively count as live provider
 objects for switching; returning live after a test refusal still needs an
-enabled workspace endpoint on the same account and same-account proof. Refusal
-log identifiers are bounded, single-line and allowlisted; invalid values become
-`invalid`.
+enabled workspace endpoint on the same account and same-account proof. Event
+identifiers in source-refusal, rejection, checkout-consent and Stripe fulfillment
+log markers are bounded, single-line and allowlisted; invalid values become
+`invalid`. Stored identifiers are unchanged.
 
 Ordinary checkout creation and pending markers take the shared workspace-and-mode
 lock in short transactions; switches take it exclusively. The marker commits

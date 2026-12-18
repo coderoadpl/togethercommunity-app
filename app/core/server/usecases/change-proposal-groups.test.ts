@@ -235,7 +235,9 @@ describe('grouped settings proposals', () => {
       };
       return operation(scope);
     }, options);
-    h.state.settings[0]!.settings = {
+    const [stored] = h.state.settings;
+    if (stored === undefined) throw new Error('Expected settings');
+    stored.settings = {
       ...shopSettings,
       shippingRates: [
         { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
@@ -258,7 +260,9 @@ describe('grouped settings proposals', () => {
     const retainedHarness = harness();
     retainedHarness.state.coupons.push(coupon);
     const retainedGroup = await retainedHarness.group();
-    retainedHarness.state.settings[0]!.settings = {
+    const [retainedStored] = retainedHarness.state.settings;
+    if (retainedStored === undefined) throw new Error('Expected settings');
+    retainedStored.settings = {
       ...shopSettings,
       shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
     };

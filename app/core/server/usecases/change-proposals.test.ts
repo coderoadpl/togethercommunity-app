@@ -341,7 +341,8 @@ describe('submitChangeProposal dry run', () => {
     for (const id of ['coupon-live', 'coupon-owned', 'coupon-missing', 'coupon-foreign']) {
       if (rateId === 'delivery-a' && id === 'coupon-live') continue;
       h = harness();
-      const existingCoupon = h.state.coupons[0]!;
+      const [existingCoupon] = h.state.coupons;
+      if (existingCoupon === undefined) throw new Error('Expected coupon');
       h.state.coupons.push({ ...existingCoupon, id: 'coupon-owned', code: 'OWNED' }, { ...existingCoupon, id: 'coupon-foreign', code: 'FOREIGN', tenantId: NEIGHBOUR });
       const dryRun = h.transaction.dryRun;
       h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
@@ -352,7 +353,9 @@ describe('submitChangeProposal dry run', () => {
         };
         return operation(scope);
       }, options);
-      h.state.settings[0]!.settings = shopSettings({ shippingRates: [
+      const [stored] = h.state.settings;
+      if (stored === undefined) throw new Error('Expected settings');
+      stored.settings = shopSettings({ shippingRates: [
         { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
         { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
       ] });
@@ -368,7 +371,9 @@ describe('submitChangeProposal dry run', () => {
     expect(lookups).toEqual([]);
 
     h = harness();
-    h.state.settings[0]!.settings = shopSettings({ shippingRates: [
+    const [retainedStored] = h.state.settings;
+    if (retainedStored === undefined) throw new Error('Expected settings');
+    retainedStored.settings = shopSettings({ shippingRates: [
       { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
     ] });
     const retained = await submitChangeProposal(keyCtx(['shop:settings:read', 'shop:settings:write']), {

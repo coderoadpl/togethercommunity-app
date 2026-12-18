@@ -248,7 +248,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     : currencyPrices.length > 1;
   const requestedPrice = requestedCurrency === undefined ? undefined : oneTimePrices.find((price) => price.currency === requestedCurrency);
   const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
-  const defaultPrice = defaultResolution.kind === 'selected' ? defaultResolution.price : product?.prices[0];
+  const defaultPrice = defaultResolution.kind === 'selected' && oneTimePrices.length === product?.prices.length ? defaultResolution.price : product?.prices[0];
   const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? requestedPrice ?? defaultPrice ?? null;
   const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const personalization = usePersonalizations(salesLinkSlug === undefined ? offerProduct === undefined || selectedPrice?.kind === 'recurring' ? [] : [{ productId: offerProduct.id, name: offerProduct.title, personalization: offerProduct.personalization }] : bundle?.lines ?? []);

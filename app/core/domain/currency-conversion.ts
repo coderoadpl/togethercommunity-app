@@ -57,6 +57,14 @@ export interface ConversionResult {
 
 export const decimalStringSchema = z.string().regex(/^(0|[1-9]\d*)$/, 'Expected a non-negative decimal integer');
 
+const isRealCalendarDate = (value: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+const calendarDateSchema = z.string().refine(isRealCalendarDate, 'Expected a real calendar date');
+
 export const conversionProvenanceSchema = z.object({
   sourceAmountMinor: decimalStringSchema,
   sourceCurrency: supportedCurrencySchema,
@@ -67,7 +75,7 @@ export const conversionProvenanceSchema = z.object({
   rateNumerator: decimalStringSchema,
   rateDenominator: decimalStringSchema,
   rateSource: z.enum(['nbp', 'ecb']),
-  rateEffectiveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a calendar date'),
+  rateEffectiveDate: calendarDateSchema,
   markupBps: decimalStringSchema,
   roundingMode: roundingModeSchema,
 });
@@ -82,11 +90,13 @@ export type ConversionRefusal =
   | { kind: 'negative_amount' }
   | { kind: 'negative_markup' }
   | { kind: 'non_positive_rate' }
+  | { kind: 'invalid_effective_date' }
   | { kind: 'result_below_one_minor_unit' }
   | { kind: 'result_above_maximum'; maximum: bigint };
 
-const MAX_MINOR_AMOUNT = 2_147_483_647n;
+export type PublicationNormalizationError = { kind: 'malformed_publication' };
 
+const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const isSupportedCurrency = (value: string): value is SupportedCurrency =>
   SUPPORTED_CURRENCIES.some((currency) => currency === value);
 
@@ -127,9 +137,10 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   if (input.sourceAmountMinor < 0n) return err({ kind: 'negative_amount' });
   if (input.sourceAmountMinor === 0n) return err({ kind: 'zero_amount' });
   if (input.markupBps !== undefined && input.markupBps < 0n) return err({ kind: 'negative_markup' });
-  if (input.rateNumerator <= 0n || input.rateDenominator <= 0n) return err({ kind: 'non_positive_rate' });
-
   const markupBps = input.markupBps ?? 0n;
+  if (input.rateNumerator <= 0n || input.rateDenominator <= 0n) return err({ kind: 'non_positive_rate' });
+  if (!isRealCalendarDate(input.rateEffectiveDate)) return err({ kind: 'invalid_effective_date' });
+
   const roundingMode = input.roundingMode ?? 'cent';
   const numerator = input.sourceAmountMinor * input.rateNumerator * (10_000n + markupBps);
   const denominator = input.rateDenominator * 10_000n;
@@ -139,7 +150,7 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   if (targetAmountMinor < 1n) return err({ kind: 'result_below_one_minor_unit' });
   if (targetAmountMinor > MAX_MINOR_AMOUNT) return err({ kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT });
 
-  const provenance = conversionProvenanceSchema.parse({
+  const parsed = conversionProvenanceSchema.safeParse({
     sourceAmountMinor: input.sourceAmountMinor.toString(),
     sourceCurrency: input.sourceCurrency,
     targetAmountMinor: targetAmountMinor.toString(),
@@ -153,7 +164,8 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
     markupBps: markupBps.toString(),
     roundingMode,
   });
-  return ok({ targetAmountMinor, provenance });
+  if (!parsed.success) return err({ kind: 'invalid_effective_date' });
+  return ok({ targetAmountMinor, provenance: parsed.data });
 };
 
 const gcd = (left: bigint, right: bigint): bigint => {
@@ -175,20 +187,34 @@ const multiply = (left: Rational, right: Rational): Rational =>
 
 const rateKey = (baseCurrency: string, quoteCurrency: string): string => `${baseCurrency}:${quoteCurrency}`;
 
-export const normalizePublication = (publication: RatePublication): DirectedRate[] => {
-  const direct = new Map<string, PublicationRate>();
-  for (const rate of publication.rates) direct.set(rateKey(rate.baseCurrency, rate.quoteCurrency), rate);
+const malformedPublication = (): Result<DirectedRate[], PublicationNormalizationError> =>
+  err({ kind: 'malformed_publication' });
 
-  return SUPPORTED_CURRENCIES.flatMap((baseCurrency) => SUPPORTED_CURRENCIES
+export const normalizePublication = (
+  publication: RatePublication,
+): Result<DirectedRate[], PublicationNormalizationError> => {
+  const expected: readonly (readonly [SupportedCurrency, SupportedCurrency])[] = publication.source === 'nbp'
+    ? [['EUR', 'PLN'], ['USD', 'PLN']]
+    : [['EUR', 'PLN'], ['EUR', 'USD']];
+  if (!isRealCalendarDate(publication.effectiveDate) || publication.rates.length !== expected.length) return malformedPublication();
+  const direct = new Map<string, PublicationRate>();
+  for (const rate of publication.rates) {
+    if (!isSupportedCurrency(rate.baseCurrency) || !isSupportedCurrency(rate.quoteCurrency)
+      || rate.baseCurrency === rate.quoteCurrency || rate.numerator <= 0n || rate.denominator <= 0n) return malformedPublication();
+    const key = rateKey(rate.baseCurrency, rate.quoteCurrency);
+    if (direct.has(key) || !expected.some(([base, quote]) => base === rate.baseCurrency && quote === rate.quoteCurrency)) {
+      return malformedPublication();
+    }
+    direct.set(key, rate);
+  }
+  if (direct.size !== expected.length || expected.some(([base, quote]) => !direct.has(rateKey(base, quote)))) return malformedPublication();
+  const normalized = SUPPORTED_CURRENCIES.flatMap((baseCurrency) => SUPPORTED_CURRENCIES
     .filter((quoteCurrency) => quoteCurrency !== baseCurrency)
-    .map((quoteCurrency): DirectedRate => {
+    .map((quoteCurrency): DirectedRate | null => {
       const directRate = direct.get(rateKey(baseCurrency, quoteCurrency));
       if (directRate !== undefined) {
-        return {
-          ...directRate,
-          ...reduce(directRate.numerator, directRate.denominator),
-          derivation: 'direct',
-        };
+        const rational = reduce(directRate.numerator, directRate.denominator);
+        return { ...directRate, ...rational, derivation: 'direct' };
       }
 
       const inverseRate = direct.get(rateKey(quoteCurrency, baseCurrency));
@@ -203,18 +229,18 @@ export const normalizePublication = (publication: RatePublication): DirectedRate
         };
       }
 
-      const viaCurrency = SUPPORTED_CURRENCIES.find((candidate) => {
-        if (candidate === baseCurrency || candidate === quoteCurrency) return false;
-        return direct.has(rateKey(baseCurrency, candidate)) || direct.has(rateKey(candidate, baseCurrency));
-      });
-      if (viaCurrency === undefined) throw new Error(`Cannot derive ${baseCurrency}/${quoteCurrency}`);
-      const directFirst = direct.get(rateKey(baseCurrency, viaCurrency));
+      const viaCurrency = SUPPORTED_CURRENCIES.find((candidate) =>
+        candidate !== baseCurrency && candidate !== quoteCurrency
+        && (direct.has(rateKey(baseCurrency, candidate)) || direct.has(rateKey(candidate, baseCurrency)))
+        && (direct.has(rateKey(candidate, quoteCurrency)) || direct.has(rateKey(quoteCurrency, candidate))));
+      if (viaCurrency === undefined) return null;
       const reverseFirst = direct.get(rateKey(viaCurrency, baseCurrency));
-      const first = directFirst ?? (reverseFirst === undefined ? undefined : invert(reverseFirst));
-      const directSecond = direct.get(rateKey(viaCurrency, quoteCurrency));
+      const first: Rational | undefined = direct.get(rateKey(baseCurrency, viaCurrency))
+        ?? (reverseFirst === undefined ? undefined : invert(reverseFirst));
       const reverseSecond = direct.get(rateKey(quoteCurrency, viaCurrency));
-      const second = directSecond ?? (reverseSecond === undefined ? undefined : invert(reverseSecond));
-      if (first === undefined || second === undefined) throw new Error(`Cannot derive ${baseCurrency}/${quoteCurrency}`);
+      const second: Rational | undefined = direct.get(rateKey(viaCurrency, quoteCurrency))
+        ?? (reverseSecond === undefined ? undefined : invert(reverseSecond));
+      if (first === undefined || second === undefined) return null;
       const rational = multiply(first, second);
       return {
         baseCurrency,
@@ -224,6 +250,9 @@ export const normalizePublication = (publication: RatePublication): DirectedRate
         derivation: 'cross',
       };
     }));
+  const rates = normalized.filter((rate): rate is DirectedRate => rate !== null);
+  if (rates.length !== normalized.length) return malformedPublication();
+  return ok(rates);
 };
 
 export const isRateFresh = (fetchedAt: string, now: string, limitHours = 72): boolean => {

@@ -6,6 +6,8 @@ import {
   isRateFresh,
   normalizePublication,
   type ConversionInput,
+  type DirectedRate,
+  type PublicationRate,
   type RatePublication,
 } from './currency-conversion.js';
 
@@ -27,6 +29,13 @@ const resultAmount = (input: ConversionInput): bigint => {
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error(result.error.kind);
   return result.value.targetAmountMinor;
+};
+
+const normalizedRates = (publication: RatePublication): DirectedRate[] => {
+  const result = normalizePublication(publication);
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.error.kind);
+  return result.value;
 };
 
 const nbpPublication: RatePublication = {
@@ -77,7 +86,7 @@ describe('convertPrice', () => {
   });
 
   it('applies the direction named by the rate', () => {
-    const normalized = normalizePublication(nbpPublication);
+    const normalized = normalizedRates(nbpPublication);
     const eurToUsd = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD');
     const usdToEur = normalized.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'EUR');
     expect(eurToUsd).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross' });
@@ -89,7 +98,7 @@ describe('convertPrice', () => {
   });
 
   it('converts an ECB cross-rate with independently derived amounts', () => {
-    const normalized = normalizePublication(ecbPublication);
+    const normalized = normalizedRates(ecbPublication);
     const plnToUsd = normalized.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD');
     expect(plnToUsd).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross' });
     if (plnToUsd === undefined) throw new Error('expected cross rate');
@@ -97,7 +106,7 @@ describe('convertPrice', () => {
   });
 
   it('keeps inverse-rate round trips within one minor unit over representative amounts', () => {
-    const normalized = normalizePublication(nbpPublication);
+    const normalized = normalizedRates(nbpPublication);
     const eurToPln = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN');
     const plnToEur = normalized.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR');
     expect(eurToPln).toBeDefined();
@@ -131,6 +140,7 @@ describe('convertPrice', () => {
     [{ markupBps: -1n }, { kind: 'negative_markup' }],
     [{ rateNumerator: 0n }, { kind: 'non_positive_rate' }],
     [{ rateDenominator: -1n }, { kind: 'non_positive_rate' }],
+    [{ rateEffectiveDate: '2026-02-30' }, { kind: 'invalid_effective_date' }],
     [{ sourceAmountMinor: 2_147_483_648n }, { kind: 'result_above_maximum', maximum: 2_147_483_647n }],
   ] as const)('returns a typed refusal for invalid input', (overrides, error) => {
     expect(convertPrice(inputWith(overrides))).toEqual({ ok: false, error });
@@ -154,9 +164,14 @@ describe('convertPrice', () => {
   });
 });
 
+const nbpRates: readonly [PublicationRate, PublicationRate] = [
+  { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 44504n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
+  { baseCurrency: 'USD', quoteCurrency: 'PLN', numerator: 41587n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
+];
+
 describe('normalizePublication', () => {
   it('normalizes an NBP layout into six directed rates', () => {
-    const rates = normalizePublication(nbpPublication);
+    const rates = normalizedRates(nbpPublication);
     expect(rates).toHaveLength(6);
     expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 5563n, denominator: 1250n, derivation: 'direct' });
     expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR')).toMatchObject({ numerator: 1250n, denominator: 5563n, derivation: 'inverse' });
@@ -175,11 +190,25 @@ describe('normalizePublication', () => {
   });
 
   it('normalizes an ECB layout and agrees on the constructed cross pair', () => {
-    const rates = normalizePublication(ecbPublication);
+    const rates = normalizedRates(ecbPublication);
     expect(rates).toHaveLength(6);
     expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross' });
     expect(rates.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 44565n, denominator: 10711n, derivation: 'cross' });
   });
+  const malformedCases: readonly (readonly [string, readonly PublicationRate[]])[] = [
+    ['empty', []],
+    ['repeated pair', [nbpRates[0], nbpRates[0]]],
+    ['zero part', [{ ...nbpRates[0], numerator: 0n }, nbpRates[1]]],
+    ['negative part', [{ ...nbpRates[0], denominator: -1n }, nbpRates[1]]],
+    ['zero divided by zero', [{ ...nbpRates[0], numerator: 0n, denominator: 0n }, nbpRates[1]]],
+    ['unexpected leg', [{ ...nbpRates[0], quoteCurrency: 'USD' }, nbpRates[1]]],
+    ['missing leg', [nbpRates[0]]],
+  ];
+
+  it.each(malformedCases)('refuses a %s publication', (_label, rates) => {
+    expect(normalizePublication({ ...nbpPublication, rates })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
+  });
+
 });
 
 describe('isRateFresh', () => {

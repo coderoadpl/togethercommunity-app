@@ -31,7 +31,9 @@ describe('createNbpRateProvider', () => {
       { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 5563n, denominator: 1250n, providerReference: '245/A/NBP/2026' },
       { baseCurrency: 'USD', quoteCurrency: 'PLN', numerator: 41587n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
     ]);
-    expect(normalizePublication(result.value)).toHaveLength(6);
+    const normalized = normalizePublication(result.value);
+    expect(normalized.ok).toBe(true);
+    if (normalized.ok) expect(normalized.value).toHaveLength(6);
   });
 
   it('returns not_published for the documented 404 answer', async () => {
@@ -77,7 +79,9 @@ describe('createEcbRateProvider', () => {
       { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 8913n, denominator: 2000n, providerReference: 'eurofxref-daily' },
       { baseCurrency: 'EUR', quoteCurrency: 'USD', numerator: 10711n, denominator: 10000n, providerReference: 'eurofxref-daily' },
     ]);
-    expect(normalizePublication(result.value)).toHaveLength(6);
+    const normalized = normalizePublication(result.value);
+    expect(normalized.ok).toBe(true);
+    if (normalized.ok) expect(normalized.value).toHaveLength(6);
   });
 
   it('returns not_published for a 404 and typed failures for other transport errors', async () => {

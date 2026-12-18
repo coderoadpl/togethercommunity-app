@@ -88,7 +88,7 @@ const keyGrantCoversPatch = (
   && Object.entries(patch).every(([field, value]) => value === undefined || grant.fields.includes(field));
 
 export const checkSettingsCouponRead = async (
-  access: Pick<Ctx, 'machineActor' | 'capabilities'>,
+  access: { machineActor?: unknown; capabilities?: readonly string[] },
   tenantId: string,
   input: unknown,
   tenants: Pick<TenantRepository, 'findSettings'>,

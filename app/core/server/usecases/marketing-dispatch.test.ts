@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { capabilitiesForPrincipal, ok, type TenantSesSettings } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { withWorkspaceEmailTransport } from '../testing/email-transport-fake.js';
 import { createInMemoryMarketingDelivery } from '../testing/marketing-delivery-fakes.js';
 import { FakeEmailHmac, InMemoryCampaignRepository, InMemoryCampaignSendRepository, InMemoryConsentDefinitionRepository, InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemoryMarketingConsentRepository, InMemoryMarketingThrottleRepository, InMemorySuppressionRepository, InMemoryTenantSesSettingsRepository, InMemoryUnsubscribeTokenRepository } from '../testing/marketing-fakes.js';
 import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
@@ -56,7 +57,7 @@ describe('marketing throughput', () => {
     while (starts.length < 3000 && ticks < 60) {
       const tickStart = now;
       now += 5000;
-      const dispatched = await dispatchMarketingOutbox(ctx, { workerId: `worker-${String(ticks)}`, deadlineAt: new Date(tickStart + 55_000).toISOString(), maxSends: marketingSendBudget({ ratePerSecond: 5, sendSeconds: 50, dailyRemaining: 10000 - starts.length, batchCap: 1000 }) }, deps);
+      const dispatched = await dispatchMarketingOutbox(ctx, { workerId: `worker-${String(ticks)}`, deadlineAt: new Date(tickStart + 55_000).toISOString(), maxSends: marketingSendBudget({ ratePerSecond: 5, sendSeconds: 50, dailyRemaining: 10000 - starts.length, batchCap: 1000 }) }, withWorkspaceEmailTransport(deps));
       expect(dispatched.ok).toBe(true);
       ticks += 1;
       if (starts.length < 3000) now = tickStart + 60_000;

@@ -25,6 +25,60 @@ const fetchWithBytesThrowing = (cause: Error): RateProviderFetch => async () => 
 const nbpBody = (changes: (body: string) => string = (body) => body): string => changes(nbpFixture);
 const ecbBody = (changes: (body: string) => string = (body) => body): string => changes(ecbFixture);
 
+const codeFor = (index: number): string => {
+  let value = index;
+  let code = '';
+  for (let position = 0; position < 3; position += 1) {
+    code = String.fromCharCode(65 + (value % 26)) + code;
+    value = Math.floor(value / 26);
+  }
+  return code;
+};
+
+const uniqueCodes = (count: number, required: readonly string[]): string[] => {
+  const codes = [...required];
+  for (let index = 0; codes.length < count; index += 1) {
+    const code = codeFor(index);
+    if (!codes.includes(code)) codes.push(code);
+  }
+  return codes;
+};
+
+const nbpRows = (count: number): string => JSON.stringify([{
+  table: 'A',
+  no: '1/A/NBP/2026',
+  effectiveDate: '2026-12-17',
+  rates: uniqueCodes(count, ['EUR', 'USD']).map((code) => ({
+    currency: code,
+    code,
+    mid: code === 'EUR' ? 4.4504 : code === 'USD' ? 4.23 : 1,
+  })),
+}]);
+
+const ecbRows = (count: number): string => {
+  const entries = uniqueCodes(count, ['PLN', 'USD']).map((code) =>
+    `<Cube currency='${code}' rate='${code === 'PLN' ? '4.4565' : code === 'USD' ? '1.0711' : '1.0'}'/>`,
+  ).join('');
+  return `<?xml version='1.0'?><gesmes:Envelope xmlns:gesmes='http://www.gesmes.org/xml/2002-08-01'><Cube><Cube time='2026-12-17'>${entries}</Cube></Cube></gesmes:Envelope>`;
+};
+
+const invalidUtf8InText = (body: string, marker: string): Uint8Array => {
+  const markerIndex = body.indexOf(marker);
+  if (markerIndex < 0) throw new Error('expected text marker');
+  return new Uint8Array([
+    ...new TextEncoder().encode(body.slice(0, markerIndex)),
+    0xc3,
+    0x28,
+    ...new TextEncoder().encode(body.slice(markerIndex + marker.length)),
+  ]);
+};
+
+const paddedBytes = (body: string, length: number): Uint8Array => {
+  const bytes = new TextEncoder().encode(body);
+  if (bytes.length > length) throw new Error('fixture exceeds byte limit');
+  return new Uint8Array([...bytes, ...new TextEncoder().encode(' '.repeat(length - bytes.length))]);
+};
+
 const published = (result: { ok: true; value: RatePublication } | { ok: false; error: unknown }): RatePublication => {
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error('expected publication');
@@ -86,11 +140,43 @@ describe('bounded rate transport', () => {
     }
   });
 
-  it.each([createNbpRateProvider, createEcbRateProvider])('rejects invalid UTF-8 and oversized injected bytes', async (createProvider) => {
-    for (const bytes of [new Uint8Array([0xc3, 0x28]), new Uint8Array(65_537)]) {
-      expect(await createProvider(fetchReturning(response(200, bytes))).fetchPublication(NOW))
-        .toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
-    }
+  it.each([
+    ['NBP', createNbpRateProvider, invalidUtf8InText(nbpFixture, 'euro')],
+    ['ECB', createEcbRateProvider, invalidUtf8InText(ecbFixture, 'Reference rates')],
+  ] as const)('rejects invalid UTF-8 in ignored text for %s', async (_label, createProvider, bytes) => {
+    expect(await createProvider(fetchReturning(response(200, bytes))).fetchPublication(NOW))
+      .toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
+  });
+
+  it.each([
+    ['NBP', createNbpRateProvider, nbpFixture],
+    ['ECB', createEcbRateProvider, ecbFixture],
+  ] as const)('accepts exactly 65,536 bytes and refuses 65,537 bytes for %s', async (_label, createProvider, fixture) => {
+    const accepted = await createProvider(fetchReturning(response(200, paddedBytes(fixture, 65_536)))).fetchPublication(NOW);
+    expect(accepted.ok).toBe(true);
+    const refused = await createProvider(fetchReturning(response(200, paddedBytes(fixture, 65_537)))).fetchPublication(NOW);
+    expect(refused).toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
+  });
+
+  it.each([
+    ['NBP', createNbpRateProvider, nbpRows],
+    ['ECB', createEcbRateProvider, ecbRows],
+  ] as const)('accepts 100 unique rows and refuses 101 for %s', async (_label, createProvider, bodyWithRows) => {
+    expect((await createProvider(fetchReturning(response(200, bodyWithRows(100)))).fetchPublication(NOW)).ok).toBe(true);
+    expect(await createProvider(fetchReturning(response(200, bodyWithRows(101)))).fetchPublication(NOW))
+      .toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
+  });
+
+  it.each([
+    ['NBP', createNbpRateProvider, (rate: string) => nbpFixture.replace('"mid":4.4504', `"mid":${rate}`)],
+    ['ECB', createEcbRateProvider, (rate: string) => ecbFixture.replace("rate='4.4565'", `rate='${rate}'`)],
+  ] as const)('accepts 100 rate digits and refuses 101 for %s', async (_label, createProvider, bodyWithRate) => {
+    const atLimit = `4.${'0'.repeat(99)}`;
+    const aboveLimit = `${atLimit}0`;
+    const accepted = published(await createProvider(fetchReturning(response(200, bodyWithRate(atLimit)))).fetchPublication(NOW));
+    expect(accepted.rates).toContainEqual(expect.objectContaining({ numerator: 4n, denominator: 1n }));
+    expect(await createProvider(fetchReturning(response(200, bodyWithRate(aboveLimit)))).fetchPublication(NOW))
+      .toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
   });
 
   it('uses the Warsaw fetch date rather than the UTC date', async () => {
@@ -123,8 +209,6 @@ describe('createNbpRateProvider', () => {
     expect(await createNbpRateProvider(fetchReturning(response(503, ''))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'unexpected_status', status: 503 } });
     expect(await createNbpRateProvider(fetchWithBytesThrowing(new Error('body read failed'))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'transport_failure', message: 'body read failed' } });
     expect(await createNbpRateProvider(fetchReturning(response(200, 'not json'))).fetchPublication(NOW)).toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
-    expect(await createNbpRateProvider(fetchReturning(response(200, new Uint8Array([0xc3, 0x28])))).fetchPublication(NOW)).toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
-    expect(await createNbpRateProvider(fetchReturning(response(200, 'x'.repeat(65_537)))).fetchPublication(NOW)).toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
   });
 
   it.each([
@@ -140,7 +224,6 @@ describe('createNbpRateProvider', () => {
     ['escaped repeated mid key', (body: string) => body.replace('"code":"EUR","mid":4.4504', '"code":"EUR","mid":4.4504,"m\\u0069d":4.4504')],
     ['invalid date', (body: string) => body.replace('2026-12-17', '2026-02-30')],
     ['future date', (body: string) => body.replace('2026-12-17', '2026-12-19')],
-    ['too many rate rows', (body: string) => body.replace(']}]', `${',{"currency":"extra","code":"AAA","mid":1}'.repeat(101)}]}]`)],
   ])('rejects %s', async (_label, change) => {
     const result = await createNbpRateProvider(fetchReturning(response(200, nbpBody(change)))).fetchPublication(NOW);
     expect(result.ok).toBe(false);
@@ -200,7 +283,6 @@ describe('createEcbRateProvider', () => {
     ['invalid date', (body: string) => body.replace("time='2026-12-17'", "time='2026-02-30'")],
     ['DOCTYPE with an internal ENTITY', (body: string) => body.replace('?>', '?>\n<!DOCTYPE gesmes:Envelope [<!ENTITY label "Reference rates">]>')],
     ['future date', (body: string) => body.replace("time='2026-12-17'", "time='2026-12-19'")],
-    ['too many rate rows', (body: string) => body.replace("<Cube currency='USD'", `${"<Cube currency='AAA' rate='1'/>".repeat(101)}<Cube currency='USD'`)],
   ])('rejects %s', async (_label, change) => {
     const result = await createEcbRateProvider(fetchReturning(response(200, ecbBody(change)))).fetchPublication(NOW);
     expect(result.ok).toBe(false);

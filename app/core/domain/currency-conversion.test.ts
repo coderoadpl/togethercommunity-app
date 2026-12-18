@@ -81,8 +81,8 @@ describe('convertPrice', () => {
     expect(resultAmount(inputWith({ sourceAmountMinor: 50n, roundingMode: 'whole' }))).toBe(100n);
   });
 
-  it('applies markup in basis points before rounding', () => {
-    expect(resultAmount(inputWith({ sourceAmountMinor: 100n, markupBps: 10_000n }))).toBe(200n);
+  it('applies markup before rounding', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 100n, rateNumerator: 1n, rateDenominator: 3n, markupBps: 50n }))).toBe(34n);
   });
 
   it('applies the direction named by the rate', () => {
@@ -105,13 +105,14 @@ describe('convertPrice', () => {
     expect(resultAmount(inputWith({ sourceCurrency: 'PLN', targetCurrency: 'USD', sourceAmountMinor: 44565n, rateBaseCurrency: plnToUsd.baseCurrency, rateQuoteCurrency: plnToUsd.quoteCurrency, rateNumerator: plnToUsd.numerator, rateDenominator: plnToUsd.denominator, rateSource: 'ecb' }))).toBe(10711n);
   });
 
-  it('keeps inverse-rate round trips within one minor unit over representative amounts', () => {
+  it('round-trips representative amounts with the named inverse rates', () => {
     const normalized = normalizedRates(nbpPublication);
     const eurToPln = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN');
     const plnToEur = normalized.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR');
     expect(eurToPln).toBeDefined();
     expect(plnToEur).toBeDefined();
     if (eurToPln === undefined || plnToEur === undefined) throw new Error('expected inverse rates');
+    expect(resultAmount(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'PLN', sourceAmountMinor: 1250n, rateBaseCurrency: eurToPln.baseCurrency, rateQuoteCurrency: eurToPln.quoteCurrency, rateNumerator: eurToPln.numerator, rateDenominator: eurToPln.denominator }))).toBe(5563n);
     for (const amount of [1n, 99n, 100n, 1234n, 49_999n, 2_000_000n]) {
       const converted = convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'PLN', sourceAmountMinor: amount, rateBaseCurrency: eurToPln.baseCurrency, rateQuoteCurrency: eurToPln.quoteCurrency, rateNumerator: eurToPln.numerator, rateDenominator: eurToPln.denominator }));
       expect(converted.ok).toBe(true);
@@ -126,9 +127,19 @@ describe('convertPrice', () => {
     }
   });
 
-  it('accepts the smallest and largest final amounts', () => {
+  it('rounds ending ties, wraps downward, and handles tiny positive values', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 140n, roundingMode: 'ending_90' }))).toBe(190n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 149n, roundingMode: 'ending_99' }))).toBe(199n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 145n, roundingMode: 'ending_99' }))).toBe(99n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 1n, roundingMode: 'ending_90' }))).toBe(90n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 99n, roundingMode: 'ending_90' }))).toBe(90n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 1n, roundingMode: 'ending_99' }))).toBe(99n);
+  });
+
+  it('accepts positive final bounds and the maximum markup', () => {
     expect(resultAmount(inputWith({ sourceAmountMinor: 1n }))).toBe(1n);
     expect(resultAmount(inputWith({ sourceAmountMinor: 2_147_483_647n }))).toBe(2_147_483_647n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 100n, markupBps: 10_000n }))).toBe(200n);
   });
 
   it.each([
@@ -148,10 +159,18 @@ describe('convertPrice', () => {
   });
 
   it('refuses a positive source amount whose converted result is below one minor unit', () => {
-    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 100n }))).toEqual({
-      ok: false,
-      error: { kind: 'result_below_one_minor_unit' },
-    });
+    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 100n })))
+      .toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+  });
+
+  it('round-trips provenance through JSON with decimal strings', () => {
+    const result = convertPrice(inputWith({ markupBps: 125n, roundingMode: 'ending_99' }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error.kind);
+    const roundTripped = conversionProvenanceSchema.parse(JSON.parse(JSON.stringify(result.value.provenance)));
+    expect(roundTripped).toEqual(result.value.provenance);
+    expect(roundTripped.rateNumerator).toBe('1');
+    expect(roundTripped.markupBps).toBe('125');
   });
 
   it('requires positive stored provenance amounts and rate parts', () => {
@@ -168,16 +187,6 @@ describe('convertPrice', () => {
     expect(roundTripped).toEqual(result.value.provenance);
     expect(roundTripped).toMatchObject({ rateBaseCurrency: 'PLN', rateQuoteCurrency: 'EUR', rateNumerator: '1' });
   });
-
-  it('round-trips provenance through JSON with decimal strings', () => {
-    const result = convertPrice(inputWith({ markupBps: 125n, roundingMode: 'ending_99' }));
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(result.error.kind);
-    const roundTripped = conversionProvenanceSchema.parse(JSON.parse(JSON.stringify(result.value.provenance)));
-    expect(roundTripped).toEqual(result.value.provenance);
-    expect(roundTripped.rateNumerator).toBe('1');
-    expect(roundTripped.markupBps).toBe('125');
-  });
 });
 
 const nbpRates: readonly [PublicationRate, PublicationRate] = [
@@ -186,21 +195,17 @@ const nbpRates: readonly [PublicationRate, PublicationRate] = [
 ];
 
 describe('normalizePublication', () => {
-  it('normalizes an NBP layout into six directed rates', () => {
+  it('normalizes an NBP layout into six directed rates with shared references', () => {
     const rates = normalizedRates(nbpPublication);
     expect(rates).toHaveLength(6);
     expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 5563n, denominator: 1250n, derivation: 'direct' });
     expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR')).toMatchObject({ numerator: 1250n, denominator: 5563n, derivation: 'inverse' });
-    expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross' });
+    expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross', providerReference: '245/A/NBP/2026' });
     expect(rates.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'EUR')).toMatchObject({ numerator: 41587n, denominator: 44504n, derivation: 'cross' });
     const eurToPln = rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN');
     const plnToUsd = rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD');
-    expect(eurToPln).toBeDefined();
-    expect(plnToUsd).toBeDefined();
-    if (eurToPln === undefined || plnToUsd === undefined) throw new Error('expected cross legs');
     const eurToUsd = rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD');
-    expect(eurToUsd).toBeDefined();
-    if (eurToUsd === undefined) throw new Error('expected cross rate');
+    if (eurToPln === undefined || plnToUsd === undefined || eurToUsd === undefined) throw new Error('expected cross legs');
     expect(eurToUsd.numerator * eurToPln.denominator * plnToUsd.denominator)
       .toBe(eurToPln.numerator * plnToUsd.numerator * eurToUsd.denominator);
   });
@@ -208,9 +213,10 @@ describe('normalizePublication', () => {
   it('normalizes an ECB layout and agrees on the constructed cross pair', () => {
     const rates = normalizedRates(ecbPublication);
     expect(rates).toHaveLength(6);
-    expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross' });
+    expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross', providerReference: 'eurofxref-daily' });
     expect(rates.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 44565n, denominator: 10711n, derivation: 'cross' });
   });
+
   const malformedCases: readonly (readonly [string, readonly PublicationRate[]])[] = [
     ['empty', []],
     ['repeated pair', [nbpRates[0], nbpRates[0]]],
@@ -218,8 +224,8 @@ describe('normalizePublication', () => {
     ['negative part', [{ ...nbpRates[0], denominator: -1n }, nbpRates[1]]],
     ['zero divided by zero', [{ ...nbpRates[0], numerator: 0n, denominator: 0n }, nbpRates[1]]],
     ['unexpected leg', [{ ...nbpRates[0], quoteCurrency: 'USD' }, nbpRates[1]]],
-    ['missing leg', [nbpRates[0]]],
     ['non-ASCII reference', nbpRates.map((rate) => ({ ...rate, providerReference: 'table-é' }))],
+    ['missing leg', [nbpRates[0]]],
     ['mismatched references', [nbpRates[0], { ...nbpRates[1], providerReference: 'other' }]],
   ];
 

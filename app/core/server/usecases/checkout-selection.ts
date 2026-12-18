@@ -90,6 +90,28 @@ export const checkSelectedShippingCoupon = async (
     ? err(validation('The selected delivery option is not available')) : ok(null);
 };
 
+export const checkCheckoutHandoff = async (
+  tenantId: string,
+  selection: CheckoutSelection,
+  input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
+  appliedCouponId: string | undefined,
+  deps: ShippingCouponDeps & { tenants?: Pick<TenantRepository, 'findSettings'> | undefined },
+  mode: 'live' | 'test' = 'live',
+): Promise<Result<null, AppError>> => {
+  if (selection.shipping !== undefined && selection.shippingRateTerms === undefined) {
+    return err(validation('The selected delivery option is not available'));
+  }
+  const freshCouponId = input.couponCode === undefined
+    ? undefined
+    : await validatedShippingCouponId(tenantId, selection, input, deps, mode);
+  const availability = await checkSelectedShippingCoupon(tenantId, selection, deps, freshCouponId);
+  if (!availability.ok) return availability;
+  if (selection.shipping !== undefined && freshCouponId !== appliedCouponId) {
+    return err(validation('The selected delivery option is not available'));
+  }
+  return ok(null);
+};
+
 export const withCheckoutShipping = async (
   tenantId: string,
   selection: CheckoutSelection,

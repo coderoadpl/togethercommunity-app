@@ -55,7 +55,7 @@ import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
-import { checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
+import { checkCheckoutHandoff, checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
@@ -378,22 +378,8 @@ export const startCheckoutSession = async (
   const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
-  const finalShippingCheck = async (): Promise<Result<null, AppError>> => {
-    if (selection.shipping !== undefined && selection.shippingRateTerms === undefined) {
-      return err(validation('The selected delivery option is not available'));
-    }
-    const freshCouponId = input.couponCode === undefined
-      ? undefined
-      : await validatedShippingCouponId(tenant.id, selection, input, deps, mode);
-    const availability = await checkSelectedShippingCoupon(tenant.id, selection, deps, freshCouponId);
-    if (!availability.ok) return availability;
-    if (selection.shipping !== undefined && freshCouponId !== applied?.breakdown.couponId) {
-      return err(validation('The selected delivery option is not available'));
-    }
-    return ok(null);
-  };
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    const finalShipping = await finalShippingCheck();
+    const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, applied?.breakdown.couponId, deps, mode);
     if (!finalShipping.ok) return finalShipping;
     return deps.payment.createCheckoutSession({
     tenantId: tenant.id,

@@ -1,7 +1,7 @@
 import { tenantTeamAddSchema, tenantTeamRemoveSchema } from '#core/contract/index.js';
 import { listTenantTeam, addTenantAdmin, removeTenantAdmin } from '#core/server/index.js';
 import { safeErrorMessage } from '#core/server/log-safety.js';
-import { checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
+import { checkCheckoutHandoff, checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 import { registerMetaCapiRoutes } from './meta-capi-routes.js';
 import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
@@ -1151,6 +1151,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
           const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
           try {
+            const finalShipping = await checkCheckoutHandoff(tenant.value.tenant.id, checkout, parsed.data, validated.value.coupon.id, deps);
+            if (!finalShipping.ok) {
+              const tenantId = tenant.value.tenant.id;
+              await cleanUpFailedCheckout([() => releaseCheckoutStock(tenantId, hold.value, 'checkout_failed', deps)], deps.logger);
+              return respond(finalShipping);
+            }
             const couponSessionId = deps.ids.nextId();
             const objectId = `simulated_${couponSessionId}`;
             const captureId = deps.ids.nextId();

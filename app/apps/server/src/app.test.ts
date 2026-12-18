@@ -12462,6 +12462,35 @@ describe('coupon-unlocked delivery over HTTP', () => {
       }
     });
   }
+  it.each(['archived coupon', 'changed terms'])('refuses simulated delivery after reservation changes %s', async (scenario) => {
+    const h = await gatedApp('accepted');
+    const reserve = h.stock.repository.reserve;
+    h.stock.repository.reserve = async (tenantId, input) => {
+      const reserved = await reserve(tenantId, input);
+      if (scenario === 'archived coupon') {
+        const coupon = await h.base.coupons!.findByCode(acme.id, 'BUNDLE');
+        if (coupon === null) throw new Error('Expected coupon');
+        h.base.coupons!.findByCode = async () => ({ ...coupon, status: 'archived' });
+      } else {
+        const settings = await h.base.tenants.findSettings(acme.id);
+        if (settings === null) throw new Error('Expected settings');
+        h.base.tenants.findSettings = async () => ({ ...settings, shippingRates: settings.shippingRates?.map((rate) => ({ ...rate, label: 'Changed delivery' })) });
+      }
+      return reserved;
+    };
+    const consent = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const response = await purchase(h.app, { host: 'acme.localhost' }, {
+      productId: 'print', salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'BUNDLE', termsAccepted: true, shipping: { rateId: 'courier' },
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+    expect(h.stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    expect(h.stock.levels.get(acme.id, 'print')).toMatchObject({ reserved: 0 });
+    expect(consent).not.toHaveBeenCalled();
+    expect(h.couponSessions.size).toBe(0);
+    expect(h.orders).toEqual([]);
+  });
+
   it('hides gates from anonymous lists and returns only public unlocked rates after successful coupon validation', async () => {
     const h = await gatedApp('accepted');
     for (const path of [API_PATHS.publicPaymentConfig, API_PATHS.publicOffer]) {

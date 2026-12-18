@@ -858,6 +858,7 @@ const deps = (input: {
     lessons: {
       list: async (tenantId) => (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId),
       listPreviews: async () => [],
+      listOutlines: async (tenantId) => (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId),
       findById: async (tenantId, id) =>
         (input.lessons ?? []).find((lesson) => lesson.tenantId === tenantId && lesson.id === id) ?? null,
       findByIds: async (tenantId, ids) =>
@@ -5702,6 +5703,7 @@ describe('lesson attachment download route', () => {
       lessons: {
         list: async () => [lesson],
         listPreviews: async () => [],
+        listOutlines: async () => [lesson],
         findById: async (tenantId, lessonId) =>
           tenantId === acme.id && lessonId === lesson.id ? lesson : null,
         findByIds: async () => [lesson],

@@ -20,6 +20,7 @@ import type {
   Course,
   CourseGroupConflict,
   CourseLesson,
+  CourseLessonOutline,
   LessonAttachment,
   LessonPlacingCourse,
   CourseModule,
@@ -506,6 +507,7 @@ export interface CourseModuleRepository {
 
 export interface CourseLessonRepository {
   list(tenantId: string): Promise<CourseLesson[]>;
+  listOutlines(tenantId: string): Promise<CourseLessonOutline[]>;
   listPreviews(tenantId: string): Promise<CourseLessonPreview[]>;
   findById(tenantId: string, id: string): Promise<CourseLesson | null>;
   findByIds(tenantId: string, ids: string[]): Promise<CourseLesson[]>;

@@ -2763,6 +2763,22 @@ describe('course/module/lesson repositories', () => {
       { id: 'lesson-acme', name: 'L', courseId: 'course-acme' },
     ]);
     expect(await lessons.listPreviews(GLOBEX)).toEqual([]);
+    const fullLessons = await lessons.list(ACME);
+    const outlines = await lessons.listOutlines(ACME);
+    expect(outlines.length).toBeGreaterThan(0);
+    for (const outline of outlines) expect(outline).not.toHaveProperty('contents');
+    expect(outlines).toEqual(
+      fullLessons.map((lesson) => ({
+        id: lesson.id,
+        tenantId: lesson.tenantId,
+        name: lesson.name,
+        isPreview: lesson.isPreview,
+        durationMinutes: lesson.durationMinutes,
+        legacyId: lesson.legacyId,
+        createdAt: lesson.createdAt,
+      })),
+    );
+    expect(await lessons.listOutlines(GLOBEX)).toEqual(await lessons.list(GLOBEX));
   });
 
 });

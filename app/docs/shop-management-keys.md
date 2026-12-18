@@ -1191,7 +1191,10 @@ row. Revoking the key does not take back what it has read.
 A coupon in an answer carries only `id`, `code`, `kind` (`percent` or
 `amount`), `value` (the percent, or the amount in minor units), `currency` (or
 `null`), `scope` (`{ "kind": "all" }` or `{ "kind": "products", "productIds":
-[...] }`), `appliesTo`, `recurringDuration`, `startsAt` and `endsAt` (or
+[...] }`, either with `mode`, `whole_order` or `per_unit`, only when the stored
+fixed-amount coupon declares one; without it the coupon discounts the whole
+order, see [Payments](payments.md#direct-sales-link-checkout)), `appliesTo`,
+`recurringDuration`, `startsAt` and `endsAt` (or
 `null`), `maxRedemptions` and `maxRedemptionsPerMember` (or `null`), `status`
 (`active` or `archived`) and `createdAt`. No answer has a field for a partner
 label, a payment provider id, a redemption or a count, and none about members
@@ -1219,7 +1222,7 @@ id only when it is plain, as the course reads do. A key without the scope gets
 `403` on both reads.
 
 The create route takes the input of a `coupon.create` proposal: the code, the
-discount, the products, the purchase kinds, the subscription rule, the window
+discount and, for a fixed amount, its optional mode, the products, the purchase kinds, the subscription rule, the window
 and the limits, each within the bounds listed under
 [Coupons](change-proposals.md#coupons), which also lists its refusals, what an
 approval writes and what the owner reads. A direct-mode key gets `403` at the

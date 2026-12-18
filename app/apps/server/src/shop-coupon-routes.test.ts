@@ -462,3 +462,17 @@ describe('coupon archive proposals for a shop management key', () => {
     expect(await liveStatus('coupon-partner')).toBe('active');
   });
 });
+
+it('keeps per-unit mode through proposal approval, raw SQL storage, and shop detail reads', async () => {
+  const body = { code: 'PERUNIT', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' };
+  const response = await posted('writer', body);
+  expect(response.status).toBe(202);
+  const { proposal } = z.object({ data: shopCouponContracts.createCoupon.output }).parse(await response.json()).data;
+  expect(proposal.input).toMatchObject(body);
+  const approved = await approveChangeProposal(ownerOf('acme'), { id: proposal.id }, deps);
+  if (!approved.ok || approved.value.appliedResourceId === null) throw new Error('Expected applied per-unit coupon');
+  const id = approved.value.appliedResourceId;
+  const detail = await dataOf(await keyed('reader', detailPath(id)), shopCouponContracts.getCoupon.output);
+  expect(detail.coupon.scope).toEqual(body.scope);
+  expect(shopCouponContracts.getCoupon.output.parse(JSON.parse(JSON.stringify(detail)))).toEqual(detail);
+});

@@ -295,9 +295,40 @@ for live mode, and attaches the session before returning its URL. Stripe receive
 tenant language. It requires a billing address and terms acceptance from every
 direct checkout buyer and offers optional tax ID collection. An eligible
 URL coupon (`?code=`) that leaves an amount to pay and does not require the
-buyer's email is applied as a Stripe promotion code. An eligible coupon that
+buyer's email is applied as a Stripe promotion code. This is the legacy path for
+whole-order fixed coupons and percentage coupons. An eligible coupon that
 covers the whole amount or needs the buyer's email uses the Together checkout
 page instead.
+A fixed coupon can optionally use `scope.mode: "per_unit"`; the other value is
+`"whole_order"`, and an omitted mode retains the legacy whole-order behavior.
+Per-unit mode is available only for one-time purchases. It applies the fixed
+amount separately to every eligible product unit, caps each unit at its gross
+price including tax, multiplies by quantity, and excludes ineligible products
+and delivery. A restricted per-unit coupon can therefore be previewed and used
+in a mixed cart; restricted whole-order and percentage coupons still require
+all cart products to be eligible. The cart and hosted checkout preview compute
+this amount from the actual selected products and quantities in English or
+Polish, before adding delivery.
+
+For a per-unit checkout attempt, Together keeps the original provider unit
+prices and quantities and creates one Stripe coupon with the computed aggregate
+`amount_off`, `duration: once`, `max_redemptions: 1`, a one-hour `redeem_by`,
+the local code as its name (up to 40 characters), and tenant/coupon metadata.
+The Checkout Session receives one coupon discount row. Only an attempt that
+leaves an amount to pay reaches the provider. Both provider requests carry an
+idempotency key derived from the id of the recorded coupon checkout, and a
+per-unit request without that id is refused before any provider call. A repeat
+of the same request with identical parameters on the same Stripe account
+returns the first provider coupon and session for as long as Stripe retains
+the key. A new checkout submission creates a new record and new provider
+objects. Without a stock hold the Checkout Session expires at the coupon's
+redemption deadline; with a stock hold it expires at the earlier of the stock
+expiry and that deadline, normally the 31-minute stock expiry. The legacy promotion-code
+path and its cached provider identifiers are unchanged. Stripe coupon objects
+are not deleted by Together; an expired or abandoned one remains in the
+provider account. Per-unit coupons cannot be combined with a recurring interval
+or another promotion code.
+
 The Stripe promotion-code field stays disabled. Stripe accepts
 only letters, digits and dashes in a promotion code, so its customer-facing code
 is the local code with every other character removed (`SUMMER 20%` becomes
@@ -389,10 +420,13 @@ keeps its own invoice data and coupon rows.
 The page stores its consent capture before the session starts, with the
 selected marketing consents, the attached consent definitions, the invoice data
 and the request evidence. Regular checkout captures the selection first. For a
-paid checkout, it records the payment mode immediately before its first Stripe
-operation: coupon promotion setup for a paid coupon checkout, or session
-creation after the stock hold otherwise. For a paid coupon checkout, the stock
-hold precedes session creation. If stock cannot be held after Stripe sets up
+paid checkout, it records the payment mode immediately before its first
+payment-provider method call: promotion setup for a paid whole-order or
+percentage coupon checkout, or session creation after the stock hold otherwise.
+A paid `per_unit` coupon checkout has no promotion setup, so its first
+payment-provider method call is session creation; that call requests the
+single-use provider coupon and then the session, both after the stock hold.
+For a paid coupon checkout, the stock hold precedes session creation. If stock cannot be held after Stripe sets up
 the promotion, the coupon keeps the provider coupon and promotion code IDs;
 these count against a fresh payment source switch even without a session.
 Direct sales-link checkout also records the mode before its first Stripe

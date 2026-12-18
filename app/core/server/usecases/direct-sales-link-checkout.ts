@@ -1,12 +1,13 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture } from './checkout-coupon.js';
-import { buildCheckoutLines } from './checkout-lines.js';
+import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
+import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
-  | { kind: 'applied'; coupon: Coupon; breakdown: CouponCheckoutBreakdown };
+  | ({ kind: 'applied' } & ValidatedCheckoutCoupon);
 
 const resolveSelectionCoupon = async (
   tenantId: string,
@@ -26,7 +27,8 @@ const resolveSelectionCoupon = async (
   if (!evaluated.ok) return ok({ kind: 'invalid' });
   // A per-member limit needs the buyer e-mail, and a zero-total Stripe session cannot enforce the redemption limit.
   if (evaluated.value.kind === 'emailRequired' || evaluated.value.breakdown.finalCents === 0) return ok({ kind: 'together' });
-  return ok({ kind: 'applied', coupon: evaluated.value.coupon, breakdown: evaluated.value.breakdown });
+  const { coupon: validCoupon, breakdown, lineDiscounts } = evaluated.value;
+  return ok({ kind: 'applied', coupon: validCoupon, breakdown, ...(lineDiscounts === undefined ? {} : { lineDiscounts }) });
 };
 
 export const resolveDirectSalesLinkCoupon = async (
@@ -121,10 +123,10 @@ export const createDirectSalesLinkCheckout = async (
   const markProviderPending = () => checkoutSnapshots.create(tenant.id, {
     id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
     attribution: attribution ?? null,
-    lines: built.value.lines, currency: built.value.currency,
+    lines: withCheckoutLineDiscounts(built.value.lines, coupon.value.kind === 'applied' ? coupon.value.lineDiscounts : undefined), currency: built.value.currency,
     mode, createdAt: clock.nowIso(),
   });
-  let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
+  let applied: (CheckoutCouponDiscount & { couponCheckoutSessionId: string }) | undefined;
   if (preparedCoupon.value !== null) {
     const promotion = await ensureCheckoutCouponPromotion(tenant.id, preparedCoupon.value, deps, {
       beforeProvider: markProviderPending,
@@ -133,12 +135,12 @@ export const createDirectSalesLinkCheckout = async (
       deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.message}`);
       return promotion;
     }
-    applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: await preparedCoupon.value.capture() };
+    applied = { ...promotion.value, couponCheckoutSessionId: await preparedCoupon.value.capture() };
   }
   const hold = await reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.value.products ?? [selection.value.product], lines: built.value.lines }, deps);
   if (!hold.ok) return hold;
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    if (applied === undefined) await markProviderPending();
+    if (applied?.promotionCodeId === undefined) await markProviderPending();
     return deps.payment.createCheckoutSession({
       tenantId: tenant.id,
       mode,
@@ -156,7 +158,7 @@ export const createDirectSalesLinkCheckout = async (
       directCheckout: { ...legal, termsAcceptanceMessage, ...(disclosureMessage === undefined ? {} : { disclosureMessage }) },
       ...applied,
       ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
-      ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
+      ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied),
     });
   });
   if (!created.ok) return created;

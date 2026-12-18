@@ -88,6 +88,7 @@ interface Hoisted {
   loadError: Error | null;
   saved: CliConfig[];
   createProduct: ReturnType<typeof vi.fn>;
+  createCoupon: ReturnType<typeof vi.fn>;
   updateProduct: ReturnType<typeof vi.fn>;
   uploadProductImage: ReturnType<typeof vi.fn>;
   archiveCourse: ReturnType<typeof vi.fn>;
@@ -222,6 +223,7 @@ const h = vi.hoisted(
     loadError: null,
     saved: [],
     createProduct: vi.fn(),
+    createCoupon: vi.fn(),
     uploadProductImage: vi.fn(),
     updateProduct: vi.fn(),
     archiveCourse: vi.fn(),
@@ -391,6 +393,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     getMarketingSignupForm: h.getMarketingSignupForm,
     createMarketingSignupForm: h.createMarketingSignupForm,
     createProduct: h.createProduct,
+    createCoupon: h.createCoupon,
     uploadProductImage: h.uploadProductImage,
     updateProduct: h.updateProduct,
     archiveCourse: h.archiveCourse,
@@ -542,6 +545,7 @@ beforeEach(() => {
   h.getMarketingSignupForm.mockReset().mockResolvedValue(err(appError('not_found', 'Signup form was not found')));
   h.createMarketingSignupForm.mockReset().mockResolvedValue(ok({ form: { id: 'form-newsletter' } }));
   h.createProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
+  h.createCoupon.mockReset().mockResolvedValue(ok({ coupon: { id: 'coupon-1', code: 'PERUNIT' } }));
   h.updateProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
   h.uploadProductImage.mockReset().mockResolvedValue(ok({ url: '/api/public/assets/product-image/1.png' }));
   h.archiveCourse.mockReset().mockResolvedValue(ok({ course: { id: 'course-1', name: 'Course' } }));
@@ -617,6 +621,25 @@ afterEach(() => {
 
 afterAll(() => {
   process.argv = originalArgv;
+});
+
+describe('fixed-amount coupon creation CLI', () => {
+  it('sends the currency and nested per-unit mode with a one-time default', async () => {
+    await run('--tenant', 'studio', '--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ code: 'EACH10', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' }));
+    expect(soleJson()).toMatchObject({ ok: true, data: { coupon: { code: 'PERUNIT' } } });
+  });
+
+  it('refuses an unknown coupon mode before sending a request', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'unknown');
+    expect(process.exitCode).toBe(2);
+    expect(h.createCoupon).not.toHaveBeenCalled();
+  });
+
+  it('keeps an omitted mode absent from the legacy payload', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'PERUNIT', '--kind', 'amount', '--value', '1000', '--currency', 'PLN');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'both' }));
+  });
 });
 
 describe('checkout session-status CLI', () => {

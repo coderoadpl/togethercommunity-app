@@ -65,12 +65,32 @@ export const prepareCouponCheckoutCapture = (
   });
 };
 
+export type CheckoutCouponDiscount = Pick<Parameters<PaymentProvider['createCheckoutSession']>[0], 'promotionCodeId' | 'perUnitCoupon'>;
+
+export const checkoutSessionExpiry = (
+  holdExpiresAt: string | undefined,
+  discount: CheckoutCouponDiscount | undefined,
+): { expiresAt?: string } => {
+  const redeemBy = discount?.perUnitCoupon?.redeemBy;
+  const expiresAt = holdExpiresAt !== undefined && redeemBy !== undefined && Date.parse(redeemBy) < Date.parse(holdExpiresAt)
+    ? redeemBy
+    : holdExpiresAt ?? redeemBy;
+  return expiresAt === undefined ? {} : { expiresAt };
+};
+
 export const ensureCheckoutCouponPromotion = async (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown },
   deps: CheckoutCouponDeps,
   options: { beforeProvider: () => Promise<void>; mapProviderError?: (error: AppError) => AppError },
-) => {
+): Promise<Result<CheckoutCouponDiscount, AppError>> => {
+  if (input.coupon.scope.mode === 'per_unit') {
+    if (deps.clock === undefined) return err(validation('Coupon checkout is not configured'));
+    return ok({ perUnitCoupon: {
+      couponId: input.coupon.id, code: input.breakdown.code, discountCents: input.breakdown.discountCents,
+      redeemBy: new Date(Date.parse(deps.clock.nowIso()) + 60 * 60 * 1000).toISOString(),
+    } });
+  }
   if (deps.payment.ensureCouponPromotion === undefined || deps.coupons === undefined) {
     return err(validation('Coupon checkout is not configured'));
   }
@@ -83,5 +103,5 @@ export const ensureCheckoutCouponPromotion = async (
   });
   if (!promotion.ok) return options.mapProviderError === undefined ? promotion : err(options.mapProviderError(promotion.error));
   await deps.coupons.cacheStripeIds(tenantId, input.coupon.id, promotion.value);
-  return promotion;
+  return ok({ promotionCodeId: promotion.value.stripePromotionCodeId });
 };

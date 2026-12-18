@@ -34,6 +34,7 @@ import {
   appError,
   cartLinesSchema,
   currencySchema,
+  SUPPORTED_CURRENCIES,
   contactCampaignAudienceInputSchema,
   devGrantInputSchema,
   err,
@@ -442,6 +443,8 @@ const supportMessageOptionsSchema = z.object({
 });
 const couponCreateOptionsSchema = z.object({
   code: z.string().trim().min(1),
+  mode: z.enum(['whole_order', 'per_unit']).optional(),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional(),
   kind: z.enum(['percent', 'amount']),
   value: z.string().regex(/^\d+$/).transform((entry) => Number.parseInt(entry, 10)),
   products: z.array(z.string().min(1)).optional(),
@@ -2442,7 +2445,7 @@ couponsCommand
           data.items.length === 0
             ? 'no coupons'
             : data.items.map((item) =>
-                `${item.coupon.code}\t${item.coupon.status}\t${item.redemptions} redemption(s)\t${item.coupon.partnerLabel ?? 'no partner'}\t(${item.coupon.id})`,
+                `${item.coupon.code}\t${item.coupon.status}\t${item.redemptions} redemption(s)\t${item.coupon.partnerLabel ?? 'no partner'}\t(${item.coupon.id})${item.coupon.kind === 'amount' ? `\t${item.coupon.scope.mode ?? 'whole_order'}` : ''}`,
               ).join('\n'),
       );
     }),
@@ -2453,6 +2456,8 @@ couponsCommand
   .requiredOption('--code <code>')
   .requiredOption('--kind <kind>', 'percent or amount')
   .requiredOption('--value <integer>')
+  .option('--currency <code>', 'Required for fixed amounts')
+  .option('--mode <mode>', 'whole_order (default) or per_unit; fixed amounts only')
   .option('--products <ids...>')
   .option('--applies-to <kind>', 'one_time, recurring or both')
   .option('--recurring-duration <duration>', 'first_invoice or forever')
@@ -2468,10 +2473,11 @@ couponsCommand
           code: options.code,
           kind: options.kind,
           value: options.value,
+          ...(options.currency === undefined ? {} : { currency: options.currency }),
           scope: options.products === undefined
-            ? { kind: 'all' }
-            : { kind: 'products', productIds: options.products },
-          appliesTo: options.appliesTo ?? 'both',
+            ? { kind: 'all', ...(options.mode === undefined ? {} : { mode: options.mode }) }
+            : { kind: 'products', productIds: options.products, ...(options.mode === undefined ? {} : { mode: options.mode }) },
+          appliesTo: options.appliesTo ?? (options.mode === 'per_unit' ? 'one_time' : 'both'),
           recurringDuration: options.recurringDuration ?? 'first_invoice',
           startsAt: options.startsAt ?? null,
           endsAt: options.endsAt ?? null,

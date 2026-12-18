@@ -2254,6 +2254,35 @@ describe('shop coupon CLI', () => {
     });
   });
 
+  it('prints the per-unit mode in coupon detail output', async () => {
+    h.fetchImpl = async () => Response.json({ ok: true, data: { coupon: {
+      ...catalogCoupon, appliesTo: 'one_time', recurringDuration: 'first_invoice', scope: { kind: 'all', mode: 'per_unit' },
+    } } });
+    await runPlain('shop', 'coupons', 'show', 'coupon-1');
+    expect(logSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain('each eligible unit (capped at its price)');
+  });
+
+  it.each([
+    ['amount', 'unknown', 'one_time'],
+    ['percent', 'per_unit', 'one_time'],
+    ['amount', 'per_unit', 'recurring'],
+    ['amount', 'per_unit', 'both'],
+  ])('refuses coupon kind %s with mode %s and purchase kind %s before a request', async (kind, mode, appliesTo) => {
+    await run('shop', 'coupons', 'create', '--code', 'EACH10', '--kind', kind, '--value', '20',
+      ...(kind === 'amount' ? ['--currency', 'PLN'] : []), '--mode', mode, '--all-products', '--applies-to', appliesTo,
+      ...(appliesTo === 'one_time' ? [] : ['--recurring-duration', 'first_invoice']));
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes a per-unit fixed coupon without dropping its scope mode', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', '--code', 'perunit', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit', '--all-products', '--applies-to', 'one_time');
+    expect(soleJson()).toMatchObject({ ok: true });
+    expect(calls[0]?.body).toEqual({ code: 'PERUNIT', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' });
+  });
+
   it('proposes a coupon for every product with --all-products', async () => {
     h.fetchImpl = proposalFetch;
     await run('shop', 'coupons', 'create', '--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time');

@@ -2197,6 +2197,23 @@ it('applies the direct checkout promotion and redemption metadata with manual co
   expect(params.metadata).toMatchObject({ directCheckout: 'true', salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1' });
 });
 
+it('applies a direct per-unit coupon discount without the manual codes field', () => {
+  const params = stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 15900,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancelled',
+    salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1',
+    perUnitCoupon: { couponId: 'coupon-1', code: 'PERUNIT', discountCents: 1000, redeemBy: '2026-11-01T10:00:00.000Z' },
+    directCheckout: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'I accept the terms and privacy policy.',
+      disclosureMessage: 'Lowest price in the last 30 days: PLN 159' },
+  }, 'coupon_checkout_once');
+  expect(params).not.toHaveProperty('allow_promotion_codes');
+  expect(params.custom_text).toEqual({
+    terms_of_service_acceptance: { message: 'I accept the terms and privacy policy.' },
+    submit: { message: 'Lowest price in the last 30 days: PLN 159' },
+  });
+  expect(params.discounts).toEqual([{ coupon: 'coupon_checkout_once' }]);
+});
+
 it('collects a Polish shipping address with one fixed option and a phone only for couriers', () => {
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'accessory', productName: 'Printed accessory', priceCents: 4900, currency: 'PLN',

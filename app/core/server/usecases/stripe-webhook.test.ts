@@ -1079,7 +1079,7 @@ describe('fulfillStripeWebhook', () => {
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     expect(h.warnings).toEqual([`[stripe-test] fulfilled tenant=tenant-a checkout=${loggedId}; member email suppressed`]);
     expect(h.warnings[0]?.split('\n')).toHaveLength(1);
-    expect(pending.providerObjectIds).toMatchObject({ checkoutSession: checkoutId });
+    expect(h.orders.find((row) => row.id === 'test-order')).toMatchObject({ status: 'paid', providerObjectIds: { checkoutSession: checkoutId } });
   });
 
   it.each([['cs_normal', 'cs_normal'], ['cs_bad\n', 'invalid']])('limits unsafe checkout identifiers in the async failure marker (%j)', async (checkoutId, loggedId) => {

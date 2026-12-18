@@ -711,7 +711,10 @@ objects for switching; returning live after a test refusal still needs an
 enabled workspace endpoint on the same account and same-account proof. Event
 identifiers in source-refusal, rejection, checkout-consent and Stripe fulfillment
 log markers are bounded, single-line and allowlisted; invalid values become
-`invalid`. Stored identifiers are unchanged.
+`invalid`. Stored identifiers are unchanged. Checkout session and consent capture
+identifiers in these markers are bounded the same way; the payment failure
+marker prints only the error code and keeps the message inside the serialized
+error chain.
 
 Ordinary checkout creation and pending markers take the shared workspace-and-mode
 lock in short transactions; switches take it exclusively. The marker commits

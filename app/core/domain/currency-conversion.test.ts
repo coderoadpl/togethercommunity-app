@@ -252,12 +252,40 @@ describe('normalizePublication', () => {
 });
 
 describe('isRateFresh', () => {
-  const fetchedAt = '2026-12-15T12:00:00.000Z';
+  const base = {
+    effectiveDate: '2026-12-23',
+    lastSuccessfulFetchAt: '2026-12-28T10:00:00+01:00',
+  };
+
   it.each([
-    ['just under', '2026-12-18T11:59:59.999Z', true],
-    ['exactly at', '2026-12-18T12:00:00.000Z', true],
-    ['just over', '2026-12-18T12:00:00.001Z', false],
+    ['holiday Monday', '2026-12-28T23:59:00+01:00', true],
+    ['holiday Wednesday', '2026-12-30T00:00:00+01:00', true],
+    ['holiday Thursday midnight', '2026-12-31T00:00:00+01:00', false],
+  ] as const)('applies the effective-date calendar bound on %s', (_label, now, expected) => {
+    expect(isRateFresh({ ...base, now })).toBe(expected);
+  });
+
+  it.each([
+    ['just under', '2026-12-31T09:59:59.999Z', true],
+    ['exactly at', '2026-12-31T10:00:00.000Z', true],
+    ['just over', '2026-12-31T10:00:00.001Z', false],
   ] as const)('handles the 72-hour boundary %s', (_label, now, expected) => {
-    expect(isRateFresh(fetchedAt, now)).toBe(expected);
+    expect(isRateFresh({ effectiveDate: '2026-12-28', lastSuccessfulFetchAt: '2026-12-28T10:00:00.000Z', now })).toBe(expected);
+  });
+
+  it('rejects future fetches, dates before the table, and instants without offsets', () => {
+    expect(isRateFresh({ ...base, lastSuccessfulFetchAt: '2026-12-29T00:00:00+01:00', now: '2026-12-28T23:00:00+01:00' })).toBe(false);
+    expect(isRateFresh({ ...base, effectiveDate: '2026-12-29', now: '2026-12-28T23:00:00+01:00' })).toBe(false);
+    expect(isRateFresh({ ...base, lastSuccessfulFetchAt: '2026-12-28T10:00:00', now: '2026-12-28T11:00:00+01:00' })).toBe(false);
+    expect(isRateFresh({ ...base, now: '2026-12-28T11:00:00' })).toBe(false);
+    expect(isRateFresh({ ...base, effectiveDate: 'not-a-date', now: '2026-12-28T11:00:00+01:00' })).toBe(false);
+  });
+
+  it('uses Warsaw dates across both 2027 clock changes', () => {
+    expect(isRateFresh({ effectiveDate: '2027-03-26', lastSuccessfulFetchAt: '2027-03-26T16:30:00+01:00', now: '2027-03-29T11:00:00+02:00' })).toBe(true);
+    expect(isRateFresh({ effectiveDate: '2027-03-26', lastSuccessfulFetchAt: '2027-03-28T01:30:00+01:00', now: '2027-03-28T03:30:00+02:00' })).toBe(true);
+    expect(isRateFresh({ effectiveDate: '2027-10-29', lastSuccessfulFetchAt: '2027-10-31T02:30:00+02:00', now: '2027-10-31T02:30:00+01:00' })).toBe(true);
+    expect(isRateFresh({ effectiveDate: '2027-10-24', lastSuccessfulFetchAt: '2027-10-31T22:59:59Z', now: '2027-10-31T23:00:00Z' })).toBe(false);
+    expect(isRateFresh({ effectiveDate: '2027-03-21', lastSuccessfulFetchAt: '2027-03-28T21:59:59Z', now: '2027-03-28T22:00:00Z' })).toBe(false);
   });
 });

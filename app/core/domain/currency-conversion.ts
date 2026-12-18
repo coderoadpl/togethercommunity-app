@@ -102,6 +102,9 @@ export type PublicationNormalizationError = { kind: 'malformed_publication' };
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const MAX_MARKUP_BPS = 10_000n;
 const MAX_SIGNED_BIGINT = 9_223_372_036_854_775_807n;
+const MAX_EFFECTIVE_DATE_AGE_DAYS = 7;
+const MAX_FETCH_AGE_HOURS = 72;
+const WARSAW_TIME_ZONE = 'Europe/Warsaw';
 const isSupportedCurrency = (value: string): value is SupportedCurrency =>
   SUPPORTED_CURRENCIES.some((currency) => currency === value);
 
@@ -214,6 +217,26 @@ const rateWithinPlausibilityBounds = (rate: PublicationRate): boolean => {
   return bounds === undefined || isBetween(rate, bounds.minimum.numerator, bounds.minimum.denominator, bounds.maximum.numerator, bounds.maximum.denominator);
 };
 
+const localWarsawDate = (instant: Date): string => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: WARSAW_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(instant);
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  return `${year}-${month}-${day}`;
+};
+
+const calendarDayDifference = (later: string, earlier: string): number =>
+  (Date.parse(`${later}T00:00:00.000Z`) - Date.parse(`${earlier}T00:00:00.000Z`)) / 86_400_000;
+
+const hasZoneOffset = (value: string): boolean =>
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  && isRealCalendarDate(value.slice(0, 10));
+
 export const normalizePublication = (
   publication: RatePublication,
 ): Result<DirectedRate[], PublicationNormalizationError> => {
@@ -287,9 +310,19 @@ export const normalizePublication = (
   return ok(rates);
 };
 
-export const isRateFresh = (fetchedAt: string, now: string, limitHours = 72): boolean => {
-  const fetchedAtMs = Date.parse(fetchedAt);
+export interface RateFreshnessInput {
+  effectiveDate: string;
+  lastSuccessfulFetchAt: string;
+  now: string;
+}
+
+export const isRateFresh = ({ effectiveDate, lastSuccessfulFetchAt, now }: RateFreshnessInput): boolean => {
+  if (!isRealCalendarDate(effectiveDate) || !hasZoneOffset(lastSuccessfulFetchAt) || !hasZoneOffset(now)) return false;
+  const fetchedAtMs = Date.parse(lastSuccessfulFetchAt);
   const nowMs = Date.parse(now);
-  if (!Number.isFinite(fetchedAtMs) || !Number.isFinite(nowMs) || limitHours < 0) return false;
-  return fetchedAtMs <= nowMs && nowMs - fetchedAtMs <= limitHours * 60 * 60 * 1000;
+  if (!Number.isFinite(fetchedAtMs) || !Number.isFinite(nowMs) || fetchedAtMs > nowMs) return false;
+  if (nowMs - fetchedAtMs > MAX_FETCH_AGE_HOURS * 60 * 60 * 1000) return false;
+  const nowWarsawDate = localWarsawDate(new Date(nowMs));
+  const ageInDays = calendarDayDifference(nowWarsawDate, effectiveDate);
+  return ageInDays >= 0 && ageInDays <= MAX_EFFECTIVE_DATE_AGE_DAYS;
 };

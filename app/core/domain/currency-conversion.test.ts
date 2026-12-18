@@ -64,7 +64,9 @@ describe('convertPrice', () => {
     expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 3n }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
   });
 
-  it('rounds a whole-price tie upward', () => {
+  it('refuses a whole-price result below one minor unit', () => {
+    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, roundingMode: 'whole' }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+    expect(convertPrice(inputWith({ sourceAmountMinor: 49n, roundingMode: 'whole' }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
     expect(resultAmount(inputWith({ sourceAmountMinor: 50n, roundingMode: 'whole' }))).toBe(100n);
   });
 

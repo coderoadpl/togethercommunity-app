@@ -128,6 +128,7 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   const centAmount = roundedHalfUp(numerator, denominator);
   if (centAmount < 1n) return err({ kind: 'result_below_one_minor_unit' });
   const targetAmountMinor = targetAmountAfterRounding(numerator, denominator, roundingMode);
+  if (targetAmountMinor < 1n) return err({ kind: 'result_below_one_minor_unit' });
   if (targetAmountMinor > MAX_MINOR_AMOUNT) return err({ kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT });
 
   const provenance = conversionProvenanceSchema.parse({

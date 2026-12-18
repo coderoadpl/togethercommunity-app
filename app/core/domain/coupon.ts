@@ -282,13 +282,17 @@ export type CouponValidationResult =
 
 export const normalizeCouponCode = (code: string): string => code.trim().toLocaleUpperCase('en-US');
 
+type CouponDiscountLine = { amountCents: number; quantity?: number; eligible: boolean };
+
+export const perUnitLineDiscounts = (lines: readonly CouponDiscountLine[], value: number): number[] =>
+  lines.map((line) => line.eligible ? Math.min(line.amountCents, value) * (line.quantity ?? 1) : 0);
+
 export const calculateDiscount = (
-  lines: number | readonly { amountCents: number; quantity?: number; eligible: boolean }[],
+  lines: number | readonly CouponDiscountLine[],
   discount: Pick<Coupon, 'kind' | 'value'> & { scope?: CouponScope },
 ): number => {
   if (typeof lines !== 'number' && discount.kind === 'amount' && discount.scope?.mode === 'per_unit') {
-    return lines.reduce((total, line) => total + (line.eligible
-      ? Math.min(line.amountCents, discount.value) * (line.quantity ?? 1) : 0), 0);
+    return perUnitLineDiscounts(lines, discount.value).reduce((total, amount) => total + amount, 0);
   }
   const originalCents = typeof lines === 'number' ? lines
     : lines.reduce((total, line) => total + line.amountCents * (line.quantity ?? 1), 0);

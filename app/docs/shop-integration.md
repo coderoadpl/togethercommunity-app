@@ -404,7 +404,8 @@ Selection is deterministic: an explicit currency selects the single matching
 active one-time price; without one, a lone active one-time price is selected in
 any currency, while several prices use the product's base currency only when it
 has exactly one matching price. Otherwise checkout reports an ambiguity. A
-cart request resolves every line in its requested currency and reports the
+standalone product checkout without a currency or `priceId` keeps the legacy
+base `priceCents` and `currency`. A cart request resolves every line in its requested currency and reports the
 product name when that currency is unavailable. Without a requested currency,
 the existing same-currency cart rule remains in force. A cart switch is shown
 only when every product has the same intersection of at least two unambiguous

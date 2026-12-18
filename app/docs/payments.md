@@ -202,9 +202,11 @@ A one-time product may publish one independent fixed price in each supported
 currency: PLN, EUR or USD. Hosted product and cart pages accept `?currency=EUR`,
 and public sales links accept the same parameter. The server resolves the price
 from the selected currency and sends its integer amount and lowercase currency to
-Stripe; the browser never supplies an amount. An omitted currency preserves the
-legacy one-price default and prefers an unambiguous product-base-currency price
-when several active prices exist. A cart must resolve every line in one currency.
+Stripe; the browser never supplies an amount. Without a currency, a standalone
+product checkout without `priceId` keeps the legacy base `priceCents` and
+`currency`, while a cart or sales link uses a lone active one-time price or the
+unambiguous product-base-currency price when several active prices exist. A cart
+must resolve every line in one currency.
 Recurring prices remain on their existing path and are not converted.
 
 ## Direct sales-link checkout

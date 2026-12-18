@@ -16,8 +16,9 @@ shop-key settings and manifest apply.
 A full `--shipping-rates` list replaces the old list: omitting
 `unlockedByCouponIds` from a rate makes it public. Omit the flag entirely on
 unrelated writes to preserve all stored rates. Anonymous public reads omit gated
-rates; a successful public coupon check returns `unlockedShippingRates` and a
-checkout must send that same code again to apply its discount.
+rates; a successful public coupon check returns `unlockedShippingRates` only
+for a selection with a shipped product and at least one matching active rate,
+and a checkout must send that same code again to apply its discount.
 
 Codes must have a positive discount (minimum fixed amount: one minor currency
 unit; minimum percentage: integer 1%, nonzero only from a 50-minor-unit subtotal).

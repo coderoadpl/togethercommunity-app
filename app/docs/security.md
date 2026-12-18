@@ -1941,8 +1941,9 @@ server call a third party on an anonymous request. Its limits:
   blocking the sale.
 - The answer is parsed with zod and reduced to the code, a name, an address and
   a usable verdict; nothing else from the carrier reaches the caller.
-- The route answers only in a workspace with an active parcel locker option (a
-  `not_found` error otherwise, with no carrier call), is same-origin only (no
+- The route answers only in a workspace with an active parcel locker option
+  offered without a discount code (a `not_found` error otherwise, with no
+  carrier call; a code-only locker option does not open it), is same-origin only (no
   open CORS), returns `Cache-Control: no-store` and is limited per client
   address (`parcel-locker:ip`, 30 per minute) and per workspace
   (`parcel-locker:tenant`, 600 per minute). The per-address bucket keys a

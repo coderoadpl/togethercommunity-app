@@ -23,8 +23,8 @@ leaves the list unmanaged. Drift compares the lists, including their coupon ids.
 Archived owned codes remain valid configuration but unlock nothing.
 
 Public lists omit gated rates. Buyers validate a normal, positive-discount code
-and receive public `unlockedShippingRates`, then send that same code with the
-checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
+and, for a selection with a shipped product and a matching active rate, receive
+public `unlockedShippingRates`, then send that same code with the checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
 percentage, requiring at least 50 minor units of products for a nonzero discount.
 Stripe test mode refuses coupons and gated rates; the development simulated
 route can apply coupons, while coupon-less simulation cannot unlock delivery.

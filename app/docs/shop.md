@@ -156,9 +156,11 @@ choice, before the personalisation, the invoice and discount code rows and the
 pay button. When the checkout offers exactly one delivery option, that option
 is selected when the section renders; with two or more options none is selected
 until the buyer chooses one. If a valid code adds another option, the previously
-effective public option remains selected while it is still offered. When an
-unlock is lost, automatic selection of another delivery option is switched off
-for every buyer; the buyer must choose again. Preselecting a parcel locker option opens
+effective public option remains selected while it is still offered. When the
+selected option was unlocked by the code and that unlock is lost, automatic
+selection of another delivery option is switched off and the buyer must choose
+again; losing an unlocked option that was not selected leaves the selection as
+it is. Preselecting a parcel locker option opens
 nothing and loads no vendor code: the map still loads only when the buyer opens
 the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
@@ -319,12 +321,12 @@ terms URL and a privacy URL (see
 asks for the email only for a discount code with a per-person limit (the field
 appears inside the code row after the server asks for it, with a line saying that
 without it the buyer pays the full price), and for the email and the terms for
-an order with nothing to pay, which never reaches Stripe. A code from the
-checkout link keeps its discount while the address in the code row is edited and
-is validated again for the new complete address; once that address is cleared
-or no longer complete, the discount is dropped, the pay button shows the full
-amount and sends no code, and the code is validated again by itself when the
-address is complete. A
+an order with nothing to pay, which never reaches Stripe. A discount that was
+validated together with an email belongs to that address: as soon as the address
+in the code row differs from it, the discount and any delivery option the code
+unlocked are dropped, the pay button shows the full amount and sends no code,
+and a code from the checkout link is validated again by itself once the address
+is complete. A
 signed-in buyer is never asked for the email: the account email is sent with the
 request. A workspace without both legal URLs, and the development simulated
 payment, keep the email field and, when a URL is set, the terms checkbox on the
@@ -468,8 +470,9 @@ payment when the locker cannot be verified.
 The page uses `GET /api/public/parcel-lockers/<code>`: it resolves the workspace
 like the other public checkout routes, refuses a code that does not match the
 pattern with `validation` before any carrier call, answers `not_found` without
-a carrier call when the workspace has no active parcel locker option, and
-otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
+a carrier call when the workspace has no active parcel locker option that is
+offered without a discount code (a locker option available only with a code
+does not open the anonymous lookup), and otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
 `{ status: 'not_found' }` or `{ status: 'unavailable' }` with
 `Cache-Control: no-store`. It never forwards a query string or another path. It
 is same-origin only (no open CORS) and limited per client address (30 per

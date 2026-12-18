@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  conversionProvenanceSchema,
+  convertPrice,
+  isRateFresh,
+  normalizePublication,
+  type ConversionInput,
+  type RatePublication,
+} from './currency-conversion.js';
+
+const inputWith = (overrides: Partial<ConversionInput> = {}): ConversionInput => ({
+  sourceCurrency: 'PLN',
+  targetCurrency: 'EUR',
+  sourceAmountMinor: 1234n,
+  rateNumerator: 1n,
+  rateDenominator: 1n,
+  rateSource: 'nbp',
+  rateEffectiveDate: '2026-12-17',
+  ...overrides,
+});
+
+const resultAmount = (input: ConversionInput): bigint => {
+  const result = convertPrice(input);
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.error.kind);
+  return result.value.targetAmountMinor;
+};
+
+const nbpPublication: RatePublication = {
+  source: 'nbp',
+  effectiveDate: '2026-12-17',
+  fetchedAt: '2026-12-17T12:00:00.000Z',
+  rawSha256: 'hash',
+  rates: [
+    { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 44504n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
+    { baseCurrency: 'USD', quoteCurrency: 'PLN', numerator: 41587n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
+  ],
+};
+
+const ecbPublication: RatePublication = {
+  source: 'ecb',
+  effectiveDate: '2026-12-17',
+  fetchedAt: '2026-12-17T12:00:00.000Z',
+  rawSha256: 'hash',
+  rates: [
+    { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 8913n, denominator: 2000n, providerReference: 'eurofxref-daily' },
+    { baseCurrency: 'EUR', quoteCurrency: 'USD', numerator: 10711n, denominator: 10000n, providerReference: 'eurofxref-daily' },
+  ],
+};
+
+describe('convertPrice', () => {
+  it.each([
+    ['cent', 1234n],
+    ['whole', 1200n],
+    ['ending_90', 1190n],
+    ['ending_99', 1199n],
+  ] as const)('rounds with %s exactly', (roundingMode, expected) => {
+    expect(resultAmount(inputWith({ roundingMode }))).toBe(expected);
+  });
+
+  it('rounds a cent tie upward and keeps an odd denominator exact', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 2n }))).toBe(1n);
+    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 3n }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+  });
+
+  it('rounds a whole-price tie upward', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 50n, roundingMode: 'whole' }))).toBe(100n);
+  });
+
+  it('applies markup in basis points before rounding', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 100n, markupBps: 10_000n }))).toBe(200n);
+  });
+
+  it('supports both directions of a normalized pair', () => {
+    const normalized = normalizePublication(nbpPublication);
+    const eurToUsd = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD');
+    const usdToEur = normalized.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'EUR');
+    expect(eurToUsd).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross' });
+    expect(usdToEur).toMatchObject({ numerator: 41587n, denominator: 44504n, derivation: 'cross' });
+    expect(resultAmount(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', sourceAmountMinor: 44504n, rateNumerator: 41587n, rateDenominator: 44504n }))).toBe(41587n);
+  });
+
+  it('keeps inverse-rate round trips within one minor unit over representative amounts', () => {
+    const normalized = normalizePublication(nbpPublication);
+    const eurToPln = normalized.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN');
+    const plnToEur = normalized.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR');
+    expect(eurToPln).toBeDefined();
+    expect(plnToEur).toBeDefined();
+    if (eurToPln === undefined || plnToEur === undefined) throw new Error('expected inverse rates');
+    for (const amount of [1n, 99n, 100n, 1234n, 49_999n, 2_000_000n]) {
+      const converted = convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'PLN', sourceAmountMinor: amount, rateNumerator: eurToPln.numerator, rateDenominator: eurToPln.denominator }));
+      expect(converted.ok).toBe(true);
+      if (!converted.ok) continue;
+      const returned = convertPrice(inputWith({ sourceCurrency: 'PLN', targetCurrency: 'EUR', sourceAmountMinor: converted.value.targetAmountMinor, rateNumerator: plnToEur.numerator, rateDenominator: plnToEur.denominator }));
+      expect(returned.ok).toBe(true);
+      if (!returned.ok) continue;
+      const difference = returned.value.targetAmountMinor > amount
+        ? returned.value.targetAmountMinor - amount
+        : amount - returned.value.targetAmountMinor;
+      expect(difference).toBeLessThanOrEqual(1n);
+    }
+  });
+
+  it('accepts the smallest and largest final amounts', () => {
+    expect(resultAmount(inputWith({ sourceAmountMinor: 1n }))).toBe(1n);
+    expect(resultAmount(inputWith({ sourceAmountMinor: 2_147_483_647n }))).toBe(2_147_483_647n);
+  });
+
+  it.each([
+    [{ sourceCurrency: 'GBP' }, { kind: 'unsupported_currency', currency: 'GBP' }],
+    [{ targetCurrency: 'GBP' }, { kind: 'unsupported_currency', currency: 'GBP' }],
+    [{ targetCurrency: 'PLN' }, { kind: 'equal_currencies', currency: 'PLN' }],
+    [{ sourceAmountMinor: 0n }, { kind: 'zero_amount' }],
+    [{ sourceAmountMinor: -1n }, { kind: 'negative_amount' }],
+    [{ markupBps: -1n }, { kind: 'negative_markup' }],
+    [{ rateNumerator: 0n }, { kind: 'non_positive_rate' }],
+    [{ rateDenominator: -1n }, { kind: 'non_positive_rate' }],
+    [{ sourceAmountMinor: 2_147_483_648n }, { kind: 'result_above_maximum', maximum: 2_147_483_647n }],
+  ] as const)('returns a typed refusal for invalid input', (overrides, error) => {
+    expect(convertPrice(inputWith(overrides))).toEqual({ ok: false, error });
+  });
+
+  it('refuses a positive source amount whose converted result is below one minor unit', () => {
+    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 100n }))).toEqual({
+      ok: false,
+      error: { kind: 'result_below_one_minor_unit' },
+    });
+  });
+
+  it('round-trips provenance through JSON with decimal strings', () => {
+    const result = convertPrice(inputWith({ markupBps: 125n, roundingMode: 'ending_99' }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error.kind);
+    const roundTripped = conversionProvenanceSchema.parse(JSON.parse(JSON.stringify(result.value.provenance)));
+    expect(roundTripped).toEqual(result.value.provenance);
+    expect(roundTripped.rateNumerator).toBe('1');
+    expect(roundTripped.markupBps).toBe('125');
+  });
+});
+
+describe('normalizePublication', () => {
+  it('normalizes an NBP layout into six directed rates', () => {
+    const rates = normalizePublication(nbpPublication);
+    expect(rates).toHaveLength(6);
+    expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 5563n, denominator: 1250n, derivation: 'direct' });
+    expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'EUR')).toMatchObject({ numerator: 1250n, denominator: 5563n, derivation: 'inverse' });
+    expect(rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 44504n, denominator: 41587n, derivation: 'cross' });
+    expect(rates.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'EUR')).toMatchObject({ numerator: 41587n, denominator: 44504n, derivation: 'cross' });
+    const eurToPln = rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'PLN');
+    const plnToUsd = rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD');
+    expect(eurToPln).toBeDefined();
+    expect(plnToUsd).toBeDefined();
+    if (eurToPln === undefined || plnToUsd === undefined) throw new Error('expected cross legs');
+    const eurToUsd = rates.find((rate) => rate.baseCurrency === 'EUR' && rate.quoteCurrency === 'USD');
+    expect(eurToUsd).toBeDefined();
+    if (eurToUsd === undefined) throw new Error('expected cross rate');
+    expect(eurToUsd.numerator * eurToPln.denominator * plnToUsd.denominator)
+      .toBe(eurToPln.numerator * plnToUsd.numerator * eurToUsd.denominator);
+  });
+
+  it('normalizes an ECB layout and agrees on the constructed cross pair', () => {
+    const rates = normalizePublication(ecbPublication);
+    expect(rates).toHaveLength(6);
+    expect(rates.find((rate) => rate.baseCurrency === 'PLN' && rate.quoteCurrency === 'USD')).toMatchObject({ numerator: 10711n, denominator: 44565n, derivation: 'cross' });
+    expect(rates.find((rate) => rate.baseCurrency === 'USD' && rate.quoteCurrency === 'PLN')).toMatchObject({ numerator: 44565n, denominator: 10711n, derivation: 'cross' });
+  });
+});
+
+describe('isRateFresh', () => {
+  const fetchedAt = '2026-12-15T12:00:00.000Z';
+  it.each([
+    ['just under', '2026-12-18T11:59:59.999Z', true],
+    ['exactly at', '2026-12-18T12:00:00.000Z', true],
+    ['just over', '2026-12-18T12:00:00.001Z', false],
+  ] as const)('handles the 72-hour boundary %s', (_label, now, expected) => {
+    expect(isRateFresh(fetchedAt, now)).toBe(expected);
+  });
+});

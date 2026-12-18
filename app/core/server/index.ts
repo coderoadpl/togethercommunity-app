@@ -2,6 +2,7 @@ export * from './context.js';
 export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './checkout-consent-capture.js';
 export * from './authorize.js';
 export * from './ports.js';
+export * from './currency-rate-port.js';
 export * from './meta-capi-ports.js';
 export type { MemberCreationTransaction } from './member-creation-ports.js';
 export * from './usecases/meta-capi.js';

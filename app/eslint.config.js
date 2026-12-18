@@ -255,6 +255,7 @@ export default tseslint.config(
         { type: 'adapter-video', pattern: 'adapters/video/**', mode: 'full' },
         { type: 'adapter-telemetry', pattern: 'adapters/telemetry/**', mode: 'full' },
         { type: 'adapter-personalisation', pattern: 'adapters/personalisation/**', mode: 'full' },
+        { type: 'adapter-currency-rates', pattern: 'adapters/currency-rates/**', mode: 'full' },
         { type: 'adapter-storage', pattern: 'adapters/storage/**', mode: 'full' },
         {
           type: 'platform-entry',
@@ -366,6 +367,7 @@ export default tseslint.config(
                 'adapter-storage',
                 'adapter-telemetry',
                 'adapter-personalisation',
+                'adapter-currency-rates',
               ],
               allow: [
                 'core-domain',
@@ -388,6 +390,7 @@ export default tseslint.config(
                 'adapter-storage',
                 'adapter-telemetry',
                 'adapter-personalisation',
+                'adapter-currency-rates',
               ],
             },
             {
@@ -425,6 +428,7 @@ export default tseslint.config(
                 'adapter-storage',
                 'adapter-telemetry',
                 'adapter-personalisation',
+                'adapter-currency-rates',
                 'app-server',
               ],
             },
@@ -628,6 +632,10 @@ export default tseslint.config(
               allow: ['zod'],
             },
             { from: ['adapter-personalisation'], allow: ['pdf-lib', 'fflate', '@xmldom/xmldom'] },
+            {
+              from: ['adapter-currency-rates'],
+              allow: ['@xmldom/xmldom', 'node:crypto', 'zod'],
+            },
             {
               from: ['adapter-telemetry'],
               allow: ['mongodb', 'node:crypto', 'node:dns', 'node:net'],
@@ -921,7 +929,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['adapters/{marketing,shipx,furgonetka}/**/*.test.{ts,tsx}'],
+    files: ['adapters/{marketing,shipx,furgonetka,currency-rates}/**/*.test.{ts,tsx}'],
     rules: {
       'boundaries/external': [
         'error',
@@ -932,6 +940,7 @@ export default tseslint.config(
             { from: ['adapter-marketing'], allow: ['vitest'] },
             { from: ['adapter-shipx'], allow: ['node:fs', 'node:path', 'vitest', 'zod'] },
             { from: ['adapter-furgonetka'], allow: ['vitest'] },
+            { from: ['adapter-currency-rates'], allow: ['node:fs', 'node:path', 'vitest', 'zod'] },
           ],
         },
       ],

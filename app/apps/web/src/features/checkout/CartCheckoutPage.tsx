@@ -31,6 +31,7 @@ import {
   effectiveShippingCents,
   resolveSellableOneTimePrice,
   supportedCurrencySchema,
+  currencyParameterSchema,
   formatCartLinesParam,
   parseCartLinesParam,
   resolveHostedCheckoutReturnUrl,
@@ -259,7 +260,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const [email, setEmail] = useState('');
   const invoice = useInvoiceFields();
   const search = new URLSearchParams(window.location.search);
-  const requestedCurrency = supportedCurrencySchema.safeParse(search.get('currency')).data;
+  const requestedCurrency = currencyParameterSchema.safeParse(search.getAll('currency')).data;
   const initialCouponCode = search.get('code') ?? '';
   const returnUrl = resolveHostedCheckoutReturnUrl(search.get(CHECKOUT_RETURN_PARAM), paymentConfig.data?.checkoutReturnOrigins ?? []);
   const [checkoutState, dispatchCheckout] = useReducer(reduceCheckoutState, initialCouponCode, createCheckoutState);
@@ -316,11 +317,13 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   });
   const couponValidation = useMutation({ ...actions.validateCartCouponForCheckout });
   const couponValidatedFor = couponValidation.variables === undefined ? null : formatCartLinesParam(couponValidation.variables.lines);
-  const cartCoupon = couponValidatedFor === cartKey ? couponValidation.data : undefined;
+  const cartCoupon = couponValidatedFor === cartKey && couponValidation.data?.breakdown.currency === currency &&
+    couponValidation.data.breakdown.originalCents === subtotalCents ? couponValidation.data : undefined;
   const appliedCoupon = testEnabled ? undefined : cartCoupon;
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
-  const autoValidationKey = `${email}|${cartKey}`;
-  const autoValidationDue = initialCouponCode !== '' && couponCode === initialCouponCode && allReady && currency !== null &&
+  const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
+  const autoValidationKey = `${email}|${cartKey}|${currency ?? ''}|${String(subtotalCents)}`;
+  const autoValidationDue = autoCouponCode !== '' && couponCode === autoCouponCode && allReady && currency !== null &&
     completeEmail(email) && autoValidatedFor !== autoValidationKey;
   const couponResolving = couponValidation.isPending || autoValidationDue;
 
@@ -328,10 +331,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     if (!autoValidationDue) return;
     const timeout = window.setTimeout(() => {
       setAutoValidatedFor(autoValidationKey);
-      couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), email, couponCode: initialCouponCode });
+      couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), email, couponCode: autoCouponCode });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [autoValidationDue, autoValidationKey, cartLines, checkoutCurrency, couponValidation, email, initialCouponCode]);
+  }, [autoValidationDue, autoValidationKey, cartLines, checkoutCurrency, couponValidation, email, autoCouponCode]);
 
   const checkoutRequest = () => ({
     lines: cartLines,
@@ -464,6 +467,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
               onChange={(event) => {
                 const params = new URLSearchParams(window.location.search);
                 params.set('currency', event.target.value);
+                params.set(CART_LINES_PARAM, formatCartLinesParam(lines.map((line) => {
+                  const ready = readyItems.find((item) => item.productId === line.productId);
+                  return { ...line, quantity: ready?.quantity ?? line.quantity };
+                })));
                 window.location.assign(`${window.location.pathname}?${params.toString()}`);
               }}
             >
@@ -533,12 +540,16 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
             couponValidation.reset();
           }}
-          onApply={() => couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), ...(email === '' ? {} : { email }), couponCode })}
+          onApply={() => {
+            setAutoCouponCode(couponCode);
+            setAutoValidatedFor(autoValidationKey);
+            couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), ...(email === '' ? {} : { email }), couponCode });
+          }}
           validation={{ isPending: couponValidation.isPending, data: cartCoupon, error: couponValidation.error }}
           currency={currency}
           language={language}
           recurring={false}
-          showLowestPrice={readyItems.every((item) => item.currency === item.product.currency)}
+          showLowestPrice={cartCoupon?.breakdown.currency === currency}
           breakdown="discount"
         />}
         {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
@@ -626,6 +637,7 @@ const CartCheckout = () => {
     }} />;
   }
 
+  if (!currencyParameterSchema.safeParse(new URLSearchParams(window.location.search).getAll('currency')).success) return <CartNotice title={t.checkout.cartInvalidTitle} body={t.checkout.invalidCurrency} />;
   if (initialLines === null) return <CartNotice title={t.checkout.cartInvalidTitle} body={t.checkout.cartInvalidBody} />;
 
   return <CartOffers productIds={productIds} loaded={[]} render={(offers) => <CartCheckoutForm initialLines={initialLines} offers={offers} />} />;

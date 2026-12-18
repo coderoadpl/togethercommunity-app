@@ -3,16 +3,64 @@ import { createHash } from 'node:crypto';
 import type { Rational } from '#core/domain/currency-conversion.js';
 import type { RateProviderError } from '#core/server/currency-rate-port.js';
 
+export const MAX_RATE_RESPONSE_BYTES = 65_536;
+export const MAX_RATE_ROWS = 100;
+
+export class RateResponseTooLarge extends Error {}
+
 export interface RateProviderHttpResponse {
   status: number;
-  text(): Promise<string>;
+  bytes(): Promise<Uint8Array>;
 }
 
-export type RateProviderFetch = (input: string, init?: { headers?: Record<string, string> }) => Promise<RateProviderHttpResponse>;
+export type RateProviderFetch = (input: string, init?: {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  redirect?: 'error';
+}) => Promise<RateProviderHttpResponse>;
 
-export const defaultRateProviderFetch: RateProviderFetch = (input, init) => fetch(input, init);
+const readResponseBytes = async (response: Response): Promise<Uint8Array> => {
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      length += next.value.byteLength;
+      if (length > MAX_RATE_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new RateResponseTooLarge('Rate response is too large');
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+};
 
-export const fetchedBodyHash = (body: string): string => createHash('sha256').update(body).digest('hex');
+export const defaultRateProviderFetch: RateProviderFetch = async (input, init) => {
+  const response = await fetch(input, {
+    ...init,
+    redirect: 'error',
+    signal: init?.signal === undefined
+      ? AbortSignal.timeout(10_000)
+      : AbortSignal.any([init.signal, AbortSignal.timeout(10_000)]),
+  });
+  return { status: response.status, bytes: () => readResponseBytes(response) };
+};
+
+export const fetchedBodyHash = (body: Uint8Array): string => createHash('sha256').update(body).digest('hex');
+
+export const decodeRateResponse = (body: Uint8Array): string => new TextDecoder('utf-8', { fatal: true }).decode(body);
 
 export const transportFailure = (cause: unknown): RateProviderError => ({
   kind: 'transport_failure',
@@ -26,7 +74,7 @@ export const malformedPublication = (cause: unknown): RateProviderError => ({
 
 export const decimalToRational = (value: string): Rational => {
   const match = /^(?<whole>\d+)(?:\.(?<fraction>\d+))?$/.exec(value);
-  if (match === null || value.length > 101) throw new Error('Rate must be a positive decimal');
+  if (match === null || value.length > 101) throw new Error('Rate must be a bounded positive decimal');
   const whole = match.groups?.whole;
   const fraction = match.groups?.fraction ?? '';
   if (whole === undefined || BigInt(`${whole}${fraction}`) <= 0n) throw new Error('Rate must be positive');

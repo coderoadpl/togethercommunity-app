@@ -5,12 +5,16 @@ import { err, ok, type RatePublication } from '#core/domain/index.js';
 import type { RateProviderPort } from '#core/server/index.js';
 
 import {
+  decodeRateResponse,
   decimalToRational,
   defaultRateProviderFetch,
   effectiveDateNotAfterFetchDay,
   fetchedBodyHash,
   isCalendarDate,
   malformedPublication,
+  MAX_RATE_RESPONSE_BYTES,
+  MAX_RATE_ROWS,
+  RateResponseTooLarge,
   transportFailure,
   type RateProviderFetch,
 } from './common.js';
@@ -26,7 +30,7 @@ const ecbRateSchema = z.object({
 const directElements = (parent: XmlElement): XmlElement[] => Array.from(parent.childNodes)
   .filter((node): node is XmlElement => node.nodeType === 1);
 
-const parsePublication = (body: string, now: string): RatePublication => {
+const parsePublication = (body: string, bodyBytes: Uint8Array, now: string): RatePublication => {
   if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error('External XML declarations are unsupported');
   const errors: string[] = [];
   const document = new DOMParser({ onError: (message) => errors.push(message) }).parseFromString(body, 'application/xml');
@@ -42,7 +46,7 @@ const parsePublication = (body: string, now: string): RatePublication => {
   const effectiveDate = ecbDateSchema.parse(dayCube.getAttribute('time'));
   if (!effectiveDateNotAfterFetchDay(effectiveDate, now)) throw new Error('Invalid ECB effective date');
   const entries = directElements(dayCube);
-  if (entries.some((entry) => entry.nodeName !== 'Cube')) throw new Error('Malformed ECB rates');
+  if (entries.length > MAX_RATE_ROWS || entries.some((entry) => entry.nodeName !== 'Cube')) throw new Error('Malformed ECB rates');
   const seen = new Set<string>();
   const rates = new Map<string, { numerator: bigint; denominator: bigint }>();
   for (const entry of entries) {
@@ -62,7 +66,7 @@ const parsePublication = (body: string, now: string): RatePublication => {
       providerReference: 'eurofxref-daily',
     };
   });
-  return { source: 'ecb', effectiveDate, fetchedAt: now, rates: selected, rawSha256: fetchedBodyHash(body) };
+  return { source: 'ecb', effectiveDate, fetchedAt: now, rates: selected, rawSha256: fetchedBodyHash(bodyBytes) };
 };
 
 export const createEcbRateProvider = (fetchImpl: RateProviderFetch = defaultRateProviderFetch): RateProviderPort => ({
@@ -74,14 +78,19 @@ export const createEcbRateProvider = (fetchImpl: RateProviderFetch = defaultRate
       return err(transportFailure(cause));
     }
     if (response.status !== 200) return err({ kind: 'unexpected_status', status: response.status });
-    let body;
+    let bodyBytes;
     try {
-      body = await response.text();
+      bodyBytes = await response.bytes();
     } catch (cause) {
+      if (cause instanceof RateResponseTooLarge) return err(malformedPublication(cause));
       return err(transportFailure(cause));
     }
+    if (bodyBytes.length > MAX_RATE_RESPONSE_BYTES) {
+      return err(malformedPublication('Rate response is too large'));
+    }
     try {
-      return ok(parsePublication(body, now));
+      const body = decodeRateResponse(bodyBytes);
+      return ok(parsePublication(body, bodyBytes, now));
     } catch (cause) {
       return err(malformedPublication(cause));
     }

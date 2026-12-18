@@ -4,12 +4,16 @@ import { err, ok, type RatePublication } from '#core/domain/index.js';
 import type { RateProviderPort } from '#core/server/index.js';
 
 import {
+  decodeRateResponse,
   decimalToRational,
   defaultRateProviderFetch,
   effectiveDateNotAfterFetchDay,
   fetchedBodyHash,
   isCalendarDate,
   malformedPublication,
+  MAX_RATE_RESPONSE_BYTES,
+  MAX_RATE_ROWS,
+  RateResponseTooLarge,
   transportFailure,
   type RateProviderFetch,
 } from './common.js';
@@ -49,10 +53,11 @@ const rawRateEntries = (body: string): Map<string, string> => {
   return entries;
 };
 
-const parsePublication = (body: string, now: string): RatePublication => {
+const parsePublication = (body: string, bodyBytes: Uint8Array, now: string): RatePublication => {
   const parsed: unknown = JSON.parse(body);
   if (!Array.isArray(parsed) || parsed.length !== 1) throw new Error('NBP response must contain one table');
   const table = nbpTableSchema.parse(parsed[0]);
+  if (table.rates.length > MAX_RATE_ROWS) throw new Error('NBP response has too many rates');
   if (!isCalendarDate(table.effectiveDate) || !effectiveDateNotAfterFetchDay(table.effectiveDate, now)) throw new Error('Invalid NBP effective date');
   const exactMids = rawRateEntries(body);
   const required = ['EUR', 'USD'] as const;
@@ -69,7 +74,7 @@ const parsePublication = (body: string, now: string): RatePublication => {
     };
   });
   if (new Set(table.rates.map((rate) => rate.code)).size !== table.rates.length) throw new Error('Duplicate currency');
-  return { source: 'nbp', effectiveDate: table.effectiveDate, fetchedAt: now, rates, rawSha256: fetchedBodyHash(body) };
+  return { source: 'nbp', effectiveDate: table.effectiveDate, fetchedAt: now, rates, rawSha256: fetchedBodyHash(bodyBytes) };
 };
 
 export const createNbpRateProvider = (fetchImpl: RateProviderFetch = defaultRateProviderFetch): RateProviderPort => ({
@@ -81,14 +86,20 @@ export const createNbpRateProvider = (fetchImpl: RateProviderFetch = defaultRate
       return err(transportFailure(cause));
     }
     if (response.status !== 200) return err({ kind: 'unexpected_status', status: response.status });
-    let body;
+    let bodyBytes;
     try {
-      body = await response.text();
+      bodyBytes = await response.bytes();
     } catch (cause) {
+      if (cause instanceof RateResponseTooLarge) return err(malformedPublication(cause));
       return err(transportFailure(cause));
     }
+    if (bodyBytes.length > MAX_RATE_RESPONSE_BYTES) {
+      return err(malformedPublication('Rate response is too large'));
+    }
+    let body;
     try {
-      return ok(parsePublication(body, now));
+      body = decodeRateResponse(bodyBytes);
+      return ok(parsePublication(body, bodyBytes, now));
     } catch (cause) {
       return err(malformedPublication(cause));
     }

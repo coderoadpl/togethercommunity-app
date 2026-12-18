@@ -420,12 +420,13 @@ keeps its own invoice data and coupon rows.
 The page stores its consent capture before the session starts, with the
 selected marketing consents, the attached consent definitions, the invoice data
 and the request evidence. Regular checkout captures the selection first. For a
-paid checkout, it records the payment mode immediately before its first Stripe
-operation: promotion setup for a paid whole-order or percentage coupon
-checkout, or session creation after the stock hold otherwise. A paid `per_unit`
-coupon checkout has no promotion setup, so its first Stripe operation also
-follows the stock hold. For a paid coupon checkout, the stock
-hold precedes session creation. If stock cannot be held after Stripe sets up
+paid checkout, it records the payment mode immediately before its first
+payment-provider method call: promotion setup for a paid whole-order or
+percentage coupon checkout, or session creation after the stock hold otherwise.
+A paid `per_unit` coupon checkout has no promotion setup, so its first
+payment-provider method call is session creation; that call requests the
+single-use provider coupon and then the session, both after the stock hold.
+For a paid coupon checkout, the stock hold precedes session creation. If stock cannot be held after Stripe sets up
 the promotion, the coupon keeps the provider coupon and promotion code IDs;
 these count against a fresh payment source switch even without a session.
 Direct sales-link checkout also records the mode before its first Stripe

@@ -52,7 +52,7 @@ const item = {
 };
 
 describe('coupon sales surfaces', () => {
-  it('lists attribution, filters by partner, and opens settlement export', async () => {
+  it.each([false, true])('lists attribution, filters by partner, and opens settlement export (per-unit %s)', async (perUnit) => {
     const queries: string[] = [];
     server.use(
       http.get('/api/coupons', ({ request }) => {
@@ -61,7 +61,7 @@ describe('coupon sales surfaces', () => {
         return HttpResponse.json({
           ok: true,
           data: {
-            items: [item],
+            items: [{ ...item, coupon: perUnit ? { ...coupon, kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } } : coupon }],
             nextCursor: search.includes('cursorId=')
               ? null
               : { createdAt: coupon.createdAt, id: coupon.id },
@@ -105,6 +105,8 @@ describe('coupon sales surfaces', () => {
 
     expect(await screen.findByTestId('coupon-row')).toHaveTextContent('PARTNER20');
     expect(screen.getByTestId('coupon-row')).toHaveTextContent('80.00');
+    if (perUnit) expect(screen.getByTestId('coupon-row')).toHaveTextContent(en.coupons.everyUnit);
+    else expect(screen.getByTestId('coupon-row')).not.toHaveTextContent(en.coupons.everyUnit);
     await userEvent.click(screen.getByRole('button', { name: en.coupons.nextPage }));
     await waitFor(() =>
       expect(queries.some((query) => query.includes('cursorId=coupon-1'))).toBe(true),
@@ -178,6 +180,7 @@ describe('coupon sales surfaces', () => {
     await router.load();
     renderWithProviders(<RouterProvider router={router} />);
     await userEvent.type(await screen.findByLabelText(en.coupons.code), 'PERUNIT');
+    expect(screen.queryByLabelText(en.coupons.mode)).not.toBeInTheDocument();
     await userEvent.click(screen.getByLabelText(en.coupons.kindValue));
     await userEvent.click(screen.getByRole('option', { name: en.coupons.amount }));
     await userEvent.type(screen.getByLabelText(en.coupons.valueCents), '1000');

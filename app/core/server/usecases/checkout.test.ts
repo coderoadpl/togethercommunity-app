@@ -997,6 +997,17 @@ const directCouponCheckout = async (patch: Partial<Coupon> = {}) => {
   return { ...h, coupon, sessions, findByCode, attach, ensurePromotion };
 };
 
+it('hands a fully discounted per-unit order to free fulfillment without creating provider objects', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+  }, h.deps)).toMatchObject({ ok: true, value: { free: true, coupon: { originalCents: 7000, discountCents: 7000, finalCents: 0 } } });
+  expect(h.calls).toHaveLength(0);
+  expect(h.ensurePromotion).not.toHaveBeenCalled();
+  expect(h.sessions).toMatchObject([{ originalCents: 7000, discountCents: 7000, finalCents: 0 }]);
+});
+
 it('carries a computed per-unit discount through direct checkout without a cached promotion', async () => {
   const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
   expect(await h.start(undefined, 'SAVE')).toMatchObject({ ok: true });

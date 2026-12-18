@@ -699,6 +699,7 @@ Processed, unsupported, foreign, unknown-owner and ambiguous events create no
 refusal row. Positive ownership requires signed metadata naming exactly this
 workspace or its own stored subscription, invoice, payment intent, charge or
 checkout session in the delivery mode, with no foreign owner in either case.
+Ownership may come from tenantId on a nested object of the signed event.
 Customer ownership alone is not positive evidence. Rows contain fixed reasons,
 not payloads or provider diagnostics, and send no staff e-mail. They appear in
 the existing unresolved Sales alert and CLI list until a proper copy processes

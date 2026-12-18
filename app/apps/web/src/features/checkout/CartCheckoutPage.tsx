@@ -533,7 +533,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
             couponValidation.reset();
           }}
-          onApply={() => couponValidation.mutate({ lines: cartLines, ...(email === '' ? {} : { email }), couponCode })}
+          onApply={() => couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), ...(email === '' ? {} : { email }), couponCode })}
           validation={{ isPending: couponValidation.isPending, data: cartCoupon, error: couponValidation.error }}
           currency={currency}
           language={language}

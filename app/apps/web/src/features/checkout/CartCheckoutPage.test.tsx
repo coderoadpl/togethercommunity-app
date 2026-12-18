@@ -174,10 +174,11 @@ describe('hosted cart checkout', () => {
 
   it.each(['single', 'cart'] as const)('renders and submits an explicit EUR fixed price on the %s page', async (path) => {
     const bodies: unknown[] = [];
+    const coupons: unknown[] = [];
     server.use(anonymousMe());
     serve({ overrides: { [ebook]: { prices: [...products[ebook].prices,
       { id: 'price-ebook-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }],
-    } }, onSession: (body) => bodies.push(body) });
+    } }, onSession: (body) => bodies.push(body), onCoupon: (body) => coupons.push(body) });
     if (path === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1&currency=EUR`);
     else {
       window.history.replaceState(null, '', `/checkout/${ebook}?currency=EUR`);
@@ -192,6 +193,10 @@ describe('hosted cart checkout', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await waitFor(() => expect(bodies[0]).toMatchObject({ currency: 'EUR' }));
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(coupons[0]).toMatchObject({ currency: 'EUR', couponCode: 'CART' }));
   });
 
   it('offers the unambiguous currency intersection even when another currency has duplicate prices', async () => {

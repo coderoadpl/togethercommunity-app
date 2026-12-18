@@ -894,6 +894,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                   }}
                   onApply={() => couponValidation.mutate({
                     productId,
+                    ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
                     ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
                     ...(variantSelections.length === 0 ? {} : { variantSelections }),
                     ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),

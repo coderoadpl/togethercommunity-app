@@ -23,7 +23,8 @@ rate and check that every id belongs to the key's workspace. Owned archived ids
 may remain configured but cannot unlock delivery. A read/write round trip keeps
 the gate; a full-list write omitting the field deliberately removes it, while
 omitting `shippingRates` entirely leaves the list unchanged. Settings scopes and
-proposal approval rules are unchanged. Use the existing coupon read routes to
+proposal approval rules are unchanged; introducing a new unlocking coupon id
+also needs `coupon:catalog:read`. Use the existing coupon read routes to
 obtain ids; only an eligible validated code, never possession of an id, unlocks
 an option for a buyer.
 

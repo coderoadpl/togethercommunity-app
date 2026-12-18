@@ -429,9 +429,9 @@ single-use provider coupon and then the session, both after the stock hold.
 For a paid coupon checkout, the stock hold precedes session creation. If stock cannot be held after Stripe sets up
 the promotion, the coupon keeps the provider coupon and promotion code IDs;
 these count against a fresh payment source switch even without a session.
-A shipped coupon checkout sets up the promotion inside the stock hold and
-rechecks the delivery option afterwards; a refusal there also keeps the
-provider coupon and promotion code IDs.
+A shipped coupon checkout other than `per_unit` sets up the promotion inside
+the stock hold and rechecks the delivery option afterwards; a refusal there
+also keeps the provider coupon and promotion code IDs.
 Direct sales-link checkout also records the mode before its first Stripe
 operation. A refusal before the first Stripe operation
 does not mark a pending provider snapshot. Free checkouts do not mark one.

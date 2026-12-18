@@ -623,6 +623,12 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
+  if (couponContext?.coupon.scope.mode === 'per_unit' && (
+    event.checkoutSession.currency !== couponContext.session.currency ||
+    event.checkoutSession.amountTotalCents !== couponContext.session.finalCents + delivery.value.shippingCents
+  )) {
+    return err(validation('Per-unit coupon payment does not match the recorded checkout'));
+  }
   const choice = await checkoutInvoiceChoice(tenant.id, event, deps);
   const { billing } = choice;
   const invoiceRequestedField = choice.invoiceRequested === null ? {} : { invoiceRequested: choice.invoiceRequested };

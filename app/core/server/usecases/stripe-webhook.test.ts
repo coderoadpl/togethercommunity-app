@@ -108,6 +108,7 @@ const completedEvent = (overrides?: {
     subscriptionId: overrides?.subscriptionId ?? null,
     paymentIntentId: overrides?.paymentIntentId ?? 'pi-1',
     invoiceId: overrides?.invoiceId ?? null,
+    currency: 'PLN',
     amountTotalCents: overrides?.amountTotalCents ?? null,
     discountTotalCents: overrides?.discountTotalCents ?? null,
     metadata: {
@@ -3446,6 +3447,22 @@ it.each([false, true])('keeps coupon totals and its recorded use after a per-uni
   expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full, amountRefundedCents: full ? 3900 : 500, amountCents: 3900, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders[0]).toMatchObject({ status: full ? 'refunded' : 'partially_refunded', amountCents: 3900, discountCents: 1000, couponId: h.coupon.id });
   expect(h.redemptions).toHaveLength(1);
+});
+
+it.each([
+  ['amount', { amountTotalCents: 3899 }],
+  ['currency', { currency: 'EUR' }],
+] as const)('rejects a per-unit payment whose %s differs from the recorded checkout', async (_field, change) => {
+  const h = couponHarness({
+    coupon: { kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } },
+    session: { originalCents: 4900, discountCents: 1000, finalCents: 3900 },
+  });
+  const event = completedEvent({ objectId: 'cs-coupon', amountTotalCents: 3900, discountTotalCents: 1000, couponCheckoutSessionId: 'coupon-session-1' });
+  if (event.checkoutSession === null) throw new Error('Missing checkout session');
+  Object.assign(event.checkoutSession, change);
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Per-unit coupon payment does not match the recorded checkout')));
+  expect(h.orders).toHaveLength(0);
+  expect(h.redemptions).toHaveLength(0);
 });
 
 it('fulfills a bundle as one payment with immutable VAT lines and no physical grant', async () => {

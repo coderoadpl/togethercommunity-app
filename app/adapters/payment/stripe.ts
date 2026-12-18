@@ -303,6 +303,7 @@ const toCheckoutSessionEvent = (
     subscriptionId: idOrNull(session.subscription),
     paymentIntentId: idOrNull(session.payment_intent),
     invoiceId: idOrNull(session.invoice),
+    currency: session.currency?.toUpperCase() ?? null,
     amountTotalCents: session.amount_total,
     discountTotalCents: session.total_details?.amount_discount ?? null,
     ...checkoutShippingFromStripe(session),

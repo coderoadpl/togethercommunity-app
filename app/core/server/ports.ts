@@ -1421,6 +1421,7 @@ export interface PaymentWebhookEvent {
     subscriptionId: string | null;
     paymentIntentId?: string | null;
     invoiceId?: string | null;
+    currency?: string | null;
     amountTotalCents?: number | null;
     discountTotalCents?: number | null;
     shipping?: CollectedShipping | null;

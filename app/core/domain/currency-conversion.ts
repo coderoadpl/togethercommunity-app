@@ -65,15 +65,17 @@ const isRealCalendarDate = (value: string): boolean => {
 
 const calendarDateSchema = z.string().refine(isRealCalendarDate, 'Expected a real calendar date');
 
+const positiveDecimalStringSchema = z.string().regex(/^[1-9]\d*$/, 'Expected a positive decimal integer');
+
 export const conversionProvenanceSchema = z.object({
-  sourceAmountMinor: decimalStringSchema,
+  sourceAmountMinor: positiveDecimalStringSchema,
   sourceCurrency: supportedCurrencySchema,
-  targetAmountMinor: decimalStringSchema,
+  targetAmountMinor: positiveDecimalStringSchema,
   targetCurrency: supportedCurrencySchema,
   rateBaseCurrency: supportedCurrencySchema,
   rateQuoteCurrency: supportedCurrencySchema,
-  rateNumerator: decimalStringSchema,
-  rateDenominator: decimalStringSchema,
+  rateNumerator: positiveDecimalStringSchema,
+  rateDenominator: positiveDecimalStringSchema,
   rateSource: z.enum(['nbp', 'ecb']),
   rateEffectiveDate: calendarDateSchema,
   markupBps: decimalStringSchema,
@@ -89,6 +91,7 @@ export type ConversionRefusal =
   | { kind: 'zero_amount' }
   | { kind: 'negative_amount' }
   | { kind: 'negative_markup' }
+  | { kind: 'markup_too_large' }
   | { kind: 'non_positive_rate' }
   | { kind: 'invalid_effective_date' }
   | { kind: 'result_below_one_minor_unit' }
@@ -97,6 +100,7 @@ export type ConversionRefusal =
 export type PublicationNormalizationError = { kind: 'malformed_publication' };
 
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
+const MAX_MARKUP_BPS = 10_000n;
 const isSupportedCurrency = (value: string): value is SupportedCurrency =>
   SUPPORTED_CURRENCIES.some((currency) => currency === value);
 
@@ -138,6 +142,7 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   if (input.sourceAmountMinor === 0n) return err({ kind: 'zero_amount' });
   if (input.markupBps !== undefined && input.markupBps < 0n) return err({ kind: 'negative_markup' });
   const markupBps = input.markupBps ?? 0n;
+  if (markupBps > MAX_MARKUP_BPS) return err({ kind: 'markup_too_large' });
   if (input.rateNumerator <= 0n || input.rateDenominator <= 0n) return err({ kind: 'non_positive_rate' });
   if (!isRealCalendarDate(input.rateEffectiveDate)) return err({ kind: 'invalid_effective_date' });
 
@@ -200,7 +205,8 @@ export const normalizePublication = (
   const direct = new Map<string, PublicationRate>();
   for (const rate of publication.rates) {
     if (!isSupportedCurrency(rate.baseCurrency) || !isSupportedCurrency(rate.quoteCurrency)
-      || rate.baseCurrency === rate.quoteCurrency || rate.numerator <= 0n || rate.denominator <= 0n) return malformedPublication();
+      || rate.baseCurrency === rate.quoteCurrency || rate.numerator <= 0n || rate.denominator <= 0n
+      || rate.providerReference.length === 0 || !/^[\x00-\x7F]+$/.test(rate.providerReference)) return malformedPublication();
     const key = rateKey(rate.baseCurrency, rate.quoteCurrency);
     if (direct.has(key) || !expected.some(([base, quote]) => base === rate.baseCurrency && quote === rate.quoteCurrency)) {
       return malformedPublication();
@@ -208,6 +214,10 @@ export const normalizePublication = (
     direct.set(key, rate);
   }
   if (direct.size !== expected.length || expected.some(([base, quote]) => !direct.has(rateKey(base, quote)))) return malformedPublication();
+  const references = new Set(publication.rates.map((rate) => rate.providerReference));
+  const sharedReference = publication.rates[0]?.providerReference;
+  if (sharedReference === undefined || references.size !== 1) return malformedPublication();
+
   const normalized = SUPPORTED_CURRENCIES.flatMap((baseCurrency) => SUPPORTED_CURRENCIES
     .filter((quoteCurrency) => quoteCurrency !== baseCurrency)
     .map((quoteCurrency): DirectedRate | null => {
@@ -246,7 +256,7 @@ export const normalizePublication = (
         baseCurrency,
         quoteCurrency,
         ...rational,
-        providerReference: `${first.numerator.toString()}/${first.denominator.toString()}×${second.numerator.toString()}/${second.denominator.toString()}`,
+        providerReference: sharedReference,
         derivation: 'cross',
       };
     }));

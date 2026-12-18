@@ -138,6 +138,7 @@ describe('convertPrice', () => {
     [{ sourceAmountMinor: 0n }, { kind: 'zero_amount' }],
     [{ sourceAmountMinor: -1n }, { kind: 'negative_amount' }],
     [{ markupBps: -1n }, { kind: 'negative_markup' }],
+    [{ markupBps: 10_001n }, { kind: 'markup_too_large' }],
     [{ rateNumerator: 0n }, { kind: 'non_positive_rate' }],
     [{ rateDenominator: -1n }, { kind: 'non_positive_rate' }],
     [{ rateEffectiveDate: '2026-02-30' }, { kind: 'invalid_effective_date' }],
@@ -151,6 +152,21 @@ describe('convertPrice', () => {
       ok: false,
       error: { kind: 'result_below_one_minor_unit' },
     });
+  });
+
+  it('requires positive stored provenance amounts and rate parts', () => {
+    const result = convertPrice(inputWith());
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error.kind);
+    expect(() => conversionProvenanceSchema.parse({ ...result.value.provenance, sourceAmountMinor: '0' })).toThrow();
+    for (const field of ['sourceAmountMinor', 'targetAmountMinor', 'rateNumerator', 'rateDenominator']) {
+      expect(conversionProvenanceSchema.safeParse({ ...result.value.provenance, [field]: '0' }).success).toBe(false);
+      expect(conversionProvenanceSchema.safeParse({ ...result.value.provenance, [field]: '-1' }).success).toBe(false);
+    }
+    expect(conversionProvenanceSchema.safeParse({ ...result.value.provenance, markupBps: '0' }).success).toBe(true);
+    const roundTripped = conversionProvenanceSchema.parse(JSON.parse(JSON.stringify(result.value.provenance)));
+    expect(roundTripped).toEqual(result.value.provenance);
+    expect(roundTripped).toMatchObject({ rateBaseCurrency: 'PLN', rateQuoteCurrency: 'EUR', rateNumerator: '1' });
   });
 
   it('round-trips provenance through JSON with decimal strings', () => {
@@ -203,6 +219,8 @@ describe('normalizePublication', () => {
     ['zero divided by zero', [{ ...nbpRates[0], numerator: 0n, denominator: 0n }, nbpRates[1]]],
     ['unexpected leg', [{ ...nbpRates[0], quoteCurrency: 'USD' }, nbpRates[1]]],
     ['missing leg', [nbpRates[0]]],
+    ['non-ASCII reference', nbpRates.map((rate) => ({ ...rate, providerReference: 'table-é' }))],
+    ['mismatched references', [nbpRates[0], { ...nbpRates[1], providerReference: 'other' }]],
   ];
 
   it.each(malformedCases)('refuses a %s publication', (_label, rates) => {

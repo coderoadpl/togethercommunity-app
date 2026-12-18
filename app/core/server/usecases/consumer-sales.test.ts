@@ -11,6 +11,23 @@ const order = (id: string, lines: ReturnType<typeof line>[]) => orderSchema.pars
 const rows = [order('order-a', [line(5, 1000, 50), line(5, 2000, 100), line(8, 10000, 800)]), order('order-b', [line(23, 10000, 2300), line('exempt', 5000, 0)])];
 
 describe('summarizeUninvoicedConsumerSales', () => {
+  it('exports the recorded per-unit discount only at the eligible line rate', async () => {
+    const paid = { ...order('per-unit', [
+      { ...line(8, 6944, 556), productId: 'eligible', quantity: 3, discountCents: 3000 },
+      { ...line(23, 2846, 654), productId: 'other' },
+    ]), amountCents: 8000, couponId: 'coupon', discountCents: 3000 };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.orders[0]?.rates.filter((row) => row.lineCount > 0)).toEqual([
+      { rate: 8, orderCount: 1, lineCount: 1, grossCents: 4500, netCents: 4167, vatCents: 333 },
+      { rate: 23, orderCount: 1, lineCount: 1, grossCents: 3500, netCents: 2846, vatCents: 654 },
+    ]);
+    expect(result.value.totals).toEqual({ orderCount: 1, lineCount: 2, grossCents: 8000, netCents: 7013, vatCents: 987 });
+    const csv = consumerSalesToCsv(result.value);
+    expect(csv).toContain('"8","1","1","4167","333","4500"');
+    expect(csv).toContain('"23","1","1","2846","654","3500"');
+  });
+
   it('sums stored values and counts each order once per rate and once in totals', async () => {
     const listUninvoicedConsumers = vi.fn(async () => rows);
     const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers } });

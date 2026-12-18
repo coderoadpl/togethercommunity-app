@@ -121,6 +121,7 @@ describe('legacy checkout session start', () => {
         ],
         currency: 'PLN',
         createdAt: '2026-11-15T10:00:00.000Z',
+        mode: 'live',
         providerSessionId: 'cs_live_golden1',
       },
     ];
@@ -201,6 +202,7 @@ describe('legacy checkout session start', () => {
         },
         currency: 'PLN',
         createdAt: '2026-11-15T10:00:00.000Z',
+        mode: 'live',
         providerSessionId: 'cs_live_golden1',
       },
     ];
@@ -247,6 +249,7 @@ describe('legacy checkout session start', () => {
       salesLinkId: 'link-1',
       currency: 'PLN',
       createdAt: '2026-11-15T10:00:00.000Z',
+      mode: 'live',
       providerSessionId: 'cs_live_golden1',
       lines: bundleLines,
     }]);

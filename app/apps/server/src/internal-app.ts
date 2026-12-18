@@ -26,6 +26,7 @@ import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
+import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
 import { listStripeSubscriptionsInputSchema, SIMULATED_SHIPPING_DETAILS } from '#core/domain/index.js';
@@ -1146,7 +1147,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         } else {
           const shippingAvailability = await checkSelectedShippingCoupon(tenant.value.tenant.id, checkout, deps, validated.value.coupon.id);
           if (!shippingAvailability.ok) return respond(shippingAvailability);
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps, undefined, undefined, validated.value.lineDiscounts);
           if (!captured.ok) return respond(captured);
           const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
@@ -1498,6 +1499,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
+  registerWorkspacePaymentSourceRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));

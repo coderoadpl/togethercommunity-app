@@ -84,12 +84,31 @@ at all.
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
   one commit.
-- Purchase smoke checkouts: `PurchaseSmokeTransaction.run` takes the smoke
-  fixture advisory lock, re-reads the calling key, and writes the consent
+- Source refusals and their resolution take the same transaction-scoped advisory
+  lock keyed by workspace and exact event id before reading or writing rejection
+  state. The single lock order is mode lock, workspace claim row, event lock,
+  then rejection row. Refusal reads the mode-prefixed processed-event row without
+  locking it; a terminal processed event creates no refusal. Claim and finalization
+  transactions finish before the separate outcome-resolution transaction takes the
+  event lock. Ordinary rejection recording takes that event lock in its own
+  transaction before its upsert; nested recording from a refusal re-enters the
+  same transaction-scoped advisory lock on the same connection, which PostgreSQL
+  permits without a second conflicting wait. No path holds the event lock while
+  waiting for a claim-row lock or takes a mode lock after the event lock, so no
+  cycle exists. Resolution also runs for consumed and duplicate deliveries, not
+  every ignored event.
+- Purchase smoke checkouts are the explicit lock-across-provider exception:
+  `PurchaseSmokeTransaction.run` takes the smoke fixture advisory lock, re-reads
+  the calling key, and writes the consent
   capture, the pending order and the key's checkout binding in one commit, so
   the daily cap and the one-checkout-per-run rule hold across overlapping
   instances. A provider refusal rolls all of it back. The provider checkout call
-  runs inside the lock. The serverless function's 60-second maximum duration
+  runs inside the fixture lock; its key was read earlier. A nested snapshot
+  marker transaction is a savepoint, so its shared mode lock remains until the
+  outer commit and its lock-timeout reset affects the outer transaction too.
+  Ordinary checkout instead commits its pending marker before resolving the
+  effective key and calling the provider, outside the mode lock. The serverless
+  function's 60-second maximum duration
   (`vercel.json`) bounds it, before the payment client's own 80-second request
   timeout; only the synthetic smoke workspace waits behind it. Key issue, revoke
   and purge, key event writes, and the key rate-limit claim and release take the

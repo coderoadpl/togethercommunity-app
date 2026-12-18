@@ -1,5 +1,5 @@
 import {
-  adoptStripeSubscriptionInputSchema, adoptionRefusal, err, listStripeSubscriptionsInputSchema,
+  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, listStripeSubscriptionsInputSchema,
   normalizeEmail, notFound, ok, productPriceSchema, validation,
   type AdoptStripeSubscriptionInput, type AdoptStripeSubscriptionResult,
   type AppError, type ListStripeSubscriptionsInput, type Member, type MemberSubscription,
@@ -9,13 +9,14 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type {
-  Clock, IdGenerator, MemberSubscriptionRepository, PaymentProvider,
+  Clock, IdGenerator, MemberSubscriptionRepository, PaymentProvider, PaymentSourceReader,
   StripeWebhookOwnershipReader, SubscriptionAdoptionRepositories, SubscriptionAdoptionTransaction,
 } from '../ports.js';
 import { requireLiveMember } from './member-status.js';
 
 export interface StripeSubscriptionAdoptionDeps {
   payment: Pick<PaymentProvider, 'retrieveStripeSubscription' | 'listStripeSubscriptions'>;
+  paymentSource: Pick<PaymentSourceReader, 'read'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
   subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction;
   clock: Clock;
@@ -36,6 +37,17 @@ const adoptableByTenant = async (
 
 const foreignOwnerRefusal = () =>
   err(adoptionRefusal('conflict', 'conflict', 'Stripe subscription belongs to another workspace'));
+
+// The organization's live key reaches the subscriptions of every workspace on its account. Callers check again after
+// the provider call and inside the claim transaction, because a switch that committed meanwhile is visible only then.
+const liveModeInherited = async (tenantId: string, paymentSource: Pick<PaymentSourceReader, 'read'>): Promise<boolean> =>
+  (await paymentSource.read(tenantId, 'live')).source === 'organization';
+
+const liveModeInheritedInTransaction = async (tenantId: string, repositories: SubscriptionAdoptionRepositories): Promise<boolean> =>
+  (await repositories.configSources.findInheritedSecret(tenantId, 'stripe.restrictedKey')).source === 'organization';
+
+const inheritedRefusal = () => err(appError('conflict',
+  'Subscription adoption is unavailable while the workspace takes its live payments from its organization', { reason: 'config_inherited' }));
 
 type AdoptionRepositories = SubscriptionAdoptionRepositories
   & Pick<StripeSubscriptionAdoptionDeps, 'clock' | 'ids'>;
@@ -208,15 +220,19 @@ export const m2mAdoptStripeSubscription = async (
   const parsed = adoptStripeSubscriptionInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid subscription adoption payload'));
   if (deps.payment.retrieveStripeSubscription === undefined) return err(validation('Stripe subscription adoption is unavailable'));
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
   const remote = await deps.payment.retrieveStripeSubscription(tenantId, parsed.data.subscriptionId);
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
   if (!remote.ok) return remote;
   if (remote.value.id !== parsed.data.subscriptionId) return err(validation('Stripe returned a different subscription'));
   if (!await adoptableByTenant(tenantId, remote.value, deps.stripeWebhookOwnership)) return foreignOwnerRefusal();
   const stripe = { subscriptionId: remote.value.id, customerId: remote.value.customerId };
-  return deps.subscriptionAdoptionTransaction.run(tenantId, stripe, async (repositories) =>
-    await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)
-      ? foreignOwnerRefusal()
-      : saveAdoption(tenantId, parsed.data, remote.value, { ...repositories, clock: deps.clock, ids: deps.ids }));
+  return deps.subscriptionAdoptionTransaction.run(tenantId, stripe, async (repositories) => {
+    if (await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)) return foreignOwnerRefusal();
+    const result = await saveAdoption(tenantId, parsed.data, remote.value, { ...repositories, clock: deps.clock, ids: deps.ids });
+    if (!result.ok) return result;
+    return await liveModeInheritedInTransaction(tenantId, repositories) ? inheritedRefusal() : result;
+  });
 };
 
 export const adoptStripeSubscription = async (
@@ -231,6 +247,7 @@ export const adoptStripeSubscription = async (
 
 interface ListStripeSubscriptionsDeps {
   payment: Pick<PaymentProvider, 'retrieveStripeSubscription' | 'listStripeSubscriptions'>;
+  paymentSource: Pick<PaymentSourceReader, 'read'>;
   subscriptions: Pick<MemberSubscriptionRepository, 'listKnownProviderSubscriptionIds'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
 }
@@ -243,7 +260,9 @@ export const m2mListStripeSubscriptions = async (
   const parsed = listStripeSubscriptionsInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid Stripe subscription query'));
   if (deps.payment.listStripeSubscriptions === undefined) return err(validation('Stripe subscription listing is unavailable'));
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
   const remote = await deps.payment.listStripeSubscriptions(tenantId, parsed.data);
+  if (await liveModeInherited(tenantId, deps.paymentSource)) return inheritedRefusal();
   if (!remote.ok) return remote;
   const owned = await Promise.all(remote.value.subscriptions.map((subscription) =>
     adoptableByTenant(tenantId, subscription, deps.stripeWebhookOwnership)));

@@ -1,12 +1,13 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon } from './checkout-coupon.js';
-import { buildCheckoutLines } from './checkout-lines.js';
+import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
+import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
-  | { kind: 'applied'; coupon: Coupon; breakdown: CouponCheckoutBreakdown };
+  | ({ kind: 'applied' } & ValidatedCheckoutCoupon);
 
 const resolveSelectionCoupon = async (
   tenantId: string,
@@ -26,7 +27,8 @@ const resolveSelectionCoupon = async (
   if (!evaluated.ok) return ok({ kind: 'invalid' });
   // A per-member limit needs the buyer e-mail, and a zero-total Stripe session cannot enforce the redemption limit.
   if (evaluated.value.kind === 'emailRequired' || evaluated.value.breakdown.finalCents === 0) return ok({ kind: 'together' });
-  return ok({ kind: 'applied', coupon: evaluated.value.coupon, breakdown: evaluated.value.breakdown });
+  const { coupon: validCoupon, breakdown, lineDiscounts } = evaluated.value;
+  return ok({ kind: 'applied', coupon: validCoupon, breakdown, ...(lineDiscounts === undefined ? {} : { lineDiscounts }) });
 };
 
 export const resolveDirectSalesLinkCoupon = async (
@@ -56,7 +58,7 @@ export const createDirectSalesLinkCheckout = async (
     termsAcceptanceMessage: (legal: { termsUrl: string; privacyUrl: string }, language: 'en' | 'pl') => string;
     couponDisclosureMessage: (breakdown: CouponCheckoutBreakdown, language: 'en' | 'pl') => string;
   },
-  deps: CheckoutDeps & { logger: { warn(message: string): void } },
+  deps: CheckoutDeps & { logger: { warn(message: string): void; error(message: string): void } },
 ) => {
   const link = await deps.salesLinks?.findBySlug(tenant.id, input.slug);
   const productId = link?.productIds[0];
@@ -68,7 +70,8 @@ export const createDirectSalesLinkCheckout = async (
   }
   const settings = await deps.tenants?.findSettings(tenant.id);
   if (!settings?.termsUrl || !settings.privacyUrl) return err(validation('Configure terms and privacy URLs before starting checkout'));
-  if (deps.checkoutSnapshots === undefined || deps.ids === undefined || deps.clock === undefined) {
+  const { checkoutSnapshots, clock } = deps;
+  if (checkoutSnapshots === undefined || deps.ids === undefined || clock === undefined) {
     return err(validation('Sales link checkout is not configured'));
   }
   const mode = 'live';
@@ -93,22 +96,19 @@ export const createDirectSalesLinkCheckout = async (
   if (termsAcceptanceMessage.length > 1200) return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   const disclosureMessage = coupon.value.kind === 'applied' ? input.couponDisclosureMessage(coupon.value.breakdown, language) : undefined;
   if (disclosureMessage !== undefined && disclosureMessage.length > 1200) return err(validation('Checkout coupon disclosure text exceeds 1200 characters'));
-  let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
-  if (coupon.value.kind === 'applied') {
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps);
-    if (!promotion.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.message}`);
-      return promotion;
-    }
-    const captured = await captureCouponCheckout(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
-    if (!captured.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon capture unavailable tenant=${tenant.id}: ${captured.error.message}`);
-      return captured;
-    }
-    applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: captured.value };
-  }
   const fields = attributionSchema.parse(input.attribution);
-  const attribution = fields === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };
+  const attribution = fields === undefined ? undefined : { ...fields, capturedAt: clock.nowIso() };
+  const prepareCoupon = () => {
+    if (coupon.value.kind !== 'applied') return ok(null);
+    const capture = prepareCouponCheckoutCapture(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
+    if (!capture.ok) return capture;
+    return ok({ ...coupon.value, capture: capture.value });
+  };
+  const preparedCoupon = prepareCoupon();
+  if (!preparedCoupon.ok) {
+    deps.logger.warn(`[direct-checkout] Coupon capture unavailable tenant=${tenant.id}: ${preparedCoupon.error.message}`);
+    return preparedCoupon;
+  }
   const checkoutSnapshotId = deps.ids.nextId();
   const checkoutBranding = resolveCheckoutBranding(settings, tenantBaseUrl);
   const checkoutPath = `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}`;
@@ -120,41 +120,64 @@ export const createDirectSalesLinkCheckout = async (
     attributionToSearchParams(fields).forEach((value, key) => attributedUrl.searchParams.set(key, value));
     cancelUrl = attributedUrl.toString();
   }
+  const markProviderPending = () => checkoutSnapshots.create(tenant.id, {
+    id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
+    attribution: attribution ?? null,
+    lines: withCheckoutLineDiscounts(built.value.lines, coupon.value.kind === 'applied' ? coupon.value.lineDiscounts : undefined), currency: built.value.currency,
+    mode, createdAt: clock.nowIso(),
+  });
+  let applied: (CheckoutCouponDiscount & { couponCheckoutSessionId: string }) | undefined;
+  if (preparedCoupon.value !== null) {
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, preparedCoupon.value, deps, {
+      beforeProvider: markProviderPending,
+    });
+    if (!promotion.ok) {
+      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.message}`);
+      return promotion;
+    }
+    applied = { ...promotion.value, couponCheckoutSessionId: await preparedCoupon.value.capture() };
+  }
   const hold = await reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.value.products ?? [selection.value.product], lines: built.value.lines }, deps);
   if (!hold.ok) return hold;
-  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, () => deps.payment.createCheckoutSession({
-    tenantId: tenant.id,
-    mode,
-    productId,
-    productName: selection.value.product.title,
-    salesLinkId: link.id,
-    checkoutSnapshotId,
-    ...(attribution === undefined ? {} : { attribution }),
-    lines: built.value.lines,
-    priceCents: built.value.totalCents,
-    currency: built.value.currency,
-    language,
-    successUrl: `${checkoutPath}?status=success&purchase_kind=one_time${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl,
-    directCheckout: { ...legal, termsAcceptanceMessage, ...(disclosureMessage === undefined ? {} : { disclosureMessage }) },
-    ...applied,
-    ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
-    ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
-  }));
+  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
+    if (applied?.promotionCodeId === undefined) await markProviderPending();
+    return deps.payment.createCheckoutSession({
+      tenantId: tenant.id,
+      mode,
+      productId,
+      productName: selection.value.product.title,
+      salesLinkId: link.id,
+      checkoutSnapshotId,
+      ...(attribution === undefined ? {} : { attribution }),
+      lines: built.value.lines,
+      priceCents: built.value.totalCents,
+      currency: built.value.currency,
+      language,
+      successUrl: `${checkoutPath}?status=success&purchase_kind=one_time${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl,
+      directCheckout: { ...legal, termsAcceptanceMessage, ...(disclosureMessage === undefined ? {} : { disclosureMessage }) },
+      ...applied,
+      ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
+      ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied),
+    });
+  });
   if (!created.ok) return created;
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
       await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);
     }
-    await deps.checkoutSnapshots.create(tenant.id, {
-      id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
-      attribution: attribution ?? null,
-      lines: built.value.lines, currency: built.value.currency,
-      mode, providerSessionId: created.value.sessionId, createdAt: deps.clock.nowIso(),
-    });
+    await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
   } catch (cause) {
     await cleanUpFailedCheckout([
-      () => deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode }),
+      async () => {
+        const sessionId = created.value.sessionId;
+        try {
+          const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+          if (!expired.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+        } catch {
+          deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
+        }
+      },
       () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
     ], deps.logger);
     throw cause;

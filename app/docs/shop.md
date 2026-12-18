@@ -141,6 +141,28 @@ checkout whose full-cover coupon cannot be attributed is refused with
 `Coupon redemption limit reached`. Missing coupon context uses the ordinary
 fallback instead.
 
+## Coupon discounts
+
+Coupon amounts are integer minor units. A fixed coupon without `scope.mode`, or
+with `scope.mode: "whole_order"`, discounts the eligible order subtotal once;
+a percentage coupon keeps its existing whole-order calculation. A fixed
+`scope.mode: "per_unit"` coupon is one-time only and discounts each eligible
+unit separately, capped at that unit's gross price including tax. Quantity is
+included in the calculation. An unrestricted coupon covers every product line;
+a restricted per-unit coupon permits other products to remain at full price,
+while restricted whole-order and percentage coupons remain all-or-nothing. No
+coupon discounts delivery. The cart preview shows the computed discount for
+the actual cart in the buyer's language.
+
+Staff can choose **Whole order** or **Every unit** when creating a fixed coupon.
+The Studio form explains the cap, mixed-cart behavior and one-time restriction.
+The same mode is preserved in internal reads, shop-key proposals, owner review
+sentences and CLI JSON. The shop CLI uses `--mode whole_order|per_unit`; its
+`--applies-to` remains required and must be `one_time` for per-unit mode. Coupon
+limits, per-member limits, checkout sessions and redemption claims remain the
+same counters and records for both modes. A full or partial refund does not
+remove the recorded coupon use or change the stored original discount.
+
 ## Checkout
 
 A selection that contains a shipped product cannot use the automatic
@@ -2033,7 +2055,10 @@ Payment and expiry).
    minutes (passed as `expires_at`; one minute above the Stripe minimum of 30,
    so the clock read and the request time never take it below the minimum) and
    the reservation after 36 minutes. Untracked-only checkouts keep the Stripe
-   default.
+   default, except a per-unit coupon checkout, which expires at the coupon's
+   one-hour redemption deadline (see [Payments](payments.md)). A per-unit
+   coupon checkout that holds stock expires at the earlier of the two
+   deadlines, normally the 31-minute stock expiry.
 4. A failed Stripe session creation, a failure to record the direct handoff
    snapshot, or any other checkout failure after the reservation releases it
    immediately, also when expiring the Stripe session fails as well. A cleanup

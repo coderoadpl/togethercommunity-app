@@ -23,6 +23,8 @@ export const recordFulfilledCheckoutConsents = async (
   const checkout = event.checkoutSession;
   const captureId = checkout?.metadata.checkoutConsentCaptureId;
   if (checkout === null || captureId === undefined || captureId === null) return ok(false);
+  const tenants = transaction.webhookReads?.tenants ?? deps.tenants;
+  const marketing = transaction.webhookReads?.marketing ?? deps.marketing;
   const captures = transaction.checkoutConsentCaptures ?? deps.checkoutConsentCaptures;
   const capture = await captures?.findById(tenant.id, captureId);
   if (capture === null || capture === undefined) return err(validation('Checkout consent capture is missing'));
@@ -38,11 +40,11 @@ export const recordFulfilledCheckoutConsents = async (
       userId: null,
       email,
       source: 'checkout',
-    }, { ...deps, consents: transaction.consents });
+    }, { ...deps, tenants, consents: transaction.consents });
     if (!terms.ok) return terms;
   }
   if (email === null || capture.selectedDefinitionIds.length === 0) return ok(false);
-  if (deps.marketing === undefined) return err(validation('Checkout marketing consent is not configured'));
+  if (marketing === undefined) return err(validation('Checkout marketing consent is not configured'));
   const recorded = await recordCheckoutMarketingConsents({
     identity: {
       userId: 'checkout',
@@ -74,11 +76,11 @@ export const recordFulfilledCheckoutConsents = async (
     },
     confirmationBaseUrl: capture.confirmationBaseUrl,
   }, {
-    definitions: deps.marketing.definitions,
+    definitions: marketing.definitions,
     consents: transaction.marketingConsents,
     confirmations: transaction.confirmations,
     members: transaction.members,
-    tenants: deps.tenants,
+    tenants,
     outbox: transaction.emailOutbox,
     ids: deps.ids,
     tokens: deps.consentTokens,

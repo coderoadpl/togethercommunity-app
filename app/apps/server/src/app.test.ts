@@ -40,6 +40,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHmac } from 'node:crypto';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
+import { createRecordedStripeProvider } from '#adapters/payment/stripe-testing.js';
 
 import {
   API_PATHS,
@@ -84,6 +85,7 @@ import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
+  appError,
   err,
   emailEventSchema,
   listLayoutSchema,
@@ -168,7 +170,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
-import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { createStripeWebhookSourceFake, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -290,6 +292,8 @@ const deps = (input: {
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
+    workspacePaymentSources: unlinkedWorkspacePaymentSources,
+    stripeWebhookSource: createStripeWebhookSourceFake(() => appDeps),
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),
@@ -630,6 +634,7 @@ const deps = (input: {
       release: async () => undefined,
     },
     paymentEventRejections: {
+      recordSourceRefusal: async () => undefined,
       record: async (tenantId, { seenAt, ...rejection }) => ({ tenantId, ...rejection, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }),
       resolve: async () => undefined,
       listUnresolved: async () => [],
@@ -727,7 +732,8 @@ const deps = (input: {
     },
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) =>
       operation({ ...appDeps, customerOwners: { claimStripeCustomer: async () => 'this-workspace' },
-        members: { ...appDeps.members, findByIdForShare: (tenantId, memberId) => appDeps.members.findById(tenantId, memberId) } }) },
+        members: { ...appDeps.members, findByIdForShare: (tenantId, memberId) => appDeps.members.findById(tenantId, memberId) },
+        configSources: workspaceOnlyConfigSources }) },
     paymentTransaction: {
       run: async (operation) =>
         operation({
@@ -9938,6 +9944,7 @@ describe('checkout consent ordering', () => {
         processedPaymentEvents: webhookDeps.processedPaymentEvents,
       })),
     };
+    webhookDeps.stripeWebhookSource = createStripeWebhookSourceFake(() => webhookDeps);
     const app = buildApp(webhookDeps);
     const deliver = () =>
       app.request('/api/webhooks/stripe/t-acme', {
@@ -10073,7 +10080,7 @@ describe('checkout consent ordering', () => {
     webhookDeps.paymentTransaction.run = async () => err(internal('Consent storage unavailable'));
     expect((await deliver()).status).toBe(500);
     expect(logger.error).toHaveBeenCalledWith(
-      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:Consent storage unavailable chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
+      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:failure chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
     );
   });
 
@@ -10164,7 +10171,7 @@ describe('checkout consent ordering', () => {
       payment: {
         ...base.payment,
         verifyWebhookEvent: async () => ok({
-          id: 'evt-foreign-invoice', type: 'invoice.paid', objectId: 'in-foreign',
+          id: 'evt_foreign_invoice', type: 'invoice.paid', objectId: 'in-foreign',
           tenantIds: ['another-workspace'], checkoutSession: null,
           invoice: { subscriptionId: 'sub-foreign', paymentIntentId: null, periodEnd: null, amountCents: 1000, currency: 'USD' },
         }),
@@ -10175,7 +10182,7 @@ describe('checkout consent ordering', () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-foreign-invoice reason=foreign tenant`);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_foreign_invoice reason=foreign tenant`);
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(claim).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
@@ -10227,7 +10234,7 @@ describe('checkout consent ordering', () => {
         clientFactory,
       }));
       const payload = JSON.stringify({
-        id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
+        id: 'evt_signed_initial', type: 'invoice.paid', livemode: true,
         data: { object: {
           id: 'in-initial', customer: 'cus-initial',
           parent: { subscription_details: { subscription: subscriptionId } },
@@ -10244,9 +10251,9 @@ describe('checkout consent ordering', () => {
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=foreign tenant`);
+      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=foreign tenant`);
       else expect(warn).not.toHaveBeenCalled();
-      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=ownership conflict`);
+      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=ownership conflict`);
       else expect(error).not.toHaveBeenCalled();
       if (ownership === 'foreign-metadata') expect(foreignOwner).not.toHaveBeenCalled();
       else expect(foreignOwner).toHaveBeenCalledWith(acme.id, {
@@ -10319,7 +10326,7 @@ describe('checkout consent ordering', () => {
       payloadRaw: '{}',
       signatureHeader: signatureHeader ?? '',
       webhookSecret: 'plaintext',
-      validateInvoiceTenant: expect.any(Function),
+      admitProviderLookup: expect.any(Function),
     });
   });
 
@@ -10427,7 +10434,7 @@ describe('checkout consent ordering', () => {
     async (type) => {
       const base = deps({ tenants: [acme] });
       const event = {
-        id: 'evt-initial-subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
+        id: 'evt_initial_subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
         livemode: true, checkoutSession: null,
         ...(type.startsWith('invoice.') ? {
           invoice: { subscriptionId: 'sub-initial', chargeId: null, paymentIntentId: null, amountCents: null, currency: null, periodEnd: null },
@@ -10486,6 +10493,7 @@ describe('checkout consent ordering', () => {
 
   it('asks stripe to retry while another worker holds the payment event lease', async () => {
     const base = deps({ tenants: [acme] });
+    base.processedPaymentEvents.claim = async () => 'in_progress';
     const app = buildApp({
       ...base,
       payment: {
@@ -10508,10 +10516,6 @@ describe('checkout consent ordering', () => {
             },
           },
         }),
-      },
-      processedPaymentEvents: {
-        ...base.processedPaymentEvents,
-        claim: async () => 'in_progress',
       },
     } satisfies AppDeps);
 
@@ -11744,7 +11748,7 @@ describe('unlisted and free checkout', () => {
 
   it('returns the free fulfilment failure and logs the release failure when releasing the hold throws', async () => {
     const { base, stock, start } = trackedFreeCheckout();
-    base.checkoutSnapshots = { create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null };
+    base.checkoutSnapshots = { markProviderPending: async () => undefined, create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null };
     const release = vi.spyOn(stock.repository, 'release').mockRejectedValueOnce(new Error('Stock storage unavailable'));
     const logger = { error: vi.fn(), warn: vi.fn() };
     base.logger = logger;
@@ -11757,7 +11761,7 @@ describe('unlisted and free checkout', () => {
 
   it('releases the free checkout hold when fulfilment throws', async () => {
     const { base, stock, start } = trackedFreeCheckout();
-    base.checkoutSnapshots = { create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null };
+    base.checkoutSnapshots = { markProviderPending: async () => undefined, create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null };
     base.processedPaymentEvents.claim = async () => { throw new Error('Payment event storage unavailable'); };
     const response = await start(buildApp(base), 'first@example.com');
     expect(response.status).toBe(500);
@@ -11769,6 +11773,7 @@ describe('unlisted and free checkout', () => {
     const { base, stock, start } = trackedFreeCheckout();
     const snapshots = new Map<string, CheckoutSnapshot>();
     base.checkoutSnapshots = {
+      markProviderPending: async () => undefined,
       create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
       attachProviderSession: async () => undefined,
       findById: async (_, id) => snapshots.get(id) ?? null,
@@ -12044,7 +12049,7 @@ describe('staff Stripe test mode routes', () => {
       payloadRaw: '{}',
       signatureHeader: '',
       webhookSecret: 'plaintext',
-      validateInvoiceTenant: expect.any(Function),
+      admitProviderLookup: expect.any(Function),
     });
     expect(createOrder).not.toHaveBeenCalled();
   });
@@ -12375,6 +12380,7 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all', couponPer
   }) };
   base.paymentRefunds.findOrderByProviderObjectIds = async (_, providerIds) => orders.find((order) => order.providerObjectIds['checkoutSession'] === providerIds['checkoutSession']) ?? null;
   base.checkoutSnapshots = {
+    markProviderPending: async () => undefined,
     findByProviderSession: async () => null,
     create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
     attachProviderSession: async (tenantId, id, providerSessionId) => {
@@ -12402,6 +12408,23 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, finalCents: 1917 }]);
     expect([...h.snapshots.values()]).toMatchObject([{ salesLinkId: 'bundle-link', lines: [{ productId: 'print' }, { productId: 'digital' }] }]);
   }
+});
+
+it('stores per-unit line discounts through simulated coupon payment', async () => {
+  const h = simulatedBundleApp('first-only');
+  if (h.base.coupons === undefined) throw new Error('Missing coupon repository');
+  const existing = await h.base.coupons.findByCode(acme.id, 'BUNDLE');
+  if (existing === null) throw new Error('Missing coupon');
+  const coupon = couponSchema.parse({ ...existing, kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['print'], mode: 'per_unit' } });
+  h.base.coupons.findByCode = async () => coupon;
+  h.base.coupons.findById = async () => coupon;
+  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test', couponCode: 'BUNDLE' });
+  expect(response.status).toBe(200);
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ amountCents: 1630, discountCents: 500 });
+  expect(h.orders[0]?.lines?.map((line) => line.discountCents)).toEqual([500, undefined]);
+  expect([...h.snapshots.values()][0]?.lines).toEqual(h.orders[0]?.lines);
+  expect(h.orders[0]?.lines?.[1]).not.toHaveProperty('discountCents');
 });
 
 const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
@@ -12955,7 +12978,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
+  const cartApp = (options: { perUnitAmount?: number; couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -12982,6 +13005,7 @@ describe('cart checkout over the public checkout routes', () => {
     };
     const snapshots = new Map<string, CheckoutSnapshot>();
     base.checkoutSnapshots = {
+      markProviderPending: async () => undefined,
       findByProviderSession: async () => null,
       create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
       attachProviderSession: async () => undefined,
@@ -12993,7 +13017,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
     const orders = installCheckoutOrderStore(base);
-    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
+    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', ...(options.perUnitAmount === undefined ? { kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' } } : { kind: 'amount', value: options.perUnitAmount, currency: 'PLN', scope: { kind: 'products', productIds: [mug], mode: 'per_unit' } }), appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };
     const couponSessions = new Map<string, CouponCheckoutSession>();
@@ -13103,6 +13127,18 @@ describe('cart checkout over the public checkout routes', () => {
       breakdown: { couponId: 'coupon', code: 'CART', originalCents: 9500, discountCents: 950, finalCents: 8550, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     });
+  });
+
+  it.each([1000, 4000])('previews the actual eligible unit discount in a mixed cart (value %i)', async (perUnitAmount) => {
+    const h = cartApp({ perUnitAmount });
+    const response = await h.post(API_PATHS.couponCheckoutValidation, { lines: [{ productId: poster, quantity: 1 }, { productId: mug, quantity: 3 }], couponCode: 'CART' });
+    const discountCents = Math.min(perUnitAmount, 2500) * 3;
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({
+      breakdown: { couponId: 'coupon', code: 'CART', originalCents: 11000, discountCents, finalCents: 11000 - discountCents, lowestPriceLast30DaysCents: 11000, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    });
+    expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
   it('returns the buyer to the hosted cart page with its lines after a cancelled payment', async () => {
@@ -13455,6 +13491,10 @@ describe('stock-tracked sales links', () => {
     h.create.mockResolvedValueOnce(err(integrationUnavailable('Stripe is down')));
     expect((await checkout()).status).toBe(503);
     expect(stock.levels.get(acme.id, 'print')).toMatchObject({ onHand: 1, reserved: 0 });
+    const failedSnapshotId = h.create.mock.lastCall?.[0].checkoutSnapshotId;
+    if (failedSnapshotId === undefined) throw new Error('Missing failed checkout snapshot reference');
+    expect(h.snapshots.get(failedSnapshotId)).toMatchObject({ mode: 'live', salesLinkId: h.link.id });
+    expect(h.snapshots.get(failedSnapshotId)?.providerSessionId).toBeUndefined();
   });
 
   it('decrements stock on a simulated purchase and returns sold_out for the next buyer', async () => {
@@ -13474,6 +13514,30 @@ describe('stock-tracked sales links', () => {
 });
 
 describe('direct public sales-link checkout', () => {
+  it('keeps provider credentials out of the checkout error and server logs', async () => {
+    const h = await directSalesLinkApp();
+    const markers = ['sk_live_FixtureAlpha', 'rk_live_FixtureBeta', 'sk_test_FixtureGamma'];
+    const respond = vi.fn(async () => Response.json({ error: {
+      type: 'invalid_request_error', message: `Keys ${markers.join(' ')} were rejected`,
+    } }, { status: 400 }));
+    h.base.payment = createRecordedStripeProvider(withWorkspaceOnlyResolver({
+      resolver: { resolve: async () => ok('rk_live_unused') },
+    }), respond);
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    h.base.logger = logger;
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ ok: false, error: {
+      code: 'integration_unavailable', message: 'The payment could not be started; try again later',
+      details: { paymentRefusal: 'checkout_payment_unavailable' },
+    } });
+    expect(respond).toHaveBeenCalledOnce();
+    const logged = JSON.stringify([logger.error.mock.calls, logger.warn.mock.calls]);
+    for (const marker of markers) expect(logged).not.toContain(marker);
+  });
+
   it.each(['coupon-preview:ip', 'coupon-preview:tenant'])('omits coupon previews when %s is exhausted without blocking checkout', async (scope) => {
     const h = await directSalesLinkApp();
     const claim = vi.spyOn(h.base.rateLimitBuckets, 'claim').mockImplementation(async (input) => input.scope !== scope);
@@ -14236,6 +14300,22 @@ describe('workspace checkout terms collected by Stripe', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ utm_source: 'newsletter', checkout: 'together', terms: 'page' });
     expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ directCheckout: expect.objectContaining({ termsUrl: stripeTerms.termsUrl }) }));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[direct-checkout] Stripe refused to collect the terms without a Dashboard terms URL; sending the buyer to the workspace checkout page tenant=${acme.id}`));
+  });
+
+  it('returns a constant public error without provider diagnostics', async () => {
+    const h = await directSalesLinkApp();
+    h.create.mockResolvedValueOnce(err(appError('integration_unavailable', 'Provider diagnostic', {
+      trace: 'cs_live_Fixture123_secret_FixtureToken123',
+    })));
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toStrictEqual({ ok: false, error: {
+      code: 'integration_unavailable',
+      message: 'The payment could not be started; try again later',
+      details: { paymentRefusal: 'checkout_payment_unavailable' },
+    } });
   });
 
   it('keeps the terms on the page for a workspace with only one legal URL', async () => {

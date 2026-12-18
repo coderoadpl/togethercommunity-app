@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CART_CURRENCY_MISMATCH_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
+import { LanguageProvider } from '../../i18n/language.js';
+import { languagePreference } from '../../theme-mode.js';
+import { pl } from '../../i18n/pl.js';
 import { formatPrice } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
@@ -133,11 +136,12 @@ const serve = (input: {
   );
 };
 
-const renderCart = (path: string) => {
+const renderCart = (path: string, localized = false) => {
   window.history.replaceState(null, '', path);
   const root = createRootRoute({ component: CartCheckoutPage });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [path] }) });
-  return renderWithProviders(<RouterProvider router={router} />);
+  const page = <RouterProvider router={router} />;
+  return renderWithProviders(localized ? <LanguageProvider>{page}</LanguageProvider> : page);
 };
 
 const line = (productId: string) => within(screen.getByTestId(`cart-line-${productId}`));
@@ -432,6 +436,27 @@ describe('hosted cart checkout', () => {
     expect(screen.queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(9500) })))).not.toBeInTheDocument();
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(0)));
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(8550) })));
+  });
+
+  it.each(['en', 'pl'] as const)('shows the computed per-unit cart discount and unchanged delivery in %s', async (language) => {
+    languagePreference.save(language);
+    const t = language === 'pl' ? pl : en;
+    const money = (amount: number) => formatPrice(amount, 'PLN', language);
+    serve({ onlyRate: 'courier' });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 11000, discountCents: 3000, finalCents: 8000, lowestPriceLast30DaysCents: 11000, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    } })));
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.3`, true);
+    await screen.findByRole('heading', { name: t.checkout.cartTitle });
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'PERUNIT');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(9999))));
+    expect(summaryAmount('discount')).toHaveTextContent(exact(`−${money(3000)}`));
+    expect(summaryAmount('products')).toHaveTextContent(exact(money(11000)));
+    expect(summaryAmount('delivery')).toHaveTextContent(exact(money(1999)));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(9999) })));
   });
 
   it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {

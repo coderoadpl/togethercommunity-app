@@ -142,7 +142,8 @@ export const organizationAuditEventSchema = z.object({
   actorKeyId: z.string().min(1).nullable(),
   subjectTenantId: z.string().min(1).nullable(),
   subjectUserId: z.string().min(1).nullable(),
-  data: z.record(z.string(), auditDataValueSchema),
+  data: z.record(z.string(), auditDataValueSchema).transform((data) =>
+    Object.fromEntries(Object.entries(data).filter(([field]) => field !== 'credentialDigest'))),
   at: z.string().datetime(),
 });
 

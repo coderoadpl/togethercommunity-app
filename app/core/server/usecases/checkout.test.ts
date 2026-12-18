@@ -611,6 +611,10 @@ const bundleCheckout = () => {
     },
     checkoutSnapshots: {
       create: async (_tenantId, snapshot) => { snapshots.push(snapshot); },
+      markProviderPending: async (tenantId, id, mode) => {
+        const row = snapshots.find((item) => item.tenantId === tenantId && item.id === id);
+        if (row !== undefined) row.mode = mode;
+      },
       attachProviderSession: async (tenantId, id, providerSessionId) => {
         const snapshot = snapshots.find((item) => item.tenantId === tenantId && item.id === id);
         if (snapshot !== undefined) snapshot.providerSessionId = providerSessionId;
@@ -900,14 +904,17 @@ it('requires the Together fallback when any bundle product has purchase consents
   expect(h.calls).toHaveLength(0);
 });
 
-it('expires a direct session when its durable correlation cannot be stored', async () => {
+it('logs a failed direct session expiry without replacing the snapshot attach error', async () => {
   const h = await directCheckout();
-  const expire = vi.fn(h.deps.payment.expireCheckoutSession);
+  const error = vi.fn();
+  h.deps.logger = { ...h.deps.logger, error };
+  const expire = vi.fn(async () => err(validation('Provider diagnostic')));
   h.deps.payment.expireCheckoutSession = expire;
   if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
-  h.deps.checkoutSnapshots.create = async () => { throw new Error('Storage unavailable'); };
+  h.deps.checkoutSnapshots.attachProviderSession = async () => { throw new Error('Storage unavailable'); };
   await expect(h.start()).rejects.toThrow('Storage unavailable');
   expect(expire).toHaveBeenCalledWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
+  expect(error).toHaveBeenCalledExactlyOnceWith('[direct-checkout] Could not expire session=bundle-session error=validation');
 });
 
 it('applies tenant checkout appearance to existing single-product and subscription sessions', async () => {
@@ -997,6 +1004,111 @@ const directCouponCheckout = async (patch: Partial<Coupon> = {}) => {
   return { ...h, coupon, sessions, findByCode, attach, ensurePromotion };
 };
 
+it('hands a fully discounted per-unit order to free fulfillment without creating provider objects', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+  }, h.deps)).toMatchObject({ ok: true, value: { free: true, coupon: { originalCents: 7000, discountCents: 7000, finalCents: 0 } } });
+  expect(h.calls).toHaveLength(0);
+  expect(h.ensurePromotion).not.toHaveBeenCalled();
+  expect(h.sessions).toMatchObject([{ originalCents: 7000, discountCents: 7000, finalCents: 0 }]);
+  expect(h.snapshots[0]?.lines.map((line) => line.discountCents)).toEqual([4900, 2100]);
+});
+
+it('carries a computed per-unit discount through direct checkout without a cached promotion', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  expect(await h.start(undefined, 'SAVE')).toMatchObject({ ok: true });
+  expect(h.ensurePromotion).not.toHaveBeenCalled();
+  expect(h.calls[0]).not.toHaveProperty('promotionCodeId');
+  expect(h.calls[0]).toMatchObject({ priceCents: 7000, expiresAt: '2026-10-08T13:00:00.000Z', perUnitCoupon: { couponId: h.coupon.id, code: 'SAVE', discountCents: 2000, redeemBy: '2026-10-08T13:00:00.000Z' } });
+  expect(h.sessions[0]).toMatchObject({ originalCents: 7000, discountCents: 2000, finalCents: 5000 });
+  expect(h.snapshots[0]?.lines.map((line) => line.discountCents)).toEqual([1000, 1000]);
+  expect(h.snapshots[0]?.lines.reduce((sum, line) => sum + (line.discountCents ?? 0), 0)).toBe(h.sessions[0]?.discountCents);
+  expect(h.calls[0]?.lines?.every((line) => !('discountCents' in line))).toBe(true);
+});
+
+it('marks the per-unit direct snapshot once, after the stock hold and before the provider session', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const held = trackPrintedItem(h.deps);
+  const create = h.deps.payment.createCheckoutSession;
+  const seen: unknown[] = [];
+  h.deps.payment.createCheckoutSession = async (input) => {
+    seen.push({ modes: h.snapshots.map((snapshot) => snapshot.mode), reserved: held.stock.levels.get(tenant.id, 'physical-1')?.reserved });
+    return create(input);
+  };
+  expect(await h.start(undefined, 'SAVE')).toMatchObject({ ok: true });
+  expect(seen).toEqual([{ modes: ['live'], reserved: 1 }]);
+  expect(h.snapshots).toHaveLength(1);
+});
+
+it('marks the per-unit hosted snapshot once, after the stock hold and before the provider session', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const held = trackPrintedItem(h.deps);
+  const create = h.deps.payment.createCheckoutSession;
+  const seen: unknown[] = [];
+  h.deps.payment.createCheckoutSession = async (input) => {
+    seen.push({ modes: h.snapshots.map((snapshot) => snapshot.mode), reserved: held.stock.levels.get(tenant.id, 'physical-1')?.reserved });
+    return create(input);
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+  }, h.deps)).toMatchObject({ ok: true });
+  expect(seen).toEqual([{ modes: ['live'], reserved: 1 }]);
+  expect(h.snapshots).toHaveLength(1);
+});
+
+it('refuses a per-unit direct checkout whose stock is gone at reservation, with no snapshot or provider call', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const stock = createStockRepositoryFake();
+  stock.track(tenant.id, 'physical-1', 1);
+  const reserve = stock.repository.reserve;
+  stock.repository.reserve = async (tenantId, input) => {
+    stock.track(tenant.id, 'physical-1', 0);
+    return reserve(tenantId, input);
+  };
+  h.deps.stock = stock.repository;
+  expect(await h.start(undefined, 'SAVE')).toMatchObject({ ok: false, error: { code: 'sold_out' } });
+  expect(h.calls).toHaveLength(0);
+  expect(h.snapshots).toHaveLength(0);
+  expect(h.ensurePromotion).not.toHaveBeenCalled();
+});
+
+it('releases the stock hold without a provider session when the per-unit direct snapshot cannot be created', async () => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } });
+  const held = trackPrintedItem(h.deps);
+  if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+  h.deps.checkoutSnapshots.create = async () => { throw new Error('Storage unavailable'); };
+  await expect(h.start(undefined, 'SAVE')).rejects.toThrow('Storage unavailable');
+  expect(h.calls).toHaveLength(0);
+  expect(held.release).toHaveBeenCalledOnce();
+  expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
+});
+
+it.each(['direct', 'hosted'] as const)('leaves whole-order coupon discounts off %s checkout snapshot lines', async (path) => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'whole_order' } });
+  const { createCheckoutSession } = await import('./checkout.js');
+  const result = path === 'direct' ? await h.start(undefined, 'SAVE')
+    : await createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+    }, h.deps);
+  expect(result).toMatchObject({ ok: true });
+  expect(h.sessions[0]?.discountCents).toBe(1000);
+  expect(h.snapshots[0]?.lines).toHaveLength(2);
+  for (const line of h.snapshots[0]?.lines ?? []) expect(line).not.toHaveProperty('discountCents');
+});
+
+it('expires a per-unit checkout at the earlier of the stock hold and the redemption deadline', async () => {
+  const { checkoutSessionExpiry } = await import('./checkout-coupon.js');
+  const perUnit = { perUnitCoupon: { couponId: 'coupon-1', code: 'SAVE', discountCents: 1000, redeemBy: '2026-10-08T13:00:00.000Z' } };
+  expect(checkoutSessionExpiry('2026-10-08T12:31:00.000Z', perUnit)).toEqual({ expiresAt: '2026-10-08T12:31:00.000Z' });
+  expect(checkoutSessionExpiry('2026-10-08T13:10:00.000Z', perUnit)).toEqual({ expiresAt: '2026-10-08T13:00:00.000Z' });
+  expect(checkoutSessionExpiry(undefined, perUnit)).toEqual({ expiresAt: '2026-10-08T13:00:00.000Z' });
+  expect(checkoutSessionExpiry('2026-10-08T12:31:00.000Z', { promotionCodeId: 'promo-1' })).toEqual({ expiresAt: '2026-10-08T12:31:00.000Z' });
+  expect(checkoutSessionExpiry(undefined, { promotionCodeId: 'promo-1' })).toEqual({});
+});
+
 it('applies a direct bundle coupon with the shared snapshot and Stripe metadata', async () => {
   const h = await directCouponCheckout();
   expect(await h.start(undefined, ' save ')).toEqual(ok({ url: 'https://checkout.stripe.test/bundle' }));
@@ -1075,7 +1187,7 @@ it.each(['promotion', 'capture'] as const)('fails direct checkout instead of cha
     ok: false, error: { message: stage === 'promotion' ? 'Promotion creation failed' : 'Coupon checkout is not configured' },
   });
   expect(h.calls).toHaveLength(0);
-  expect(h.snapshots).toHaveLength(0);
+  expect(h.snapshots).toEqual(stage === 'promotion' ? [expect.objectContaining({ mode: 'live' })] : []);
   expect(h.sessions).toHaveLength(0);
   expect(h.attach).not.toHaveBeenCalled();
   expect(h.deps.logger.warn).toHaveBeenCalledExactlyOnceWith(stage === 'promotion'
@@ -1281,7 +1393,7 @@ it('surfaces the snapshot binding failure and still releases the SPA stock hold 
   const { createCheckoutSession } = await import('./checkout.js');
   await expect(createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps)).rejects.toThrow('Storage unavailable');
   expect(held.release).toHaveBeenCalledOnce();
-  expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stripe unavailable');
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] Could not expire session=bundle-session');
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
 });
 
@@ -1365,15 +1477,16 @@ it('surfaces the original failure when releasing the stock hold after a failed S
   expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stock storage unavailable');
 });
 
-it('surfaces the direct snapshot insert failure and still releases the stock hold when the session expiry fails too', async () => {
+it('releases the stock hold without opening a session when the direct snapshot cannot be created', async () => {
   const h = await directCheckout();
   const held = trackPrintedItem(h.deps);
   if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
   h.deps.checkoutSnapshots.create = async () => { throw new Error('Storage unavailable'); };
-  h.deps.payment.expireCheckoutSession = async () => { throw new Error('Stripe unavailable'); };
+  const expire = vi.spyOn(h.deps.payment, 'expireCheckoutSession');
   await expect(h.start()).rejects.toThrow('Storage unavailable');
+  expect(h.calls).toHaveLength(0);
+  expect(expire).not.toHaveBeenCalled();
   expect(held.release).toHaveBeenCalledOnce();
-  expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stripe unavailable');
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
 });
 

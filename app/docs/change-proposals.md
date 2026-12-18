@@ -5348,7 +5348,7 @@ proposal and no coupon is stored after a refusal; the key history keeps the
 | `code` | 3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored in capitals |
 | `kind`, `value` | `percent` with a whole number from 1 to 100, or `amount` with a whole number of minor units from 1 to 10,000,000 |
 | `currency` | `PLN`, `EUR` or `USD`; required for `amount`, refused for `percent` |
-| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references) |
+| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references); either form may also carry `mode`, `whole_order` or `per_unit`, for an `amount` coupon only: an omitted mode means the whole order, an explicit `whole_order` is stored as sent, and `per_unit` requires `appliesTo` `one_time` (the discount rule, mixed carts included, is under [Payments](payments.md#direct-sales-link-checkout)) |
 | `appliesTo` | `one_time`, `recurring` or `both` |
 | `recurringDuration` | `first_invoice` or `forever`; required for `recurring` and `both`, refused for `one_time`, which stores `first_invoice` |
 | `startsAt`, `endsAt` | optional or `null`; a UTC instant on a whole minute, such as `2030-01-31T09:30:00Z`, stored with `.000Z`; the start before the end |
@@ -5388,10 +5388,12 @@ stored after either.
 **Approval.** It writes one coupon row, status `active`, with the fields of
 the effect, no partner label, no payment provider ids and the approval time as
 its creation time, and one `created` event of that coupon. It calls no payment
-provider: as for a coupon an owner creates, the provider's coupon and
-promotion code are created by the first checkout that uses the code and goes
-through the provider; an order the code makes free that completes without the
-provider creates none. An approval
+provider, as for a coupon an owner creates. For a whole-order or percentage
+coupon, the provider's coupon and promotion code are created by the first
+checkout that uses the code and goes through the provider. A `per_unit` coupon
+gets no promotion code: for each payable attempt that reaches Stripe, Together
+requests a single-use coupon for the computed total. An order
+the code makes free that completes without the provider creates none. An approval
 ends `stale` when the code is taken by then (also by an archived coupon, also
 between the review and the insert), when a named product no longer exists, or
 when the stored effect differs from the run: it writes no coupon and no coupon
@@ -5439,7 +5441,8 @@ and nothing about whose they are.
 pending, or `what the review stated:` once it is decided, then one indented
 sentence per line, each warning prefixed `warning: `, and every instant as
 `YYYY-MM-DD HH:MM UTC`. The sentences state the code, the discount on the
-products' total (prices with tax, before shipping), the purchase kinds, the
+products' total (prices with tax, before shipping) or, for a `per_unit`
+coupon, on every eligible unit up to that unit's price, the purchase kinds, the
 invoices a subscription discount covers, the products by live title and id (or
 every product, including later ones), where the code works (a sales link only
 when one-time purchases are eligible), the window, the two use limits as

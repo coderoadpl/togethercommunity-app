@@ -15,7 +15,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import { serializeErrorChain } from '../log-safety.js';
+import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
 import type {
   Clock,
   EmailOutboxRepository,
@@ -119,7 +119,7 @@ const notifyStaff = async (
       onConflict: 'keep-existing',
     });
     if (queued.ok) queuedAny = true;
-    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${rejection.eventId} error=${queued.error.code}`);
+    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${webhookLogIdentifier(rejection.eventId)} error=${queued.error.code}`);
   }
   return queuedAny;
 };
@@ -128,55 +128,57 @@ const hasLiveOrder = async (tenantId: string, checkoutSessionId: string | null, 
   checkoutSessionId !== null &&
   await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, { checkoutSession: checkoutSessionId }, 'live') !== null;
 
-/** Its own failures are only logged: the answer to Stripe must stay the refusal, so Stripe keeps retrying, or the acceptance. */
-export const recordStripeWebhookOutcome = async (
+const recordOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
-  outcome: Result<{ processed: boolean }, AppError>,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
-): Promise<void> => {
+): Promise<PaymentEventRejection | undefined> => {
+  if (outcome.ok && (outcome.value.processed || outcome.value.consumed === true)) {
+    await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+    return;
+  }
   if (!isLivePaidCheckout(event)) return;
-  const guarded = async <T>(action: 'resolve' | 'record' | 'notify', run: () => Promise<T>): Promise<T | undefined> => {
-    try {
-      return await run();
-    } catch (cause) {
-      deps.logger.error(`[payment-webhook-rejected] ${action} failed tenant=${tenant.id} event=${event.id} error=${serializeErrorChain(cause)}`);
-      return undefined;
-    }
-  };
   if (outcome.ok) {
-    await guarded('resolve', async () => {
-      if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {
-        await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
-      }
-    });
+    if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {
+      await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+    }
     return;
   }
   const error = outcome.error;
   if (error.code === 'conflict') return;
   const checkoutSessionId = event.objectId;
-  const recorded = await guarded('record', async () => {
-    if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) return undefined;
-    deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${event.id} type=${event.type} reason=${error.code}`);
-    const rejection = await deps.paymentEventRejections.record(tenant.id, {
-      eventId: event.id,
-      eventType: event.type,
-      checkoutSessionId,
-      reasonCode: error.code,
-      reasonMessage: storedReason(error),
-      seenAt: deps.clock.nowIso(),
-    });
-    if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) {
-      await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
-      return undefined;
-    }
-    return rejection;
+  if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) return;
+  deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} type=${webhookLogIdentifier(event.type, 'type')} reason=${error.code}`);
+  const rejection = await deps.paymentEventRejections.record(tenant.id, {
+    eventId: event.id,
+    eventType: event.type,
+    checkoutSessionId,
+    reasonCode: error.code,
+    reasonMessage: storedReason(error),
+    seenAt: deps.clock.nowIso(),
   });
-  if (recorded === undefined) return;
-  // Every refusal re-queues: the outbox ids are fixed per event and recipient address, so a retry fills a gap left by a failed or interrupted queue, or a staff member added since, without a second e-mail to anyone, whatever order the staff list comes back in.
-  await guarded('notify', async () => {
-    if (await notifyStaff(tenant, recorded, deps)) deps.dispatchEmail();
-  });
+  if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) {
+    await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+    return;
+  }
+  return rejection;
+};
+
+export const recordStripeWebhookOutcome = async (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  event: PaymentWebhookEvent,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
+  deps: PaymentEventRejectionDeps,
+  runRecord: (operation: (transaction: PaymentEventRejectionDeps) => Promise<PaymentEventRejection | undefined>) => Promise<PaymentEventRejection | undefined> = (operation) => operation(deps),
+): Promise<void> => {
+  const rejection = await runRecord((transaction) => recordOutcome(tenant, event, outcome, transaction));
+  if (rejection === undefined) return;
+  try {
+    if (await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  } catch {
+    deps.logger.error(safeLogMessage(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${webhookLogIdentifier(event.id)}`));
+  }
 };
 
 export const listPaymentEventRejections = async (

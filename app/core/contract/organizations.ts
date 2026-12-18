@@ -15,6 +15,10 @@ import {
 } from '#core/domain/index.js';
 
 export {
+  organizationWorkspacePaymentSourceInputSchema,
+  paymentSourceChangeSchema,
+  workspacePaymentSourceInputSchema,
+  workspacePaymentSourcesSchema,
   organizationStripeConfigureInputSchema,
   organizationStripeStatusSchema,
   createOrganizationInputSchema,
@@ -28,6 +32,8 @@ export {
   updateOrganizationInputSchema,
 } from '#core/domain/index.js';
 export type {
+  OrganizationWorkspacePaymentSourceInput,
+  WorkspacePaymentSourceInput,
   OrganizationStripeConfigureInput,
   CreateOrganizationInput,
   OrganizationLimits,
@@ -54,7 +60,10 @@ export const ORGANIZATION_ROUTES = {
   organizationWorkspaceLink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/link' },
   organizationWorkspaceUnlink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/unlink' },
   organizationWorkspaceSources: { method: 'GET', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
+  organizationWorkspaceSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
   tenantOrganizationUnlink: { method: 'POST', path: '/api/tenant/organization/unlink' },
+  tenantConfigSources: { method: 'GET', path: '/api/tenant/config-sources' },
+  tenantConfigSourceSet: { method: 'POST', path: '/api/tenant/config-sources' },
   organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeStatus: { method: 'GET', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeRemove: { method: 'DELETE', path: '/api/organizations/:organizationId/stripe/:mode' },

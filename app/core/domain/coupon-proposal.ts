@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { changeProposalIdentifierSchema } from './change-proposal.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
-import { couponRecurringDurationSchema, type CouponCreateFields } from './coupon.js';
+import { couponDiscountModeSchema, couponRecurringDurationSchema, type CouponCreateFields } from './coupon.js';
 import { codeUnitOrder } from './course-reach.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { appError, validation, type AppError } from './errors.js';
@@ -50,11 +50,12 @@ export const proposedProductIdSchema = changeProposalIdentifierSchema
   .refine((id) => !isChangeProposalReference(id), 'A coupon names existing products only');
 
 const proposedScopeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('all') }).strict(),
+  z.object({ kind: z.literal('all'), mode: couponDiscountModeSchema.optional() }).strict(),
   z.object({
     kind: z.literal('products'),
     productIds: z.array(proposedProductIdSchema).min(1).max(COUPON_PROPOSAL_LIMITS.scopeProducts)
       .transform((ids) => [...new Set(ids)].sort(codeUnitOrder)),
+    mode: couponDiscountModeSchema.optional(),
   }).strict(),
 ]);
 
@@ -79,6 +80,8 @@ export const couponCreateProposalInputSchema = strictInput(z.object({
   if (input.value > valueMax) custom(context, 'value', `A ${input.kind} discount is at most ${String(valueMax)}`);
   if (input.kind === 'amount' && input.currency === undefined) custom(context, 'currency', 'A fixed discount requires a currency');
   if (input.kind === 'percent' && input.currency !== undefined) custom(context, 'currency', 'A percentage discount cannot declare a currency');
+  if (input.kind === 'percent' && input.scope.mode !== undefined) custom(context, 'scope', 'Only fixed-amount coupons can declare a mode');
+  if (input.scope.mode === 'per_unit' && input.appliesTo !== 'one_time') custom(context, 'appliesTo', 'Per-unit fixed coupons are available only for one-time purchases');
   if (input.appliesTo === 'one_time' && input.recurringDuration !== undefined) {
     custom(context, 'recurringDuration', 'A one-time coupon cannot declare a recurring duration');
   }

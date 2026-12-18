@@ -60,6 +60,48 @@ const validInput: CouponCheckoutInput = {
   currency: 'PLN',
 };
 
+describe('per-unit checkout evaluation', () => {
+  const fixed: Coupon = { ...baseCoupon, kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'products', productIds: ['product-2'], mode: 'per_unit' } };
+  const mixed: CouponCheckoutInput = {
+    ...validInput, amountCents: 7100, productIds: ['product-1', 'product-2', 'product-3'],
+    products: [
+      { productId: 'product-1', amountCents: 5000, quantity: 1 },
+      { productId: 'product-2', amountCents: 700, quantity: 3 },
+      { productId: 'product-3', amountCents: 0, quantity: 2 },
+    ],
+  };
+
+  it('accepts a mixed cart starting with an ineligible product and caps each eligible unit', async () => {
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps(fixed)))
+      .toMatchObject({ ok: true, value: { breakdown: { originalCents: 7100, discountCents: 2100, finalCents: 5000 } } });
+  });
+
+  it('covers every product when unrestricted and preserves legacy all-or-nothing scope', async () => {
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps({ ...fixed, scope: { kind: 'all', mode: 'per_unit' } })))
+      .toMatchObject({ ok: true, value: { breakdown: { discountCents: 3100, finalCents: 4000 } } });
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps({ ...fixed, scope: { kind: 'products', productIds: ['product-2'] } }))).toMatchObject({ ok: false });
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps({ ...fixed, scope: { kind: 'products', productIds: ['missing'], mode: 'per_unit' } }))).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    { status: 'archived' as const }, { startsAt: '2026-08-01T00:00:00.000Z' },
+    { endsAt: '2026-07-20T00:00:00.000Z' }, { currency: 'EUR' as const },
+    { maxRedemptions: 1 }, { maxRedemptionsPerMember: 1 },
+  ])('retains the existing coupon checks for %j', async (override) => {
+    expect(await validateCouponForCheckout('tenant-1', mixed, deps({ ...fixed, ...override }, { total: 1, member: 1 })))
+      .toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
+  });
+
+  it('requires an email for the buyer limit and refuses recurring checkout', async () => {
+    const withoutEmail = { ...mixed };
+    delete withoutEmail.email;
+    expect(await validateCouponForCheckout('tenant-1', withoutEmail, deps({ ...fixed, maxRedemptionsPerMember: 1 })))
+      .toMatchObject({ ok: false, error: { message: 'An email is required to validate this coupon' } });
+    expect(await validateCouponForCheckout('tenant-1', { ...mixed, priceKind: 'recurring' }, deps(fixed)))
+      .toMatchObject({ ok: false, error: { message: 'Per-unit fixed coupons are available only for one-time purchases' } });
+  });
+});
+
 describe('validateCouponForCheckout', () => {
   it('returns an integer-cents breakdown and Omnibus price', async () => {
     await expect(

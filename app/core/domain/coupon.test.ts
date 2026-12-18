@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateDiscount,
   couponCreateInputSchema,
+  couponSchema,
   normalizeCouponCode,
   validateCoupon,
   type Coupon,
@@ -42,6 +43,45 @@ describe('coupon discount math', () => {
 
   it('caps fixed discounts at the original amount', () => {
     expect(calculateDiscount(1, { kind: 'amount', value: 200 })).toBe(1);
+  });
+});
+
+describe('fixed-amount coupon modes', () => {
+  const lines = [{ amountCents: 5000, quantity: 3, eligible: true }];
+
+  it('applies the value once for legacy and explicit whole-order coupons, or to every unit', () => {
+    expect(calculateDiscount(lines, { kind: 'amount', value: 1000 })).toBe(1000);
+    expect(calculateDiscount(lines, { kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'whole_order' } })).toBe(1000);
+    expect(calculateDiscount(lines, { kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' } })).toBe(3000);
+    expect(calculateDiscount(lines, { kind: 'percent', value: 20 })).toBe(3000);
+  });
+
+  it('caps each eligible unit before multiplying and never discounts an ineligible or free unit', () => {
+    expect(calculateDiscount([
+      { amountCents: 300, quantity: 2, eligible: true },
+      { amountCents: 0, quantity: 4, eligible: true },
+      { amountCents: 5000, quantity: 3, eligible: false },
+      { amountCents: 1200, eligible: true },
+    ], { kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' } })).toBe(1600);
+  });
+
+  it.each(['whole_order', 'per_unit'])('round-trips %s in creation and stored schemas and rejects it on percent coupons', (mode) => {
+    const fixed = { ...coupon(), kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode } };
+    expect(couponSchema.parse(fixed).scope).toEqual({ kind: 'all', mode });
+    expect(couponCreateInputSchema.parse(fixed).scope).toEqual({ kind: 'all', mode });
+    for (const schema of [couponSchema, couponCreateInputSchema]) {
+      expect(schema.safeParse({ ...fixed, kind: 'percent', value: 20, currency: null }).success).toBe(false);
+      expect(schema.safeParse({ ...fixed, scope: { kind: 'all', mode: 'unknown' } }).success).toBe(false);
+    }
+  });
+
+  it('preserves the missing mode key and refuses subscriptions for per-unit coupons', () => {
+    expect(couponSchema.parse(coupon()).scope).toEqual({ kind: 'all' });
+    for (const appliesTo of ['recurring', 'both']) {
+      const fixed = { ...coupon(), kind: 'amount', value: 1000, currency: 'PLN', appliesTo, scope: { kind: 'all', mode: 'per_unit' } };
+      expect(couponSchema.safeParse(fixed).success).toBe(false);
+      expect(couponCreateInputSchema.safeParse(fixed).success).toBe(false);
+    }
   });
 });
 

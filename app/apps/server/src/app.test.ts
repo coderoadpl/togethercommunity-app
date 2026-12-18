@@ -12773,7 +12773,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
+  const cartApp = (options: { perUnitAmount?: number; couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -12811,7 +12811,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
     const orders = installCheckoutOrderStore(base);
-    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
+    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', ...(options.perUnitAmount === undefined ? { kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' } } : { kind: 'amount', value: options.perUnitAmount, currency: 'PLN', scope: { kind: 'products', productIds: [mug], mode: 'per_unit' } }), appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };
     const couponSessions = new Map<string, CouponCheckoutSession>();
@@ -12897,6 +12897,18 @@ describe('cart checkout over the public checkout routes', () => {
       breakdown: { couponId: 'coupon', code: 'CART', originalCents: 9500, discountCents: 950, finalCents: 8550, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     });
+  });
+
+  it.each([1000, 4000])('previews the actual eligible unit discount in a mixed cart (value %i)', async (perUnitAmount) => {
+    const h = cartApp({ perUnitAmount });
+    const response = await h.post(API_PATHS.couponCheckoutValidation, { lines: [{ productId: poster, quantity: 1 }, { productId: mug, quantity: 3 }], couponCode: 'CART' });
+    const discountCents = Math.min(perUnitAmount, 2500) * 3;
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({
+      breakdown: { couponId: 'coupon', code: 'CART', originalCents: 11000, discountCents, finalCents: 11000 - discountCents, lowestPriceLast30DaysCents: 11000, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    });
+    expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
   it('returns the buyer to the hosted cart page with its lines after a cancelled payment', async () => {

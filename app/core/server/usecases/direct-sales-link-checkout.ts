@@ -1,5 +1,5 @@
 import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon } from './checkout-coupon.js';
+import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
@@ -93,7 +93,7 @@ export const createDirectSalesLinkCheckout = async (
   if (termsAcceptanceMessage.length > 1200) return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   const disclosureMessage = coupon.value.kind === 'applied' ? input.couponDisclosureMessage(coupon.value.breakdown, language) : undefined;
   if (disclosureMessage !== undefined && disclosureMessage.length > 1200) return err(validation('Checkout coupon disclosure text exceeds 1200 characters'));
-  let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
+  let applied: (CheckoutCouponDiscount & { couponCheckoutSessionId: string }) | undefined;
   if (coupon.value.kind === 'applied') {
     const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps);
     if (!promotion.ok) {
@@ -105,7 +105,7 @@ export const createDirectSalesLinkCheckout = async (
       deps.logger.warn(`[direct-checkout] Coupon capture unavailable tenant=${tenant.id}: ${captured.error.message}`);
       return captured;
     }
-    applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: captured.value };
+    applied = { ...promotion.value, couponCheckoutSessionId: captured.value };
   }
   const fields = attributionSchema.parse(input.attribution);
   const attribution = fields === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };

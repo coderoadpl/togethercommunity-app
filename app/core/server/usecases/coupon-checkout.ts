@@ -61,19 +61,31 @@ export const evaluateCouponForCheckout = async (
   if (!coupon) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   const email = input.email === undefined ? '' : normalizeEmail(input.email);
   const counts = await deps.redemptions.counts(tenantId, coupon.id, email);
+  const perUnit = coupon.scope.mode === 'per_unit';
+  if (perUnit && input.priceKind === 'recurring') return err(validation('Per-unit fixed coupons are available only for one-time purchases'));
+  const eligibleProducts = input.products?.filter((product) =>
+    coupon.scope.kind === 'all' || coupon.scope.productIds.includes(product.productId),
+  );
+  const validationProductId = perUnit && eligibleProducts !== undefined
+    ? eligibleProducts[0]?.productId ?? input.productId
+    : input.productId;
   const validated = validateCoupon(coupon, {
     now: deps.clock.nowIso(),
     ...(input.sessionStartedAt === undefined ? {} : { sessionStartedAt: input.sessionStartedAt }),
-    productId: input.productId,
+    productId: validationProductId,
     priceKind: input.priceKind,
     currency: input.currency,
     totalRedemptions: counts.total,
     memberRedemptions: input.email === undefined ? 0 : counts.member,
   });
-  if (coupon.scope.kind === 'products' && input.productIds?.some((id) => coupon.scope.kind === 'products' && !coupon.scope.productIds.includes(id))) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
+  if (!perUnit && coupon.scope.kind === 'products' && input.productIds?.some((id) => coupon.scope.kind === 'products' && !coupon.scope.productIds.includes(id))) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   if (!validated.valid) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
 
-  const discountCents = calculateDiscount(input.amountCents, coupon);
+  const discountCents = calculateDiscount((input.products ?? [{ productId: input.productId, amountCents: input.amountCents }]).map((product) => ({
+    amountCents: product.amountCents,
+    quantity: product.quantity ?? 1,
+    eligible: coupon.scope.kind === 'all' || coupon.scope.productIds.includes(product.productId),
+  })), coupon);
   if (discountCents === 0) return err(validation(COUPON_UNAVAILABLE_MESSAGE));
   if (coupon.maxRedemptionsPerMember !== null && input.email === undefined) return ok({ kind: 'emailRequired' });
   const now = deps.clock.nowIso();

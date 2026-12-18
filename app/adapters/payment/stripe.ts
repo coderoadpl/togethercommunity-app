@@ -189,6 +189,7 @@ const orderLineUnitGrossCents = (line: { grossCents: number; quantity?: number |
 
 export const stripeCheckoutSessionParams = (
   input: CreateCheckoutSessionRequest,
+  perUnitCouponId?: string,
 ): Stripe.Checkout.SessionCreateParams => {
   const attribution = attributionMetadata(input.attribution);
   const locale = localeFor(input.language);
@@ -238,7 +239,7 @@ export const stripeCheckoutSessionParams = (
       consent_collection: { terms_of_service: 'required' as const },
       custom_text: {
         terms_of_service_acceptance: { message: terms.termsAcceptanceMessage },
-        ...(input.promotionCodeId === undefined || input.directCheckout?.disclosureMessage === undefined
+        ...((input.promotionCodeId === undefined && perUnitCouponId === undefined) || input.directCheckout?.disclosureMessage === undefined
           ? {} : { submit: { message: input.directCheckout.disclosureMessage } }),
       },
     }),
@@ -262,9 +263,9 @@ export const stripeCheckoutSessionParams = (
       },
     })),
     metadata,
-    ...(input.promotionCodeId === undefined
-      ? {}
-      : { discounts: [{ promotion_code: input.promotionCodeId }] }),
+    ...(perUnitCouponId !== undefined ? { discounts: [{ coupon: perUnitCouponId }] }
+      : input.promotionCodeId === undefined ? {}
+        : { discounts: [{ promotion_code: input.promotionCodeId }] }),
   };
 };
 
@@ -919,7 +920,19 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
-        const session = await client.value.checkout.sessions.create(stripeCheckoutSessionParams(input));
+        if (input.perUnitCoupon !== undefined && (input.recurringInterval !== undefined || input.promotionCodeId !== undefined)) {
+          return err(validation('Per-unit fixed coupons require a one-time checkout without a promotion code'));
+        }
+        const perUnitCoupon = input.perUnitCoupon === undefined ? undefined : await client.value.coupons.create({
+          amount_off: input.perUnitCoupon.discountCents,
+          currency: input.currency.toLowerCase(),
+          duration: 'once',
+          max_redemptions: 1,
+          redeem_by: Math.floor(Date.parse(input.perUnitCoupon.redeemBy) / 1000),
+          name: input.perUnitCoupon.code.slice(0, 40),
+          metadata: { tenantId: input.tenantId, couponId: input.perUnitCoupon.couponId },
+        } satisfies Stripe.CouponCreateParams);
+        const session = await client.value.checkout.sessions.create(stripeCheckoutSessionParams(input, perUnitCoupon?.id));
         if (session.url === null) {
           return err(validation('Stripe did not return a checkout URL'));
         }

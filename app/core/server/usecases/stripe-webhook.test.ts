@@ -3435,6 +3435,19 @@ it.each([
   }
 });
 
+it.each([false, true])('keeps coupon totals and its recorded use after a per-unit refund (full %s)', async (full) => {
+  const h = couponHarness({
+    coupon: { kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } },
+    session: { originalCents: 4900, discountCents: 1000, finalCents: 3900 },
+  });
+  const event = completedEvent({ objectId: 'cs-coupon', amountTotalCents: 3900, discountTotalCents: 1000, couponCheckoutSessionId: 'coupon-session-1' });
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.redemptions).toHaveLength(1);
+  expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full, amountRefundedCents: full ? 3900 : 500, amountCents: 3900, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders[0]).toMatchObject({ status: full ? 'refunded' : 'partially_refunded', amountCents: 3900, discountCents: 1000, couponId: h.coupon.id });
+  expect(h.redemptions).toHaveLength(1);
+});
+
 it('fulfills a bundle as one payment with immutable VAT lines and no physical grant', async () => {
   const h = bundlePayment();
   const result = await fulfillStripeWebhook(tenantA, h.event, h.deps);

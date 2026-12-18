@@ -1,4 +1,4 @@
-import { err, ok, validation, type Coupon, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { err, ok, validation, type AppError, type Result, type Coupon, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import type { Clock, CouponCheckoutSessionRepository, CouponRedemptionRepository, CouponRepository, IdGenerator, PaymentProvider, ProductPriceHistoryRepository } from '../ports.js';
 import { selectionLineQuantity, type CheckoutSelection } from './checkout-selection.js';
 import { evaluateCouponForCheckout, requireCouponEmail } from './coupon-checkout.js';
@@ -62,11 +62,20 @@ export const captureCouponCheckout = async (
   return ok(checkoutSessionId);
 };
 
+export type CheckoutCouponDiscount = Pick<Parameters<PaymentProvider['createCheckoutSession']>[0], 'promotionCodeId' | 'perUnitCoupon'>;
+
 export const ensureCheckoutCouponPromotion = async (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown },
   deps: CheckoutCouponDeps,
-) => {
+): Promise<Result<CheckoutCouponDiscount, AppError>> => {
+  if (input.coupon.scope.mode === 'per_unit') {
+    if (deps.clock === undefined) return err(validation('Coupon checkout is not configured'));
+    return ok({ perUnitCoupon: {
+      couponId: input.coupon.id, code: input.breakdown.code, discountCents: input.breakdown.discountCents,
+      redeemBy: new Date(Date.parse(deps.clock.nowIso()) + 60 * 60 * 1000).toISOString(),
+    } });
+  }
   if (deps.payment.ensureCouponPromotion === undefined || deps.coupons === undefined) {
     return err(validation('Coupon checkout is not configured'));
   }
@@ -78,5 +87,5 @@ export const ensureCheckoutCouponPromotion = async (
   });
   if (!promotion.ok) return promotion;
   await deps.coupons.cacheStripeIds(tenantId, input.coupon.id, promotion.value);
-  return promotion;
+  return ok({ promotionCodeId: promotion.value.stripePromotionCodeId });
 };

@@ -107,6 +107,23 @@ update error, processing stops and the error reports `failedLessonId` and
 `updatedLessonIds` in its details. Earlier updates remain applied; rerunning
 computes a fresh plan and only applies remaining differences.
 
+## Staff coupons
+
+`coupons create` accepts `--currency PLN|EUR|USD` for a fixed amount and
+`--mode whole_order|per_unit`. The value is in minor units. Omitting the mode
+keeps the existing whole-order behavior and omits the key from the stored scope.
+A percentage coupon refuses either mode. A per-unit coupon defaults to
+`--applies-to one_time`; other purchase kinds are refused.
+
+```bash
+pnpm --silent run cli --tenant studio --json coupons create --code EACH10 --kind amount --value 1000 --currency PLN --mode per_unit
+pnpm --silent run cli --tenant studio --json coupons list
+```
+
+This example takes 1000 minor units off each eligible unit, capped at its gross
+price. Human staff lists name the fixed-amount mode; JSON retains it in
+`scope.mode`. Use the shop commands below for a management key's proposal flow.
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and
@@ -557,13 +574,16 @@ unchanged. A cursor continues only the list with the same `--status`, and the
 ids `.` and `..` are refused before any request. With a propose-mode key
 holding `shop:coupons:write`, `shop coupons create --code <code> --kind
 percent|amount --value <integer> [--currency <code>] (--all-products |
---products <ids...>) --applies-to one_time|recurring|both
+--products <ids...>) --applies-to one_time|recurring|both [--mode whole_order|per_unit]
 [--recurring-duration first_invoice|forever] [--starts-at <iso>] [--ends-at
 <iso>] [--max-redemptions <n>] [--max-per-member <n>]` checks the input with
-the server's coupon rule and proposes the coupon; exactly one of
+the server's coupon rule and proposes the coupon. `--mode` is accepted for
+fixed amounts only; `per_unit` requires `--applies-to one_time`, discounts every
+eligible unit with a cap at that unit's gross price, and permits mixed carts
+when at least one product is eligible. Omitted mode means `whole_order`. The
+amount is in minor units, delivery is never discounted, and exactly one of
 `--all-products` and `--products` is required, `--products` does not accept
-a value starting with `-`, `--value` is the percent, or
-the amount in minor units, `--applies-to` has no default, a coupon proposal
+a value starting with `-`, `--applies-to` has no default, a coupon proposal
 takes no `--group`, and the command prints the receipt.
 `shop coupons archive <id>` proposes archiving an active coupon of the
 workspace ([Coupon archive](change-proposals.md#coupon-archive)); it refuses

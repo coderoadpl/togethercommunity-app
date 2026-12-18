@@ -2254,6 +2254,13 @@ describe('shop coupon CLI', () => {
     });
   });
 
+  it('proposes a per-unit fixed coupon without dropping its scope mode', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', '--code', 'perunit', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit', '--all-products', '--applies-to', 'one_time');
+    expect(soleJson()).toMatchObject({ ok: true });
+    expect(calls[0]?.body).toEqual({ code: 'PERUNIT', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' });
+  });
+
   it('proposes a coupon for every product with --all-products', async () => {
     h.fetchImpl = proposalFetch;
     await run('shop', 'coupons', 'create', '--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time');

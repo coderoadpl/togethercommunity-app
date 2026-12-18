@@ -8,9 +8,12 @@ const couponCurrencySchema = z.enum(SUPPORTED_CURRENCIES);
 const couponKindSchema = z.enum(['percent', 'amount']);
 export type CouponKind = z.infer<typeof couponKindSchema>;
 
+export const couponDiscountModeSchema = z.enum(['whole_order', 'per_unit']);
+export type CouponDiscountMode = z.infer<typeof couponDiscountModeSchema>;
+
 const couponScopeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('all') }),
-  z.object({ kind: z.literal('products'), productIds: z.array(z.string().min(1)).min(1) }),
+  z.object({ kind: z.literal('all'), mode: couponDiscountModeSchema.optional() }),
+  z.object({ kind: z.literal('products'), productIds: z.array(z.string().min(1)).min(1), mode: couponDiscountModeSchema.optional() }),
 ]);
 export type CouponScope = z.infer<typeof couponScopeSchema>;
 
@@ -65,6 +68,16 @@ export const couponSchema = z
         message: 'A percentage discount cannot declare a currency',
       });
     }
+    if (value.kind === 'percent' && value.scope.mode !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scope', 'mode'],
+        message: 'Only fixed-amount coupons can declare a mode',
+      });
+    }
+    if (value.scope.mode === 'per_unit' && value.appliesTo !== 'one_time') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['appliesTo'], message: 'Per-unit fixed coupons are available only for one-time purchases' });
+    }
     if (value.startsAt !== null && value.endsAt !== null && value.startsAt >= value.endsAt) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -113,6 +126,16 @@ export const couponCreateInputSchema = z
         path: ['currency'],
         message: 'A percentage discount cannot declare a currency',
       });
+    }
+    if (value.kind === 'percent' && value.scope.mode !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scope', 'mode'],
+        message: 'Only fixed-amount coupons can declare a mode',
+      });
+    }
+    if (value.scope.mode === 'per_unit' && value.appliesTo !== 'one_time') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['appliesTo'], message: 'Per-unit fixed coupons are available only for one-time purchases' });
     }
     if (value.startsAt !== null && value.endsAt !== null && value.startsAt >= value.endsAt) {
       ctx.addIssue({
@@ -260,9 +283,15 @@ export type CouponValidationResult =
 export const normalizeCouponCode = (code: string): string => code.trim().toLocaleUpperCase('en-US');
 
 export const calculateDiscount = (
-  originalCents: number,
-  discount: Pick<Coupon, 'kind' | 'value'>,
+  lines: number | readonly { amountCents: number; quantity?: number; eligible: boolean }[],
+  discount: Pick<Coupon, 'kind' | 'value'> & { scope?: CouponScope },
 ): number => {
+  if (typeof lines !== 'number' && discount.kind === 'amount' && discount.scope?.mode === 'per_unit') {
+    return lines.reduce((total, line) => total + (line.eligible
+      ? Math.min(line.amountCents, discount.value) * (line.quantity ?? 1) : 0), 0);
+  }
+  const originalCents = typeof lines === 'number' ? lines
+    : lines.reduce((total, line) => total + line.amountCents * (line.quantity ?? 1), 0);
   if (discount.kind === 'amount') return Math.min(originalCents, discount.value);
   return Math.min(originalCents, Math.floor((originalCents * discount.value + 50) / 100));
 };

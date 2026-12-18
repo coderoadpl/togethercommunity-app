@@ -62,6 +62,28 @@ or convert every unsupported rate; marking one inactive does not make it valid
 input. Omit `shippingRates` on unrelated settings writes to leave the stored
 list intact. Studio does this when saving only the Geowidget token.
 
+## Coupon discounts
+
+Coupon amounts are integer minor units. A fixed coupon without `scope.mode`, or
+with `scope.mode: "whole_order"`, discounts the eligible order subtotal once;
+a percentage coupon keeps its existing whole-order calculation. A fixed
+`scope.mode: "per_unit"` coupon is one-time only and discounts each eligible
+unit separately, capped at that unit's gross price including tax. Quantity is
+included in the calculation. An unrestricted coupon covers every product line;
+a restricted per-unit coupon permits other products to remain at full price,
+while restricted whole-order and percentage coupons remain all-or-nothing. No
+coupon discounts delivery. The cart preview shows the computed discount for
+the actual cart in the buyer's language.
+
+Staff can choose **Whole order** or **Every unit** when creating a fixed coupon.
+The Studio form explains the cap, mixed-cart behavior and one-time restriction.
+The same mode is preserved in internal reads, shop-key proposals, owner review
+sentences and CLI JSON. The shop CLI uses `--mode whole_order|per_unit`; its
+`--applies-to` remains required and must be `one_time` for per-unit mode. Coupon
+limits, per-member limits, checkout sessions and redemption claims remain the
+same counters and records for both modes. A full or partial refund does not
+remove the recorded coupon use or change the stored original discount.
+
 ## Checkout
 
 A selection that contains a shipped product cannot use the automatic

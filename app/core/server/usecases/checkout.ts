@@ -54,7 +54,7 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
+import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
@@ -304,7 +304,7 @@ export const startCheckoutSession = async (
   let applied:
     | {
         breakdown: CouponCheckoutBreakdown;
-        promotionCodeId: string;
+        discount: CheckoutCouponDiscount;
         checkoutSessionId: string;
       }
     | undefined;
@@ -348,7 +348,7 @@ export const startCheckoutSession = async (
     if (!promotion.ok) return promotion;
     applied = {
       breakdown: validated.value.breakdown,
-      promotionCodeId: promotion.value.stripePromotionCodeId,
+      discount: promotion.value,
       checkoutSessionId,
     };
   }
@@ -408,7 +408,7 @@ export const startCheckoutSession = async (
     ...(applied === undefined
       ? {}
       : {
-          promotionCodeId: applied.promotionCodeId,
+          ...applied.discount,
           couponCheckoutSessionId: applied.checkoutSessionId,
         }),
     ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),

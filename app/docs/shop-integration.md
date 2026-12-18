@@ -648,11 +648,23 @@ quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. Free delivery
-uses the same subtotal before the discount, but if a coupon makes every product
-free, the selected rate's base `amountCents` applies. A coupon limited to some
-products is valid only when every product of the cart is in its scope; otherwise
-the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. For a
+fixed coupon with `scope.mode: "per_unit"`, the server sums
+`min(unitGrossCents, value) * quantity` over eligible product lines. A mixed
+cart is valid when at least one product line is eligible. The omitted mode and
+`"whole_order"` retain the existing whole-order behavior: a restricted coupon
+must cover every product in the cart, and percentage coupons remain unchanged.
+Free delivery uses the same subtotal before the discount, but if a coupon makes
+every product free, the selected rate's base `amountCents` applies. Delivery is
+never discounted. Per-unit coupons are one-time only. The answer's
+`breakdown.discountCents` is the actual amount for the submitted cart, so the
+hosted buyer preview can render the same result in English or Polish.
+
+A successful checkout records the aggregate original amount and discount, not a
+per-line eligibility allocation. `allocatePaidOrderLineGross` continues to
+allocate the paid product total proportionally across stored product lines,
+excluding shipping; it does not consult the coupon scope or per-unit formula.
+No schema change was made to add an exact per-line discount field.
 
 The cart answers with the same error envelope as the other routes:
 
@@ -1101,8 +1113,9 @@ or certify a live provider/KSeF submission.
   not per product or unit: its price, or zero once the list-price product
   subtotal reaches that option's free-delivery threshold. If a coupon makes the
   products free, the option's price applies again.
-- **Coupon scope.** A coupon limited to some products applies only when every
-  product of the cart is in its scope.
+- **Coupon scope.** A restricted whole-order or percentage coupon applies only
+  when every cart product is in scope. A restricted fixed per-unit coupon
+  discounts only eligible units and permits other products at full price.
 - **Server-side prices.** The server sets every price; a request cannot override
   a price or an amount.
 - **Fixed bundles stay sales links.** A sales link keeps its stored products and

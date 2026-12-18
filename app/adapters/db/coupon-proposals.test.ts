@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
-import { COUPON_PROPOSAL_CODE_TAKEN, couponCreateInputSchema, type Identity, type ShopManagementKey } from '#core/domain/index.js';
+import { buildCouponCreation, COUPON_PROPOSAL_CODE_TAKEN, couponCreateInputSchema, type Identity, type ShopManagementKey } from '#core/domain/index.js';
 import {
   approveChangeProposal,
   archiveCoupon,
@@ -30,6 +30,7 @@ import {
   createChangeProposalTargetLabelReader,
 } from './change-proposals.js';
 import type { Db } from './client.js';
+import { createCouponProposalRepository } from './coupon-proposals.js';
 import { createCouponRedemptionRepository, createCouponRepository } from './coupon-repositories.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createProductRepository, createTenantSecretRepository } from './repositories.js';
@@ -244,8 +245,19 @@ beforeEach(async () => {
 });
 
 describe('a coupon proposal over the database', () => {
+  it.each(['whole_order', 'per_unit'] as const)('rejects a percent coupon carrying %s before either writer inserts a row', async (mode) => {
+    const { coupon, event } = buildCouponCreation(TENANT, couponCreateInputSchema.parse(PERCENT), { couponId: 'invalid-mode', eventId: 'invalid-mode-event' }, NOW);
+    const invalid = { ...coupon, scope: { kind: 'all' as const, mode } };
+    await expect(createCouponRepository(database.db).create(TENANT, invalid, event)).rejects.toThrow('Only fixed-amount coupons can declare a mode');
+    await expect(createCouponProposalRepository(database.db).insert(TENANT, invalid, event)).rejects.toThrow('Only fixed-amount coupons can declare a mode');
+    expect(await liveCoupons()).toEqual([]);
+    expect(await liveCouponEvents()).toEqual([]);
+  });
+
   it.each([
     ['a one-time percent coupon', PERCENT, { code: 'SPRING10', currency: null, recurringDuration: 'first_invoice' }],
+    ['a per-unit coupon', { ...AMOUNT, scope: { kind: 'products', productIds: ['bowl', 'mug'], mode: 'per_unit' } }, { currency: 'PLN', scope: { kind: 'products', productIds: ['bowl', 'mug'], mode: 'per_unit' } }],
+    ['an explicit whole-order coupon', { ...AMOUNT, scope: { kind: 'all', mode: 'whole_order' } }, { currency: 'PLN', scope: { kind: 'all', mode: 'whole_order' } }],
     ['a one-time amount coupon for two products', AMOUNT, { currency: 'PLN', scope: { kind: 'products', productIds: ['bowl', 'mug'] } }],
     ['a first-invoice subscription coupon', FIRST_INVOICE, { appliesTo: 'recurring', maxRedemptions: 10, maxRedemptionsPerMember: 1 }],
     ['a coupon on every renewal', FOREVER, { recurringDuration: 'forever', startsAt: '2026-04-01T00:00:00.000Z', endsAt: '2026-05-01T00:00:00.000Z' }],

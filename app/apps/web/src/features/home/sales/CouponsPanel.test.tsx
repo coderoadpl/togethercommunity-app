@@ -162,6 +162,34 @@ describe('coupon sales surfaces', () => {
     }]);
   });
 
+  it('creates a per-unit fixed coupon with one-time defaults and an explanation', async () => {
+    const payloads: unknown[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+      http.post('/api/coupons', async ({ request }) => {
+        payloads.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { coupon: { ...coupon, kind: 'amount', currency: 'PLN', appliesTo: 'one_time', recurringDuration: 'first_invoice', scope: { kind: 'all', mode: 'per_unit' } } } });
+      }),
+    );
+    const root = createRootRoute();
+    const createPage = createRoute({ getParentRoute: () => root, path: '/panel/sales/coupons/new', component: CouponCreatePage });
+    const detailPage = createRoute({ getParentRoute: () => root, path: '/panel/sales/coupons/$couponId', component: () => <div>detail</div> });
+    const router = createRouter({ routeTree: root.addChildren([createPage, detailPage]), history: createMemoryHistory({ initialEntries: ['/panel/sales/coupons/new'] }) });
+    await router.load();
+    renderWithProviders(<RouterProvider router={router} />);
+    await userEvent.type(await screen.findByLabelText(en.coupons.code), 'PERUNIT');
+    await userEvent.click(screen.getByLabelText(en.coupons.kindValue));
+    await userEvent.click(screen.getByRole('option', { name: en.coupons.amount }));
+    await userEvent.type(screen.getByLabelText(en.coupons.valueCents), '1000');
+    await userEvent.click(screen.getByLabelText(en.coupons.mode));
+    await userEvent.click(screen.getByRole('option', { name: en.coupons.everyUnit }));
+    expect(screen.getByText(`${en.coupons.perUnitHelp} ${en.coupons.perUnitExample}`)).toBeVisible();
+    expect(screen.getByLabelText(en.coupons.appliesTo)).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(screen.getByRole('button', { name: en.coupons.create }));
+    await screen.findByText('detail');
+    expect(payloads).toMatchObject([{ kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time', recurringDuration: 'first_invoice' }]);
+  });
+
   it('shows coupon conversion and archives from detail', async () => {
     let archived = false;
     server.use(

@@ -88,14 +88,14 @@ const keyGrantCoversPatch = (
   && Object.entries(patch).every(([field, value]) => value === undefined || grant.fields.includes(field));
 
 export const checkSettingsCouponRead = async (
-  ctx: Ctx,
+  access: Pick<Ctx, 'machineActor' | 'capabilities'>,
   tenantId: string,
   input: unknown,
   tenants: Pick<TenantRepository, 'findSettings'>,
 ): Promise<Result<null, AppError>> => {
   const parsed = updateTenantSettingsInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid tenant settings', parsed.error.flatten()));
-  if (ctx.machineActor === undefined || parsed.data.shippingRates === undefined || (ctx.capabilities ?? []).includes('coupon:catalog:read')) return ok(null);
+  if (access.machineActor === undefined || parsed.data.shippingRates === undefined || (access.capabilities ?? []).includes('coupon:catalog:read')) return ok(null);
   const current = await tenants.findSettings(tenantId);
   if (current === null) return err(tenantNotFound());
   const existingCouponIds = new Set(current.shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []) ?? []);

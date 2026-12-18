@@ -747,7 +747,7 @@ const applyCheckoutCompleted = async (
   );
   if (paidOrder === null) return err(internal('Paid checkout order is missing'));
   if (couponOverRedeemed !== null) {
-    deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} session=${event.objectId} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
+    deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} session=${webhookLogIdentifier(event.objectId, 'type')} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
   }
   if (outOfStock) {
     if (snapshot !== null && deps.stock !== undefined) {
@@ -1173,7 +1173,7 @@ const applySubscriptionEvent = async (
 };
 
 const logPaymentFailure = (tenant: Tenant, event: PaymentWebhookEvent, deps: StripeWebhookDeps, error: AppError): void => {
-  deps.logger.error(`[stripe-webhook] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${error.code}:${error.message} chain=${serializeErrorChain(error)}`);
+  deps.logger.error(`[stripe-webhook] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${webhookLogIdentifier(event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none', 'type')} error=${error.code}:failure chain=${serializeErrorChain(error)}`);
 };
 
 const processCapturedCheckoutConsent = async (
@@ -1601,7 +1601,7 @@ export const fulfillStripeWebhook = async (
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
   }
   if (applied.value.pendingConsent !== undefined) {
-    deps.logger.error(`[checkout-consent] pending tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none'} error=${applied.value.pendingConsent}`);
+    deps.logger.error(`[checkout-consent] pending tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} capture=${webhookLogIdentifier(event.checkoutSession?.metadata.checkoutConsentCaptureId ?? 'none', 'type')} error=${applied.value.pendingConsent}`);
   }
   if (applied.value.consumed === true) onConsumed?.();
   return ok({ processed: applied.value.processed });

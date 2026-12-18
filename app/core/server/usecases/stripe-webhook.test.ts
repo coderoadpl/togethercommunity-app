@@ -1070,6 +1070,34 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ webhookEventId: event.id }]);
   });
 
+  it('limits unsafe pending consent capture identifiers without changing stored captures', async () => {
+    const h = await consentHarness();
+    delete h.deps.marketing;
+    const captureId = 'capture_bad\n\u001b';
+    const event = completedEvent({ checkoutConsentCaptureId: captureId });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.errors).toEqual([expect.stringContaining('[checkout-consent] pending tenant=tenant-a event=evt_1 capture=invalid')]);
+    expect(h.errors[0]?.split('\n')).toHaveLength(1);
+    expect(h.consentJobs).toMatchObject([{ captureId }]);
+  });
+
+  it('limits unsafe failure capture identifiers and keeps error messages inside the serialized chain', async () => {
+    const h = await consentHarness();
+    const transaction = h.deps.paymentTransaction;
+    const failure = internal('Consent unavailable\nforged=field\u001b');
+    h.deps.paymentTransaction = {
+      run: (operation) => transaction.run((repositories) => operation({
+        ...repositories,
+        consents: { ...repositories.consents, record: async () => { throw failure; } },
+      }).catch(() => err(failure))),
+    };
+    const event = completedEvent({ checkoutConsentCaptureId: 'capture_bad\n\u001b' });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(failure));
+    expect(h.errors).toEqual([expect.stringContaining('[stripe-webhook] tenant=tenant-a event=evt_1 capture=invalid error=internal:failure chain=')]);
+    expect(h.errors[0]?.split('\n')).toHaveLength(1);
+    expect(h.errors[0]).toContain('Consent unavailable\\nforged=field\\u001b');
+  });
+
   it('keeps pending consent unchanged when the duplicate delivery source is refused', async () => {
     const h = await consentHarness();
     delete h.deps.marketing;
@@ -1137,7 +1165,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.marketingConsents.snapshot()).toHaveLength(0);
     expect(h.confirmations.rows).toHaveLength(0);
     expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(0);
-    expect(h.errors.at(-1)).toBe('[stripe-webhook] tenant=tenant-a event=evt_pending_retry capture=capture-pending-retry error=internal:Confirmation outbox unavailable during replay chain=[{"name":"Error","message":"Confirmation outbox unavailable during replay","code":"internal"}]');
+    expect(h.errors.at(-1)).toBe('[stripe-webhook] tenant=tenant-a event=evt_pending_retry capture=capture-pending-retry error=internal:failure chain=[{"name":"Error","message":"Confirmation outbox unavailable during replay","code":"internal"}]');
     expect(dispatch).not.toHaveBeenCalled();
 
     failEnqueue = false;
@@ -4569,6 +4597,27 @@ describe('shipped checkout fulfilment', () => {
     expect(h.orders).toHaveLength(1);
     expect(h.redemptions).toHaveLength(0);
     expect(h.warnings).toHaveLength(1);
+  });
+
+  it('limits unsafe session identifiers in the paid coupon limit marker without changing the order', async () => {
+    const bundle = shippedPayment((lines) => lines.slice(0, 2));
+    const objectId = 'cs_bad\n\u001b';
+    const h = couponHarness({ claim: false, session: { providerSessionId: objectId, originalCents: 10300, discountCents: 10300, finalCents: 0 } });
+    h.deps.products = bundle.deps.products;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ objectId, couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = 1499;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([
+      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt_1 session=invalid order=${h.orders[0]?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
+    ]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+    expect(h.orders).toMatchObject([{ providerObjectIds: { checkoutSession: objectId } }]);
   });
 
   it('keeps the coupon on a paid shipped order whose event carries no shipping amount when the coupon limit is consumed after Stripe collected the fee', async () => {

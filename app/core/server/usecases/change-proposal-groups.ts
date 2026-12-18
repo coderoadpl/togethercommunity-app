@@ -337,7 +337,10 @@ export const submitGroupedChangeProposal = async (
     if (resolved === null) return err(validation('A proposal reference names an item that created nothing'));
     const runnable = operation.prepare(resolved);
     if (!runnable.ok) return runnable;
-    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references, held }, { keyId, stage: 'submission', proposalId });
+    const couponRead = operationName === 'settings.update'
+      ? () => checkSettingsCouponRead(ctx, tenantId, resolved, scope.repositories.tenants)
+      : null;
+    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references, held }, { keyId, stage: 'submission', proposalId }, couponRead);
   }, { groupId }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
   const courseAfter = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, effect: dryRun.value, target: prepared.value.target });

@@ -206,11 +206,12 @@ export const submitChangeProposal = async (
   if (!files.ok) return files;
 
   const dryRun = await fileRefusalAfterDryRun(await deps.changeProposalTransaction.dryRun<DryRunOutcome>(tenantId, async (scope) => {
-    if (parsedRequest.data.operation === 'settings.update') {
-      const couponRead = await checkSettingsCouponRead(ctx, tenantId, input, scope.repositories.tenants);
-      if (!couponRead.ok) return couponRead;
-    }
-    const effect = await previewChangeProposal(prepared.value, tenantId, ownerEquivalent, scope, deps, null, { keyId, stage: 'submission' });
+    const couponRead = parsedRequest.data.operation === 'settings.update'
+      ? () => checkSettingsCouponRead(ctx, tenantId, input, scope.repositories.tenants)
+      : null;
+    const earlyCouponRead = await couponRead?.();
+    if (earlyCouponRead !== undefined && !earlyCouponRead.ok) return earlyCouponRead;
+    const effect = await previewChangeProposal(prepared.value, tenantId, ownerEquivalent, scope, deps, null, { keyId, stage: 'submission' }, couponRead);
     return effect.ok ? ok({ effect: effect.value }) : effect;
   }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;

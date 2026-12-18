@@ -144,6 +144,31 @@ describe('shop settings use-cases', () => {
     expect(h.writes).toHaveLength(1);
   });
 
+  it('rechecks a retained coupon against the settings read under the write lock', async () => {
+    const gated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-1'] };
+    const ungated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
+    const afterConcurrentRemoval = () => {
+      const h = harness({ ...stored, shippingRates: [ungated] });
+      const deps = {
+        ...h.deps,
+        tenants: { ...h.deps.tenants, findSettings: async () => ({ ...stored, shippingRates: [gated] }) },
+        coupons: { findById: async (_tenantId: string, id: string) => id === coupon.id ? coupon : null },
+      };
+      return { deps, writes: h.writes };
+    };
+
+    const withoutCatalog = afterConcurrentRemoval();
+    const refused = await updateShopSettings(keyCtx(['tenant:settings:read', 'tenant:settings:write']), { shippingRates: [gated] }, withoutCatalog.deps);
+    expect(refused).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(withoutCatalog.writes).toEqual([]);
+
+    const withCatalog = afterConcurrentRemoval();
+    const allowed = await updateShopSettings(keyCtx(['tenant:settings:read', 'tenant:settings:write', 'coupon:catalog:read']), { shippingRates: [gated] }, withCatalog.deps);
+    expect(allowed).toMatchObject({ ok: true });
+    expect(withCatalog.writes).toHaveLength(1);
+  });
+
   it('round-trips coupon gates through management-key reads and writes with workspace ownership checks', async () => {
     const h = harness();
     const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;

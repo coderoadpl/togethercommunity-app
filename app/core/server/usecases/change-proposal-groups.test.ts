@@ -278,6 +278,30 @@ describe('grouped settings proposals', () => {
     expect(allowed).toMatchObject({ ok: true, value: { status: 'open' } });
     expect(retainedHarness.items(retainedGroup)).toHaveLength(2);
   });
+
+  it('checks a delivery coupon against the settings left by the earlier proposals of the group', async () => {
+    const h = harness();
+    const coupon = buildCouponCreation(TENANT, couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-live', eventId: 'coupon-event' }, NOW).coupon;
+    h.state.coupons.push(coupon);
+    const groupId = await h.group();
+    const [stored] = h.state.settings;
+    if (stored === undefined) throw new Error('Expected settings');
+    const gated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-live'] };
+    const ungated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    stored.settings = { ...shopSettings, shippingRates: [gated] };
+
+    const removed = await h.join(groupId, 'settings.update', { shippingRates: [ungated] }, keyCtx());
+    expect(removed).toMatchObject({ ok: true, value: { status: 'open', items: [{ status: 'pending' }] } });
+    expect(h.items(groupId)).toHaveLength(1);
+
+    const restored = await h.join(groupId, 'settings.update', { shippingRates: [gated] }, keyCtx());
+    expect(restored).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(h.items(groupId)).toHaveLength(1);
+
+    const allowed = await h.join(groupId, 'settings.update', { shippingRates: [gated] }, { ...keyCtx(), capabilities: shopManagementKeyCapabilities({ scopes: [...SCOPES, 'shop:coupons:read'], mode: 'propose' }) });
+    expect(allowed).toMatchObject({ ok: true, value: { status: 'open' } });
+    expect(h.items(groupId)).toHaveLength(2);
+  });
 });
 
 describe('creating a change proposal group', () => {

@@ -1006,6 +1006,7 @@ it('hands a fully discounted per-unit order to free fulfillment without creating
   expect(h.calls).toHaveLength(0);
   expect(h.ensurePromotion).not.toHaveBeenCalled();
   expect(h.sessions).toMatchObject([{ originalCents: 7000, discountCents: 7000, finalCents: 0 }]);
+  expect(h.snapshots[0]?.lines.map((line) => line.discountCents)).toEqual([4900, 2100]);
 });
 
 it('carries a computed per-unit discount through direct checkout without a cached promotion', async () => {
@@ -1015,6 +1016,22 @@ it('carries a computed per-unit discount through direct checkout without a cache
   expect(h.calls[0]).not.toHaveProperty('promotionCodeId');
   expect(h.calls[0]).toMatchObject({ priceCents: 7000, expiresAt: '2026-10-08T13:00:00.000Z', perUnitCoupon: { couponId: h.coupon.id, code: 'SAVE', discountCents: 2000, redeemBy: '2026-10-08T13:00:00.000Z' } });
   expect(h.sessions[0]).toMatchObject({ originalCents: 7000, discountCents: 2000, finalCents: 5000 });
+  expect(h.snapshots[0]?.lines.map((line) => line.discountCents)).toEqual([1000, 1000]);
+  expect(h.snapshots[0]?.lines.reduce((sum, line) => sum + (line.discountCents ?? 0), 0)).toBe(h.sessions[0]?.discountCents);
+  expect(h.calls[0]?.lines?.every((line) => !('discountCents' in line))).toBe(true);
+});
+
+it.each(['direct', 'hosted'] as const)('leaves whole-order coupon discounts off %s checkout snapshot lines', async (path) => {
+  const h = await directCouponCheckout({ kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'whole_order' } });
+  const { createCheckoutSession } = await import('./checkout.js');
+  const result = path === 'direct' ? await h.start(undefined, 'SAVE')
+    : await createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'SAVE',
+    }, h.deps);
+  expect(result).toMatchObject({ ok: true });
+  expect(h.sessions[0]?.discountCents).toBe(1000);
+  expect(h.snapshots[0]?.lines).toHaveLength(2);
+  for (const line of h.snapshots[0]?.lines ?? []) expect(line).not.toHaveProperty('discountCents');
 });
 
 it('expires a per-unit checkout at the earlier of the stock hold and the redemption deadline', async () => {

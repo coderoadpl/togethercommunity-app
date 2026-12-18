@@ -215,9 +215,15 @@ it.each([1000, 4000])('creates one checkout-specific capped coupon and attribute
   expect((h.orders[0]?.amountCents ?? 0) + (h.orders[0]?.discountCents ?? 0)).toBe(original);
   const order = h.orders[0];
   if (order?.lines === undefined) throw new Error('Missing paid order lines');
+  expect(order.lines.map((line) => line.discountCents)).toEqual([undefined, discount]);
+  expect(order.lines[0]).not.toHaveProperty('discountCents');
+  expect(order.lines.reduce((sum, line) => sum + (line.discountCents ?? 0), 0)).toBe(order.discountCents);
+  const snapshot = await h.checkoutDeps.checkoutSnapshots?.findById(legacyTenant.id, input.checkoutSnapshotId ?? '');
+  expect(snapshot?.lines).toEqual(order.lines);
+  expect(input.lines?.every((line) => !('discountCents' in line))).toBe(true);
   const allocated = allocatePaidOrderLineGross(order.lines, order.amountCents);
   expect(allocated.reduce((sum, amount) => sum + amount, 0)).toBe(paid);
-  expect(allocated).toEqual(value === 1000 ? [2545, 5455] : [1114, 2386]);
+  expect(allocated).toEqual(value === 1000 ? [3500, 4500] : [3500, 0]);
   expect(claimCount()).toBe(1);
   expect(await fulfillStripeWebhook(legacyTenant, event.value, h.webhookDeps)).toEqual(ok({ processed: false }));
   expect(claimCount()).toBe(1);

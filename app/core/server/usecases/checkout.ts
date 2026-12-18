@@ -279,15 +279,31 @@ export const startCheckoutSession = async (
   if (!priced.ok) return priced;
   const { selection, coupon: pricedShippingCoupon } = priced.value;
   const { product, price, shipping } = selection;
-  const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference);
-  if (!captured.ok) return captured;
-  const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
-  const shippingCents = captured.value.shippingCents ?? 0;
-  const invoiceRequested = invoiceRequest.value;
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);
   }
+  let validatedCoupon: Awaited<ReturnType<typeof validateSelectionCoupon>> | undefined;
+  if (input.couponCode !== undefined) {
+    if (deps.coupons === undefined || deps.couponRedemptions === undefined || deps.couponCheckoutSessions === undefined ||
+      deps.priceHistory === undefined || deps.ids === undefined || deps.clock === undefined) {
+      return err(validation('Coupon checkout is not configured'));
+    }
+    const built = await buildCheckoutLines(tenant.id, selection, deps);
+    if (!built.ok) return built;
+    validatedCoupon = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
+      code: input.couponCode,
+      ...(input.email === undefined ? {} : { email: input.email }),
+      amountCents: built.value.totalCents, currency: built.value.currency,
+    }, selection, deps);
+    if (!validatedCoupon.ok) return validatedCoupon;
+  }
+  const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference,
+    validatedCoupon?.ok === true ? validatedCoupon.value.lineDiscounts : undefined);
+  if (!captured.ok) return captured;
+  const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
+  const shippingCents = captured.value.shippingCents ?? 0;
+  const invoiceRequested = invoiceRequest.value;
   if (testSession !== undefined && (deps.orders === undefined || deps.ids === undefined || deps.clock === undefined)) {
     return err(validation('Test checkout is not configured'));
   }
@@ -308,23 +324,8 @@ export const startCheckoutSession = async (
         checkoutSessionId: string;
       }
     | undefined;
-  if (input.couponCode !== undefined) {
-    if (
-      deps.coupons === undefined ||
-      deps.couponRedemptions === undefined ||
-      deps.couponCheckoutSessions === undefined ||
-      deps.priceHistory === undefined ||
-      deps.ids === undefined ||
-      deps.clock === undefined
-    ) {
-      return err(validation('Coupon checkout is not configured'));
-    }
-    const validated = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
-      code: input.couponCode,
-      ...(input.email === undefined ? {} : { email: input.email }),
-      amountCents: totalCents, currency,
-    }, selection, deps);
-    if (!validated.ok) return validated;
+  if (validatedCoupon?.ok === true) {
+    const validated = validatedCoupon;
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));

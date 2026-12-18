@@ -73,7 +73,7 @@ describe('per-unit checkout evaluation', () => {
 
   it('accepts a mixed cart starting with an ineligible product and caps each eligible unit', async () => {
     expect(await validateCouponForCheckout('tenant-1', mixed, deps(fixed)))
-      .toMatchObject({ ok: true, value: { breakdown: { originalCents: 7100, discountCents: 2100, finalCents: 5000 } } });
+      .toMatchObject({ ok: true, value: { breakdown: { originalCents: 7100, discountCents: 2100, finalCents: 5000 }, lineDiscounts: [{ productId: 'product-2', discountCents: 2100 }] } });
   });
 
   it('covers every product when unrestricted and preserves legacy all-or-nothing scope', async () => {

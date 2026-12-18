@@ -12404,6 +12404,23 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
+it('stores per-unit line discounts through simulated coupon payment', async () => {
+  const h = simulatedBundleApp('first-only');
+  if (h.base.coupons === undefined) throw new Error('Missing coupon repository');
+  const existing = await h.base.coupons.findByCode(acme.id, 'BUNDLE');
+  if (existing === null) throw new Error('Missing coupon');
+  const coupon = couponSchema.parse({ ...existing, kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['print'], mode: 'per_unit' } });
+  h.base.coupons.findByCode = async () => coupon;
+  h.base.coupons.findById = async () => coupon;
+  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test', couponCode: 'BUNDLE' });
+  expect(response.status).toBe(200);
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ amountCents: 1630, discountCents: 500 });
+  expect(h.orders[0]?.lines?.map((line) => line.discountCents)).toEqual([500, undefined]);
+  expect([...h.snapshots.values()][0]?.lines).toEqual(h.orders[0]?.lines);
+  expect(h.orders[0]?.lines?.[1]).not.toHaveProperty('discountCents');
+});
+
 const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
   const h = simulatedBundleApp(couponScope, couponPercent);
   const print = h.products.find((item) => item.id === 'print');

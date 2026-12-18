@@ -1,12 +1,13 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
 import { captureCouponCheckout, checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
-import { buildCheckoutLines } from './checkout-lines.js';
+import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
+import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
-  | { kind: 'applied'; coupon: Coupon; breakdown: CouponCheckoutBreakdown };
+  | ({ kind: 'applied' } & ValidatedCheckoutCoupon);
 
 const resolveSelectionCoupon = async (
   tenantId: string,
@@ -26,7 +27,8 @@ const resolveSelectionCoupon = async (
   if (!evaluated.ok) return ok({ kind: 'invalid' });
   // A per-member limit needs the buyer e-mail, and a zero-total Stripe session cannot enforce the redemption limit.
   if (evaluated.value.kind === 'emailRequired' || evaluated.value.breakdown.finalCents === 0) return ok({ kind: 'together' });
-  return ok({ kind: 'applied', coupon: evaluated.value.coupon, breakdown: evaluated.value.breakdown });
+  const { coupon: validCoupon, breakdown, lineDiscounts } = evaluated.value;
+  return ok({ kind: 'applied', coupon: validCoupon, breakdown, ...(lineDiscounts === undefined ? {} : { lineDiscounts }) });
 };
 
 export const resolveDirectSalesLinkCoupon = async (
@@ -149,7 +151,7 @@ export const createDirectSalesLinkCheckout = async (
     await deps.checkoutSnapshots.create(tenant.id, {
       id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
       attribution: attribution ?? null,
-      lines: built.value.lines, currency: built.value.currency,
+      lines: withCheckoutLineDiscounts(built.value.lines, coupon.value.kind === 'applied' ? coupon.value.lineDiscounts : undefined), currency: built.value.currency,
       mode, providerSessionId: created.value.sessionId, createdAt: deps.clock.nowIso(),
     });
   } catch (cause) {

@@ -194,18 +194,19 @@ describe('convertPrice', () => {
     [{ rateNumerator: 0n }, { kind: 'non_positive_rate' }],
     [{ rateDenominator: -1n }, { kind: 'non_positive_rate' }],
     [{ rateEffectiveDate: '2026-02-30' }, { kind: 'invalid_effective_date' }],
-    [{ sourceAmountMinor: 2_147_483_648n }, { kind: 'result_above_maximum', maximum: 2_147_483_647n }],
+    [{ sourceAmountMinor: 2_147_483_648n }, { kind: 'result_above_maximum', maximum: '2147483647' }],
   ] as const)('returns a typed refusal for invalid input', (overrides, error) => {
     expectConversionRefusal(convertPrice(inputWith(overrides)), error.kind, error);
   });
 
-  it('keeps the typed maximum outside application error details', () => {
+  it('keeps the typed maximum in application error details and serializable', () => {
     const result = convertPrice(inputWith({ sourceAmountMinor: 2_147_483_648n }));
     expectConversionRefusal(result, 'result_above_maximum');
     if (result.ok || result.error.kind !== 'result_above_maximum') throw new Error('expected maximum refusal');
-    const maximum: bigint = result.error.maximum;
-    expect(maximum).toBe(2_147_483_647n);
-    expect(result.error).not.toHaveProperty('details');
+    const maximum: string = result.error.maximum;
+    expect(maximum).toBe('2147483647');
+    expect(result.error.details).toEqual({ kind: 'result_above_maximum', maximum: '2147483647' });
+    expect(JSON.parse(JSON.stringify(result.error))).toMatchObject({ code: 'validation', kind: 'result_above_maximum', maximum: '2147483647' });
   });
 
   it('refuses a positive source amount whose converted result is below one minor unit', () => {

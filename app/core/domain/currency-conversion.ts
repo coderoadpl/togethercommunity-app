@@ -96,13 +96,13 @@ type ConversionRefusal = AppError & (
   | { kind: 'non_positive_rate' }
   | { kind: 'invalid_effective_date' }
   | { kind: 'result_below_one_minor_unit' }
-  | { kind: 'result_above_maximum'; maximum: bigint }
+  | { kind: 'result_above_maximum'; maximum: string }
 );
 
 type PublicationNormalizationError = AppError & { kind: 'malformed_publication' };
 
 const refusal = <const T extends { kind: string }>(message: string, data: T): AppError & T =>
-  ({ ...validation(message), ...data });
+  ({ ...validation(message, data), ...data });
 
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const MAX_MARKUP_BPS = 10_000n;
@@ -176,7 +176,7 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
   const targetAmountMinor = targetAmountAfterRounding(numerator, denominator, roundingMode);
   if (targetAmountMinor < 1n) return err(refusal('Rounded result is below one minor unit', { kind: 'result_below_one_minor_unit' }));
   if (targetAmountMinor > MAX_MINOR_AMOUNT) {
-    return err(refusal('Rounded result exceeds the allowed maximum', { kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT }));
+    return err(refusal('Rounded result exceeds the allowed maximum', { kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT.toString() }));
   }
 
   const parsed = conversionProvenanceSchema.safeParse({

@@ -602,8 +602,9 @@ verification and the signed mode check happen before any lookup.
 Checkout Sessions propagate `tenantId` to subscription metadata and, for one-time
 payments, PaymentIntent metadata. Signature-verified webhook metadata explicitly
 naming a different tenant is acknowledged with HTTP 200 and `processed: false`,
-even if an object ID matches a local record. This includes metadata on expanded customers and
-subscriptions and invoice subscription details.
+even if an object ID matches a local record. This includes tenantId metadata at
+any depth of the event object, such as expanded customers, subscriptions, payment
+intents and invoice subscription details.
 Metadata-free events whose customer, subscription, invoice, payment or order ID
 resolves to another tenant's stored records are foreign too, because shared and
 BYO Stripe accounts routinely deliver other tenants' objects without metadata.

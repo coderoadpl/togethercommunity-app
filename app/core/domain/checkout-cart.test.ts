@@ -14,8 +14,8 @@ import {
   resolveSellableOneTimePrice,
   singleSellableOneTimePrice,
 } from './checkout-cart.js';
-import type { PriceKind } from './commerce.js';
-import { checkoutCartInputSchema } from './payment.js';
+import { newProductPriceSchema, type PriceKind } from './commerce.js';
+import { checkoutCartInputSchema, checkoutSessionInputSchema } from './payment.js';
 
 const productId = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
@@ -193,6 +193,18 @@ describe('cart line price', () => {
 });
 
 describe('cart currencies', () => {
+  it.each(['PLN', 'EUR', 'USD', 'GBP', 'eur'])('restricts new prices and explicit checkout currencies: %s', (currency) => {
+    const supported = ['PLN', 'EUR', 'USD'].includes(currency);
+    expect(newProductPriceSchema.safeParse({ productId: productId(1), kind: 'one_time', amountCents: 500, currency }).success).toBe(supported);
+    expect(checkoutSessionInputSchema.safeParse({ productId: productId(1), currency }).success).toBe(supported);
+    expect(checkoutCartInputSchema.safeParse({ lines: [{ productId: productId(1), quantity: 1 }], currency }).success).toBe(supported);
+  });
+
+  it('retains a lone stored legacy currency when no supported currency is requested', () => {
+    const price = { id: 'legacy-gbp', kind: 'one_time' as const, currency: 'GBP', active: true };
+    expect(resolveSellableOneTimePrice([price], undefined, 'PLN')).toEqual({ kind: 'selected', price });
+  });
+
   it('lists each currency of the cart prices once', () => {
     expect(cartCurrencies([{ currency: 'PLN' }, { currency: 'PLN' }])).toEqual(['PLN']);
     expect(cartCurrencies([{ currency: 'PLN' }, { currency: 'EUR' }])).toEqual(['PLN', 'EUR']);

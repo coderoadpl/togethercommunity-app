@@ -84,7 +84,9 @@ only after validating a code for the requested buyer, products and currency.
 The rates have the public shape, never the unlocking ids or codes, and retain
 active/carrier/Furgonetka-connection filters. A valid-code holder can now discover
 the names, prices and public carrier details of matching hidden options. This is
-not a list of other codes. The route keeps the existing public-write rate limits
+not a list of other codes. Delivery-provider map eligibility is computed from
+public options only, so a Furgonetka point option offered only through a code
+uses a typed point code and has no map. The route keeps the existing public-write rate limits
 (production defaults: 30 requests per minute per IP, 300 per workspace, shared
 with other public writes; deployments may override them). A per-member limit
 requires an email; an email-required answer unlocks nothing. Email is supplied

@@ -5384,8 +5384,8 @@ its creation time, and one `created` event of that coupon. It calls no payment
 provider, as for a coupon an owner creates. For a whole-order or percentage
 coupon, the provider's coupon and promotion code are created by the first
 checkout that uses the code and goes through the provider. A `per_unit` coupon
-gets no promotion code: every checkout attempt that leaves an amount to pay
-creates its own single-use provider coupon for the computed total. An order
+gets no promotion code: for each payable attempt that reaches Stripe, Together
+requests a single-use coupon for the computed total. An order
 the code makes free that completes without the provider creates none. An approval
 ends `stale` when the code is taken by then (also by an archived coupon, also
 between the review and the insert), when a named product no longer exists, or

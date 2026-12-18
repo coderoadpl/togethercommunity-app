@@ -54,6 +54,68 @@ describe('CheckoutPage', () => {
     ));
   });
 
+  it.each(['typed', 'prefilled'] as const)('shows code-unlocked delivery for a %s code and clears it when the code is removed', async (entry) => {
+    if (entry === 'prefilled') window.history.replaceState(null, '', '/checkout/course-1?code=EXAMPLE');
+    const unlocked = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
+    server.use(
+      http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { ...offerBody, products: [{ ...offerBody.products[0], type: 'physical', deliveryMethod: 'shipping' }] } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [{ ...unlocked, id: 'courier', label: 'Courier', amountCents: 100 }] } })),
+      http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+        breakdown: { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 4900, discountCents: 1, finalCents: 4899, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
+        recurringDuration: 'first_invoice', unlockedShippingRates: [unlocked],
+      } })),
+    );
+    renderCheckout('course-1');
+    await screen.findByTestId('checkout-delivery');
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    if (entry === 'prefilled') await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    if (entry === 'typed') {
+      expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument();
+      await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+      await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'EXAMPLE');
+      await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    }
+    const radio = await screen.findByRole('radio', { name: new RegExp(`Invited collection.*${en.shipping.withCoupon}`, 'u') });
+    expect(screen.getByText(en.shipping.couponDeliveryUnlocked)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Courier/u })).toBeChecked());
+    expect(radio).not.toBeChecked();
+    await userEvent.click(radio);
+    expect(radio).toBeChecked();
+    await userEvent.click(screen.getByTestId('checkout-coupon-remove'));
+    await waitFor(() => expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument());
+    expect(screen.getByText(en.shipping.couponDeliveryCleared)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Courier/u })).not.toBeChecked();
+    expect(screen.queryByText(en.shipping.couponDeliveryUnlocked)).not.toBeInTheDocument();
+  });
+
+  it('clears coupon delivery and requires a new selection after a simulated checkout refusal', async () => {
+    const invited = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
+    server.use(
+      http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { ...offerBody, products: [{ ...offerBody.products[0], type: 'physical', deliveryMethod: 'shipping' }] } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: true, shippingRates: [{ ...invited, id: 'courier', label: 'Courier', amountCents: 100 }] } })),
+      http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+        breakdown: { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 4900, discountCents: 1, finalCents: 4899, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
+        recurringDuration: 'first_invoice', unlockedShippingRates: [invited],
+      } })),
+      http.post('/api/dev/simulate-purchase', async ({ request }) => {
+        expect(await request.json()).toMatchObject({ couponCode: 'EXAMPLE', shipping: { rateId: 'invited' } });
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } }, { status: 400 });
+      }),
+    );
+    renderCheckout('course-1');
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'EXAMPLE');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await userEvent.click(await screen.findByRole('radio', { name: /Invited collection/u }));
+    await userEvent.click(screen.getByRole('button', { name: textPattern(en.checkout.submitIdle({ price: pln(4899) })) }));
+    await waitFor(() => expect(screen.queryByTestId('checkout-coupon-remove')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('checkout-delivery-invited')).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Courier/u })).not.toBeChecked();
+    expect(screen.getByText(en.shipping.couponDeliveryCleared)).toBeInTheDocument();
+    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+  });
+
   it('loads the public offer and completes the simulated purchase flow', async () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({

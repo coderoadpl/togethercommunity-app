@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   appError,
+  buildCouponCreation,
+  couponCreateInputSchema,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
   CHANGE_PROPOSAL_LIST_MAX_BYTES,
@@ -216,6 +218,91 @@ const launchChain = async (h: Harness) => {
   const linked = h.lastItemId(await h.add(groupId, 'sales-link.create', { slug: 'teapot-offer', title: 'Teapot', heading: 'Teapot offer', productIds: [teapot, 'product-live'] }));
   return { groupId, created, priced, stocked, published, linked, teapot };
 };
+
+describe('grouped settings proposals', () => {
+  it.each(['delivery-a', 'delivery-b', 'delivery-c'])('refuses newly associated delivery coupons before the proposal dry run lookup on %s', async (rateId) => {
+    const h = harness();
+    const coupon = buildCouponCreation(TENANT, couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-live', eventId: 'coupon-event' }, NOW).coupon;
+    h.state.coupons.push(coupon, { ...coupon, id: 'coupon-owned', code: 'OWNED' }, { ...coupon, id: 'coupon-foreign', code: 'FOREIGN', tenantId: NEIGHBOUR });
+    const groupId = await h.group();
+    const lookups: string[] = [];
+    const dryRun = h.transaction.dryRun;
+    h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
+      const findById = scope.repositories.coupons.findById;
+      scope.repositories.coupons.findById = (workspaceId, couponId) => {
+        lookups.push(couponId);
+        return findById(workspaceId, couponId);
+      };
+      return operation(scope);
+    }, options);
+    const [stored] = h.state.settings;
+    if (stored === undefined) throw new Error('Expected settings');
+    stored.settings = {
+      ...shopSettings,
+      shippingRates: [
+        { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
+        { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+      ],
+    };
+    const answers = [];
+    for (const id of ['coupon-live', 'coupon-owned', 'coupon-missing', 'coupon-foreign']) {
+      if (rateId === 'delivery-a' && id === 'coupon-live') continue;
+      answers.push(await h.join(groupId, 'settings.update', {
+        shippingRates: [{ id: rateId, label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }],
+      }, keyCtx()));
+      expect(h.items(groupId)).toEqual([]);
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(answers).toHaveLength(rateId === 'delivery-a' ? 3 : 4);
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
+    expect(lookups).toEqual([]);
+
+    const retainedHarness = harness();
+    retainedHarness.state.coupons.push(coupon);
+    const retainedGroup = await retainedHarness.group();
+    const [retainedStored] = retainedHarness.state.settings;
+    if (retainedStored === undefined) throw new Error('Expected settings');
+    retainedStored.settings = {
+      ...shopSettings,
+      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    };
+    const retained = await retainedHarness.join(retainedGroup, 'settings.update', {
+      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    }, keyCtx());
+    expect(retained).toMatchObject({ ok: true, value: { status: 'open', items: [{ status: 'pending' }] } });
+    expect(retainedHarness.items(retainedGroup)).toHaveLength(1);
+
+    const allowed = await retainedHarness.join(retainedGroup, 'settings.update', {
+      shippingRates: [{ id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    }, { ...keyCtx(), capabilities: shopManagementKeyCapabilities({ scopes: [...SCOPES, 'shop:coupons:read'], mode: 'propose' }) });
+    expect(allowed).toMatchObject({ ok: true, value: { status: 'open' } });
+    expect(retainedHarness.items(retainedGroup)).toHaveLength(2);
+  });
+
+  it('checks a delivery coupon against the settings left by the earlier proposals of the group', async () => {
+    const h = harness();
+    const coupon = buildCouponCreation(TENANT, couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-live', eventId: 'coupon-event' }, NOW).coupon;
+    h.state.coupons.push(coupon);
+    const groupId = await h.group();
+    const [stored] = h.state.settings;
+    if (stored === undefined) throw new Error('Expected settings');
+    const gated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-live'] };
+    const ungated = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    stored.settings = { ...shopSettings, shippingRates: [gated] };
+
+    const removed = await h.join(groupId, 'settings.update', { shippingRates: [ungated] }, keyCtx());
+    expect(removed).toMatchObject({ ok: true, value: { status: 'open', items: [{ status: 'pending' }] } });
+    expect(h.items(groupId)).toHaveLength(1);
+
+    const restored = await h.join(groupId, 'settings.update', { shippingRates: [gated] }, keyCtx());
+    expect(restored).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(h.items(groupId)).toHaveLength(1);
+
+    const allowed = await h.join(groupId, 'settings.update', { shippingRates: [gated] }, { ...keyCtx(), capabilities: shopManagementKeyCapabilities({ scopes: [...SCOPES, 'shop:coupons:read'], mode: 'propose' }) });
+    expect(allowed).toMatchObject({ ok: true, value: { status: 'open' } });
+    expect(h.items(groupId)).toHaveLength(2);
+  });
+});
 
 describe('creating a change proposal group', () => {
   it('opens an empty group for a propose-mode key and answers its key receipt', async () => {

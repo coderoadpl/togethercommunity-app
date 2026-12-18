@@ -14,7 +14,7 @@ import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
 import { SHIPX_ROUTES } from './shipx.js';
-import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
+import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema, storableText } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
 import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundViewSchema } from '#core/domain/index.js';
 import { SALES_LINK_ROUTES } from './sales-links.js';
@@ -570,6 +570,7 @@ export type CouponCartCheckoutValidationRequest = z.input<
 export const couponCheckoutValidationOutputSchema = z.object({
   breakdown: couponCheckoutBreakdownSchema,
   recurringDuration: couponRecurringDurationSchema,
+  unlockedShippingRates: z.array(publicShippingRateSchema).optional(),
 });
 
 export const termsConsentOutputSchema = z.object({
@@ -767,7 +768,7 @@ export const simulatePurchaseInputSchema = z.object({
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
-  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
+  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).refine(storableText).optional(),
   billing: billingDataSchema.optional(),
   invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),

@@ -990,9 +990,16 @@ the id tells it nothing its read scope does not. A receipt never contains the
 effect, a before value, a live label or the deciding account. Whether a proposal is accepted or refused still depends on
 live state (a stock adjustment below zero is refused, a large before value
 can hit the effect limit), which is why a write scope always comes with its
-read scope: a propose-mode key learns nothing from a refused or accepted
-proposal that it could not read with its read scope, except for product access
-lists (below) and three refusals of a course key: the refusal of a change of
+read scope: a settings write or proposal that introduces an unlocking coupon id
+not already stored on the delivery option with the same id requires
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. A propose-mode key otherwise
+learns nothing from a refused or accepted proposal that it could not read with
+its read scope, except for product access lists (below) and three refusals of a course key: the refusal of a change of
 nothing tells whether a proposed sales address equals the stored one or
 whether one is stored, the refusal of an archive tells that at least one
 product names the course, and the refusal of an opening tells that the stored

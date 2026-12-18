@@ -429,6 +429,9 @@ single-use provider coupon and then the session, both after the stock hold.
 For a paid coupon checkout, the stock hold precedes session creation. If stock cannot be held after Stripe sets up
 the promotion, the coupon keeps the provider coupon and promotion code IDs;
 these count against a fresh payment source switch even without a session.
+A shipped coupon checkout other than `per_unit` sets up the promotion inside
+the stock hold and rechecks the delivery option afterwards; a refusal there
+also keeps the provider coupon and promotion code IDs.
 Direct sales-link checkout also records the mode before its first Stripe
 operation. A refusal before the first Stripe operation
 does not mark a pending provider snapshot. Free checkouts do not mark one.
@@ -1253,8 +1256,9 @@ of the payment source reader). Otherwise the answer is `conflict` with
   rows and source refusals originally seen in test mode) and adopted-subscription
   member events. This deliberately conservative refusal count is not split by mode.
   Any of them answers `conflict` with `provider_objects_present`. A paid
-  coupon checkout declined for stock after promotion setup retains its coupon
-  and promotion code IDs, which count even if no checkout session was created.
+  coupon checkout declined for stock or for its delivery option after promotion
+  setup retains its coupon and promotion code IDs, which count even if no
+  checkout session was created.
   Local simulated history does not count: simulated orders and subscriptions,
   processed events whose id carries the simulator's
   `sim_evt_` prefix or whose object is the checkout session of a simulated order

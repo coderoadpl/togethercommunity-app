@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { couponCheckoutBreakdownSchema, type Coupon } from '#core/domain/index.js';
+import { couponCheckoutBreakdownSchema, tenantSettingsSchema, type Coupon } from '#core/domain/index.js';
 
 import {
   COUPON_UNAVAILABLE_MESSAGE,
+  unlockedCheckoutShippingRates,
   validateCouponForCheckout,
   type CouponCheckoutDeps,
   type CouponCheckoutInput,
@@ -60,6 +61,29 @@ const validInput: CouponCheckoutInput = {
   currency: 'PLN',
 };
 
+describe('unlocked checkout shipping rates', () => {
+  it('keeps active, carrier and connected-account filters and exposes no ordinary rates or coupon lists', async () => {
+    const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const settings = tenantSettingsSchema.parse({ name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+      rate, { ...rate, id: 'inactive', active: false }, { ...rate, id: 'ordinary', unlockedByCouponIds: undefined },
+      { ...rate, id: 'legacy', carrier: 'dpd', pickupPoint: 'dpd_pickup' },
+      { ...rate, id: 'broker', carrier: 'furgonetka', furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', services: { production: { serviceId: 10, companyId: 20 }, sandbox: { serviceId: 11, companyId: 21 } } } },
+    ] });
+    const tenants = { findSettings: vi.fn(async () => settings) };
+    const unconnected = await unlockedCheckoutShippingRates('tenant-1', 'coupon-1', { tenants });
+    expect(unconnected.map((item) => item.id)).toEqual(['invited']);
+    const connected = await unlockedCheckoutShippingRates('tenant-1', 'coupon-1', { tenants, furgonetkaCheckout: { company: async () => 20 } });
+    expect(connected.map((item) => item.id)).toEqual(['invited', 'broker']);
+    const company = vi.fn(async () => 21);
+    expect((await unlockedCheckoutShippingRates('tenant-1', 'coupon-1', { tenants, furgonetkaCheckout: { company } }, 'sandbox')).map((item) => item.id)).toEqual(['invited', 'broker']);
+    expect(company).toHaveBeenCalledWith('tenant-1', 'sandbox');
+    expect((await unlockedCheckoutShippingRates('tenant-1', 'coupon-1', { tenants, furgonetkaCheckout: { company } })).map((item) => item.id)).toEqual(['invited']);
+    expect(connected[0]).not.toHaveProperty('unlockedByCouponIds');
+    expect(tenants.findSettings).toHaveBeenCalledWith('tenant-1');
+    expect(await unlockedCheckoutShippingRates('tenant-1', 'different-coupon', { tenants })).toEqual([]);
+  });
+});
+
 describe('per-unit checkout evaluation', () => {
   const fixed: Coupon = { ...baseCoupon, kind: 'amount', value: 1000, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'products', productIds: ['product-2'], mode: 'per_unit' } };
   const mixed: CouponCheckoutInput = {
@@ -114,6 +138,13 @@ describe('per-unit checkout evaluation', () => {
 });
 
 describe('validateCouponForCheckout', () => {
+  it('refuses a one-percent coupon when the product total rounds its discount down to zero', async () => {
+    expect(await validateCouponForCheckout('tenant-1', { ...validInput, amountCents: 49 }, deps({ ...baseCoupon, value: 1 })))
+      .toMatchObject({ ok: false, error: { message: COUPON_UNAVAILABLE_MESSAGE } });
+    expect(await validateCouponForCheckout('tenant-1', { ...validInput, amountCents: 50 }, deps({ ...baseCoupon, value: 1 })))
+      .toMatchObject({ ok: true, value: { breakdown: { discountCents: 1, finalCents: 49 } } });
+  });
+
   it('returns an integer-cents breakdown and Omnibus price', async () => {
     await expect(
       validateCouponForCheckout(

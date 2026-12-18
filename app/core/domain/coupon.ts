@@ -258,6 +258,7 @@ export type CouponStatsItem = z.infer<typeof couponStatsItemSchema>;
 export const couponOptionSchema = z.object({
   id: z.string(),
   code: z.string(),
+  status: couponStatusSchema.optional(),
 });
 export type CouponOption = z.infer<typeof couponOptionSchema>;
 

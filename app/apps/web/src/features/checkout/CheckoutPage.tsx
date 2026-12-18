@@ -3,6 +3,7 @@ import { CheckoutAnalytics } from './CheckoutAnalytics.js';
 import { checkoutSessionError, completeEmail, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceInputs, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { checkoutFormKeyDown } from './checkout-keys.js';
 import { DeliveryStep } from './DeliveryStep.js';
+import { useCouponShipping } from './use-coupon-shipping.js';
 import { PersonalizationField, usePersonalizations } from './PersonalizationField.js';
 import { ProductVariantChips } from './ProductSafetyInfo.js';
 import { ProductSafetySummary } from './ProductSafetySummary.js';
@@ -241,7 +242,26 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const shippingRequired = salesLinkSlug === undefined
     ? singleOffer.data?.products.find((candidate) => candidate.id === productId)?.deliveryMethod === 'shipping'
     : bundle?.lines.some((line) => line.deliveryMethod === 'shipping') === true;
-  const shippingRates = paymentConfig.data?.shippingRates ?? [];
+  const [couponEmailRequested, setCouponEmailRequested] = useState(false);
+  const couponValidation = useMutation({
+    ...actions.validateCouponForCheckout,
+    onError: (error) => {
+      if (couponNeedsEmail(error)) setCouponEmailRequested(true);
+    },
+  });
+  const couponValidatedFor = (couponValidation.variables?.variantSelections ?? []).map(formatSalesLinkVariantParam).sort().join('&');
+  const variantKey = variantSelections.map(formatSalesLinkVariantParam).sort().join('&');
+  const appliedCoupon = !testEnabled && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
+    && couponValidatedFor === variantKey
+    && couponValidation.variables.priceId === selectedPrice?.id
+    && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
+    && couponValidation.data.breakdown.currency === (selectedPrice?.currency ?? product?.currency ?? '')
+    && couponValidation.data.breakdown.originalCents === selectedAmountCents
+    ? couponValidation.data : undefined;
+  const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
+  const resetCouponOnRefusal = (error: unknown) => {
+    if (error instanceof ApiError && ['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
+  };
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
@@ -252,6 +272,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       setPurchaseComplete(true);
       setMagicLinkUrl(data.magicLink?.url ?? null);
     },
+    onError: resetCouponOnRefusal,
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -261,19 +282,12 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ...actions.createCheckoutSession,
     onSuccess: (data) => window.location.assign(data.url),
     onError: (error) => {
+      resetCouponOnRefusal(error);
       if (!stripeTermsRefused(error) || termsOnPageFallback) return;
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);
     },
   });
-  const [couponEmailRequested, setCouponEmailRequested] = useState(false);
-  const couponValidation = useMutation({
-    ...actions.validateCouponForCheckout,
-    onError: (error) => {
-      if (couponNeedsEmail(error)) setCouponEmailRequested(true);
-    },
-  });
-  const appliedCoupon = testEnabled ? undefined : couponValidation.data;
   const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
   const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
   const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
@@ -791,6 +805,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
           {shippingRequired ? (
             <DeliveryStep
               rates={shippingRates}
+              unlockedRateIds={unlockedRateIds}
               productsTotalCents={selectedAmountCents}
               productsPayableCents={productsPayableCents}
               state={checkoutState}
@@ -857,7 +872,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                     ...(couponEmail === undefined ? {} : { email: couponEmail }),
                     couponCode,
                   })}
-                  validation={couponValidation}
+                  validation={{ ...couponValidation, data: appliedCoupon }}
                   currency={selectedCurrency}
                   language={language}
                   recurring={selectedPrice?.kind === 'recurring'}

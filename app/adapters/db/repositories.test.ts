@@ -9,6 +9,7 @@ import {
   memberTombstone,
   ok,
   validation,
+  shippingRatesSchema,
 } from '#core/domain/index.js';
 import type {
   CourseLesson,
@@ -1255,6 +1256,7 @@ describe('coupon redemption repository', () => {
     expect(await statsRepo.listOptions(ACME)).toContainEqual({
       id: 'coupon-race',
       code: 'RACE',
+      status: 'active',
     });
   });
 });
@@ -1400,6 +1402,18 @@ describe('invoice repository', () => {
 });
 
 describe('tenant, api-key, secret and processed-event repositories', () => {
+  it('round-trips coupon gates through the stored workspace JSON without changing another workspace', async () => {
+    const repo = createTenantRepository(db);
+    const rates = shippingRatesSchema.parse([{ id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] }]);
+    const otherBefore = await repo.findSettings(GLOBEX);
+    await writeSettings(repo, ACME, { shippingRates: rates });
+    const read = await repo.findSettings(ACME);
+    expect(read?.shippingRates).toEqual(rates);
+    await writeSettings(repo, ACME, { shippingRates: shippingRatesSchema.parse(read?.shippingRates) });
+    expect((await repo.findSettings(ACME))?.shippingRates).toEqual(rates);
+    expect(await repo.findSettings(GLOBEX)).toEqual(otherBefore);
+  });
+
   it('persists and clears analytics settings within the selected tenant', async () => {
     const repo = createTenantRepository(db);
     const current = await repo.findSettings(ACME);

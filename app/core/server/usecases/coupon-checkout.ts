@@ -4,6 +4,7 @@ import {
   err,
   normalizeCouponCode,
   normalizeEmail,
+  publicShippingRates,
   ok,
   perUnitLineDiscounts,
   validateCoupon,
@@ -20,7 +21,22 @@ import type {
   CouponRedemptionRepository,
   CouponRepository,
   ProductPriceHistoryRepository,
+  TenantRepository,
 } from '../ports.js';
+import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
+
+export const unlockedCheckoutShippingRates = async (
+  tenantId: string,
+  validatedCouponId: string,
+  deps: { tenants: Pick<TenantRepository, 'findSettings'>; furgonetkaCheckout?: Pick<FurgonetkaCheckoutDirectory, 'company'> | undefined },
+  slot: FurgonetkaSlot = 'production',
+) => {
+  const rates = (await deps.tenants.findSettings(tenantId))?.shippingRates?.filter((rate) => rate.unlockedByCouponIds !== undefined) ?? [];
+  const companyId = rates.some((rate) => rate.active && rate.furgonetka?.services[slot] !== undefined)
+    ? await deps.furgonetkaCheckout?.company(tenantId, slot) : null;
+  return publicShippingRates(rates, companyId == null ? undefined : { slot, companyId }, validatedCouponId);
+};
 
 export interface CouponCheckoutDeps {
   coupons: CouponRepository;

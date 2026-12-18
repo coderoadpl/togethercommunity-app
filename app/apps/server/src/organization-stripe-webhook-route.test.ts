@@ -2,11 +2,16 @@ import { Hono } from 'hono';
 import { signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
+import { createPaymentRefundRepository } from '#adapters/db/repositories.js';
+import { organizations, tenants, members, products, orders } from '#adapters/db/schema.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { err, internal, memberSubscriptionSchema, ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
-import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository } from '#core/server/ports.js';
+import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository, StripeWebhookSourcePort } from '#core/server/ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
+import { createStripeWebhookSourceFake } from '#core/server/testing/payment-source-fake.js';
 import { createOrganizationStripeFake } from '#core/server/testing/organization-stripe-fake.js';
 import type { OrganizationStripeWebhookDeps } from '#core/server/usecases/organization-stripe-webhook.js';
 import { fulfillStripeWebhook } from '#core/server/usecases/stripe-webhook.js';
@@ -50,7 +55,9 @@ const setup = () => {
   state.endpoint.previousIv = old.iv;
   state.endpoint.previousAuthTag = old.authTag;
   state.endpoint.previousExpiresAt = '2026-11-26T12:00:00.000Z';
-  const isInheriting = vi.fn<OrganizationStripeWebhookReader['isInheriting']>(async (tenantId, organizationId) => organizationId === 'org-1' && tenantId === legacyTenant.id);
+  const readSource = vi.fn<StripeWebhookSourcePort['read']>(async (tenantId) => tenantId !== legacyTenant.id ? null : ({
+    organizationId: 'org-1', source: 'organization', latestSwitch: null, credentialDigest: '', observedAt: '2026-01-01T00:00:00.000Z',
+  }));
   const findOwners = vi.fn<OrganizationStripeWebhookReader['findOwners']>(async () => []);
   const rejections: PaymentEventRejection[] = [];
   const record: PaymentEventRejectionRepository['record'] = vi.fn(async (tenantId, input) => {
@@ -59,19 +66,22 @@ const setup = () => {
     rejections.push(row);
     return row;
   });
+  const clientFactory = vi.fn(() => { throw new Error('Unexpected provider request'); });
+  const resolve = vi.fn(async () => { throw new Error('Effective resolver must not be used'); });
   const provider = createStripePaymentProvider({
-    resolver: { resolve: async () => { throw new Error('Effective resolver must not be used'); } },
+    resolver: { resolve },
     workspaceResolver: { scope: 'workspace', resolve: async () => { throw new Error('Workspace resolver must not be used'); } },
-    clientFactory: () => { throw new Error('Unexpected provider request'); },
+    clientFactory,
   });
   const claim = vi.spyOn(h.webhookDeps.processedPaymentEvents, 'claim');
   const upsert = vi.fn(h.checkoutDeps.tenantSecrets.upsert);
   if (h.checkoutDeps.tenants === undefined) throw new Error('Missing tenant repository');
-  const deps: OrganizationStripeWebhookDeps = {
-    ...h.webhookDeps, tenants: h.checkoutDeps.tenants, payment: provider,
-    organizationStripe: organization.repository, organizationStripeWebhook: { isInheriting, findOwners },
+  const deps: OrganizationStripeWebhookDeps & { tenantSecrets: typeof h.checkoutDeps.tenantSecrets } = {
+    ...h.webhookDeps, tenants: { ...h.checkoutDeps.tenants, findById: async (id) => ({ ...legacyTenant, id }) }, payment: provider,
+    organizationStripe: organization.repository, organizationStripeWebhook: { findOwners, isLinked: vi.fn(async (tenantId) => tenantId === legacyTenant.id || tenantId === 'own-source-workspace') },
+    stripeWebhookSource: createStripeWebhookSourceFake(() => deps, readSource),
     secretCrypto: crypto, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert },
-    paymentEventRejections: { record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
+    paymentEventRejections: { recordSourceRefusal: vi.fn(async (tenantId, input) => { await record(tenantId, input); }), record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
   };
   const app = new Hono<AppVars>();
   const seamFailures: unknown[] = [];
@@ -95,11 +105,39 @@ const setup = () => {
     expect(h.errors).toEqual(errors);
     expect(h.warnings).toEqual([]);
   };
-  return { h, organization, state, isInheriting, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures };
+  return { h, organization, state, readSource, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures, clientFactory, resolve };
 };
 const ignored = { status: 200, body: { ok: true, data: { received: true, processed: false } } };
 
 describe('organization Stripe webhook route', () => {
+  it('records an unambiguous previous owner without metadata but never an ambiguous owner', async () => {
+    const t = setup();
+    t.readSource.mockResolvedValue({ organizationId: 'org-1', source: 'workspace', credentialDigest: 'digest', observedAt: at,
+      latestSwitch: { id: 'return', organizationId: 'org-1', at, change: { to: 'workspace', sameAccountProof: false } } });
+    const database = await createTestDatabase('together_inactive_owner_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+    try {
+      await database.db.insert(organizations).values({ id: 'org-1', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
+      const addOwner = async (tenantId: string) => {
+        await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', organizationId: 'org-1', createdAt: at });
+        await database.db.insert(members).values({ id: 'buyer', tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+        await database.db.insert(products).values({ id: 'course', tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+        await database.db.insert(orders).values({ id: `order-${tenantId}`, tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+          status: 'paid', provider: 'stripe', providerObjectIds: { invoice: 'in_paid' }, amountCents: 4900, currency: 'PLN', createdAt: at });
+      };
+      await addOwner(legacyTenant.id);
+      t.findOwners.mockImplementation(createOrganizationStripeWebhookReader(database.db).findOwners);
+      t.deps.paymentRefunds = createPaymentRefundRepository(database.db);
+      expect(await t.deliver(invoice())).toEqual(ignored);
+      expect(t.rejections).toMatchObject([{ eventId: 'evt_invoice_paid', eventType: 'invoice.paid', reasonCode: 'conflict' }]);
+      expect(t.claim).not.toHaveBeenCalled();
+      expect(t.clientFactory).not.toHaveBeenCalled();
+      expect(t.upsert).not.toHaveBeenCalled();
+      await addOwner('other');
+      expect(await t.deliver(invoice())).toEqual(ignored);
+      expect(t.rejections).toHaveLength(1);
+    } finally { await database.close(); }
+  }, 60_000);
+
   it('fulfills a signed current-secret event once with the existing fulfillment and duplicate rule', async () => {
     const t = setup();
     expect(await t.deliver()).toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
@@ -118,8 +156,28 @@ describe('organization Stripe webhook route', () => {
   it.each(['foreign-workspace', 'own-source-workspace'])('ignores metadata naming %s without workspace writes', async (tenantId) => {
     const t = setup();
     expect(await t.deliver(checkout({ tenantId, productId: 'course-1' }))).toEqual(ignored);
-    t.untouched();
+    t.untouched(tenantId === 'foreign-workspace' ? [] : [`[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=live event=evt_paid type=checkout.session.completed`]);
     expect(t.findOwners).not.toHaveBeenCalled();
+  });
+
+  it('treats a workspace linked elsewhere exactly like an unknown id before tenant access or locking', async () => {
+    const t = setup();
+    const findById = vi.spyOn(t.deps.tenants, 'findById');
+    const inspect = vi.spyOn(t.deps.stripeWebhookSource, 'inspect');
+    const run = vi.spyOn(t.deps.stripeWebhookSource, 'run');
+    const recheck = vi.spyOn(t.deps.stripeWebhookSource, 'recheckAndRun');
+    const foreign = await t.deliver(checkout({ tenantId: 'foreign-workspace' }));
+    expect(await t.deliver(checkout({ tenantId: 'unknown-workspace' }))).toEqual(foreign);
+    expect(foreign).toEqual(ignored);
+    expect(t.deps.organizationStripeWebhook.isLinked).toHaveBeenCalledWith('foreign-workspace', 'org-1');
+    expect(findById).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(recheck).not.toHaveBeenCalled();
+    expect(t.readSource).not.toHaveBeenCalled();
+    expect(t.resolve).not.toHaveBeenCalled();
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    t.untouched();
   });
 
   it('returns the workspace webhook not-found response for a resolved suspended workspace without writes', async () => {
@@ -186,7 +244,7 @@ describe('organization Stripe webhook route', () => {
       data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } }))
       .toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
     expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' });
-    expect(t.isInheriting).toHaveBeenCalledWith(legacyTenant.id, 'org-1', 'live');
+    expect(t.readSource).toHaveBeenCalledWith(legacyTenant.id, 'live', 'org-1');
     expect(update).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ id: 'local-subscription', status: 'canceled' }));
     expect(t.h.errors).not.toContain('[organization-stripe-webhook] owner-conflict');
   });
@@ -195,7 +253,7 @@ describe('organization Stripe webhook route', () => {
     { owners: [], tenantId: null },
     { owners: [legacyTenant.id], tenantId: legacyTenant.id },
     { owners: [legacyTenant.id, 'other'], tenantId: null },
-  ])('looks up all invoice references and verifies again only for one eligible owner: $owners', async ({ owners, tenantId }) => {
+  ])('looks up all invoice references and verifies again only for one linked owner: $owners', async ({ owners, tenantId }) => {
     const t = setup();
     t.findOwners.mockResolvedValue(owners);
     const verify = vi.spyOn(t.provider, 'verifyWebhookEvent');
@@ -329,6 +387,33 @@ describe('organization Stripe webhook route', () => {
     for (const value of [current, previous, restrictedKey, endpointId]) expect(JSON.stringify(t.rejections)).not.toContain(value);
   });
 
+  it.each(['refused', 'accepted'] as const)('preserves the provider answer when recording an %s outcome throws and settles the retry', async (outcome) => {
+    const body = outcome === 'refused' ? checkout({ tenantId: legacyTenant.id, productId: 'missing-product' }) : checkout();
+    const expected = await setup().deliver(body);
+    const t = setup();
+    const write = outcome === 'refused'
+      ? vi.spyOn(t.deps.paymentEventRejections, 'record')
+      : vi.spyOn(t.deps.paymentEventRejections, 'resolve');
+    write.mockRejectedValueOnce(new Error('Outcome persistence unavailable'));
+
+    expect(await t.deliver(body)).toEqual(expected);
+    expect(write).toHaveBeenCalledOnce();
+    expect(t.h.errors.filter((message) => message.includes('could not record outcome'))).toEqual([
+      `[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=evt_paid`,
+    ]);
+    expect(t.seamFailures).toEqual([]);
+    expect(t.rejections).toEqual([]);
+    expect(t.h.orders).toHaveLength(outcome === 'accepted' ? 1 : 0);
+
+    expect(await t.deliver(body)).toEqual(outcome === 'accepted' ? ignored : expected);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(t.rejections).toHaveLength(outcome === 'refused' ? 1 : 0);
+    if (outcome === 'refused') expect(t.rejections[0]).toMatchObject({ eventId: 'evt_paid', reasonCode: 'not_found', resolvedAt: null });
+    expect(t.h.orders).toHaveLength(outcome === 'accepted' ? 1 : 0);
+    expect(t.h.errors.filter((message) => message.includes('could not record outcome'))).toHaveLength(1);
+    expect(t.seamFailures).toEqual([]);
+  });
+
   it('records an internal refusal and returns 500 when fulfillment cannot claim a paid checkout', async () => {
     const t = setup();
     t.claim.mockRejectedValueOnce(new Error('Payment event claim failed'));
@@ -342,10 +427,62 @@ describe('organization Stripe webhook route', () => {
     expect(t.h.orders).toEqual([]);
   });
 
-  it('rechecks inheritance before any workspace write', async () => {
+  it('rechecks inheritance before applying the event and releases the claim', async () => {
     const t = setup();
-    t.isInheriting.mockResolvedValueOnce(true).mockResolvedValue(false);
+    const state = await t.readSource(legacyTenant.id, 'live');
+    t.readSource.mockClear().mockResolvedValueOnce(state).mockResolvedValue(null);
+    const release = vi.spyOn(t.deps.processedPaymentEvents, 'release');
     expect(await t.deliver()).toEqual(ignored);
-    t.untouched();
+    expect(t.claim).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, 'evt_paid', expect.any(String));
+    expect(t.h.orders).toEqual([]);
+    expect(t.upsert).not.toHaveBeenCalled();
+    expect(t.deps.paymentEventRejections.record).not.toHaveBeenCalled();
+    expect(t.deps.paymentEventRejections.resolve).not.toHaveBeenCalled();
+    expect(t.h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=evt_paid type=checkout.session.completed`]);
+  });
+
+  it.each(['inactive source', 'suspended workspace'] as const)('does not look up refund coverage for an %s', async (scenario) => {
+    const t = setup();
+    if (scenario === 'inactive source') t.readSource.mockResolvedValue(null);
+    else vi.spyOn(t.deps.tenants, 'findById').mockResolvedValue({ ...legacyTenant, status: 'suspended' });
+    const body = { id: 'evt_refunded', type: 'charge.refunded', livemode: true,
+      data: { object: { id: 'ch_paid', metadata: { tenantId: legacyTenant.id }, payment_intent: 'pi_paid',
+        refunded: true, amount: 4900, amount_refunded: 4900 } },
+    };
+    expect(await t.deliver(body)).toEqual(scenario === 'inactive source' ? ignored : {
+      status: 404, body: { ok: false, error: { code: 'not_found', message: 'Not found' } },
+    });
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(t.claim).not.toHaveBeenCalled();
+    expect(t.h.orders).toEqual([]);
+  });
+
+  it('retries a refund without claiming it when lookup was refused before its source became active', async () => {
+    const t = setup();
+    const state = await t.readSource(legacyTenant.id, 'live', 'org-1');
+    t.readSource.mockClear().mockResolvedValueOnce(null).mockResolvedValue(state);
+    const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
+    const body = { id: 'evt_refund_source_changed', type: 'charge.refunded', livemode: true,
+      data: { object: { id: 'ch_paid', metadata: { tenantId: legacyTenant.id }, payment_intent: 'pi_paid',
+        refunded: true, amount: 4900, amount_refunded: 4900 } },
+    };
+    expect(await t.deliver(body)).toMatchObject({ status: 500, body: { ok: false, error: { code: 'internal' } } });
+    expect(t.readSource).toHaveBeenCalledTimes(2);
+    expect(t.clientFactory).not.toHaveBeenCalled();
+    expect(t.claim).not.toHaveBeenCalled();
+    expect(enrich).not.toHaveBeenCalled();
+    expect(t.rejections).toEqual([]);
+    expect(t.h.orders).toEqual([]);
+  });
+
+  it('checks locked admission before enriching or writing a provider event', async () => {
+    const t = setup();
+    t.readSource.mockResolvedValue(null);
+    t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });
+    const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
+    expect(await t.deliver()).toEqual(ignored);
+    t.untouched([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=evt_paid type=checkout.session.completed`]);
+    expect(enrich).not.toHaveBeenCalled();
   });
 });

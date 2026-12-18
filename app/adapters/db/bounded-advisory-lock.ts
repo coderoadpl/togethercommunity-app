@@ -20,10 +20,13 @@ export const boundedAdvisoryLock = async (
   executor: Db,
   name: string,
   waits: { lockWaitMs: number; lockWaitAfterMs: number | null },
+  mode: 'exclusive' | 'shared' = 'exclusive',
 ): Promise<boolean> => {
   await executor.execute(sql`select set_config('lock_timeout', ${lockTimeout(waits.lockWaitMs)}, true)`);
   try {
-    await executor.execute(sql`select pg_advisory_xact_lock(hashtextextended(${name}, 0))`);
+    await executor.execute(mode === 'shared'
+      ? sql`select pg_advisory_xact_lock_shared(hashtextextended(${name}, 0))`
+      : sql`select pg_advisory_xact_lock(hashtextextended(${name}, 0))`);
   } catch (cause) {
     if (lockNotAvailable(cause)) return false;
     throw cause;

@@ -1018,17 +1018,18 @@ grant counts. The role is read on every request, so removing a member, changing
 their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
-`operator org` commands and `tenant organization unlink` keep working. No
-command changes an organization's status.
+`operator org` commands, `tenant organization unlink` and `tenant config-source
+set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with three exceptions that need a direct owner
+workspace like a direct owner, with four exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, and `tenant organization unlink`; each is `forbidden` otherwise.
+`team remove`, `tenant organization unlink` and `tenant config-source set`; each
+is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
 workspace of an active organization, a read-only `organization` section with
@@ -1159,6 +1160,83 @@ run `org stripe status` before repeating the command.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.
+
+### Payment source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source set --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source list
+```
+
+`org workspace source set` switches one payment mode (`payments_live` or
+`payments_test`) of a workspace linked to the organization; only organization
+owners may, and not while the organization is suspended. The workspace is named
+by its slug among the organization's workspaces. `tenant config-source set`
+switches a mode of the active workspace back to its own configuration; only a
+direct owner with a verified e-mail address may, also while the organization is suspended,
+and `--source` accepts only `workspace`. With `--json`, both return
+`{ "changed": true }` in `data` after a switch and `{ "changed": false }` when
+the source was already in force. In human output they print
+`payment source switched` or `payment source already in force`.
+Both require a session, never a key, and take no credential. Returning to the
+workspace needs no same-account proof when the fresh-switch check finds no
+provider objects of that mode and no recent session-less checkout. When only a
+recent session-less checkout exists, wait for it to finish or expire. Provider
+objects take precedence over a pending checkout in refusal answers: configure
+the workspace's own enabled endpoint on the same account and use the
+same-account proof, even if a checkout is also pending.
+
+A switch is refused with `conflict` and one of these reasons, printed on stderr
+in human mode and in `error.details.reason` in JSON mode:
+`organization_payments_unconfigured`, `workspace_payments_unconfigured`,
+`provider_objects_present` (the workspace already has payment objects of that
+mode and no same-account proof), `checkout_in_progress` (a recent checkout may
+still be creating a payment session; wait for it to finish or expire before retrying), `provider_account_mismatch`
+(the same-account proof failed) and `configuration_changed` (a concurrent
+change; retry). An unreachable payment provider, including a failed target
+endpoint read, is `integration_unavailable`; a completed read that finds an
+inaccessible organization endpoint is `organization_payments_unconfigured`.
+Neither changes the source or writes a switch audit.
+
+For ordinary checkout, starting markers serialize with a switch for the same
+workspace and mode; the marker commits before resolving the effective provider
+key. A lock timeout makes no provider call. Purchase smoke is the exception:
+its outer transaction holds the fixture lock across the provider call. The
+workspace webhook never fulfills while the mode inherits. Only the previous organization route can have less-than-one-hour
+grace after a same-account-proven return, with matching credentials and link.
+An unambiguous handled source refusal is saved before acknowledging delivery
+(or returns 500 if saving fails), without staff e-mail. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session needs the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Owners and admins can read open rows with `orders rejected-payments` or in the
+existing Studio Sales alert. The command lists payment events, not only paid
+checkouts; source refusals show the delivery mode through the same parser as the
+panel. Signed metadata naming exactly the workspace or one of its stored
+non-customer object references in this mode must positively identify it, with no
+foreign owner. A proper copy that processes or terminally consumes the event
+closes its row; a proper duplicate retries a failed resolution. The list omits
+rows whose checkout session already has a live order. Compare a refusal with
+the provider dashboard and resend it to the active source address if this was
+the only copy: the acknowledged delivery does not retry by itself, while a
+proper copy is the repair path that closes the row when processed. There is no
+manual dismiss or resolve command for an event that will never be processed.
+All refusal rows, even resolved or test-mode source refusals, conservatively
+count as live provider objects when switching. Returning live after a test
+refusal therefore needs an enabled workspace endpoint on the same account and
+the existing same-account proof; closing the row does not bypass this. See
+[Switching the payment source](payments.md#switching-the-payment-source) for
+the rules and resend guidance.
+
+`tenant config-source list` shows the linked organization and, for each mode,
+the source in force, whether the workspace's own configuration is usable and
+whether the configuration in force is usable; owners and admins can read it. In
+human output, `stripe configure` and `stripe test-mode configure` add the line
+`saved; the organization's configuration stays in force` when the configured
+mode is inherited; their JSON output is unchanged.
 
 ## Buyer timeline
 

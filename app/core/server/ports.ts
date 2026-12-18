@@ -3,6 +3,7 @@ import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js
 
 import type {
   OrganizationStripeEndpoint,
+  PaymentSourceChoice,
   PurchaseSmokeReceipt,
   StorageListInput,
   StorageListPage,
@@ -214,6 +215,7 @@ import type {
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
+import type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -1401,6 +1403,7 @@ export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
 }
 
 export interface PaymentWebhookEvent {
+  providerLookupRefused?: true;
   apiVersion?: string | null;
   foreignTenant?: true;
   tenantIds?: string[];
@@ -1443,6 +1446,7 @@ export interface PaymentWebhookEvent {
       productIds?: string | null;
     };
   } | null;
+  invoiceNeedsPaymentLookup?: true;
   invoice?: {
     subscriptionId: string | null;
     chargeId?: string | null;
@@ -1477,8 +1481,52 @@ export interface StripeWebhookOwnershipReader {
   }): Promise<boolean>;
 }
 
+export interface StripeWebhookSourceState {
+  organizationId: string | null;
+  source: 'workspace' | 'organization';
+  latestSwitch: {
+    id: string; organizationId: string; at: string;
+    change: { to: PaymentSourceChoice; sameAccountProof: boolean; credentialDigest?: string | undefined } | null;
+  } | null;
+  credentialDigest: string;
+  observedAt: string;
+}
+
+interface StripeWebhookTenantReaders {
+  tenants: TenantRepository;
+  tenantDomains: TenantDomainRepository;
+  tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
+}
+
+export interface StripeWebhookSourceTransaction {
+  tenantReaders?: StripeWebhookTenantReaders;
+  paymentTransaction: PaymentTransactionPort;
+  paymentRefunds: PaymentRefundRepository;
+  processedPaymentEvents: ProcessedPaymentEventRepository;
+  paymentEventRejections: PaymentEventRejectionRepository;
+  tenantSecrets: TenantSecretRepository;
+  emailOutbox: EmailOutboxRepository;
+}
+
+export type StripeWebhookSourceDecision<T> =
+  | { admitted: false }
+  | { admitted: true; value: T; restrictedKey: StoredSecretEnvelope | null };
+
+export interface StripeWebhookSourcePort {
+  read(tenantId: string, mode: StripeMode, organizationId?: string): Promise<StripeWebhookSourceState | null>;
+  inspect<T>(tenantId: string, mode: StripeMode, decide: (snapshot: {
+    state: StripeWebhookSourceState | null;
+    restrictedKey: StoredSecretEnvelope | null;
+  }) => T, organizationId?: string): Promise<T>;
+  recheckAndRun<T>(
+    tenantId: string, mode: StripeMode, admits: (state: StripeWebhookSourceState | null) => boolean,
+    operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string,
+  ): Promise<StripeWebhookSourceDecision<T>>;
+  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<StripeWebhookSourceDecision<T>>;
+}
+
 export interface OrganizationStripeWebhookReader {
-  isInheriting(tenantId: string, organizationId: string, mode: StripeMode): Promise<boolean>;
+  isLinked(tenantId: string, organizationId: string): Promise<boolean>;
   findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
 }
 
@@ -1506,6 +1554,14 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     webhookEndpointId: string;
+    webhookUrl?: string;
+  }): Promise<Result<{ accessible: boolean }, AppError>>;
+  checkWorkspaceWebhookEndpoint?(input: {
+    tenantId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+    webhookUrl: string;
   }): Promise<Result<{ accessible: boolean }, AppError>>;
   deleteOrganizationWebhookEndpoint?(input: {
     organizationId: string;
@@ -1592,7 +1648,7 @@ export interface PaymentProvider {
     tenantId: string;
     providerSubscriptionId: string;
     idempotencyKey: string;
-  }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
   createRefund?(input: {
     mode: 'live' | 'test';
     tenantId: string;
@@ -1617,7 +1673,7 @@ export interface PaymentProvider {
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
-    validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
+    admitProviderLookup?: () => Promise<boolean>;
   } & ({
     tenantId: string;
     credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };
@@ -1625,6 +1681,12 @@ export interface PaymentProvider {
     tenantId: null;
     credentialSource: { kind: 'organization'; restrictedKey: string };
   })): Promise<Result<PaymentWebhookEvent, AppError>>;
+  enrichWebhookInvoice?(event: PaymentWebhookEvent, input: {
+    tenantId: string;
+    mode: StripeMode;
+    organizationCredential?: { restrictedKey: string };
+    validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
+  }): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {
     tenantId: string;
     appBaseUrl: string;
@@ -2257,12 +2319,11 @@ export interface ProcessedPaymentEventRepository {
     event: ProcessedPaymentEvent,
     lease: { workerId: string; now: string; leaseExpiresAt: string },
   ): Promise<PaymentEventClaim>;
-  /** Marks the claim terminal after its effects committed. */
   finalize(
     tenantId: string,
     eventId: string,
     workerId: string,
-    processedAt: string,
+    now: () => string,
   ): Promise<void>;
   /** Undoes a claim whose effects did not apply, so a later redelivery can reprocess it. */
   release(tenantId: string, eventId: string, workerId: string): Promise<void>;
@@ -2273,6 +2334,11 @@ export interface PaymentEventRejectionRepository {
     tenantId: string,
     rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
   ): Promise<PaymentEventRejection>;
+  recordSourceRefusal(
+    tenantId: string,
+    rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
+    mode: StripeMode,
+  ): Promise<void>;
   resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
 }
@@ -2476,6 +2542,15 @@ export interface PaymentTransactionPort {
         tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
       };
       checkoutConsentJobs: CheckoutConsentJobRepository;
+      checkoutSnapshots?: Omit<CheckoutSnapshotRepository, 'markProviderPending'>;
+      webhookReads?: StripeWebhookTenantReaders & {
+        prices: ProductPriceRepository;
+        products: ProductRepository;
+        coupons: CouponRepository;
+        couponCheckoutSessions: CouponCheckoutSessionRepository;
+        priceHistory: ProductPriceHistoryRepository;
+        marketing: { definitions: ConsentDefinitionRepository };
+      };
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;
       checkoutConsentCaptures?: CheckoutConsentCaptureRepository;
@@ -3323,6 +3398,62 @@ export interface PaymentSourceReader {
   read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
 }
 
+export interface StoredSecretEnvelope {
+  ciphertext: string;
+  iv: string;
+  authTag: string;
+}
+
+export interface WorkspacePaymentEvidence {
+  organizationKey: StoredSecretEnvelope | null;
+  organizationEndpoint: (StoredSecretEnvelope & { endpointId: string }) | null;
+  workspaceKey: StoredSecretEnvelope | null;
+  workspaceWebhookSecret: StoredSecretEnvelope | null;
+  workspaceEndpointId: StoredSecretEnvelope | null;
+}
+
+export interface WorkspacePaymentModeSnapshot {
+  source: PaymentSourceChoice;
+  organizationEndpointReadable: boolean;
+  evidence: WorkspacePaymentEvidence;
+}
+
+export interface WorkspacePaymentSnapshot {
+  workspaceSlug: string | null;
+  organization: { id: string; slug: string; name: string } | null;
+  modes: Readonly<Record<StripeMode, WorkspacePaymentModeSnapshot>>;
+}
+
+export type WorkspacePaymentSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'provider_objects_present' }
+  | { status: 'checkout_in_progress' }
+  | { status: 'provider_account_mismatch' }
+  | OrganizationSuspended;
+
+export interface WorkspacePaymentSourceChange {
+  organizationId: string | null;
+  mode: StripeMode;
+  source: PaymentSourceChoice;
+  expectedSource: PaymentSourceChoice;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  expected: WorkspacePaymentEvidence;
+  sameAccountProven: boolean;
+  checkoutInFlightSince: string;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data' | 'at'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason' | 'at'>;
+}
+
+export interface WorkspacePaymentSourceRepository {
+  freshSwitchRefusal(tenantId: string, mode: StripeMode, since: string): Promise<'provider_objects_present' | 'checkout_in_progress' | null>;
+  read(tenantId: string): Promise<WorkspacePaymentSnapshot>;
+  readInOrganization(tenantId: string, organizationId: string): Promise<WorkspacePaymentSnapshot | null>;
+  change(tenantId: string, input: WorkspacePaymentSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspacePaymentSourceRefusal>;
+}
+
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
 
 type OrganizationMemberChangeResult<Done extends string> =
@@ -3463,6 +3594,7 @@ export interface SubscriptionAdoptionRepositories {
   grants: Pick<ProductGrantRepository, 'findGrant' | 'createGrant' | 'setGrantWindow'>;
   memberEvents: Pick<MemberEventRepository, 'append'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'>;
 }
 
 export interface SubscriptionAdoptionTransaction {

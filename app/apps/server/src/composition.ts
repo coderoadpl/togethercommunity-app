@@ -19,6 +19,7 @@ import {
 import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
+import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
 import type {
   OrganizationAuditRepository,
   OrganizationMemberRepository,
@@ -27,6 +28,7 @@ import type {
   OrganizationStripeRepository,
   OrganizationStripeWebhookReader,
   OrganizationWorkspaceRepository,
+  WorkspacePaymentSourceRepository,
   PaymentSourceReader,
   TenantConfigSourceRepository,
   WorkspaceTenantSecretResolver,
@@ -136,6 +138,7 @@ import { createMemberCreationTransaction } from '#adapters/db/member-creation.js
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
+import { createStripeWebhookSourcePort } from '#adapters/db/stripe-webhook-source.js';
 import { createStripeWebhookOwnershipReader } from '#adapters/db/stripe-webhook-ownership.js';
 import { createMemberErasureRequestRepository } from '#adapters/db/member-erasure-requests.js';
 import { createActivityReportRepository } from '#adapters/db/activity-reports.js';
@@ -344,6 +347,7 @@ import type {
   EnrollmentTransactionPort,
   MemberCreationTransaction,
   PaymentTransactionPort,
+  StripeWebhookSourcePort,
   DevMagicLinkReader,
   DevSinkPurge,
   StorageProvider,
@@ -658,6 +662,8 @@ export interface AppDeps extends SignInClientDeps {
   organizationSecrets: OrganizationSecretRepository;
   organizationStripe: OrganizationStripeRepository;
   organizationStripeWebhook: OrganizationStripeWebhookReader;
+  stripeWebhookSource: StripeWebhookSourcePort;
+  workspacePaymentSources: WorkspacePaymentSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
@@ -1879,6 +1885,7 @@ export const createDeps = (
     organizationSecrets: createOrganizationSecretRepository(db),
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
+    workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),
@@ -1967,6 +1974,7 @@ export const createDeps = (
     })),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
     paymentTransaction: createPaymentTransactionPort(db),
+    stripeWebhookSource: createStripeWebhookSourcePort(db),
     consentTokens: { nextToken: () => randomUUID().replaceAll('-', '') },
     dispatchEmails,
     drainNotificationFanout: async () => drainNotificationFanoutJobs(deps),

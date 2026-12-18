@@ -1792,7 +1792,12 @@ export interface Messages {
     orderLines: (params: { count: number }) => string;
     openMemberAccount: (params: { member: string }) => string;
     rejectedPaymentsHeading: string;
+    paymentEventsAttentionHeading: string;
     rejectedPaymentsHint: string;
+    paidCheckoutHint: string;
+    sourceRefusalReason: (params: { mode: 'live' | 'test' }) => string;
+    sourceRefusalsHint: string;
+    mixedSourceRefusalsHint: string;
     rejectedPaymentsReason: string;
     rejectedPaymentsFirstSeen: string;
     rejectedPaymentsLastSeen: string;

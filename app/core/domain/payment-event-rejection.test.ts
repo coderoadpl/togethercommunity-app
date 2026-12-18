@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { paymentEventRejectedOutboxId } from './payment-event-rejection.js';
+import { parseStripeSourceRefusal, paymentEventRejectedOutboxId, stripeSourceRefusalReason } from './payment-event-rejection.js';
+
+describe('the source refusal reason', () => {
+  it.each(['live', 'test'] as const)('round-trips the %s mode without recognizing ordinary reasons', (mode) => {
+    expect(parseStripeSourceRefusal(stripeSourceRefusalReason(mode))).toBe(mode);
+    expect(parseStripeSourceRefusal({ reasonCode: 'validation', reasonMessage: stripeSourceRefusalReason(mode).reasonMessage })).toBeNull();
+    expect(parseStripeSourceRefusal({ reasonCode: 'conflict', reasonMessage: 'Checkout snapshot not found' })).toBeNull();
+  });
+});
 
 describe('the outbox id of a rejected payment alert', () => {
   it('keys the recipient by a short hash of the trimmed lower-case address, never the address itself', () => {

@@ -6,6 +6,7 @@ import {
   validation,
   type AppError,
   type Organization,
+  organizationAuditEventSchema,
   type OrganizationAuditEvent,
   type OrganizationAuditEventListQuery,
   type OrganizationMemberAccount,
@@ -102,5 +103,6 @@ export const listOrganizationAuditEvents = async (
 ): Promise<Result<{ events: OrganizationAuditEvent[] }, AppError>> => {
   const access = authorizeOrganization(octx, input.organizationId, 'organization:audit:read');
   if (!access.ok) return access;
-  return ok({ events: await deps.organizationAudit.list(access.value.organizationId, { limit: input.limit }) });
+  const events = await deps.organizationAudit.list(access.value.organizationId, { limit: input.limit });
+  return ok({ events: events.map((event) => organizationAuditEventSchema.parse(event)) });
 };

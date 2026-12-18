@@ -22,6 +22,7 @@ import {
   type AppError,
   type CheckoutCartInput,
   type CheckoutSessionInput,
+  type Coupon,
   type CouponCheckoutBreakdown,
   type Product,
   type ProductPrice,
@@ -54,7 +55,7 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
-import { captureCouponCheckout, checkoutSessionExpiry, ensureCheckoutCouponPromotion, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, prepareCouponCheckoutCapture, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
@@ -317,22 +318,19 @@ export const startCheckoutSession = async (
     ? '' : `&${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(selection.returnUrl)}`;
   const purchaseKind = price?.kind === 'recurring' ? 'subscription' : 'one_time';
   const reserveStock = () => mode === 'test' ? Promise.resolve(ok(null)) : reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.products ?? [product], lines }, deps);
-  let applied:
-    | {
-        breakdown: CouponCheckoutBreakdown;
-        discount: CheckoutCouponDiscount;
-        checkoutSessionId: string;
-      }
-    | undefined;
+  const markProviderPending = async (): Promise<void> => {
+    if (checkoutSnapshotId !== undefined) await deps.checkoutSnapshots?.markProviderPending(tenant.id, checkoutSnapshotId, mode);
+  };
+  let pendingCoupon: { coupon: Coupon; breakdown: CouponCheckoutBreakdown; checkoutSessionId: string } | undefined;
   if (validatedCoupon?.ok === true) {
     const validated = validatedCoupon;
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
     if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
-    const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
-    if (!capturedCoupon.ok) return capturedCoupon;
-    const checkoutSessionId = capturedCoupon.value;
+    const captureCoupon = prepareCouponCheckoutCapture(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
+    if (!captureCoupon.ok) return captureCoupon;
+    const checkoutSessionId = await captureCoupon.value();
     if (freeCoupon) {
       if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
       const freeHold = await reserveStock();
@@ -345,13 +343,7 @@ export const startCheckoutSession = async (
         free: true,
       });
     }
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, validated.value, deps);
-    if (!promotion.ok) return promotion;
-    applied = {
-      breakdown: validated.value.breakdown,
-      discount: promotion.value,
-      checkoutSessionId,
-    };
+    pendingCoupon = { ...validated.value, checkoutSessionId };
   }
   if (totalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
     if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
@@ -367,60 +359,81 @@ export const startCheckoutSession = async (
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
+  let applied: { breakdown: CouponCheckoutBreakdown; discount: CheckoutCouponDiscount; checkoutSessionId: string } | undefined;
+  if (pendingCoupon !== undefined) {
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps, { beforeProvider: markProviderPending });
+    if (!promotion.ok) return promotion;
+    applied = {
+      breakdown: pendingCoupon.breakdown, checkoutSessionId: pendingCoupon.checkoutSessionId,
+      discount: promotion.value,
+    };
+  }
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
   const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
-  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, () => deps.payment.createCheckoutSession({
-    tenantId: tenant.id,
-    ...(attribution === undefined ? {} : { attribution }),
-    ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
-    mode,
-    productId: product.id,
-    productName: product.title,
-    ...(selection.salesLinkId === undefined ? {} : { salesLinkId: selection.salesLinkId }),
-    ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }),
-    ...(selection.products === undefined ? {} : { lines: paymentLines(productLines(lines)) }),
-    ...(shipping === undefined ? {} : {
-      shipping: {
-        allowedCountries: shipping.allowedCountries,
-        phone: true,
-        option: {
-          label: shipping.label,
-          amountCents: shipping.amountCents,
-          currency,
-          ...(shipping.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: shipping.deliveryEstimateDays }),
+  const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
+    if (applied === undefined) await markProviderPending();
+    return deps.payment.createCheckoutSession({
+      tenantId: tenant.id,
+      ...(attribution === undefined ? {} : { attribution }),
+      ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
+      mode,
+      productId: product.id,
+      productName: product.title,
+      ...(selection.salesLinkId === undefined ? {} : { salesLinkId: selection.salesLinkId }),
+      ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }),
+      ...(selection.products === undefined ? {} : { lines: paymentLines(productLines(lines)) }),
+      ...(shipping === undefined ? {} : {
+        shipping: {
+          allowedCountries: shipping.allowedCountries,
+          phone: true,
+          option: {
+            label: shipping.label,
+            amountCents: shipping.amountCents,
+            currency,
+            ...(shipping.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: shipping.deliveryEstimateDays }),
+          },
         },
-      },
-    }),
-    priceCents: totalCents,
-    currency,
-    successUrl: `${checkoutPath}?status=success${mode === 'test' ? '&test_purchase=1' : ''}&purchase_kind=${purchaseKind}${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
-    ...(input.email === undefined ? {} : { customerEmail: input.email }),
-    ...(input.language === undefined ? {} : { language: input.language }),
-    ...(price === null ? {} : { priceId: price.id }),
-    ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
-      ? { recurringInterval: price.interval }
-      : {}),
-    ...(checkoutConsentCaptureId === undefined ? {} : { checkoutConsentCaptureId }),
-    ...(stripeTerms === undefined ? {} : { stripeTerms }),
-    ...(applied === undefined
-      ? {}
-      : {
-          ...applied.discount,
-          couponCheckoutSessionId: applied.checkoutSessionId,
-        }),
-    ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
-  }));
+      }),
+      priceCents: totalCents,
+      currency,
+      successUrl: `${checkoutPath}?status=success${mode === 'test' ? '&test_purchase=1' : ''}&purchase_kind=${purchaseKind}${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
+      ...(input.email === undefined ? {} : { customerEmail: input.email }),
+      ...(input.language === undefined ? {} : { language: input.language }),
+      ...(price === null ? {} : { priceId: price.id }),
+      ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
+        ? { recurringInterval: price.interval }
+        : {}),
+      ...(checkoutConsentCaptureId === undefined ? {} : { checkoutConsentCaptureId }),
+      ...(stripeTerms === undefined ? {} : { stripeTerms }),
+      ...(applied === undefined
+        ? {}
+        : {
+            ...applied.discount,
+            couponCheckoutSessionId: applied.checkoutSessionId,
+          }),
+      ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
+    });
+  });
   if (!created.ok) return created;
+  const expireFailedSession = async () => {
+    const { sessionId } = created.value;
+    try {
+      const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      if (!expired.ok) deps.logger?.error(`[checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+    } catch {
+      deps.logger?.error(`[checkout] Could not expire session=${sessionId}`);
+    }
+  };
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {
       await deps.checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
     } catch (cause) {
       await cleanUpFailedCheckout([
-        () => deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode }),
+        expireFailedSession,
         () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
       ], deps.logger);
       throw cause;
@@ -439,7 +452,7 @@ export const startCheckoutSession = async (
         ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
-      await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });
+      await expireFailedSession();
       throw cause;
     }
   }

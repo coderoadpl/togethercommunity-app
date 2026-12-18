@@ -1,5 +1,5 @@
 import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { prepareCouponCheckoutCapture, checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
 import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
@@ -140,7 +140,7 @@ export const createDirectSalesLinkCheckout = async (
   const hold = await reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.value.products ?? [selection.value.product], lines: built.value.lines }, deps);
   if (!hold.ok) return hold;
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    if (applied === undefined) await markProviderPending();
+    if (applied?.promotionCodeId === undefined) await markProviderPending();
     return deps.payment.createCheckoutSession({
       tenantId: tenant.id,
       mode,

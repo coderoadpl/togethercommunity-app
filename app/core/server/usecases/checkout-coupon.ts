@@ -86,7 +86,6 @@ export const ensureCheckoutCouponPromotion = async (
 ): Promise<Result<CheckoutCouponDiscount, AppError>> => {
   if (input.coupon.scope.mode === 'per_unit') {
     if (deps.clock === undefined) return err(validation('Coupon checkout is not configured'));
-    await options.beforeProvider();
     return ok({ perUnitCoupon: {
       couponId: input.coupon.id, code: input.breakdown.code, discountCents: input.breakdown.discountCents,
       redeemBy: new Date(Date.parse(deps.clock.nowIso()) + 60 * 60 * 1000).toISOString(),

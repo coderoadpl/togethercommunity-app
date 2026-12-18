@@ -374,7 +374,7 @@ export const startCheckoutSession = async (
   const hold = await reserveStock();
   if (!hold.ok) return hold;
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    if (applied === undefined) await markProviderPending();
+    if (applied?.discount.promotionCodeId === undefined) await markProviderPending();
     return deps.payment.createCheckoutSession({
       tenantId: tenant.id,
       ...(attribution === undefined ? {} : { attribution }),

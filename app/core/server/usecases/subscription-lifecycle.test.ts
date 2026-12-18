@@ -296,7 +296,7 @@ describe('updateSubscriptionFromProvider', () => {
     expect(sub).toMatchObject({ cancelAtPeriodEnd: true, status: 'active', currentPeriodEnd: '1998-08-14T10:00:00.000Z' });
   });
 
-  it('marks canceled and adopts a new period end when the provider reports one', async () => {
+  it('marks canceled and adopts an earlier period end when the provider reports one', async () => {
     const h = harness();
     const sub = await updateSubscriptionFromProvider(
       't1',
@@ -304,11 +304,21 @@ describe('updateSubscriptionFromProvider', () => {
         subscription: subscription(),
         cancelAtPeriodEnd: true,
         canceled: true,
-        currentPeriodEnd: '1998-09-01T00:00:00.000Z',
+        currentPeriodEnd: '1998-08-01T00:00:00.000Z',
       },
       h.deps,
     );
-    expect(sub).toMatchObject({ status: 'canceled', currentPeriodEnd: '1998-09-01T00:00:00.000Z' });
+    expect(sub).toMatchObject({ status: 'canceled', currentPeriodEnd: '1998-08-01T00:00:00.000Z' });
+  });
+
+  it.each(['active', 'past_due'] as const)('never moves the paid period forward for a %s subscription', async (status) => {
+    const h = harness();
+    const sub = await updateSubscriptionFromProvider(
+      't1',
+      { subscription: subscription({ status }), cancelAtPeriodEnd: false, currentPeriodEnd: '1998-09-14T10:00:00.000Z' },
+      h.deps,
+    );
+    expect(sub).toMatchObject({ status, currentPeriodEnd: '1998-08-14T10:00:00.000Z' });
   });
 });
 
@@ -347,10 +357,21 @@ describe('syncGrantToSubscription', () => {
     await syncGrantToSubscription(
       't1',
       { ...h.subscription, status: 'canceled' },
-      '1998-08-20T10:00:00.000Z',
+      '1998-08-10T10:00:00.000Z',
       h.deps,
     );
-    expect(grantExpiry(h)).toBe('1998-08-20T10:00:00.000Z');
+    expect(grantExpiry(h)).toBe('1998-08-10T10:00:00.000Z');
+  });
+
+  it('never ends a cancelled subscription after its paid period', async () => {
+    const h = await subscribed();
+    await syncGrantToSubscription(
+      't1',
+      { ...h.subscription, status: 'canceled' },
+      '1998-09-14T10:00:00.000Z',
+      h.deps,
+    );
+    expect(grantExpiry(h)).toBe(h.subscription.currentPeriodEnd);
   });
 
   it('ends access at the provider termination time for an immediate cancellation', async () => {

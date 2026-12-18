@@ -925,6 +925,62 @@ describe('verifyWebhookEvent', () => {
     });
   });
 
+  describe('first subscription checkout payment lookup', () => {
+    const subscriptionCheckout = (overrides: Record<string, unknown> = {}, type = 'checkout.session.completed', livemode = true): string =>
+      JSON.stringify({
+        id: 'evt_first_checkout', type, api_version: '2025-09-30.clover', livemode,
+        data: { object: {
+          id: 'cs_first', customer_details: { email: 'buyer@example.test' },
+          subscription: 'sub_1', invoice: 'in_first', payment_intent: null, payment_status: 'paid',
+          amount_total: 4900, metadata: { tenantId: 'tenant-a', productId: 'product-1' },
+          ...overrides,
+        } },
+      });
+    const firstInvoice = (payments: unknown[], subscription = 'sub_1') => stripeJson({
+      id: 'in_first', parent: { subscription_details: { subscription } }, payments: { data: payments },
+    });
+
+    it('stores the payment intent and charge of the paid first invoice', async () => {
+      const api = webhookProviderOverHttp(() => firstInvoice([
+        { status: 'paid', created: 100, payment: { type: 'payment_intent', payment_intent: 'pi_first', charge: 'ch_first' } },
+      ]));
+      expect(await api.verify(subscriptionCheckout())).toMatchObject({
+        ok: true,
+        value: { objectId: 'cs_first', checkoutSession: { subscriptionId: 'sub_1', invoiceId: 'in_first', paymentIntentId: 'pi_first', chargeId: 'ch_first' } },
+      });
+      expect(api.resolvedSecrets).toEqual([{ tenantId: 'tenant-a', key: 'stripe.restrictedKey' }]);
+      expect(api.requests.map((request) => request.url)).toEqual(['https://api.stripe.com/v1/invoices/in_first?expand[0]=payments']);
+    });
+
+    it.each([
+      ['an unpaid first invoice', [{ status: 'open', payment: { payment_intent: 'pi_open' } }], 'sub_1'],
+      ['an invoice of another subscription', [{ status: 'paid', payment: { payment_intent: 'pi_other' } }], 'sub_other'],
+    ] as const)('keeps the checkout without payment references for %s', async (_label, payments, subscription) => {
+      const api = webhookProviderOverHttp(() => firstInvoice([...payments], subscription));
+      const result = await api.verify(subscriptionCheckout());
+      expect(result).toMatchObject({ ok: true, value: { checkoutSession: { paymentIntentId: null } } });
+      expect(result.ok && result.value.checkoutSession).not.toHaveProperty('chargeId');
+    });
+
+    it.each([403, 500])('propagates lookup HTTP %i failures for webhook retry', async (status) => {
+      const api = webhookProviderOverHttp(() => stripeJson({ error: { type: 'api_error', message: 'unavailable' } }, status));
+      expect(await api.verify(subscriptionCheckout())).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
+    });
+
+    it.each([
+      ['a checkout that already names its payment intent', subscriptionCheckout({ payment_intent: 'pi_checkout' })],
+      ['an unpaid checkout', subscriptionCheckout({ payment_status: 'unpaid' })],
+      ['a one-time checkout', subscriptionCheckout({ subscription: null })],
+      ['a failed async payment', subscriptionCheckout({}, 'checkout.session.async_payment_failed')],
+      ['a checkout of another workspace', subscriptionCheckout({ metadata: { tenantId: 'tenant-b', productId: 'product-1' } })],
+      ['a checkout from the other payment mode', subscriptionCheckout({}, 'checkout.session.completed', false)],
+    ])('does not look up the first invoice for %s', async (_label, payload) => {
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+      await api.verify(payload);
+      expect(api.requests).toEqual([]);
+    });
+  });
+
   it.each([
     { metadata: { tenantId: 'tenant-b' } },
     { customer: { id: 'cus-foreign', metadata: { tenantId: 'tenant-b' } } },

@@ -143,3 +143,26 @@ it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waitin
   expect(attempts).toEqual(Array.from({ length: scenario === 'success' ? 1 : 2 }, () => ({ tenantId, providerSubscriptionId, mode: 'live', idempotencyKey })));
   expect([...providerCancellations]).toEqual([idempotencyKey]);
 });
+
+it('adds only missing payment references to a paid order and keeps the stored ones', async () => {
+  const { db } = database;
+  const paymentRefunds = createPaymentRefundRepository(db);
+  await createOrderRepository(db).create(tenantId, orderSchema.parse({
+    id: 'order-first-invoice', tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid',
+    mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe',
+    providerObjectIds: { checkoutSession: 'cs_first', invoice: 'in_first', subscription: 'sub_first', paymentIntent: 'pi_checkout' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+  }));
+  const stored = async () => (await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_first' }, 'live'))?.providerObjectIds;
+
+  await paymentRefunds.attachPaymentReferences(tenantId, 'order-first-invoice', { paymentIntent: 'pi_other', charge: 'ch_first' });
+  await paymentRefunds.attachPaymentReferences(tenantId, 'order-first-invoice', { charge: 'ch_retry' });
+  await paymentRefunds.attachPaymentReferences(tenantId, 'order-first-invoice', {});
+
+  expect(await stored()).toEqual({
+    checkoutSession: 'cs_first', invoice: 'in_first', subscription: 'sub_first', paymentIntent: 'pi_checkout', charge: 'ch_first',
+  });
+  expect((await paymentRefunds.findOrderByProviderObjectIds(tenantId, { charge: 'ch_first' }, 'live'))?.id).toBe('order-first-invoice');
+  await paymentRefunds.attachPaymentReferences('another-tenant', 'order-first-invoice', { charge: 'ch_foreign' });
+  expect((await stored())?.['charge']).toBe('ch_first');
+});

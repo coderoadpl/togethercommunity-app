@@ -402,6 +402,7 @@ const deps = (input: {
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
+      attachPaymentReferences: async () => undefined,
     },
     subscriptions: {
       findById: async () => null,
@@ -9801,6 +9802,7 @@ describe('checkout consent ordering', () => {
         listAccessRetainingOrdersForMemberProduct: async () => [],
         markOrderRefunded: async () => null,
         markOrderPartiallyRefunded: async () => null,
+        attachPaymentReferences: async () => undefined,
       },
     });
     let invoiceRequests = 0;

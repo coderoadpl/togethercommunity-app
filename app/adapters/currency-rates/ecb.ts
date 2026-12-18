@@ -73,7 +73,6 @@ export const createEcbRateProvider = (fetchImpl: RateProviderFetch = defaultRate
     } catch (cause) {
       return err(transportFailure(cause));
     }
-    if (response.status === 404) return ok({ kind: 'not_published' });
     if (response.status !== 200) return err({ kind: 'unexpected_status', status: response.status });
     let body;
     try {

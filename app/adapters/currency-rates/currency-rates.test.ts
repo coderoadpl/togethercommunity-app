@@ -2,8 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { normalizePublication, type RatePublication } from '#core/domain/index.js';
-import type { RateProviderOutcome } from '#core/server/index.js';
+import { normalizePublication } from '#core/domain/index.js';
 
 import { createEcbRateProvider } from './ecb.js';
 import { createNbpRateProvider } from './nbp.js';
@@ -19,13 +18,12 @@ const fetchThrowing = (cause: Error): RateProviderFetch => async () => { throw c
 
 const nbpBody = (changes: (body: string) => string = (body) => body): string => changes(nbpFixture);
 const ecbBody = (changes: (body: string) => string = (body) => body): string => changes(ecbFixture);
-const isPublished = (value: RateProviderOutcome): value is RatePublication => !('kind' in value);
 
 describe('createNbpRateProvider', () => {
   it('parses the saved table A fixture and hashes the raw body', async () => {
     const result = await createNbpRateProvider(fetchReturning(response(200, nbpFixture))).fetchPublication(NOW);
     expect(result.ok).toBe(true);
-    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    if (!result.ok) throw new Error('expected publication');
     expect(result.value).toMatchObject({ source: 'nbp', effectiveDate: '2026-12-17', fetchedAt: NOW, rawSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(result.value.rates).toEqual([
       { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 5563n, denominator: 1250n, providerReference: '245/A/NBP/2026' },
@@ -36,8 +34,8 @@ describe('createNbpRateProvider', () => {
     if (normalized.ok) expect(normalized.value).toHaveLength(6);
   });
 
-  it('returns not_published for the documented 404 answer', async () => {
-    expect(await createNbpRateProvider(fetchReturning(response(404, ''))).fetchPublication(NOW)).toEqual({ ok: true, value: { kind: 'not_published' } });
+  it('reports 404 as an unexpected status', async () => {
+    expect(await createNbpRateProvider(fetchReturning(response(404, ''))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'unexpected_status', status: 404 } });
   });
 
   it('returns typed failures for transport, status, and malformed responses', async () => {
@@ -69,7 +67,7 @@ describe('createNbpRateProvider', () => {
   it('preserves an exact long decimal that a floating-point round trip cannot represent', async () => {
     const body = '[{"table":"A","no":"1/A/NBP/2026","effectiveDate":"2026-12-17","rates":[{"currency":"euro","code":"EUR","mid":4.450400000000000001},{"currency":"dollar","code":"USD","mid":4.2300}]}]';
     const result = await createNbpRateProvider(fetchReturning(response(200, body))).fetchPublication(NOW);
-    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    if (!result.ok) throw new Error('expected publication');
     const publication = result.value;
     expect(publication.rates[0]).toMatchObject({ numerator: 4_450_400_000_000_000_001n, denominator: 1_000_000_000_000_000_000n });
   });
@@ -78,7 +76,7 @@ describe('createNbpRateProvider', () => {
     const body = '[{"table":"A","no":"1/A/NBP/2026","effectiveDate":"2026-12-17","rates":[{"currency":"euro","code":"EUR","mid":4.2345},{"currency":"dollar","code":"USD","mid":4.2300}]}]';
     const result = await createNbpRateProvider(fetchReturning(response(200, body))).fetchPublication(NOW);
     expect(result.ok).toBe(true);
-    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    if (!result.ok) throw new Error('expected publication');
     expect(result.value.rates).toMatchObject([
       { baseCurrency: 'EUR', numerator: 8469n, denominator: 2000n },
       { baseCurrency: 'USD', numerator: 423n, denominator: 100n },
@@ -90,7 +88,7 @@ describe('createEcbRateProvider', () => {
   it('parses the saved daily XML fixture and normalizes its six directions', async () => {
     const result = await createEcbRateProvider(fetchReturning(response(200, ecbFixture))).fetchPublication(NOW);
     expect(result.ok).toBe(true);
-    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    if (!result.ok) throw new Error('expected publication');
     expect(result.value).toMatchObject({ source: 'ecb', effectiveDate: '2026-12-17', fetchedAt: NOW, rawSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(result.value.rates).toEqual([
       { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 8913n, denominator: 2000n, providerReference: 'eurofxref-daily' },
@@ -101,8 +99,8 @@ describe('createEcbRateProvider', () => {
     if (normalized.ok) expect(normalized.value).toHaveLength(6);
   });
 
-  it('returns not_published for a 404 and typed failures for other transport errors', async () => {
-    expect(await createEcbRateProvider(fetchReturning(response(404, ''))).fetchPublication(NOW)).toEqual({ ok: true, value: { kind: 'not_published' } });
+  it('reports 404 and other status failures as typed errors', async () => {
+    expect(await createEcbRateProvider(fetchReturning(response(404, ''))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'unexpected_status', status: 404 } });
     expect(await createEcbRateProvider(fetchThrowing(new Error('offline'))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'transport_failure', message: 'offline' } });
     expect(await createEcbRateProvider(fetchReturning(response(503, ''))).fetchPublication(NOW)).toEqual({ ok: false, error: { kind: 'unexpected_status', status: 503 } });
     expect(await createEcbRateProvider(fetchReturning(response(200, '<broken'))).fetchPublication(NOW)).toMatchObject({ ok: false, error: { kind: 'malformed_publication' } });
@@ -128,7 +126,7 @@ describe('createEcbRateProvider', () => {
   it('reads only direct rate children and validates exact decimal attributes', async () => {
     const body = "<?xml version='1.0'?><gesmes:Envelope xmlns:gesmes='http://www.gesmes.org/xml/2002-08-01'><Cube><Cube time='2026-12-17'><Cube currency='PLN' rate='4.2345'/><Cube currency='USD' rate='4.2300'><Nested><Cube currency='USD' rate='99'/></Nested></Cube></Cube></Cube></gesmes:Envelope>";
     const result = await createEcbRateProvider(fetchReturning(response(200, body))).fetchPublication(NOW);
-    if (!result.ok || !isPublished(result.value)) throw new Error('expected publication');
+    if (!result.ok) throw new Error('expected publication');
     const publication = result.value;
     expect(publication.rates).toMatchObject([
       { quoteCurrency: 'PLN', numerator: 8469n, denominator: 2000n },

@@ -383,8 +383,9 @@ hour for 72 hours, so adding the permission lets the next attempt pay it; after
 The product's legacy `priceCents` and `currency` remain the base-price fallback.
 For new fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
 one active, non-imported `one_time` price per currency; duplicate active prices
-make automatic selection ambiguous and are refused by checkout. Recurring
-prices keep their existing rules and are not part of this fixed-price choice.
+make automatic selection ambiguous, so a checkout request that names that
+currency without a `priceId` is refused. Recurring prices keep their existing
+rules and are not part of this fixed-price choice.
 
 Add and inspect prices through the existing staff API or CLI:
 
@@ -400,12 +401,16 @@ so an external storefront should offer only the values returned by that offer
 and send the chosen value as `currency` in the checkout request. A sales-link
 URL uses the same query parameter without storing a currency on the link.
 
-Selection is deterministic: an explicit currency selects the single matching
+Automatic selection applies to requests that carry no `priceId` and is
+deterministic: an explicit currency selects the single matching
 active one-time price; without one, a lone active one-time price is selected in
 any currency, while several prices use the product's base currency only when it
-has exactly one matching price. Otherwise checkout reports an ambiguity. A
-standalone product checkout without a currency or `priceId` keeps the legacy
-base `priceCents` and `currency`. A cart request resolves every line in its requested currency and reports the
+has exactly one matching price. Otherwise the request is refused as ambiguous. A
+standalone product checkout request without a currency or `priceId` keeps the
+legacy base `priceCents` and `currency`. On the hosted product page the buyer's
+selection is sent as a `priceId`: without a named currency the page preselects
+the first listed price, and when a named currency matches several prices it
+waits for the buyer to choose one. A cart request resolves every line in its requested currency and reports the
 product name when that currency is unavailable. Without a requested currency,
 the existing same-currency cart rule remains in force. A cart switch is shown
 only when every product has the same intersection of at least two unambiguous

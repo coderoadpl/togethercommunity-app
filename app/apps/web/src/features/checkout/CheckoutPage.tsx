@@ -249,10 +249,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const currencySwitch = currencyPrices.length > 1 && (salesLinkSlug !== undefined ||
     (oneTimePrices.length === product?.prices.length && currencyPrices.length === oneTimePrices.length));
   const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
-  const unnamedDefaultPrice = product?.prices.find((price) => price.currency === product.currency) ?? product?.prices[0];
-  const defaultPrice = requestedCurrency !== undefined
-    ? defaultResolution.kind === 'selected' ? defaultResolution.price : undefined
-    : defaultResolution.kind === 'selected' && oneTimePrices.length === product?.prices.length ? defaultResolution.price : unnamedDefaultPrice;
+  const defaultPrice = requestedCurrency === undefined
+    ? product?.prices[0]
+    : defaultResolution.kind === 'selected' ? defaultResolution.price : undefined;
   const chosenPrice = product?.prices.find((price) => price.id === selectedPriceId);
   const selectedPrice = (chosenPrice !== undefined && (requestedCurrency === undefined || chosenPrice.currency === requestedCurrency) ? chosenPrice : defaultPrice) ?? null;
   const priceBlocked = salesLinkSlug === undefined && requestedCurrency !== undefined && selectedPrice === null;
@@ -861,7 +860,20 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
               </RadioGroup>
             </FormControl>
           ) : null}
-          {shippingRequired ? (
+          {priceBlocked && !currencySwitch && priceOptions.length === 0 ? (
+            <Button
+              variant="text"
+              data-testid="checkout-currency-reset"
+              onClick={() => {
+                const params = new URLSearchParams(window.location.search);
+                params.delete('currency');
+                window.location.assign(`${window.location.pathname}?${params.toString()}`);
+              }}
+            >
+              {t.checkout.currencyChoiceLabel}
+            </Button>
+          ) : null}
+          {shippingRequired && !priceBlocked ? (
             <DeliveryStep
               rates={shippingRates}
               productsTotalCents={selectedAmountCents}

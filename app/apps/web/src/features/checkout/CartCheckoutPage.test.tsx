@@ -219,17 +219,24 @@ describe('hosted cart checkout', () => {
     await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large', currency: 'PLN' }));
   });
 
-  it('preselects the first base-currency price when unnamed one-time prices are ambiguous', async () => {
+  it.each([
+    { name: 'duplicate base-currency prices', slug: 'bag', id: bag, prices: products[bag].prices, expected: 'price-bag-small' },
+    { name: 'a one-time price in another currency listed before the base-currency prices', slug: 'bag', id: bag,
+      prices: [{ id: 'bag-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[bag].prices], expected: 'bag-eur' },
+    { name: 'a one-time price in another currency listed before a recurring base-currency price', slug: 'journal', id: journal,
+      prices: [{ id: 'journal-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }, ...products[journal].prices.slice(0, 1)], expected: 'journal-eur' },
+    { name: 'a recurring price listed before a one-time price', slug: 'journal', id: journal, prices: products[journal].prices, expected: 'price-journal-monthly' },
+  ])('preselects the first listed price without a named currency: $name', async ({ slug, id, prices, expected }) => {
     const bodies: unknown[] = [];
-    serve({ onSession: (body) => bodies.push(body) });
-    renderCheckoutRoutes('/checkout/bag');
+    serve({ onSession: (body) => bodies.push(body), overrides: { [id]: { prices } } });
+    renderCheckoutRoutes(`/checkout/${slug}`);
     await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
-    expect(within(screen.getByTestId('checkout-price-price-bag-small')).getByRole('radio')).toBeChecked();
+    expect(within(screen.getByTestId(`checkout-price-${expected}`)).getByRole('radio')).toBeChecked();
     expect(screen.queryByText(en.checkout.priceSelectionRequired)).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
-    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-small' }));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: expected }));
     expect(bodies[0]).not.toHaveProperty('currency');
   });
 
@@ -246,6 +253,29 @@ describe('hosted cart checkout', () => {
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(requests.some((request) => request.startsWith('POST'))).toBe(false);
+  });
+
+  it('hides delivery rates and offers a way back when the requested currency has no price', async () => {
+    serve({});
+    const location = window.location;
+    const assign = vi.fn();
+    const spy = vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
+    try {
+      renderCheckoutRoutes('/checkout/poster?currency=USD&code=CART');
+      await screen.findByRole('heading', { name: 'Poster' });
+      expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+      expect(screen.queryByText(/Courier/u)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Parcel locker/u)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
+      await userEvent.click(screen.getByTestId('checkout-currency-reset'));
+      expect(assign).toHaveBeenCalledOnce();
+      const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+      expect(url.pathname).toBe('/checkout/poster');
+      expect(url.searchParams.has('currency')).toBe(false);
+      expect(url.searchParams.get('code')).toBe('CART');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each((['single', 'cart'] as const).flatMap((page) => ['currency=', 'currency=EUR&currency=PLN'].map((query) => ({ page, query }))))('refuses an invalid currency on the cancelled-payment return of the $page page: $query', async ({ page, query }) => {

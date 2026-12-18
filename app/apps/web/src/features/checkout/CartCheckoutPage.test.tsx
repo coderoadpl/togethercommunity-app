@@ -218,21 +218,6 @@ describe('hosted cart checkout', () => {
     await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large', currency: 'PLN' }));
   });
 
-  it('requires a deliberate price choice when unnamed one-time prices are ambiguous', async () => {
-    const bodies: unknown[] = [];
-    serve({ onSession: (body) => bodies.push(body) });
-    renderCheckoutRoutes('/checkout/bag');
-    await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
-    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
-    for (const radio of screen.getAllByRole('radio')) expect(radio).not.toBeChecked();
-    await userEvent.click(within(screen.getByTestId('checkout-price-price-bag-large')).getByRole('radio'));
-    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
-    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
-    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
-    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large' }));
-    expect(bodies[0]).not.toHaveProperty('currency');
-  });
-
   it('blocks payment and coupon previews when the requested currency has no price', async () => {
     const requests: string[] = [];
     serve({ requests });

@@ -155,6 +155,8 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   BunnyTokenSigner: 'Media token-signing boundary with no persistence access.',
   CliAuthAdapter: 'CLI authentication transport boundary.',
   Clock: 'Time source with no persistence access.',
+  RateProviderHttpResponse: 'Outbound rate-provider response handle with no persistence access.',
+  RateProviderPort: 'Outbound rate-provider boundary with no persistence access.',
   HtmlToText: 'Pure HTML conversion with no persistence access.',
   MarketingWaiter: 'Pacing timer with no persistence access.',
   ContentHash: 'Hashing primitive with no persistence access.',

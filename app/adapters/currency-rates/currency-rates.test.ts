@@ -31,6 +31,21 @@ const published = (result: { ok: true; value: RatePublication } | { ok: false; e
   return result.value;
 };
 
+it.each([
+  ['NBP', createNbpRateProvider, nbpFixture],
+  ['ECB', createEcbRateProvider, ecbFixture],
+] as const)('returns an application error for a malformed normalized %s publication', async (_label, createProvider, fixture) => {
+  const publication = published(await createProvider(fetchReturning(response(200, fixture))).fetchPublication(NOW));
+  const result = normalizePublication({ ...publication, rates: [] });
+  expect(result.ok).toBe(false);
+  if (result.ok) throw new Error('expected normalization refusal');
+  expect(result.error.code).toBe('validation');
+  expect(result.error.kind).toBe('malformed_publication');
+  expect(result.error.message).toEqual(expect.any(String));
+  expect(result.error.message.length).toBeGreaterThan(0);
+  expect(result.error.message).toBe('Publication is malformed');
+});
+
 describe('bounded rate transport', () => {
   it('disables redirects and keeps the ten-second deadline active through body consumption', async () => {
     const deadline = new AbortController();

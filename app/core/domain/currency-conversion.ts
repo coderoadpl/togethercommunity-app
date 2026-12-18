@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { validation, type AppError } from './errors.js';
 import { SUPPORTED_CURRENCIES } from './product.js';
 import { err, ok, type Result } from './result.js';
 
@@ -84,7 +85,7 @@ export const conversionProvenanceSchema = z.object({
 
 type ConversionProvenance = z.infer<typeof conversionProvenanceSchema>;
 
-type ConversionRefusal =
+type ConversionRefusal = AppError & (
   | { kind: 'unsupported_currency'; currency: string }
   | { kind: 'equal_currencies'; currency: string }
   | { kind: 'rate_direction_mismatch' }
@@ -95,9 +96,13 @@ type ConversionRefusal =
   | { kind: 'non_positive_rate' }
   | { kind: 'invalid_effective_date' }
   | { kind: 'result_below_one_minor_unit' }
-  | { kind: 'result_above_maximum'; maximum: bigint };
+  | { kind: 'result_above_maximum'; maximum: bigint }
+);
 
-type PublicationNormalizationError = { kind: 'malformed_publication' };
+type PublicationNormalizationError = AppError & { kind: 'malformed_publication' };
+
+const refusal = <const T extends { kind: string }>(message: string, data: T): AppError & T =>
+  ({ ...validation(message), ...data });
 
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const MAX_MARKUP_BPS = 10_000n;
@@ -137,28 +142,42 @@ const targetAmountAfterRounding = (numerator: bigint, denominator: bigint, round
 };
 
 export const convertPrice = (input: ConversionInput): Result<ConversionResult, ConversionRefusal> => {
-  if (!isSupportedCurrency(input.sourceCurrency)) return err({ kind: 'unsupported_currency', currency: input.sourceCurrency });
-  if (!isSupportedCurrency(input.targetCurrency)) return err({ kind: 'unsupported_currency', currency: input.targetCurrency });
-  if (input.sourceCurrency === input.targetCurrency) return err({ kind: 'equal_currencies', currency: input.sourceCurrency });
-  if (input.rateBaseCurrency !== input.sourceCurrency || input.rateQuoteCurrency !== input.targetCurrency) {
-    return err({ kind: 'rate_direction_mismatch' });
+  if (!isSupportedCurrency(input.sourceCurrency)) {
+    return err(refusal('Source currency is unsupported', { kind: 'unsupported_currency', currency: input.sourceCurrency }));
   }
-  if (input.sourceAmountMinor < 0n) return err({ kind: 'negative_amount' });
-  if (input.sourceAmountMinor === 0n) return err({ kind: 'zero_amount' });
-  if (input.markupBps !== undefined && input.markupBps < 0n) return err({ kind: 'negative_markup' });
+  if (!isSupportedCurrency(input.targetCurrency)) {
+    return err(refusal('Target currency is unsupported', { kind: 'unsupported_currency', currency: input.targetCurrency }));
+  }
+  if (input.sourceCurrency === input.targetCurrency) {
+    return err(refusal('Source and target currencies must differ', { kind: 'equal_currencies', currency: input.sourceCurrency }));
+  }
+  if (input.rateBaseCurrency !== input.sourceCurrency || input.rateQuoteCurrency !== input.targetCurrency) {
+    return err(refusal('Rate direction does not match the conversion', { kind: 'rate_direction_mismatch' }));
+  }
+  if (input.sourceAmountMinor < 0n) return err(refusal('Source amount must not be negative', { kind: 'negative_amount' }));
+  if (input.sourceAmountMinor === 0n) return err(refusal('Source amount must be greater than zero', { kind: 'zero_amount' }));
+  if (input.markupBps !== undefined && input.markupBps < 0n) {
+    return err(refusal('Markup must not be negative', { kind: 'negative_markup' }));
+  }
   const markupBps = input.markupBps ?? 0n;
-  if (markupBps > MAX_MARKUP_BPS) return err({ kind: 'markup_too_large' });
-  if (input.rateNumerator <= 0n || input.rateDenominator <= 0n) return err({ kind: 'non_positive_rate' });
-  if (!isRealCalendarDate(input.rateEffectiveDate)) return err({ kind: 'invalid_effective_date' });
+  if (markupBps > MAX_MARKUP_BPS) return err(refusal('Markup exceeds the allowed maximum', { kind: 'markup_too_large' }));
+  if (input.rateNumerator <= 0n || input.rateDenominator <= 0n) {
+    return err(refusal('Rate numerator and denominator must be positive', { kind: 'non_positive_rate' }));
+  }
+  if (!isRealCalendarDate(input.rateEffectiveDate)) {
+    return err(refusal('Rate effective date is invalid', { kind: 'invalid_effective_date' }));
+  }
 
   const roundingMode = input.roundingMode ?? 'cent';
   const numerator = input.sourceAmountMinor * input.rateNumerator * (10_000n + markupBps);
   const denominator = input.rateDenominator * 10_000n;
   const centAmount = roundedHalfUp(numerator, denominator);
-  if (centAmount < 1n) return err({ kind: 'result_below_one_minor_unit' });
+  if (centAmount < 1n) return err(refusal('Rounded result is below one minor unit', { kind: 'result_below_one_minor_unit' }));
   const targetAmountMinor = targetAmountAfterRounding(numerator, denominator, roundingMode);
-  if (targetAmountMinor < 1n) return err({ kind: 'result_below_one_minor_unit' });
-  if (targetAmountMinor > MAX_MINOR_AMOUNT) return err({ kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT });
+  if (targetAmountMinor < 1n) return err(refusal('Rounded result is below one minor unit', { kind: 'result_below_one_minor_unit' }));
+  if (targetAmountMinor > MAX_MINOR_AMOUNT) {
+    return err(refusal('Rounded result exceeds the allowed maximum', { kind: 'result_above_maximum', maximum: MAX_MINOR_AMOUNT }));
+  }
 
   const parsed = conversionProvenanceSchema.safeParse({
     sourceAmountMinor: input.sourceAmountMinor.toString(),
@@ -174,7 +193,7 @@ export const convertPrice = (input: ConversionInput): Result<ConversionResult, C
     markupBps: markupBps.toString(),
     roundingMode,
   });
-  if (!parsed.success) return err({ kind: 'invalid_effective_date' });
+  if (!parsed.success) return err(refusal('Rate effective date is invalid', { kind: 'invalid_effective_date' }));
   return ok({ targetAmountMinor, provenance: parsed.data });
 };
 
@@ -198,7 +217,7 @@ const multiply = (left: Rational, right: Rational): Rational =>
 const rateKey = (baseCurrency: string, quoteCurrency: string): string => `${baseCurrency}:${quoteCurrency}`;
 
 const malformedPublication = (): Result<DirectedRate[], PublicationNormalizationError> =>
-  err({ kind: 'malformed_publication' });
+  err(refusal('Publication is malformed', { kind: 'malformed_publication' }));
 
 const fitsSignedBigint = (rate: Rational): boolean =>
   rate.numerator <= MAX_SIGNED_BIGINT && rate.denominator <= MAX_SIGNED_BIGINT;

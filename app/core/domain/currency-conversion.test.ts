@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import type { AppError } from './errors.js';
+
 import {
   conversionProvenanceSchema,
   convertPrice,
@@ -24,6 +26,23 @@ const inputWith = (overrides: Partial<ConversionInput> = {}): ConversionInput =>
   ...overrides,
 });
 
+const expectConversionRefusal = (
+  result: ReturnType<typeof convertPrice>,
+  expectedKind: string,
+  expected: object = {},
+  exactMessage?: string,
+): void => {
+  expect(result.ok).toBe(false);
+  if (result.ok) throw new Error('expected conversion refusal');
+  const applicationError: AppError = result.error;
+  expect(applicationError.code).toBe('validation');
+  expect(result.error.kind).toBe(expectedKind);
+  expect(result.error.message).toEqual(expect.any(String));
+  expect(result.error.message.length).toBeGreaterThan(0);
+  expect(result.error).toMatchObject(expected);
+  if (exactMessage !== undefined) expect(result.error.message).toBe(exactMessage);
+};
+
 const resultAmount = (input: ConversionInput): bigint => {
   const result = convertPrice(input);
   expect(result.ok).toBe(true);
@@ -36,6 +55,20 @@ const normalizedRates = (publication: RatePublication): DirectedRate[] => {
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error(result.error.kind);
   return result.value;
+};
+
+const expectPublicationRefusal = (
+  result: ReturnType<typeof normalizePublication>,
+  exactMessage?: string,
+): void => {
+  expect(result.ok).toBe(false);
+  if (result.ok) throw new Error('expected publication refusal');
+  const applicationError: AppError = result.error;
+  expect(applicationError.code).toBe('validation');
+  expect(result.error.kind).toBe('malformed_publication');
+  expect(result.error.message).toEqual(expect.any(String));
+  expect(result.error.message.length).toBeGreaterThan(0);
+  if (exactMessage !== undefined) expect(result.error.message).toBe(exactMessage);
 };
 
 const nbpPublication: RatePublication = {
@@ -72,12 +105,17 @@ describe('convertPrice', () => {
 
   it('rounds a cent tie upward and keeps an odd denominator exact', () => {
     expect(resultAmount(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 2n }))).toBe(1n);
-    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 3n }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+    expectConversionRefusal(
+      convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 3n })),
+      'result_below_one_minor_unit',
+      {},
+      'Rounded result is below one minor unit',
+    );
   });
 
   it('refuses a whole-price result below one minor unit', () => {
-    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, roundingMode: 'whole' }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
-    expect(convertPrice(inputWith({ sourceAmountMinor: 49n, roundingMode: 'whole' }))).toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+    expectConversionRefusal(convertPrice(inputWith({ sourceAmountMinor: 1n, roundingMode: 'whole' })), 'result_below_one_minor_unit');
+    expectConversionRefusal(convertPrice(inputWith({ sourceAmountMinor: 49n, roundingMode: 'whole' })), 'result_below_one_minor_unit');
     expect(resultAmount(inputWith({ sourceAmountMinor: 50n, roundingMode: 'whole' }))).toBe(100n);
   });
 
@@ -94,7 +132,10 @@ describe('convertPrice', () => {
     if (eurToUsd === undefined || usdToEur === undefined) throw new Error('expected cross rates');
     expect(resultAmount(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', sourceAmountMinor: 41587n, rateBaseCurrency: eurToUsd.baseCurrency, rateQuoteCurrency: eurToUsd.quoteCurrency, rateNumerator: eurToUsd.numerator, rateDenominator: eurToUsd.denominator }))).toBe(44504n);
     expect(resultAmount(inputWith({ sourceCurrency: 'USD', targetCurrency: 'EUR', sourceAmountMinor: 44504n, rateBaseCurrency: usdToEur.baseCurrency, rateQuoteCurrency: usdToEur.quoteCurrency, rateNumerator: usdToEur.numerator, rateDenominator: usdToEur.denominator }))).toBe(41587n);
-    expect(convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', rateBaseCurrency: usdToEur.baseCurrency, rateQuoteCurrency: usdToEur.quoteCurrency, rateNumerator: usdToEur.numerator, rateDenominator: usdToEur.denominator }))).toEqual({ ok: false, error: { kind: 'rate_direction_mismatch' } });
+    expectConversionRefusal(
+      convertPrice(inputWith({ sourceCurrency: 'EUR', targetCurrency: 'USD', rateBaseCurrency: usdToEur.baseCurrency, rateQuoteCurrency: usdToEur.quoteCurrency, rateNumerator: usdToEur.numerator, rateDenominator: usdToEur.denominator })),
+      'rate_direction_mismatch',
+    );
   });
 
   it('converts an ECB cross-rate with independently derived amounts', () => {
@@ -155,12 +196,23 @@ describe('convertPrice', () => {
     [{ rateEffectiveDate: '2026-02-30' }, { kind: 'invalid_effective_date' }],
     [{ sourceAmountMinor: 2_147_483_648n }, { kind: 'result_above_maximum', maximum: 2_147_483_647n }],
   ] as const)('returns a typed refusal for invalid input', (overrides, error) => {
-    expect(convertPrice(inputWith(overrides))).toEqual({ ok: false, error });
+    expectConversionRefusal(convertPrice(inputWith(overrides)), error.kind, error);
+  });
+
+  it('keeps the typed maximum outside application error details', () => {
+    const result = convertPrice(inputWith({ sourceAmountMinor: 2_147_483_648n }));
+    expectConversionRefusal(result, 'result_above_maximum');
+    if (result.ok || result.error.kind !== 'result_above_maximum') throw new Error('expected maximum refusal');
+    const maximum: bigint = result.error.maximum;
+    expect(maximum).toBe(2_147_483_647n);
+    expect(result.error).not.toHaveProperty('details');
   });
 
   it('refuses a positive source amount whose converted result is below one minor unit', () => {
-    expect(convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 100n })))
-      .toEqual({ ok: false, error: { kind: 'result_below_one_minor_unit' } });
+    expectConversionRefusal(
+      convertPrice(inputWith({ sourceAmountMinor: 1n, rateNumerator: 1n, rateDenominator: 100n })),
+      'result_below_one_minor_unit',
+    );
   });
 
   it('round-trips provenance through JSON with decimal strings', () => {
@@ -230,30 +282,30 @@ describe('normalizePublication', () => {
   ];
 
   it.each(malformedCases)('refuses a %s publication', (_label, rates) => {
-    expect(normalizePublication({ ...nbpPublication, rates })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, rates }), 'Publication is malformed');
   });
 
   it('refuses implausible rates and rates that exceed signed bigint bounds after reduction', () => {
-    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 100n }, nbpRates[1]] })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
-    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 9_223_372_036_854_775_808n, denominator: 2_000_000_000_000_000_001n }, nbpRates[1]] })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 100n }, nbpRates[1]] }));
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 9_223_372_036_854_775_808n, denominator: 2_000_000_000_000_000_001n }, nbpRates[1]] }));
     const ecbRates = normalizedRates(ecbPublication).filter((rate) => rate.derivation === 'direct');
     const pln = ecbRates.find((rate) => rate.quoteCurrency === 'PLN');
     const usd = ecbRates.find((rate) => rate.quoteCurrency === 'USD');
     if (pln === undefined || usd === undefined) throw new Error('expected published legs');
-    expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 44504n, denominator: 100n }, usd] }).ok).toBe(false);
-    expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 1n, denominator: 1n }, { ...usd, numerator: 2n, denominator: 1n }] }).ok).toBe(false);
+    expectPublicationRefusal(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 44504n, denominator: 100n }, usd] }));
+    expectPublicationRefusal(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 1n, denominator: 1n }, { ...usd, numerator: 2n, denominator: 1n }] }));
     for (const [plnPerEur, plnPerUsd] of [[1n, 1n], [10n, 10n], [1n, 2n], [2n, 1n]] as const) {
       expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: plnPerEur, denominator: 1n }, { ...nbpRates[1], numerator: plnPerUsd, denominator: 1n }] }).ok).toBe(true);
     }
     for (const [plnNumerator, usdNumerator, usdDenominator] of [[1n, 1n, 1n], [10n, 1n, 1n], [1n, 1n, 2n], [2n, 2n, 1n]] as const) {
       expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: plnNumerator, denominator: 1n }, { ...usd, numerator: usdNumerator, denominator: usdDenominator }] }).ok).toBe(true);
     }
-    expect(normalizePublication({ ...nbpPublication, effectiveDate: '2026-02-30' }).ok).toBe(false);
-    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 1_000_000n }, nbpRates[1]] }).ok).toBe(false);
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, effectiveDate: '2026-02-30' }));
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 1_000_000n }, nbpRates[1]] }));
     const maximum = 9_223_372_036_854_775_807n;
     const largeLeg = { numerator: maximum, denominator: maximum - 1n };
     expect(normalizePublication({ ...nbpPublication, rates: nbpRates.map((rate) => ({ ...rate, ...largeLeg })) }).ok).toBe(true);
-    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], ...largeLeg }, { ...nbpRates[1], numerator: maximum - 2n, denominator: maximum - 3n }] }).ok).toBe(false);
+    expectPublicationRefusal(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], ...largeLeg }, { ...nbpRates[1], numerator: maximum - 2n, denominator: maximum - 3n }] }));
   });
 });
 

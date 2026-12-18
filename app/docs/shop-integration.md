@@ -947,7 +947,8 @@ checkout request.
 
 9. If the paid order must be refunded, preview the provider remainder first,
    then confirm the irreversible operation with the displayed EUR remainder.
-   Use a stable request key for automation:
+   For EUR, convert `data.remainderCents` to a decimal amount before passing
+   `--remainder` (`4500` means `45.00`). Use a stable request key for automation:
 
    ```bash
    pnpm --silent run cli --json --tenant <workspace> order refund-preview <order-id>

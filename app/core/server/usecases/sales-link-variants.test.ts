@@ -87,7 +87,7 @@ it('advertises only supported currencies that resolve both base and selected pro
   const selections = [{ productId: 'black', variantProductId: 'white' }];
   const result = await getPublicSalesLink('workspace', h.link.slug, h.deps, selections);
   expect(result).toMatchObject({ ok: true, value: { currencies: ['PLN'] } });
-  h.prices.push({ ...blackPrice, id: 'black-eur', currency: 'EUR' });
+  h.prices.push({ ...blackPrice, id: 'black-eur', currency: 'EUR' }, { ...blackPrice, id: 'black-gbp', currency: 'GBP' });
   const available = await getPublicSalesLink('workspace', h.link.slug, h.deps, selections);
   expect(available).toMatchObject({ ok: true, value: { currencies: ['PLN', 'EUR'] } });
   for (const currency of ['PLN', 'EUR'] as const) {

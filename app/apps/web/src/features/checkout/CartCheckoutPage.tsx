@@ -621,6 +621,7 @@ const CartCheckout = () => {
   const [initialLines] = useState(() => parseCartLinesParam(new URLSearchParams(window.location.search).get(CART_LINES_PARAM)));
   const productIds = useMemo(() => initialLines?.map((line) => line.productId) ?? [], [initialLines]);
 
+  if (!currencyParameterSchema.safeParse(new URLSearchParams(window.location.search).getAll('currency')).success) return <CartNotice title={t.checkout.cartInvalidTitle} body={t.checkout.invalidCurrency} />;
   if (status === 'cancelled') {
     return <CartCancelled onRetry={() => {
       const search = new URLSearchParams(window.location.search);
@@ -637,7 +638,6 @@ const CartCheckout = () => {
     }} />;
   }
 
-  if (!currencyParameterSchema.safeParse(new URLSearchParams(window.location.search).getAll('currency')).success) return <CartNotice title={t.checkout.cartInvalidTitle} body={t.checkout.invalidCurrency} />;
   if (initialLines === null) return <CartNotice title={t.checkout.cartInvalidTitle} body={t.checkout.cartInvalidBody} />;
 
   return <CartOffers productIds={productIds} loaded={[]} render={(offers) => <CartCheckoutForm initialLines={initialLines} offers={offers} />} />;

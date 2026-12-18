@@ -249,13 +249,13 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const currencySwitch = currencyPrices.length > 1 && (salesLinkSlug !== undefined ||
     (oneTimePrices.length === product?.prices.length && currencyPrices.length === oneTimePrices.length));
   const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
-  const defaultPrice = requestedCurrency !== undefined || oneTimePrices.length === product?.prices.length
+  const unnamedDefaultPrice = product?.prices.find((price) => price.currency === product.currency) ?? product?.prices[0];
+  const defaultPrice = requestedCurrency !== undefined
     ? defaultResolution.kind === 'selected' ? defaultResolution.price : undefined
-    : product?.prices[0];
+    : defaultResolution.kind === 'selected' && oneTimePrices.length === product?.prices.length ? defaultResolution.price : unnamedDefaultPrice;
   const chosenPrice = product?.prices.find((price) => price.id === selectedPriceId);
   const selectedPrice = (chosenPrice !== undefined && (requestedCurrency === undefined || chosenPrice.currency === requestedCurrency) ? chosenPrice : defaultPrice) ?? null;
-  const priceBlocked = salesLinkSlug === undefined && selectedPrice === null &&
-    (requestedCurrency !== undefined || defaultResolution.kind === 'ambiguous');
+  const priceBlocked = salesLinkSlug === undefined && requestedCurrency !== undefined && selectedPrice === null;
   const priceBlockedReason = !priceBlocked ? null : defaultResolution.kind === 'ambiguous' ? t.checkout.priceSelectionRequired : t.checkout.currencyUnavailable;
   const priceOptions = requestedCurrency !== undefined && oneTimePrices.length === product?.prices.length
     ? oneTimePrices.filter((price) => price.currency === requestedCurrency) : product?.prices ?? [];
@@ -438,7 +438,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     footer: socialFooter,
   } as const;
 
-  if (!currencyQuery.success && !statusPage) return <FocusCard {...frame} eyebrow={t.checkout.orderEyebrow}><Alert severity="error">{t.checkout.invalidCurrency}</Alert></FocusCard>;
+  if (!currencyQuery.success && checkoutStatus !== 'success') return <FocusCard {...frame} eyebrow={t.checkout.orderEyebrow}><Alert severity="error">{t.checkout.invalidCurrency}</Alert></FocusCard>;
 
   if (checkoutStatus === 'success') {
     const subscriptionSuccess = new URLSearchParams(window.location.search).get('purchase_kind') === 'subscription';
@@ -666,7 +666,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
           : couponResolving ? t.checkout.payBlockedCoupon
             : testModeFreeOrder ? t.checkout.testModeCouponBlocked
               : null;
-  const payLabel = soldOut ? t.checkout.soldOut
+  const payLabel = priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
+    : soldOut ? t.checkout.soldOut
     : payableCents === 0 ? pending ? t.checkout.freePending : t.checkout.freeOrderIdle
       : stripeConfigured ? checkoutSession.isPending || lockerHold.holding ? t.checkout.payPending : t.checkout.goToPayment({ price: formattedPayable })
         : simulatePurchase.isPending || lockerHold.holding ? t.checkout.submitPending : t.checkout.payIdle({ price: formattedPayable });
@@ -736,7 +737,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             })() : null}
             <CheckoutSummaryRow
               items={t.checkout.itemCount({ count: bundle?.lines.length ?? 1 })}
-              total={formatOfferPrice(payableCents, selectedCurrency, language, t.common.free)}
+              total={priceBlocked ? '—' : formatOfferPrice(payableCents, selectedCurrency, language, t.common.free)}
               detailsLabel={t.checkout.summaryDetails}
               detailsShortLabel={t.checkout.summaryDetailsShort}
             >
@@ -755,7 +756,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                   {product.vatRate == null ? null : (
                     <Typography variant="body2" color="text.secondary">{t.salesLinks.vatRate}: {product.vatRate === 'exempt' ? t.salesLinks.exempt : `${product.vatRate}%`}{product.vatExemptionBasis ? ` · ${product.vatExemptionBasis}` : ''}</Typography>
                   )}
-                  <CheckoutPriceBreakdown {...priceBreakdown} />
+                  {priceBlocked ? null : <CheckoutPriceBreakdown {...priceBreakdown} />}
                 </Stack>
               ) : (
                 <Stack useFlexGap spacing="1rem">
@@ -799,6 +800,10 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                 onChange={(event) => {
                   const params = new URLSearchParams(window.location.search);
                   params.set('currency', event.target.value);
+                  if (salesLinkSlug !== undefined) {
+                    params.delete(SALES_LINK_VARIANT_PARAM);
+                    for (const selection of variantSelections) params.append(SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(selection));
+                  }
                   window.location.assign(`${window.location.pathname}?${params.toString()}`);
                 }}
               >

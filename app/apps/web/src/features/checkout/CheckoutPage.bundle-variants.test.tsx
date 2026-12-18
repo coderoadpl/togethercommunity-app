@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { en } from '../../i18n/en.js';
 import { formatPrice } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
@@ -25,7 +25,7 @@ const renderOffer = () => {
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/offer/stand-offer'] }) });
   return renderWithProviders(<RouterProvider router={router} />);
 };
-const serve = (data = offer) => server.use(http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data })));
+const serve = (data: Record<string, unknown> = offer) => server.use(http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data })));
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/offer/stand-offer?utm_source=newsletter&checkout=together');
@@ -199,4 +199,31 @@ it('retains all variant parameters on both cancellation retry paths', async () =
   await userEvent.click(await screen.findByRole('button', { name: en.checkout.retry }));
   expect(window.location.search).toBe('?checkout=together&variant=black.white');
   expect(await screen.findByRole('navigation', { name: 'Variant: Printed stand' })).toBeVisible();
+});
+
+it.each(['currency=', 'currency=EUR&currency=PLN'])('refuses an invalid currency on the cancelled-payment return: %s', async (query) => {
+  window.history.replaceState(null, '', `/offer/stand-offer?status=cancelled&variant=black.white&${query}`);
+  renderOffer();
+  expect(await screen.findByText(en.checkout.invalidCurrency)).toBeVisible();
+  expect(screen.queryByRole('link', { name: en.checkout.retry })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: en.checkout.retry })).not.toBeInTheDocument();
+});
+
+it('carries only the effective variant pairs when the currency is switched', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&variant=black.white&variant=guide.guide-v2');
+  serve({ ...offer, lines: [{ ...line, productId: 'white' }, offer.lines[1]], currencies: ['PLN', 'EUR'], prices: [{ currency: 'PLN', totalCents: 2460 }, { currency: 'EUR', totalCents: 1000 }] });
+  const location = window.location;
+  const assign = vi.fn();
+  const spy = vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
+  try {
+    renderOffer();
+    const currencies = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    await userEvent.click(within(currencies).getByRole('radio', { name: /EUR/u }));
+    expect(assign).toHaveBeenCalledOnce();
+    const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+    expect(url.searchParams.getAll('variant')).toEqual(['black.white']);
+    expect(url.searchParams.get('currency')).toBe('EUR');
+  } finally {
+    spy.mockRestore();
+  }
 });

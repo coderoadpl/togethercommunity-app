@@ -202,6 +202,7 @@ describe('hosted cart checkout', () => {
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
     await waitFor(() => expect(coupons[0]).toMatchObject({ currency: 'EUR', couponCode: 'CART' }));
     await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(450)));
+    expect(await screen.findByText(en.checkout.omnibusLowest({ price: eur(500) }))).toBeVisible();
   });
 
   it('requires an explicit choice among duplicate prices in the requested currency', async () => {
@@ -218,18 +219,17 @@ describe('hosted cart checkout', () => {
     await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large', currency: 'PLN' }));
   });
 
-  it('requires a deliberate price choice when unnamed one-time prices are ambiguous', async () => {
+  it('preselects the first base-currency price when unnamed one-time prices are ambiguous', async () => {
     const bodies: unknown[] = [];
     serve({ onSession: (body) => bodies.push(body) });
     renderCheckoutRoutes('/checkout/bag');
     await screen.findByRole('radiogroup', { name: en.checkout.priceChoiceLabel });
-    expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
-    for (const radio of screen.getAllByRole('radio')) expect(radio).not.toBeChecked();
-    await userEvent.click(within(screen.getByTestId('checkout-price-price-bag-large')).getByRole('radio'));
+    expect(within(screen.getByTestId('checkout-price-price-bag-small')).getByRole('radio')).toBeChecked();
+    expect(screen.queryByText(en.checkout.priceSelectionRequired)).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
-    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-large' }));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ priceId: 'price-bag-small' }));
     expect(bodies[0]).not.toHaveProperty('currency');
   });
 
@@ -240,7 +240,21 @@ describe('hosted cart checkout', () => {
     await screen.findByRole('heading', { name: 'E-book' });
     expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
     expect(screen.getByText('No price is available in the requested currency. Choose another currency.')).toBeVisible();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(en.checkout.currencyChoiceLabel);
+    expect(screen.queryByText(en.common.free)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await new Promise((resolve) => setTimeout(resolve, 400));
     expect(requests.some((request) => request.startsWith('POST'))).toBe(false);
+  });
+
+  it.each((['single', 'cart'] as const).flatMap((page) => ['currency=', 'currency=EUR&currency=PLN'].map((query) => ({ page, query }))))('refuses an invalid currency on the cancelled-payment return of the $page page: $query', async ({ page, query }) => {
+    serve();
+    const path = page === 'single' ? '/checkout/ebook?status=cancelled' : `${HOSTED_CART_PATH}?lines=${ebook}.1&status=cancelled`;
+    renderCheckoutRoutes(`${path}&${query}`);
+    expect(await screen.findByText(en.checkout.invalidCurrency)).toBeVisible();
+    expect(screen.queryByRole('link', { name: en.checkout.retry })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: en.checkout.retry })).not.toBeInTheDocument();
   });
 
   it('keeps the query and submitted currency aligned when selecting a recurring plan', async () => {

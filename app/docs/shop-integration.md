@@ -660,11 +660,13 @@ never discounted. Per-unit coupons are one-time only. The answer's
 `breakdown.discountCents` is the actual amount for the submitted cart, so the
 hosted buyer preview can render the same result in English or Polish.
 
-A successful checkout records the aggregate original amount and discount, not a
-per-line eligibility allocation. `allocatePaidOrderLineGross` continues to
-allocate the paid product total proportionally across stored product lines,
-excluding shipping; it does not consult the coupon scope or per-unit formula.
-No schema change was made to add an exact per-line discount field.
+A per-unit checkout records each discounted product line's `discountCents` in
+the checkout snapshot and paid order, using the same calculation as the aggregate
+discount. `allocatePaidOrderLineGross` allocates the paid product total over each
+stored product gross total minus its recorded discount, never below zero;
+shipping keeps its original gross amount. Lines without a discount omit the
+field. Orders without recorded line discounts keep the original proportional
+allocation, including older orders and whole-order coupons.
 
 The cart answers with the same error envelope as the other routes:
 

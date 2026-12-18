@@ -37,6 +37,10 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return plain(t.couponPercentOff({ percent: sentence.percent }));
     case 'amount-off':
       return plain(t.couponAmountOff({ amount: format.amount(sentence.amountMinor, sentence.currency), currency: sentence.currency }));
+    case 'per-unit-off':
+      return plain(t.couponPerUnitOff({ amount: format.amount(sentence.amountMinor, sentence.currency), currency: sentence.currency }));
+    case 'free-per-unit':
+      return plain(t.couponFreePerUnit);
     case 'products-total':
       return plain(t.couponProductsTotal);
     case 'purchase-kinds':
@@ -49,7 +53,7 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return plain(t.couponScopeAll);
     case 'scope-products':
       return {
-        text: (products = '') => t.couponScopeProducts({ products, count: sentence.products.length }),
+        text: (products = '') => sentence.perUnit === true ? t.couponScopePerUnitProducts({ products }) : t.couponScopeProducts({ products, count: sentence.products.length }),
         parts: [{ kind: 'products', products: sentence.products }],
       };
     case 'total-limit':

@@ -1144,7 +1144,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps, undefined, undefined, validated.value.lineDiscounts);
           if (!captured.ok) return respond(captured);
           const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);

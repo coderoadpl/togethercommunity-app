@@ -12410,6 +12410,23 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
+it('stores per-unit line discounts through simulated coupon payment', async () => {
+  const h = simulatedBundleApp('first-only');
+  if (h.base.coupons === undefined) throw new Error('Missing coupon repository');
+  const existing = await h.base.coupons.findByCode(acme.id, 'BUNDLE');
+  if (existing === null) throw new Error('Missing coupon');
+  const coupon = couponSchema.parse({ ...existing, kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['print'], mode: 'per_unit' } });
+  h.base.coupons.findByCode = async () => coupon;
+  h.base.coupons.findById = async () => coupon;
+  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test', couponCode: 'BUNDLE' });
+  expect(response.status).toBe(200);
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ amountCents: 1630, discountCents: 500 });
+  expect(h.orders[0]?.lines?.map((line) => line.discountCents)).toEqual([500, undefined]);
+  expect([...h.snapshots.values()][0]?.lines).toEqual(h.orders[0]?.lines);
+  expect(h.orders[0]?.lines?.[1]).not.toHaveProperty('discountCents');
+});
+
 const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
   const h = simulatedBundleApp(couponScope, couponPercent);
   const print = h.products.find((item) => item.id === 'print');
@@ -12779,7 +12796,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
+  const cartApp = (options: { perUnitAmount?: number; couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -12818,7 +12835,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
     const orders = installCheckoutOrderStore(base);
-    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
+    const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', ...(options.perUnitAmount === undefined ? { kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' } } : { kind: 'amount', value: options.perUnitAmount, currency: 'PLN', scope: { kind: 'products', productIds: [mug], mode: 'per_unit' } }), appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };
     const couponSessions = new Map<string, CouponCheckoutSession>();
@@ -12904,6 +12921,18 @@ describe('cart checkout over the public checkout routes', () => {
       breakdown: { couponId: 'coupon', code: 'CART', originalCents: 9500, discountCents: 950, finalCents: 8550, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     });
+  });
+
+  it.each([1000, 4000])('previews the actual eligible unit discount in a mixed cart (value %i)', async (perUnitAmount) => {
+    const h = cartApp({ perUnitAmount });
+    const response = await h.post(API_PATHS.couponCheckoutValidation, { lines: [{ productId: poster, quantity: 1 }, { productId: mug, quantity: 3 }], couponCode: 'CART' });
+    const discountCents = Math.min(perUnitAmount, 2500) * 3;
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({
+      breakdown: { couponId: 'coupon', code: 'CART', originalCents: 11000, discountCents, finalCents: 11000 - discountCents, lowestPriceLast30DaysCents: 11000, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    });
+    expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
   it('returns the buyer to the hosted cart page with its lines after a cancelled payment', async () => {

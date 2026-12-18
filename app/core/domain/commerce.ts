@@ -136,6 +136,7 @@ export const orderLineSchema = z.object({
   productType: orderLineTypeSchema,
   quantity: z.number().int().min(1).optional(),
   grossCents: z.number().int().nonnegative(),
+  discountCents: z.number().int().nonnegative().optional(),
   netCents: z.number().int().nonnegative(),
   vatRate: productVatRateSchema.nullable(),
   vatCents: z.number().int().nonnegative(),
@@ -173,11 +174,12 @@ export const productLines = <T extends { productType: OrderLineType }>(lines: re
   lines.filter((line) => !isShippingLine(line));
 
 export const allocatePaidOrderLineGross = (
-  lines: { grossCents: number; productType: OrderLineType }[],
+  lines: { grossCents: number; discountCents?: number | undefined; productType: OrderLineType }[],
   amountCents: number,
 ): number[] => {
   const shippingCents = lines.filter(isShippingLine).reduce((sum, line) => sum + line.grossCents, 0);
-  const allocated = allocateOrderLineGross(productLines(lines), Math.max(0, amountCents - shippingCents));
+  const weights = productLines(lines).map((line) => ({ grossCents: Math.max(0, line.grossCents - (line.discountCents ?? 0)) }));
+  const allocated = allocateOrderLineGross(weights, Math.max(0, amountCents - shippingCents));
   let index = 0;
   return lines.map((line) => isShippingLine(line) ? line.grossCents : allocated[index++] ?? 0);
 };

@@ -1623,6 +1623,7 @@ export interface PaymentProvider {
     recurringInterval?: 'month' | 'year';
     checkoutConsentCaptureId?: string;
     promotionCodeId?: string;
+    perUnitCoupon?: { couponId: string; code: string; discountCents: number; redeemBy: string };
     couponCheckoutSessionId?: string;
     expiresAt?: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;

@@ -115,6 +115,12 @@ shipping-settings write by that release erases the gate permanently. This
 application-only JSON change needs a coordinated **window**, not an additive-safe
 mixed-version rollout; there is no SQL migration or release-class registry entry.
 Disable gated rates before rollback and retain their configuration separately.
+The anonymous parcel-locker lookup is unavailable when all active locker rates are
+coupon-gated, so it returns the same not-found answer and does not call the
+carrier directory; after entering a valid unlock code, the buyer can still type
+a locker code and checkout validates the chosen point at the final selection
+check, but the public lookup does not receive the applied code and therefore
+does not provide carrier lookup details for that gated-only case.
 
 Payment-time attribution is unchanged: `couponStillAttributable` checks validity
 again using the checkout start time for dates and current status/redemption

@@ -150,9 +150,11 @@ The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
 pay button. When the checkout offers exactly one delivery option, that option
-is selected when the section renders; with two or more options none is
-selected until the buyer chooses one, and a choice the buyer already made stays
-selected while it is still offered. Preselecting a parcel locker option opens
+is selected when the section renders; with two or more options none is selected
+until the buyer chooses one. If a valid code adds another option, the previously
+effective public option remains selected while it is still offered. When an
+unlock is lost, automatic selection of another delivery option is switched off
+for every buyer; the buyer must choose again. Preselecting a parcel locker option opens
 nothing and loads no vendor code: the map still loads only when the buyer opens
 the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the

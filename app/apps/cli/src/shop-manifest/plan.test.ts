@@ -10,7 +10,7 @@ describe('shop plan', () => {
   it('plans a new catalogue read-only and hides settings values', async () => {
     const { api, state } = createManifestFake();
     const result = await planManifest(manifestFixture, () => api);
-    expect(result).toMatchObject({ ok: true, value: { shops: [{ workspace: 'acme', settings: { change: ['invoiceSellerName'] }, products: [{ slug: 'paperback', product: 'create', price: 'add', stock: 'enable', cover: 'update', publication: 'publish', desiredOnHand: 20, desiredPrice: { amountCents: 4900, currency: 'PLN' } }] }] } });
+    expect(result).toMatchObject({ ok: true, value: { shops: [{ workspace: 'acme', settings: { change: ['invoiceSellerName'] }, products: [{ slug: 'paperback', product: 'create', price: 'add', stock: 'enable', cover: 'update', publication: 'publish', desiredOnHand: 20, desiredPrice: { amountCents: 4900, currency: 'PLN' }, desiredPrices: [{ amountCents: 4900, currency: 'PLN' }] }] }] } });
     expect(state.requests.every((request) => request.startsWith('GET '))).toBe(true);
     expect(JSON.stringify(result)).not.toContain('Acme');
     expect(JSON.stringify(result)).not.toContain('cover.png');

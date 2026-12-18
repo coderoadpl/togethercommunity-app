@@ -1,4 +1,4 @@
-import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, singleSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, resolveProductVat, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type TenantSettings } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
@@ -160,18 +160,27 @@ export const selectionLineQuantity = (selection: Pick<CheckoutSelection, 'cartLi
 const sellableOneTimePrice = (price: ProductPrice, productId: string): boolean =>
   price.productId === productId && isSellableOneTimePrice(price);
 
+const priceResolutionError = (resolution: ReturnType<typeof resolveSellableOneTimePrice>): string =>
+  resolution.kind === 'ambiguous' ? 'Every sales-link product requires exactly one active one-time price' :
+    resolution.kind === 'currency_unavailable' ? 'No active one-time price is available in the requested currency' :
+      'Every sales-link product requires exactly one active one-time price';
+
 export const resolveSalesLinkPrices = (
   products: Product[],
   prices: ProductPrice[],
+  requestedCurrency?: string,
 ): Result<ProductPrice[], AppError> => {
   const resolved: ProductPrice[] = [];
   for (const product of products) {
-    const matching = prices.filter((price) => sellableOneTimePrice(price, product.id));
-    const price = matching[0];
-    if (matching.length !== 1 || price === undefined) return err(validation('Every sales-link product requires exactly one active one-time price'));
-    resolved.push(price);
+    const resolution = resolveSellableOneTimePrice(
+      prices.filter((price) => price.productId === product.id),
+      requestedCurrency,
+      product.currency,
+    );
+    if (resolution.kind !== 'selected') return err(validation(priceResolutionError(resolution)));
+    resolved.push(resolution.price);
   }
-  if (new Set(resolved.map((price) => price.currency)).size !== 1) return err(validation('Sales-link products must use the same currency'));
+  if (cartCurrencies(resolved).length !== 1) return err(validation('Sales-link products must use the same currency'));
   return ok(resolved);
 };
 
@@ -193,21 +202,37 @@ export const checkoutProductPricing = (selection: CheckoutSelection): Result<{
 export const resolveCartPrices = (
   lines: readonly Pick<CartLine, 'productId' | 'priceId'>[],
   prices: ProductPrice[],
+  requestedCurrency?: SupportedCurrency,
+  productNames?: ReadonlyMap<string, string>,
+  baseCurrencies?: ReadonlyMap<string, string>,
 ): Result<ProductPrice[], AppError> => {
   const resolved: ProductPrice[] = [];
   for (const line of lines) {
     if (line.priceId === undefined) {
-      const price = singleSellableOneTimePrice(prices.filter((candidate) => candidate.productId === line.productId));
-      if (price === null) return err(validation(CART_PRICE_REQUIRED_MESSAGE));
-      resolved.push(price);
+      const resolution = resolveSellableOneTimePrice(
+        prices.filter((candidate) => candidate.productId === line.productId),
+        requestedCurrency,
+        baseCurrencies?.get(line.productId),
+      );
+      if (resolution.kind !== 'selected') {
+        if (resolution.kind === 'currency_unavailable') {
+          const name = productNames?.get(line.productId) ?? line.productId;
+          return err(validation(`No active one-time price for "${name}" in ${requestedCurrency}`));
+        }
+        return err(validation(CART_PRICE_REQUIRED_MESSAGE));
+      }
+      resolved.push(resolution.price);
       continue;
     }
     const price = prices.find((candidate) => candidate.id === line.priceId && candidate.productId === line.productId && candidate.active && candidate.imported !== true);
     if (price === undefined) return err(notFound(`No active price "${line.priceId}" for this product`));
     if (!sellableOneTimePrice(price, line.productId)) return err(validation('Cart products require a one-time price'));
+    if (requestedCurrency !== undefined && price.currency !== requestedCurrency) {
+      return err(validation(`Price "${line.priceId}" uses ${price.currency}, but ${requestedCurrency} was requested`));
+    }
     resolved.push(price);
   }
-  if (cartCurrencies(resolved).length > 1) return err(validation(CART_CURRENCY_MISMATCH_MESSAGE));
+  if (requestedCurrency === undefined && cartCurrencies(resolved).length > 1) return err(validation(CART_CURRENCY_MISMATCH_MESSAGE));
   return ok(resolved);
 };
 
@@ -221,7 +246,7 @@ export const salesLinkVariantEligible = (
   if (!candidate.published || base.variantGroup == null || candidate.variantGroup !== base.variantGroup ||
     candidate.type !== base.type || candidate.type === 'membership' ||
     (candidate.deliveryMethod ?? 'pickup') !== (base.deliveryMethod ?? 'pickup')) return false;
-  const resolved = resolveSalesLinkPrices([candidate], prices);
+  const resolved = resolveSalesLinkPrices([candidate], prices, currency);
   return resolved.ok && resolved.value[0]?.currency === currency && resolveProductVat(candidate, settings) !== null;
 };
 

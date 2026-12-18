@@ -1,4 +1,4 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
 import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
@@ -33,14 +33,14 @@ const resolveSelectionCoupon = async (
 
 export const resolveDirectSalesLinkCoupon = async (
   tenantId: string,
-  input: { slug: string; couponCode?: string },
+  input: { slug: string; currency?: SupportedCurrency; couponCode?: string },
   deps: CheckoutDeps,
 ): Promise<Result<DirectSalesLinkCoupon, AppError>> => {
   if (input.couponCode === undefined || normalizeCouponCode(input.couponCode) === '') return ok({ kind: 'none' });
   const link = await deps.salesLinks?.findBySlug(tenantId, input.slug);
   const productId = link?.productIds[0];
   if (productId === undefined) return err(notFound('Sales link not found'));
-  const selection = await validateCheckoutSelection(tenantId, { productId, salesLinkSlug: input.slug }, deps, { shipping: 'ignore' });
+  const selection = await validateCheckoutSelection(tenantId, { productId, salesLinkSlug: input.slug, ...(input.currency === undefined ? {} : { currency: input.currency }) }, deps, { shipping: 'ignore' });
   if (!selection.ok) return selection;
   const built = await buildCheckoutLines(tenantId, selection.value, deps);
   if (!built.ok) return built;
@@ -52,6 +52,7 @@ export const createDirectSalesLinkCheckout = async (
   tenantBaseUrl: string,
   input: {
     slug: string;
+    currency?: SupportedCurrency;
     couponCode?: string;
     attribution?: Attribution;
     returnUrl?: string;
@@ -63,7 +64,7 @@ export const createDirectSalesLinkCheckout = async (
   const link = await deps.salesLinks?.findBySlug(tenant.id, input.slug);
   const productId = link?.productIds[0];
   if (link == null || productId === undefined) return err(notFound('Sales link not found'));
-  const selection = await validateCheckoutSelection(tenant.id, { productId, salesLinkSlug: input.slug }, deps, { shipping: 'ignore' });
+  const selection = await validateCheckoutSelection(tenant.id, { productId, salesLinkSlug: input.slug, ...(input.currency === undefined ? {} : { currency: input.currency }) }, deps, { shipping: 'ignore' });
   if (!selection.ok) return selection;
   if (selection.value.products?.some(requiresWorkspaceCheckout)) {
     return err(validation('This sales link requires the workspace checkout page'));
@@ -84,6 +85,7 @@ export const createDirectSalesLinkCheckout = async (
   if (!coupon.ok) return coupon;
   if (coupon.value.kind === 'together') {
     const query = attributionToSearchParams(input.attribution);
+    if (input.currency !== undefined) query.set('currency', input.currency);
     query.set('checkout', 'together');
     query.set('code', normalizeCouponCode(input.couponCode ?? ''));
     const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl);
@@ -112,7 +114,7 @@ export const createDirectSalesLinkCheckout = async (
   const checkoutSnapshotId = deps.ids.nextId();
   const checkoutBranding = resolveCheckoutBranding(settings, tenantBaseUrl);
   const checkoutPath = `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}`;
-  const checkoutQuery = `&salesLinkId=${encodeURIComponent(link.id)}`;
+  const checkoutQuery = `&salesLinkId=${encodeURIComponent(link.id)}${input.currency === undefined ? '' : `&currency=${encodeURIComponent(input.currency)}`}`;
   const couponQuery = coupon.value.kind === 'applied' ? `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode ?? ''))}` : '';
   let cancelUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl) ?? `${checkoutPath}?status=cancelled${checkoutQuery}${couponQuery}`;
   if (fields !== undefined) {

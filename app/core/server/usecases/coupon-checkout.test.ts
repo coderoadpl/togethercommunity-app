@@ -177,6 +177,23 @@ describe('validateCouponForCheckout', () => {
     });
   });
 
+  it('refuses a fixed-currency coupon in another checkout currency', async () => {
+    await expect(validateCouponForCheckout('tenant-1', validInput, deps({ ...baseCoupon, kind: 'amount', value: 500, currency: 'EUR' })))
+      .resolves.toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
+  });
+
+  it('keeps a percentage coupon portable across checkout currencies', async () => {
+    const history = vi.fn(async () => 1000);
+    const result = await validateCouponForCheckout('tenant-1', {
+      ...validInput,
+      currency: 'EUR',
+    }, deps(baseCoupon, { total: 0, member: 0 }, history));
+    expect(result).toMatchObject({ ok: true, value: { breakdown: {
+      originalCents: 1000, discountCents: 500, finalCents: 500, lowestPriceLast30DaysCents: 1000, currency: 'EUR',
+    } } });
+    expect(history).toHaveBeenCalled();
+  });
+
   it('requires an email when a per-member limit applies', async () => {
     const result = await validateCouponForCheckout(
       'tenant-1',

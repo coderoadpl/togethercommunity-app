@@ -329,13 +329,35 @@ step before Stripe with what Together needs before payment:
    during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (Together collects the invoice data
    on this page, not in Stripe) and **I have a discount code** (the coupon rules
-   and the lowest price in the last 30 days are shown before payment).
+   and the lowest price in the last 30 days are shown before payment). The lookup
+   associates history with its price row and compares the selected currency;
+   unlinked legacy history is considered only for the base currency. Historical
+   rows do not snapshot currency changes or a deleted price's currency. Hosted
+   product, sales-link (including bundle) and cart pages show the line when the
+   server preview's currency matches the displayed currency, including non-base
+   currencies. A preview with a different currency or original amount is dropped
+   until the code is validated again.
 5. The workspace purchase consents, the staff test-mode switch for staff, and
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
    delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
+
+For fixed one-time prices, the page reads the active prices exposed by the
+public offer. It replaces the normal price list with a **Choose currency**
+switch only when the product has at most one active one-time price in each of
+multiple currencies. A selected value is kept in the `currency` query parameter
+and sent to checkout; without that parameter, legacy one-price requests keep
+their original request shape. The cart shows the switch only when every line
+has an unambiguous price in each of at least two common currencies. An
+unavailable requested currency names the affected product. A duplicate active
+price suppresses the standalone switch; the cart excludes that ambiguous
+currency from its choices and can still offer other common currencies.
+Supported new prices are PLN, EUR and USD; stored legacy three-letter currency
+codes remain readable. Invoices currently support PLN order amounts only, and
+delivery fees are one shared configuration charged in the selected checkout
+currency.
 
 The email and the terms acceptance move to Stripe when the workspace has both a
 terms URL and a privacy URL (see
@@ -365,7 +387,7 @@ and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
 the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
 for its summary above the pay button, so its coupon panel (`breakdown="discount"`
 on `CouponField`) shows only the discount and the lowest price of the last 30
-days, and otherwise keeps its own layout, a
+days from the currency-matched preview described above, and otherwise keeps its own layout, a
 plain list of delivery options with the parcel locker block (**Choose a parcel
 locker** or the chosen locker, and **I know the code**) directly under the
 locker option, before the next option.

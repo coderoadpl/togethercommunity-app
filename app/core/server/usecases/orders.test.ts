@@ -339,15 +339,20 @@ describe('exportOrders', () => {
 });
 
 
-it('groups EUR revenue and exports the EUR order amount without conversion', async () => {
+it('keeps EUR and PLN revenue separate and exposes the EUR order without conversion', async () => {
   const eur = orderItem('eur-order', { currency: 'EUR', amountCents: 4500 });
-  const h = harness([eur]);
-  h.deps.orders.revenueSince = async () => [{ currency: 'EUR', amountCents: 4500 }];
+  const pln = orderItem('pln-order', { currency: 'PLN', amountCents: 19900 });
+  const h = harness([eur, pln]);
+  const revenue = [{ currency: 'EUR', amountCents: 4500 }, { currency: 'PLN', amountCents: 19900 }];
+  h.deps.orders.revenueSince = async () => revenue;
   const summary = await getSalesSummary({ identity: identity('owner') }, h.deps);
-  expect(summary).toMatchObject({ ok: true, value: { revenueLast30Days: [{ currency: 'EUR', amountCents: 4500 }] } });
+  expect(summary).toMatchObject({ ok: true, value: { revenueLast30Days: revenue } });
+  expect(await getOrder({ identity: identity('owner') }, eur.id, { orders: { findById: async () => eur } })).toMatchObject({ ok: true, value: { order: { amountCents: 4500, currency: 'EUR' } } });
   const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
   expect(csv.ok && csv.value.content).toContain('EUR');
   expect(csv.ok && csv.value.content).toContain('4500');
+  expect(csv.ok && csv.value.content).toContain('PLN');
+  expect(csv.ok && csv.value.content).toContain('19900');
 });
 
 it('shows the originating sales-link title in staff order details', async () => {

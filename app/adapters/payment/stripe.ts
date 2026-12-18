@@ -1057,15 +1057,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const ownership = stripeWebhookOwnershipSchema.safeParse(event.data.object);
       if (!ownership.success) return err(validation('Stripe event ownership metadata is invalid'));
       const objectOwnership = ownership.data;
-      const tenantIds = input.credentialSource?.kind === 'organization'
-        ? organizationStripeMetadataTenantIds(event.data.object)
-        : [
-        objectOwnership.metadata?.tenantId,
-        typeof objectOwnership.customer === 'object' ? objectOwnership.customer?.metadata?.tenantId : null,
-        typeof objectOwnership.subscription === 'object' ? objectOwnership.subscription?.metadata?.tenantId : null,
-        objectOwnership.subscription_details?.metadata?.tenantId,
-        objectOwnership.parent?.subscription_details?.metadata?.tenantId,
-      ].filter((id): id is string => typeof id === 'string' && id.length > 0);
+      const tenantIds = organizationStripeMetadataTenantIds(event.data.object);
       const tenantCheck = input.tenantId === null ? 'owned' :
         validateStripeWebhookTenant(input.tenantId, { tenantIds, checkoutSession: null });
       const customerId = typeof objectOwnership.customer === 'string' ? objectOwnership.customer : objectOwnership.customer?.id;

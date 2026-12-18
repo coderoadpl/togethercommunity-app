@@ -227,6 +227,26 @@ describe('switching the payment source end to end', () => {
     calls.length = 0;
   });
 
+  it('does not record an inactive workspace delivery with conflicting signed checkout metadata', async () => {
+    const tenantId = 'conflicting-checkout';
+    const foreignId = 'foreign-checkout';
+    await database.db.insert(tenants).values([
+      { id: tenantId, slug: tenantId, name: 'Workspace', organizationId: 'org-1', createdAt: at },
+      { id: foreignId, slug: foreignId, name: 'Other workspace', createdAt: at },
+    ]);
+    expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
+    await configureWorkspaceWebhook(tenantId);
+    const raw = JSON.stringify({ id: 'evt_conflicting_checkout', type: 'checkout.session.completed', livemode: true,
+      data: { object: {
+        id: 'cs_conflicting_checkout', metadata: { tenantId }, customer: 'cus_conflicting_checkout', customer_email: 'buyer@example.test',
+        payment_status: 'paid', payment_intent: { id: 'pi_conflicting_checkout', metadata: { tenantId: foreignId } }, amount_total: 4900, currency: 'pln',
+      } } });
+    const callCount = calls.length;
+    expect(await deliver('workspace', tenantId, raw)).toEqual(processed(false));
+    expect(await rejectionsOf(tenantId)).toEqual([]);
+    expect(calls).toHaveLength(callCount);
+  });
+
   it('lets a fresh workspace take payments through the organization', async () => {
     expect(await switchSource('fresh', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'GET', path: '/v1/webhook_endpoints/we_organization_switch' }]);

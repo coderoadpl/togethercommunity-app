@@ -9,6 +9,7 @@ import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
 const ownsRefusedStripeEvent = async (tenantId: string, event: PaymentWebhookEvent, mode: StripeMode, deps: StripeWebhookDeps): Promise<boolean> => {
+  if (event.tenantIds?.some((id) => id !== tenantId) === true) return false;
   if (await validateStoredStripeWebhookTenant(tenantId, event, deps) !== 'owned') return false;
   if (event.tenantIds?.includes(tenantId) === true || event.checkoutSession?.metadata.tenantId === tenantId) return true;
   const subscriptionId = event.checkoutSession?.subscriptionId ?? event.invoice?.subscriptionId ?? event.subscription?.id ??

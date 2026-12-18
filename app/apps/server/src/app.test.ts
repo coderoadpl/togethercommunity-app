@@ -12422,13 +12422,18 @@ it('previews every coupon against the selected standalone currency', async () =>
     PLN_AMOUNT: coupon('coupon-pln-amount', 'PLN_AMOUNT', 'amount', 600, 'PLN'),
   };
   if (h.base.coupons === undefined) throw new Error('Coupon repository is not configured');
-  h.base.coupons.findByCode = async (_tenantId, code) => coupons[code as keyof typeof coupons] ?? null;
+  h.base.coupons.findByCode = async (_tenantId, code) => Object.entries(coupons).find(([key]) => key === code)?.[1] ?? null;
+  const responseBodySchema = z.object({
+    ok: z.boolean(),
+    data: z.object({ breakdown: z.object({ originalCents: z.number(), finalCents: z.number(), currency: z.string() }).optional() }).optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+  });
   const check = async (couponCode: string, currency?: 'EUR') => {
     const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
       body: JSON.stringify({ productId: 'print', couponCode, ...(currency === undefined ? {} : { currency }) }),
     });
-    return { status: response.status, body: await response.json() as { ok: boolean; data?: { breakdown?: { originalCents: number; finalCents: number; currency: string } }; error?: { code: string; message: string } } };
+    return { status: response.status, body: responseBodySchema.parse(await response.json()) };
   };
   expect(await check('EUR_PERCENT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 1395, currency: 'EUR' } } } });
   expect(await check('EUR_AMOUNT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 950, currency: 'EUR' } } } });

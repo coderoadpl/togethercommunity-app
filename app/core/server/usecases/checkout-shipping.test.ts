@@ -145,6 +145,21 @@ const withFreeRate = (h: ReturnType<typeof harness>) => {
 };
 
 describe('coupon-unlocked delivery', () => {
+  it('refuses a preselected shipped checkout without accepted rate terms and releases its stock', async () => {
+    const h = harness();
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    const selected = await validateCheckoutSelection(tenant.id, { productId: accessory.id, shipping: { rateId: 'courier' } }, h.deps);
+    if (!selected.ok) throw new Error('Expected delivery selection');
+    const { shippingRateTerms: omitted, ...withoutTerms } = selected.value;
+    expect(omitted).toBeDefined();
+    const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: accessory.id, shipping: { rateId: 'courier' } }, withoutTerms, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
+  });
+
   it.each(['archived', 'exhausted', 'expired', 'changed unlock list', 'changed terms'] as const)('releases stock and creates no payment session after %s at handoff', async (change) => {
     const h = withCoupon(harness());
     const stock = createStockRepositoryFake();
@@ -223,7 +238,7 @@ describe('coupon-unlocked delivery', () => {
         const result = await createCheckoutSession(tenant, 'https://alpha.example.com', { ...input, ...(path === 'sales-link session' ? { salesLinkId: h.link.id } : {}) }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (path === 'preselected session') {
-        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, { product: purchased, price: null,
+        const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.ok ? selected.value : { product: purchased, price: null,
           shipping: { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: ['PL'] } }, h.deps);
         expect(result).toMatchObject(scenario === 'accepted' ? { ok: true, value: { coupon: { couponId: coupon.id, discountCents: 1 } } } : expected);
       } else if (scenario !== 'accepted') expect(selected).toMatchObject(expected);

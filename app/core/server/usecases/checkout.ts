@@ -379,6 +379,9 @@ export const startCheckoutSession = async (
   const hold = await reserveStock();
   if (!hold.ok) return hold;
   const finalShippingCheck = async (): Promise<Result<null, AppError>> => {
+    if (selection.shipping !== undefined && selection.shippingRateTerms === undefined) {
+      return err(validation('The selected delivery option is not available'));
+    }
     const freshCouponId = input.couponCode === undefined
       ? undefined
       : await validatedShippingCouponId(tenant.id, selection, input, deps, mode);

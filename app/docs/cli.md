@@ -580,7 +580,8 @@ percent|amount --value <integer> [--currency <code>] (--all-products |
 the server's coupon rule and proposes the coupon. `--mode` is accepted for
 fixed amounts only; `per_unit` requires `--applies-to one_time`, discounts every
 eligible unit with a cap at that unit's gross price, and permits mixed carts
-when at least one product is eligible. Omitted mode means `whole_order`. The
+when at least one eligible unit has a price above zero. Omitted mode means
+`whole_order`. The
 amount is in minor units, delivery is never discounted, and exactly one of
 `--all-products` and `--products` is required, `--products` does not accept
 a value starting with `-`, `--applies-to` has no default, a coupon proposal

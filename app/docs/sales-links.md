@@ -313,7 +313,8 @@ price of the preceding 30 days, and applied on the Stripe session as a promotion
 code for the legacy whole-order and percentage paths. A fixed coupon with
 `scope.mode: "per_unit"` is one-time only: the preview uses the actual selected
 product quantities, caps the discount at each eligible unit's gross price, and
-allows a mixed selection when at least one unit is eligible. Delivery remains at
+allows a mixed selection when at least one eligible unit has a price above
+zero. Delivery remains at
 its configured price. The direct Stripe handoff creates the checkout-specific
 one-off Stripe coupon described in [Payments](payments.md), while a per-unit
 coupon that needs the Together page is calculated there with the same rules. Buyers cannot type a code on the Stripe page (`allow_promotion_codes`

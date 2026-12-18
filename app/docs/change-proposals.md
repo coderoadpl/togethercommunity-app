@@ -5381,10 +5381,12 @@ stored after either.
 **Approval.** It writes one coupon row, status `active`, with the fields of
 the effect, no partner label, no payment provider ids and the approval time as
 its creation time, and one `created` event of that coupon. It calls no payment
-provider: as for a coupon an owner creates, the provider's coupon and
-promotion code are created by the first checkout that uses the code and goes
-through the provider; an order the code makes free that completes without the
-provider creates none. An approval
+provider, as for a coupon an owner creates. For a whole-order or percentage
+coupon, the provider's coupon and promotion code are created by the first
+checkout that uses the code and goes through the provider. A `per_unit` coupon
+gets no promotion code: every checkout attempt that leaves an amount to pay
+creates its own single-use provider coupon for the computed total. An order
+the code makes free that completes without the provider creates none. An approval
 ends `stale` when the code is taken by then (also by an archived coupon, also
 between the review and the insert), when a named product no longer exists, or
 when the stored effect differs from the run: it writes no coupon and no coupon
@@ -5432,7 +5434,8 @@ and nothing about whose they are.
 pending, or `what the review stated:` once it is decided, then one indented
 sentence per line, each warning prefixed `warning: `, and every instant as
 `YYYY-MM-DD HH:MM UTC`. The sentences state the code, the discount on the
-products' total (prices with tax, before shipping), the purchase kinds, the
+products' total (prices with tax, before shipping) or, for a `per_unit`
+coupon, on every eligible unit up to that unit's price, the purchase kinds, the
 invoices a subscription discount covers, the products by live title and id (or
 every product, including later ones), where the code works (a sales link only
 when one-time purchases are eligible), the window, the two use limits as

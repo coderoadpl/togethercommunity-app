@@ -651,7 +651,7 @@ To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 applies to the subtotal of the product lines without the delivery fee. For a
 fixed coupon with `scope.mode: "per_unit"`, the server sums
 `min(unitGrossCents, value) * quantity` over eligible product lines. A mixed
-cart is valid when at least one product line is eligible. The omitted mode and
+cart is valid when at least one eligible unit has a price above zero. The omitted mode and
 `"whole_order"` retain the existing whole-order behavior: a restricted coupon
 must cover every product in the cart, and percentage coupons remain unchanged.
 Free delivery uses the same subtotal before the discount, but if a coupon makes

@@ -1380,7 +1380,7 @@ export const pl: Messages = {
     couponAmountOff: ({ amount, currency }) => format('Rabat wynosi {amount}, a gdy suma produktów jest niższa – tyle, ile ta suma; działa tylko przy cenach w {currency}.', { amount, currency }),
     couponPerUnitOff: ({ amount, currency }) => format('Każda objęta kuponem sztuka dostaje {amount} rabatu, nie więcej niż jej cena z podatkiem, tylko dla cen w {currency}. Trzy objęte sztuki dostają trzy rabaty. Dostawa nie jest objęta rabatem.', { amount, currency }),
     couponScopePerUnitProducts: ({ products }) => format('Rabat obejmuje tylko sztuki tych produktów (aktualne nazwy): {products}. Inne produkty mogą pozostać w koszyku w pełnej cenie.', { products }),
-    couponFreePerUnit: 'Zamówienie jednorazowe bez wysyłki jest darmowe tylko wtedy, gdy każda sztuka jest objęta kuponem, a jej cena nie przekracza rabatu na sztukę.',
+    couponFreePerUnit: 'Zamówienie jednorazowe bez wysyłki jest darmowe tylko wtedy, gdy każda sztuka o cenie większej niż zero jest objęta kuponem, a jej cena nie przekracza rabatu na sztukę.',
     couponProductsTotal: 'Suma produktów to cena każdego produktu z podatkiem razy liczba sztuk, bez kosztu wysyłki.',
     couponOneTimeOnly: 'Dotyczy tylko zakupów jednorazowych.',
     couponSubscriptionsOnly: 'Dotyczy tylko subskrypcji.',

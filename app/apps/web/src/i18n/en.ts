@@ -1339,7 +1339,7 @@ export const en: Messages = {
     couponAmountOff: ({ amount, currency }) => format('The discount is {amount}, or the products\' total when that is lower; it applies only to prices in {currency}.', { amount, currency }),
     couponPerUnitOff: ({ amount, currency }) => format('Every eligible unit receives {amount} off, capped at its price with tax, only for prices in {currency}. Three eligible units receive three discounts. Shipping is not discounted.', { amount, currency }),
     couponScopePerUnitProducts: ({ products }) => format('Only units of these products are discounted (names as they are now): {products}. Other products may remain in the cart at full price.', { products }),
-    couponFreePerUnit: 'A one-time order without shipping is free only when every unit is eligible and its price is no greater than the per-unit discount.',
+    couponFreePerUnit: 'A one-time order without shipping is free only when every unit with a price above zero is eligible and its price is no greater than the per-unit discount.',
     couponProductsTotal: 'The products\' total is each product\'s price with tax times its quantity, before shipping.',
     couponOneTimeOnly: 'It applies to one-time purchases only.',
     couponSubscriptionsOnly: 'It applies to subscriptions only.',

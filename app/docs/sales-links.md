@@ -20,8 +20,9 @@ links use the same underlying products. Orders retain the originating sales-link
 identifier, allowing staff to distinguish the two purchase paths.
 
 Activation requires published products with active non-imported one-time prices
-and resolved VAT rates. Each product must have at most one active one-time price
-per currency. A link can expose PLN, EUR and USD prices independently; a buyer
+and resolved VAT rates. Keep at most one active one-time price per currency:
+selection refuses duplicates in the selected currency, not duplicates in other
+currencies. A link can expose PLN, EUR and USD prices independently; a buyer
 selects a currency with `?currency=EUR`, and every selected line must have exactly
 one matching price. Without a requested currency, one-price products keep their
 existing default and several prices prefer the product base currency only when it

@@ -244,8 +244,9 @@ multiple currencies. A selected value is kept in the `currency` query parameter
 and sent to checkout; without that parameter, legacy one-price requests keep
 their original request shape. The cart shows the switch only when every line
 has an unambiguous price in each of at least two common currencies. An
-unavailable requested currency names the affected product, and a duplicate
-active price in one currency suppresses the switch rather than guessing.
+unavailable requested currency names the affected product. A duplicate active
+price suppresses the standalone switch; the cart excludes that ambiguous
+currency from its choices and can still offer other common currencies.
 Supported new prices are PLN, EUR and USD; stored legacy three-letter currency
 codes remain readable. Invoices currently support PLN order amounts only, and
 delivery fees are one shared configuration charged in the selected checkout

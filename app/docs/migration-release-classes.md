@@ -105,12 +105,13 @@ management command or route to deactivate the extra active prices; do not edit
 SQL or delete price history. If the extra rows remain active, older cart and
 sales-link resolution can report an ambiguity or same-currency failure.
 
-The older standalone checkout ignores the new currency request and falls back
-to the product's legacy base `priceCents` and `currency`. It cannot offer the
-new hosted currency switch or intentionally select an EUR or USD fixed price.
-After rollback, treat those legacy base values and the remaining single active
-price as the source of truth for buyer-facing amounts. Do not advertise a
-currency that the old release cannot select.
+Without an explicit `priceId`, the older standalone checkout ignores the new
+currency request and uses the product's legacy base `priceCents` and `currency`.
+An explicit active, non-imported `priceId` still selects that stored price and
+its currency, including EUR or USD. The older hosted page lists prices using
+its existing plan controls; it has no new currency switch. Verify both the
+legacy base values and any explicitly selectable price before rollback. Do not
+advertise the new `currency` request as a selection mechanism on the older release.
 
 When returning to the fixed-price release, re-check each product's active price
 list, restore only the intended one-per-currency rows, and verify the public

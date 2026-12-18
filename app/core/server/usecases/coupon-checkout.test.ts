@@ -101,13 +101,15 @@ describe('per-unit checkout evaluation', () => {
       .toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
   });
 
-  it('requires an email for the buyer limit and refuses recurring checkout', async () => {
+  it('requires an email for the buyer limit and answers a recurring checkout like an unknown code', async () => {
     const withoutEmail = { ...mixed };
     delete withoutEmail.email;
     expect(await validateCouponForCheckout('tenant-1', withoutEmail, deps({ ...fixed, maxRedemptionsPerMember: 1 })))
       .toMatchObject({ ok: false, error: { message: 'An email is required to validate this coupon' } });
-    expect(await validateCouponForCheckout('tenant-1', { ...mixed, priceKind: 'recurring' }, deps(fixed)))
-      .toMatchObject({ ok: false, error: { message: 'Per-unit fixed coupons are available only for one-time purchases' } });
+    const recurring = await validateCouponForCheckout('tenant-1', { ...mixed, priceKind: 'recurring' }, deps(fixed));
+    expect(recurring).toEqual({ ok: false, error: { code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE } });
+    const unknownCode = { ...deps(fixed), coupons: { ...deps(fixed).coupons, findByCode: async () => null } };
+    expect(await validateCouponForCheckout('tenant-1', { ...mixed, priceKind: 'recurring' }, unknownCode)).toEqual(recurring);
   });
 });
 

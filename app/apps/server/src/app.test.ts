@@ -12491,6 +12491,24 @@ describe('coupon-unlocked delivery over HTTP', () => {
     expect(h.orders).toEqual([]);
   });
 
+  it.each(['digital single', 'digital cart', 'mixed cart'] as const)('projects coupon delivery only for shipped selections: %s', async (selection) => {
+    const h = await gatedApp('accepted');
+    const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ couponCode: 'BUNDLE', ...(selection === 'digital single'
+        ? { productId: 'digital' }
+        : { lines: [{ productId: 'digital', quantity: 1 }, ...(selection === 'mixed cart' ? [{ productId: 'print', quantity: 1 }] : [])] }) }),
+    });
+    expect(response.status).toBe(200);
+    const packet = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { breakdown: { couponId: 'coupon' } } });
+    if (selection === 'mixed cart') {
+      expect(packet.data.unlockedShippingRates).toEqual([{ id: 'courier', label: 'Courier', amountCents: 1499, freeFromCents: 2130, carrier: 'other', pickupPoint: 'none' }]);
+    } else {
+      expect(packet.data).not.toHaveProperty('unlockedShippingRates');
+    }
+  });
+
   it('hides gates from anonymous lists and returns only public unlocked rates after successful coupon validation', async () => {
     const h = await gatedApp('accepted');
     for (const path of [API_PATHS.publicPaymentConfig, API_PATHS.publicOffer]) {

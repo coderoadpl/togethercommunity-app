@@ -22,7 +22,8 @@ For a storefront that renders its own delivery step:
 2. Validate the buyer's code with `POST /api/public/checkout/coupon`, sending the
    selected product/price or sales-link selection, or cart `lines`, plus
    `couponCode` and the buyer's email when required. Only a successful validation
-   returns optional `unlockedShippingRates`; merge those public rate objects into
+   returns optional `unlockedShippingRates` for selections containing a shipped
+   product; digital-only selections omit it. Merge those public rate objects into
    the ordinary list by id. Do not fetch staff settings in the browser.
 3. Label the extra options as available with the code. Remove them and clear a
    selected extra option whenever the code, email, products or currency changes,

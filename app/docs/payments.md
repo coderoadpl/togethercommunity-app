@@ -246,7 +246,12 @@ For a per-unit checkout attempt, Together keeps the original provider unit
 prices and quantities and creates one Stripe coupon with the computed aggregate
 `amount_off`, `duration: once`, `max_redemptions: 1`, a one-hour `redeem_by`,
 the local code as its name (up to 40 characters), and tenant/coupon metadata.
-The Checkout Session receives one coupon discount row. The legacy promotion-code
+The Checkout Session receives one coupon discount row. Both provider requests
+carry an idempotency key derived from the recorded coupon checkout, so a
+repeated request for the same record returns the first provider coupon and
+session; a per-unit request without that record is refused before any provider
+call. Without a stock hold the Checkout Session expires at the coupon's
+redemption deadline; with a stock hold it keeps the earlier stock expiry. The legacy promotion-code
 path and its cached provider identifiers are unchanged. Stripe coupon objects
 are not deleted by Together; an expired or abandoned one remains in the
 provider account. Per-unit coupons cannot be combined with a recurring interval

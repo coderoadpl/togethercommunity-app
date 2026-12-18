@@ -482,8 +482,8 @@ not describe the new mode, and a proposal carrying it must be stopped rather
 than treated as an ordinary whole-order proposal. Before rollback, stop new
 per-unit checkouts, keep the current webhook version until all affected sessions
 have completed or expired, and archive the affected coupons before restoring
-older servers. A one-hour coupon redemption deadline does not expire its
-Checkout Session or delete its provider object. Do not mix old and new servers
+older servers. A per-unit Checkout Session expires no later than its coupon's
+one-hour redemption deadline; the provider coupon object is not deleted. Do not mix old and new servers
 while active per-unit coupons exist. Already paid orders keep their stored
 aggregate amounts and coupon uses. No provider coupon deletion is part of
 rollback.

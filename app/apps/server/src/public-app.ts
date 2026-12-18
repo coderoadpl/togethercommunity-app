@@ -751,8 +751,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   };
 
   const couponShippingForRequest = async (c: Context<AppVars>, tenantId: string, couponId: string) => {
-    const identity = await checkoutIdentity(c, deps);
-    if (identity?.tenantId === tenantId && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps)) return [];
+    if (await stripeTestCheckoutIdentity(c, tenantId, deps) !== null) return [];
     const config = await getPaymentConfig(tenantId, deps);
     const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
     return unlockedCheckoutShippingRates(tenantId, couponId, deps, simulated ? 'sandbox' : 'production');

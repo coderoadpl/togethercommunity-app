@@ -12493,6 +12493,38 @@ describe('coupon-unlocked delivery over HTTP', () => {
     expect(h.orders).toEqual([]);
   });
 
+  it.each(['unchanged', 'gated', 'inactive', 'repriced'] as const)('rechecks simulated delivery without a code after reservation: %s', async (scenario) => {
+    const h = simulatedShippedBundle(10, 1499);
+    const reserve = h.stock.repository.reserve;
+    h.stock.repository.reserve = async (tenantId, input) => {
+      const reserved = await reserve(tenantId, input);
+      const settings = await h.base.tenants.findSettings(acme.id);
+      if (settings === null) throw new Error('Expected settings');
+      if (scenario !== 'unchanged') {
+        h.base.tenants.findSettings = async () => ({ ...settings, shippingRates: settings.shippingRates?.map((rate) => ({
+          ...rate,
+          ...(scenario === 'gated' ? { unlockedByCouponIds: ['coupon'] } : {}),
+          ...(scenario === 'inactive' ? { active: false } : {}),
+          ...(scenario === 'repriced' ? { amountCents: 1999 } : {}),
+        })) });
+      }
+      return reserved;
+    };
+    const createMember = vi.spyOn(h.base.members, 'create');
+    const response = await purchase(h.app, { host: 'acme.localhost' }, {
+      productId: 'print', salesLinkId: h.link.id, email: 'buyer@example.test', shipping: { rateId: 'courier' },
+    });
+    if (scenario === 'unchanged') {
+      expect(response.status).toBe(200);
+      expect(h.orders).toMatchObject([{ shipping: { rateId: 'courier' } }]);
+      return;
+    }
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+    expect(createMember).not.toHaveBeenCalled();
+    expect(h.orders).toEqual([]);
+  });
+
   it.each(['digital single', 'digital cart', 'mixed cart'] as const)('projects coupon delivery only for shipped selections: %s', async (selection) => {
     const h = await gatedApp('accepted');
     const digitalId = '00000000-0000-4000-8000-000000000001';
@@ -12533,6 +12565,40 @@ describe('coupon-unlocked delivery over HTTP', () => {
     const needsEmail = await h.app.request(API_PATHS.couponCheckoutValidation, { method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ productId: 'print', couponCode: 'BUNDLE' }) });
     expect(needsEmail.status).toBe(400);
     expect(await needsEmail.json()).not.toHaveProperty('data.unlockedShippingRates');
+  });
+
+  it.each([
+    ['single', 'signed-in'], ['single', 'test session'], ['single', 'other workspace test session'],
+    ['cart', 'signed-in'], ['cart', 'test session'], ['cart', 'other workspace test session'],
+  ] as const)('validates a coupon for a signed-in staff request without writing members: %s, %s', async (shape, actor) => {
+    const h = await gatedApp('accepted');
+    const digitalId = '00000000-0000-4000-8000-000000000001';
+    const printId = '00000000-0000-4000-8000-000000000002';
+    for (const product of h.products) product.id = product.id === 'digital' ? digitalId : printId;
+    h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'staff-user', email: 'staff@example.test', name: 'Staff', emailVerified: true, image: null });
+    h.base.tenantAccess.findStaffGrant = async () => ({ tenant: acme, staffRole: 'admin' as const, source: 'direct' as const });
+    const decrypt = h.base.secretCrypto.decrypt;
+    h.base.secretCrypto.decrypt = (stored) => stored.iv === 'session-iv' ? ok(stored.ciphertext) : decrypt(stored);
+    const payload = { userId: 'staff-user', tenantId: actor === 'other workspace test session' ? 'another-tenant' : acme.id, expiresAt: Date.parse(h.base.clock.nowIso()) + 60_000 };
+    const testCookie = `together_stripe_test=${encodeURIComponent(JSON.stringify({ ciphertext: JSON.stringify(payload), iv: 'session-iv', authTag: 'tag' }))}`;
+    const createMember = vi.spyOn(h.base.members, 'create');
+    const updateEmail = vi.spyOn(h.base.members, 'updateEmail');
+    const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
+      method: 'POST',
+      headers: { host: 'acme.localhost', 'content-type': 'application/json', cookie: actor === 'signed-in' ? 'session=1' : `session=1; ${testCookie}` },
+      body: JSON.stringify({ couponCode: 'BUNDLE', ...(shape === 'single'
+        ? { productId: printId }
+        : { lines: [{ productId: digitalId, quantity: 1 }, { productId: printId, quantity: 1 }] }) }),
+    });
+    expect(response.status).toBe(200);
+    const packet = await response.json();
+    if (actor === 'test session') {
+      expect(packet.data).not.toHaveProperty('unlockedShippingRates');
+    } else {
+      expect(packet).toMatchObject({ ok: true, data: { unlockedShippingRates: [{ id: 'courier' }] } });
+    }
+    expect(createMember).not.toHaveBeenCalled();
+    expect(updateEmail).not.toHaveBeenCalled();
   });
 });
 

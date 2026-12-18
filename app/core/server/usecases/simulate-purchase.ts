@@ -23,7 +23,7 @@ import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { validateCheckoutSelection } from './checkout.js';
-import { checkSelectedShippingCoupon, type CheckoutSelection } from './checkout-selection.js';
+import { checkCheckoutHandoff, checkSelectedShippingCoupon, type CheckoutSelection } from './checkout-selection.js';
 import { createOrRenewGrant } from './grant-window.js';
 import { ensureMember } from './ensure-member.js';
 import { appendOrder, startSubscription, type SubscriptionLifecycleDeps } from './subscription-lifecycle.js';
@@ -104,6 +104,8 @@ export const simulateValidatedPurchase = async (
       const checkoutSession = `sim_cs_${deps.ids.nextId()}`;
       const hold = await reserveCheckoutStock(tenantId, { checkoutSnapshotId: checkoutSession, products: selectedProducts, lines: built.value.lines }, { stock: transaction.stock, clock: deps.clock });
       if (!hold.ok) return hold;
+      const finalShipping = await checkCheckoutHandoff(tenantId, selection, { email: input.email }, undefined, deps, 'test');
+      if (!finalShipping.ok) return finalShipping;
       const member = await ensureMember(tenantId, input.email, { ...deps, members: transaction.members });
       if (!member.ok) return member;
       for (const line of built.value.lines) {

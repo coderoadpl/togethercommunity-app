@@ -590,6 +590,12 @@ describe('workspace payment source repository', () => {
                   return failSettlement ? err(validation('Refund settlement unavailable')) : result;
                 }, tenantId) },
               }), organizationId),
+              recheckAndRun: (id, stripeMode, admits, operation, organizationId) => realSource.recheckAndRun(id, stripeMode, admits, (tx) => operation({
+                ...tx, paymentTransaction: { run: (settle, tenantId) => tx.paymentTransaction.run(async (repositories) => {
+                  const result = await settle(repositories);
+                  return failSettlement ? err(validation('Refund settlement unavailable')) : result;
+                }, tenantId) },
+              }), organizationId),
               inspect: async (tenantId, stripeMode, decide, organizationId) => {
                 const result = await realSource.inspect(tenantId, stripeMode, decide, organizationId);
                 expect(result).not.toBeNull();

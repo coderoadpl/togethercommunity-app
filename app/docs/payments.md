@@ -1,5 +1,72 @@
 # Payments
 
+## Currency conversion building block
+
+The currency conversion module under `core/domain/currency-conversion.ts` is a
+pure, bigint-only building block for future catalogue pricing. It supports
+`PLN`, `EUR` and `USD`, exact directed rational rates (`numerator` and
+`denominator`), basis-point markup from 0 through 10,000, and the rounding modes
+`cent`, `whole`, `ending_90` and `ending_99`. A conversion never uses
+floating-point arithmetic.
+
+The conversion formula applies markup before rounding:
+
+```text
+(sourceAmountMinor × rateNumerator × (10,000 + markupBps))
+÷ (rateDenominator × 10,000)
+```
+
+The `cent` mode rounds the exact result to the nearest minor unit, with an exact
+half rounded up. `whole` then rounds that minor-unit result to the nearest 100
+minor units, also half up. `ending_90` and `ending_99` choose the closest
+positive minor-unit amount ending in 90 or 99; an equal-distance tie chooses the
+higher amount. Typed refusals cover unsupported or equal currencies, zero or
+negative source amounts, markup outside 0 through 10,000, non-positive rate
+parts, mismatched rate directions, invalid effective dates, results below one
+minor unit after cent or final rounding, and final results above the PostgreSQL
+integer maximum of 2,147,483,647. Successful conversions include provenance with
+the rate base and quote currencies. Amounts and rate parts must be positive in
+stored provenance; markup may be zero. Bigint values are stored as decimal
+strings so the provenance survives JSON round trips.
+
+A valid publication has exactly the two legs its source publishes, with positive
+parts, one shared ASCII provider reference, a real effective date, and rates within wide
+unit-error guards: PLN per EUR and PLN per USD are between 1 and 10, while USD
+per EUR is between 0.5 and 2. These bounds guard against a factor-of-100 unit
+mistake; they are not a market view. Every directed pair is reduced and must fit
+a signed 64-bit integer. Direct rates are reduced, inverse rates are exact
+inversions, and missing pairs are exact reduced cross-rates through the third
+currency. Cross-rates retain the shared table reference.
+
+Freshness requires both source liveness and table age. The last successful fetch,
+including a fetch that returns the same newest table, must be no more than 72
+hours old and must not be in the future; the Warsaw calendar date must be on or
+after the effective date and no more than seven calendar days after it. The
+later scheduler slice records every successful fetch, so a repeated fetch can
+renew liveness but never the effective-date age limit. Both fetch and current
+instants require an explicit zone offset.
+
+The NBP and ECB adapters accept an injected fetch for deterministic tests. Their
+default transport refuses redirects and applies a 10-second timeout covering
+both fetch and body consumption. An injected transport is responsible for its own
+deadline, redirect policy and buffering limit; the reader checks the length of the
+bytes it receives. Adapters cap responses at 65,536 bytes and rate
+rows at 100, decode strict UTF-8 for parsing and hash the original response bytes. A 404 is an unexpected status for both latest-table
+addresses; nothing new is recognised later by an unchanged effective date. The
+port returns a publication or a typed transport, status, or malformed-publication
+error.
+
+The source conventions are different: NBP table A `mid` values mean PLN per one
+unit of the quoted foreign currency, so the adapter publishes EUR→PLN and
+USD→PLN. ECB daily reference rates mean foreign-currency units per one EUR, so
+the adapter publishes EUR→PLN and EUR→USD. Each publication carries its source,
+effective date, fetch timestamp, provider reference, and SHA-256 hash of the raw
+body bytes.
+
+This is not active application behavior. Nothing in the running application calls
+this building block yet: it has no route, job, environment variable, database
+wiring, or production rate fetch.
+
 ## Purchase confirmation and purchased files
 
 The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.

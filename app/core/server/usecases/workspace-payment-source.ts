@@ -123,7 +123,8 @@ const prepareProof = async (
     const endpoint = await check({ organizationId: workspace.organizationId, restrictedKey: organizationKey, mode,
       webhookEndpointId: evidence.organizationEndpoint.endpointId,
       webhookUrl: organizationStripeWebhookUrl(deps.appBaseUrl, workspace.organizationId, mode) });
-    if (!endpoint.ok || !endpoint.value.accessible) return err(refusal('organization_payments_unconfigured'));
+    if (!endpoint.ok) return err(proofUnavailable());
+    if (!endpoint.value.accessible) return err(refusal('organization_payments_unconfigured'));
     if (!holdsOwnCredential(evidence)) return ok(false);
     if (workspaceKey === null || endpointId === null) return err(refusal('workspace_payments_unconfigured'));
   } else {

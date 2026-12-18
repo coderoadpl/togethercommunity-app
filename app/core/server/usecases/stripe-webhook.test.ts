@@ -103,7 +103,7 @@ const completedEvent = (overrides?: {
   couponCheckoutSessionId?: string;
   checkoutConsentCaptureId?: string;
 }): PaymentWebhookEvent => ({
-  id: overrides?.id ?? 'evt-1',
+  id: overrides?.id ?? 'evt_1',
   type: overrides?.type ?? 'checkout.session.completed',
   objectId: overrides?.objectId ?? 'cs-1',
   checkoutSession: {
@@ -157,7 +157,7 @@ const adjustmentEvent = (input: {
   paymentIntentId?: string;
   refund?: PaymentRefundCoverage;
 } = {}): PaymentWebhookEvent => ({
-  id: input.id ?? 'evt-refund',
+  id: input.id ?? 'evt_refund',
   type: input.type ?? 'charge.refunded',
   objectId: input.id ?? 'ch-refund',
   checkoutSession: null,
@@ -977,7 +977,7 @@ describe('fulfillStripeWebhook', () => {
         },
       }).catch(() => err(internal('Consent transaction failed')))),
     };
-    const event = completedEvent({ id: 'evt-consent', checkoutConsentCaptureId: 'capture-consent' });
+    const event = completedEvent({ id: 'evt_consent', checkoutConsentCaptureId: 'capture-consent' });
     if (failurePoint !== 'none') {
       expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toMatchObject({ ok: false });
       expect(h.events.size).toBe(0);
@@ -987,7 +987,7 @@ describe('fulfillStripeWebhook', () => {
       expect(h.confirmations.rows).toHaveLength(0);
       expect(h.queued).toHaveLength(0);
       expect(h.consentJobs).toHaveLength(0);
-      expect(h.errors).toEqual([expect.stringContaining('tenant=tenant-a event=evt-consent capture=capture-consent')]);
+      expect(h.errors).toEqual([expect.stringContaining('tenant=tenant-a event=evt_consent capture=capture-consent')]);
       expect(h.autoInvoiceJobs).toHaveLength(0);
       shouldFail = false;
       finalized = false;
@@ -1025,7 +1025,7 @@ describe('fulfillStripeWebhook', () => {
       if (failure === 'missing-marketing') delete h.deps.marketing;
       const event = completedEvent({
         type: 'checkout.session.async_payment_succeeded',
-        id: 'evt-pending', checkoutConsentCaptureId: 'capture-pending',
+        id: 'evt_pending', checkoutConsentCaptureId: 'capture-pending',
         priceId: 'price-monthly', subscriptionId: 'sub-pending',
       });
       expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
@@ -1039,7 +1039,7 @@ describe('fulfillStripeWebhook', () => {
       expect(h.confirmations.rows).toHaveLength(0);
       expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(0);
       expect(h.consentJobs).toMatchObject([{ captureId: 'capture-pending', completedAt: null }]);
-      expect(h.errors).toEqual([expect.stringContaining('[checkout-consent] pending tenant=tenant-a event=evt-pending capture=capture-pending')]);
+      expect(h.errors).toEqual([expect.stringContaining('[checkout-consent] pending tenant=tenant-a event=evt_pending capture=capture-pending')]);
       expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
       expect(h.consentJobs).toHaveLength(1);
       if (failure === 'legal-config-change') {
@@ -1060,16 +1060,75 @@ describe('fulfillStripeWebhook', () => {
     },
   );
 
+  it('limits unsafe consent marker identifiers without changing stored event ids', async () => {
+    const h = await consentHarness();
+    delete h.deps.marketing;
+    const event = completedEvent({ id: 'evt_bad\n\u001b', checkoutConsentCaptureId: 'capture-pending' });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.errors).toEqual([expect.stringContaining('[checkout-consent] pending tenant=tenant-a event=invalid capture=capture-pending')]);
+    expect(h.errors[0]?.split('\n')).toHaveLength(1);
+    expect(h.consentJobs).toMatchObject([{ webhookEventId: event.id }]);
+  });
+
+  it.each([['cs_normal', 'cs_normal'], ['cs_bad\n', 'invalid']])('limits unsafe checkout identifiers in the fulfilled test marker (%j)', async (checkoutId, loggedId) => {
+    const { h, event } = await testCheckout();
+    const pending = h.orders.find((order) => order.id === 'test-order');
+    if (pending === undefined) throw new Error('Missing test order fixture');
+    pending.providerObjectIds = { checkoutSession: checkoutId };
+    event.objectId = checkoutId;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([`[stripe-test] fulfilled tenant=tenant-a checkout=${loggedId}; member email suppressed`]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+    expect(h.orders.find((row) => row.id === 'test-order')).toMatchObject({ status: 'paid', providerObjectIds: { checkoutSession: checkoutId } });
+  });
+
+  it.each([['cs_normal', 'cs_normal'], ['cs_bad\n', 'invalid']])('limits unsafe checkout identifiers in the async failure marker (%j)', async (checkoutId, loggedId) => {
+    const h = harness();
+    const event = completedEvent({ type: 'checkout.session.async_payment_failed', objectId: checkoutId });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([`[stripe-webhook] tenant=tenant-a event=evt_1 checkout=${loggedId} async payment failed`]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+  });
+
+  it('limits unsafe pending consent capture identifiers without changing stored captures', async () => {
+    const h = await consentHarness();
+    delete h.deps.marketing;
+    const captureId = 'capture_bad\n\u001b';
+    const event = completedEvent({ checkoutConsentCaptureId: captureId });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.errors).toEqual([expect.stringContaining('[checkout-consent] pending tenant=tenant-a event=evt_1 capture=invalid')]);
+    expect(h.errors[0]?.split('\n')).toHaveLength(1);
+    expect(h.consentJobs).toMatchObject([{ captureId }]);
+  });
+
+  it('limits unsafe failure capture identifiers and keeps error messages inside the serialized chain', async () => {
+    const h = await consentHarness();
+    const transaction = h.deps.paymentTransaction;
+    const failure = internal('Consent unavailable\nforged=field\u001b');
+    h.deps.paymentTransaction = {
+      run: (operation) => transaction.run((repositories) => operation({
+        ...repositories,
+        consents: { ...repositories.consents, record: async () => { throw failure; } },
+      }).catch(() => err(failure))),
+    };
+    const event = completedEvent({ checkoutConsentCaptureId: 'capture_bad\n\u001b' });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(failure));
+    expect(h.errors).toEqual([expect.stringContaining('[stripe-webhook] tenant=tenant-a event=evt_1 capture=invalid error=internal:failure chain=')]);
+    expect(h.errors[0]?.split('\n')).toHaveLength(1);
+    expect(h.errors[0]).toContain('Consent unavailable\\nforged=field\\u001b');
+  });
+
   it('keeps pending consent unchanged when the duplicate delivery source is refused', async () => {
     const h = await consentHarness();
     delete h.deps.marketing;
-    const event = { ...completedEvent({ id: 'evt-pending-source', checkoutConsentCaptureId: 'capture-pending-source' }), mode: 'live' as const, livemode: true };
+    const event = { ...completedEvent({ id: 'evt_pending_source', checkoutConsentCaptureId: 'capture-pending-source' }), mode: 'live' as const, livemode: true };
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     h.deps.marketing = { definitions: h.definitions };
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
     if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
     const resolve = vi.fn(async () => undefined);
     const deps = { ...h.deps, tenantSecrets, paymentEventRejections: {
+      recordSourceRefusal: async () => undefined,
       record: async () => { throw new Error('Unexpected rejection'); }, resolve, listUnresolved: async () => [],
     } };
     const read = vi.fn<StripeWebhookSourcePort['read']>().mockResolvedValue(null).mockResolvedValueOnce({
@@ -1082,13 +1141,13 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ completedAt: null }]);
     expect(h.consents).toHaveLength(0);
     expect(resolve).not.toHaveBeenCalled();
-    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`);
+    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=evt_pending_source type=${event.type}`);
   });
 
   it('retries pending consent after an outbox failure without rolling back paid access or duplicating consent', async () => {
     const h = await consentHarness();
     delete h.deps.marketing;
-    const event = completedEvent({ id: 'evt-pending-retry', checkoutConsentCaptureId: 'capture-pending-retry' });
+    const event = completedEvent({ id: 'evt_pending_retry', checkoutConsentCaptureId: 'capture-pending-retry' });
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     const paidOrders = structuredClone(h.orders);
     const invoiceJobs = structuredClone(h.autoInvoiceJobs);
@@ -1126,7 +1185,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.marketingConsents.snapshot()).toHaveLength(0);
     expect(h.confirmations.rows).toHaveLength(0);
     expect(h.queued.filter((message) => message.payload.kind === 'marketing-consent-confirmation')).toHaveLength(0);
-    expect(h.errors.at(-1)).toBe('[stripe-webhook] tenant=tenant-a event=evt-pending-retry capture=capture-pending-retry error=internal:Confirmation outbox unavailable during replay chain=[{"name":"Error","message":"Confirmation outbox unavailable during replay","code":"internal"}]');
+    expect(h.errors.at(-1)).toBe('[stripe-webhook] tenant=tenant-a event=evt_pending_retry capture=capture-pending-retry error=internal:failure chain=[{"name":"Error","message":"Confirmation outbox unavailable during replay","code":"internal"}]');
     expect(dispatch).not.toHaveBeenCalled();
 
     failEnqueue = false;
@@ -1218,7 +1277,7 @@ describe('fulfillStripeWebhook', () => {
     const failed = await fulfillStripeWebhook(
       tenantA,
       completedEvent({
-        id: 'evt-async-failed',
+        id: 'evt_async_failed',
         type: 'checkout.session.async_payment_failed',
         paymentStatus: 'unpaid',
       }),
@@ -1229,7 +1288,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.orders).toEqual([]);
     expect(h.grants.size).toBe(0);
     expect(h.autoInvoiceJobs).toEqual([]);
-    expect(h.warnings).toEqual([expect.stringContaining('evt-async-failed')]);
+    expect(h.warnings).toEqual([expect.stringContaining('evt_async_failed')]);
   });
 
   it('fulfills a session that required no payment', async () => {
@@ -1550,7 +1609,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.autoInvoiceJobs).toMatchObject([
       {
         tenantId: tenantA.id,
-        webhookEventId: 'evt-1',
+        webhookEventId: 'evt_1',
         orderId: h.orders[0]?.id,
         status: 'queued',
         attempts: 0,
@@ -1668,7 +1727,7 @@ describe('fulfillStripeWebhook', () => {
     const initialize = vi.spyOn(h.deps.authPort, 'initialize');
     const transaction = vi.spyOn(h.deps.paymentTransaction, 'run');
     const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');
-    const event = { ...invoiceEvent({ id: 'evt-foreign', type, invoiceId: 'in-foreign', subscriptionId: 'sub-foreign' }), tenantIds: ['tenant-b'] };
+    const event = { ...invoiceEvent({ id: 'evt_foreign', type, invoiceId: 'in-foreign', subscriptionId: 'sub-foreign' }), tenantIds: ['tenant-b'] };
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
     expect(h.warnings).toEqual([`[stripe-webhook] ignored tenant=${tenantA.id} event=${event.id} reason=foreign tenant`]);
     expect(initialize).not.toHaveBeenCalled();
@@ -1685,10 +1744,10 @@ describe('fulfillStripeWebhook', () => {
     const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');
     const transaction = vi.spyOn(h.deps.paymentTransaction, 'run');
     expect(await fulfillStripeWebhook(tenantA, {
-      id: 'evt-foreign', type: 'invoice.paid', objectId: 'in-foreign', checkoutSession: null,
+      id: 'evt_foreign', type: 'invoice.paid', objectId: 'in-foreign', checkoutSession: null,
       foreignTenant: true, mode, livemode: mode === 'live',
     }, h.deps)).toEqual(ok({ processed: false }));
-    expect(h.warnings).toEqual([`[stripe-webhook] ignored tenant=${tenantA.id} event=evt-foreign reason=foreign tenant`]);
+    expect(h.warnings).toEqual([`[stripe-webhook] ignored tenant=${tenantA.id} event=evt_foreign reason=foreign tenant`]);
     expect(ownership).not.toHaveBeenCalled();
     expect(subscription).not.toHaveBeenCalled();
     expect(order).not.toHaveBeenCalled();
@@ -1738,8 +1797,8 @@ describe('fulfillStripeWebhook', () => {
       h.subscriptions.set(h.subscription.id, { ...h.subscription, tenantId: 'tenant-b' });
       const event = {
         ...(type === 'invoice.paid'
-          ? invoiceEvent({ id: 'evt-foreign-record', type, invoiceId: 'in-foreign', subscriptionId: 'sub-1' })
-          : subscriptionEvent({ id: 'evt-foreign-record', type, subscriptionId: 'sub-1' })),
+          ? invoiceEvent({ id: 'evt_foreign_record', type, invoiceId: 'in-foreign', subscriptionId: 'sub-1' })
+          : subscriptionEvent({ id: 'evt_foreign_record', type, subscriptionId: 'sub-1' })),
         ...(metadata ? { tenantIds: [tenantA.id] } : {}),
       };
       const initialize = vi.spyOn(h.deps.authPort, 'initialize');
@@ -1761,7 +1820,7 @@ describe('fulfillStripeWebhook', () => {
     'acknowledges a stored foreign $record with tenant metadata $metadata even when the invoice subscription is local', async ({ record, metadata }) => {
     const h = await subscribedHarness();
     const event = {
-      ...invoiceEvent({ id: 'evt-conflicting-owner', type: 'invoice.paid', invoiceId: 'in-foreign', subscriptionId: 'sub-1' }),
+      ...invoiceEvent({ id: 'evt_conflicting_owner', type: 'invoice.paid', invoiceId: 'in-foreign', subscriptionId: 'sub-1' }),
       customerId: 'cus-foreign',
       ...(metadata ? { tenantIds: [tenantA.id] } : {}),
     };
@@ -1797,7 +1856,7 @@ describe('fulfillStripeWebhook', () => {
 
   it('identifies explicit foreign ownership even when the subscription exists locally', async () => {
     const h = await subscribedHarness();
-    const event = invoiceEvent({ id: 'evt-foreign', type: 'invoice.paid', invoiceId: 'in-foreign', subscriptionId: 'sub-1' });
+    const event = invoiceEvent({ id: 'evt_foreign', type: 'invoice.paid', invoiceId: 'in-foreign', subscriptionId: 'sub-1' });
     expect(await validateStripeInvoiceTenant(tenantA.id, { ...event, tenantIds: ['tenant-b'] }, h.deps))
       .toEqual(ok('foreign'));
   });
@@ -1852,7 +1911,7 @@ describe('fulfillStripeWebhook', () => {
   it('acknowledges foreign subscription metadata even when the subscription exists locally', async () => {
     const h = await subscribedHarness();
     const event = {
-      ...subscriptionEvent({ id: 'evt-conflicting', type: 'customer.subscription.updated', subscriptionId: 'sub-1' }),
+      ...subscriptionEvent({ id: 'evt_conflicting', type: 'customer.subscription.updated', subscriptionId: 'sub-1' }),
       tenantIds: ['tenant-b'],
     };
     const initialize = vi.spyOn(h.deps.authPort, 'initialize');
@@ -1966,7 +2025,7 @@ describe('fulfillStripeWebhook', () => {
       ? ok({ processed: false })
       : err(validation('Stripe event metadata does not match the webhook tenant')));
     expect(h.warnings).toEqual(provider === 'stripe'
-      ? [`[stripe-webhook] ignored tenant=${tenantA.id} event=evt-1 reason=foreign tenant`]
+      ? [`[stripe-webhook] ignored tenant=${tenantA.id} event=evt_1 reason=foreign tenant`]
       : []);
     expect(initialize).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
@@ -2597,7 +2656,7 @@ describe('fulfillStripeWebhook', () => {
     const refunded = await fulfillStripeWebhook(
       tenantA,
       adjustmentEvent({
-        id: 'evt-refund-recurring',
+        id: 'evt_refund-recurring',
         paymentIntentId: 'pi-in-renew-before-refund',
       }),
       h.deps,
@@ -2621,7 +2680,7 @@ describe('fulfillStripeWebhook', () => {
         tenantId: tenantA.id,
         providerSubscriptionId: 'sub-1',
         mode: 'live',
-        idempotencyKey: `payment-adjustment-evt-refund-recurring-${h.subscription.id}`,
+        idempotencyKey: `payment-adjustment-evt_refund-recurring-${h.subscription.id}`,
       },
     ]);
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
@@ -2713,7 +2772,7 @@ describe('fulfillStripeWebhook', () => {
     await fulfillStripeWebhook(
       tenantA,
       adjustmentEvent({
-        id: 'evt-refund-before-deletion',
+        id: 'evt_refund-before-deletion',
         paymentIntentId: 'pi-in-renew-before-deletion',
       }),
       h.deps,
@@ -2757,14 +2816,14 @@ describe('fulfillStripeWebhook', () => {
     const credentialDigest = 'a'.repeat(64);
     const switchRow = {
       id: 'switch-original', organizationId: 'org-fixture', at: now,
-      change: { to: 'organization' as const, sameAccountProof: true, credentialDigest },
+      change: { to: 'workspace' as const, sameAccountProof: true, credentialDigest },
     };
     let state: StripeWebhookSourceState = {
-      source: 'organization', organizationId: switchRow.organizationId, latestSwitch: switchRow,
+      source: 'workspace', organizationId: switchRow.organizationId, latestSwitch: switchRow,
       credentialDigest, observedAt: '1998-07-14T10:59:00.000Z',
     };
     h.setNow(state.observedAt);
-    const event = { ...adjustmentEvent({ id: 'evt-refund-at-grace', paymentIntentId: 'pi-in-renew-before-grace' }),
+    const event = { ...adjustmentEvent({ id: 'evt_refund-at-grace', paymentIntentId: 'pi-in-renew-before-grace' }),
       mode: 'live' as const, livemode: true };
     const finalize = vi.spyOn(h.deps.processedPaymentEvents, 'finalize');
     const cancelSubscription = vi.fn<PaymentProvider['cancelSubscription']>(async () => {
@@ -2783,7 +2842,7 @@ describe('fulfillStripeWebhook', () => {
     let envelope = secretCrypto.encrypt('rk_live_golden');
     const record = vi.fn(async () => { throw new Error('Unexpected rejection'); });
     const deps = { ...h.deps, tenantSecrets,
-      paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] },
+      paymentEventRejections: { recordSourceRefusal: async () => undefined, record, resolve: async () => undefined, listUnresolved: async () => [] },
     };
     const read = vi.fn(async () => state);
     const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, read, () => envelope);
@@ -2794,7 +2853,7 @@ describe('fulfillStripeWebhook', () => {
         return ok(enriched);
       };
     }
-    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', stripeWebhookSource,
+    const admission: StripeWebhookAdmission = { endpoint: scenario === 'credential refresh' ? { kind: 'workspace' } : { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', stripeWebhookSource,
       secretCrypto: { ...secretCrypto, decrypt: ({ ciphertext }) => ok(ciphertext) },
     };
     const outcome = await applyStripeWebhookDelivery(tenantA, event, admission, deps);
@@ -2816,11 +2875,11 @@ describe('fulfillStripeWebhook', () => {
     expect(record).not.toHaveBeenCalled();
     expect(h.errors.join(' ')).not.toContain('inherited-source');
     if (scenario === 'grace expiry') {
-      expect(await applyStripeWebhookDelivery(tenantA, { ...event, id: 'evt-refund-after-grace' }, admission, deps))
+      expect(await applyStripeWebhookDelivery(tenantA, { ...event, id: 'evt_refund_after_grace' }, admission, deps))
         .toEqual(ok({ received: true, processed: false }));
-      expect(read).toHaveBeenCalledTimes(3);
+      expect(read).toHaveBeenCalledTimes(4);
       expect(cancelSubscription).toHaveBeenCalledOnce();
-      expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=evt-refund-after-grace type=${event.type}`]);
+      expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_refund_after_grace type=${event.type}`]);
     }
   });
 
@@ -2843,7 +2902,7 @@ describe('fulfillStripeWebhook', () => {
     const refunded = await fulfillStripeWebhook(
       tenantA,
       adjustmentEvent({
-        id: 'evt-refund-provider-failure',
+        id: 'evt_refund-provider-failure',
         paymentIntentId: 'pi-in-renew-before-failed-refund',
       }),
       h.deps,
@@ -2980,13 +3039,13 @@ describe('staff refunds on charge.refunded', () => {
       requestKey: 'req-1', requestedByUserId: 'owner', requestedByEmail: 'owner@example.com', note: null, restocked: false, removedFromPackingList: false, now,
     }));
 
-    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: `evt-${status}`, paymentIntentId: 'pi-staff', refund }), h.deps)).toEqual({ ok: true, value: { processed: true } });
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: `evt_${status}`, paymentIntentId: 'pi-staff', refund }), h.deps)).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders[0]?.status).toBe(status);
     expect(h.staffRefundNotes).toStrictEqual([`${tenantA.id}:${order.id}:${now}`]);
     expect(h.refundKicks()).toBe(1);
     expect(h.warnings).toContain(`[order-refund] staff refund due again after charge.refunded tenant=${tenantA.id} order=${order.id} refund=refund-1`);
-    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual(refund.full
-      ? [`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=evt-${status} reason=not_to_pack`]
+    expect(h.warnings.filter((warning) => warning.includes('evt_'))).toStrictEqual(refund.full
+      ? [`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=evt_${status} reason=not_to_pack`]
       : []);
   });
 
@@ -3105,20 +3164,20 @@ it('releases the claim without applying or recording a delivery refused by the t
   const record = vi.fn(async () => { throw new Error('Unexpected rejection'); });
   const { secretCrypto, tenantSecrets } = h.checkoutDeps;
   if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
-  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { record, resolve, listUnresolved: async () => [] } };
+  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { recordSourceRefusal: async () => undefined, record, resolve, listUnresolved: async () => [] } };
   const digest = 'a'.repeat(64);
   let observedAt = '2026-01-01T00:59:59.999Z';
   const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, async () => ({
-    source: 'organization', organizationId: 'org-fixture', credentialDigest: digest, observedAt,
+    source: 'workspace', organizationId: 'org-fixture', credentialDigest: digest, observedAt,
     latestSwitch: { id: 'switch', organizationId: 'org-fixture', at: '2026-01-01T00:00:00.000Z',
-      change: { to: 'organization', sameAccountProof: true, credentialDigest: digest } },
+      change: { to: 'workspace', sameAccountProof: true, credentialDigest: digest } },
   }));
   const acquireSpy = vi.spyOn(claim, 'claim').mockImplementation(async (...input) => {
     const status = await acquire(...input);
     observedAt = '2026-01-01T01:00:00.000Z';
     return status;
   });
-  const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto, stripeWebhookSource };
+  const admission: StripeWebhookAdmission = { endpoint: { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', secretCrypto, stripeWebhookSource };
   const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), mode: 'live' as const, livemode: true };
   expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
   expect(acquireSpy).toHaveBeenCalledOnce();
@@ -3127,17 +3186,19 @@ it('releases the claim without applying or recording a delivery refused by the t
   expect(h.refundJobs).toEqual([]);
   expect(record).not.toHaveBeenCalled();
   expect(resolve).not.toHaveBeenCalled();
-  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live event=${event.id} type=${event.type}`]);
+  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live event=evt_1 type=${event.type}`]);
 });
 
 it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when outcome %s fails', async (failure) => {
   const setup = async (fail: boolean) => {
     const { h, event } = await testCheckout();
+    event.id = 'evt_outcome_ok';
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
     if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
     const upsert = vi.fn(tenantSecrets.upsert);
     if (fail && failure === 'receipt') upsert.mockRejectedValueOnce(new Error('Receipt write details'));
     const deps = { ...h.deps, tenantSecrets: { ...tenantSecrets, upsert }, paymentEventRejections: {
+      recordSourceRefusal: async () => undefined,
       record: async () => { throw new Error('Unexpected rejection'); }, resolve: async () => undefined, listUnresolved: async () => [],
     } };
     const source = createStripeWebhookSourceFake(() => deps);
@@ -3161,7 +3222,7 @@ it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when o
   expect(baseline.h.errors).toEqual([]);
   const { h, event, upsert, deliver } = await setup(true);
   expect(await deliver()).toEqual(expected);
-  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=${event.id}`]);
+  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=evt_outcome_ok`]);
   expect(h.orders.filter((order) => order.mode === 'test')).toEqual([expect.objectContaining({ status: 'paid' })]);
   expect(h.events.has(`test:${event.id}`)).toBe(true);
   expect(await deliver()).toEqual(ok({ received: true, processed: false }));
@@ -3177,7 +3238,7 @@ it.each(['lock', 'record'] as const)('keeps the refused delivery answer when out
   const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, { seenAt, ...input }) => ({
     ...input, tenantId, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null,
   }));
-  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] } };
+  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { recordSourceRefusal: async () => undefined, record, resolve: async () => undefined, listUnresolved: async () => [] } };
   const source = createStripeWebhookSourceFake(() => deps);
   let guards = 0;
   const admission: StripeWebhookAdmission = {
@@ -3197,7 +3258,7 @@ it.each(['lock', 'record'] as const)('keeps the refused delivery answer when out
   if (failure === 'record') record.mockRejectedValueOnce(new Error('Refusal write details'));
   expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(expected);
   expect(record).toHaveBeenCalledTimes(failure === 'record' ? 2 : 1);
-  expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=${event.id}`);
+  expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=evt_1`);
 });
 
 describe('checkout stock commit in the payment webhook', () => {
@@ -3440,7 +3501,7 @@ describe('Stripe payment mode isolation', () => {
     if (event.checkoutSession === null) throw new Error('Missing checkout');
     await fulfillStripeWebhook(tenantA, { ...event, checkoutSession: { ...event.checkoutSession, paymentIntentId: 'pi-test' } }, h.deps);
     const liveGrant = structuredClone([...h.grants.values()].find((grant) => grant.mode === 'live'));
-    const adjustment: PaymentWebhookEvent = { id: 'evt-refund-test', type, objectId: 'ch-test', checkoutSession: null,
+    const adjustment: PaymentWebhookEvent = { id: 'evt_refund-test', type, objectId: 'ch-test', checkoutSession: null,
       adjustment: { chargeId: 'ch-test', paymentIntentId: 'pi-test', invoiceId: null }, mode: 'live', livemode: true };
     expect(await fulfillStripeWebhook(tenantA, adjustment, h.deps)).toEqual(ok({ processed: false }));
     expect(await fulfillStripeWebhook(tenantA, { ...adjustment, mode: 'test', livemode: false }, h.deps)).toEqual(ok({ processed: true }));
@@ -4275,7 +4336,7 @@ describe('external refund fulfilment', () => {
     expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
     expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: false }));
-    const secondEvent = { ...fullRefund, id: 'evt-refund-2' };
+    const secondEvent = { ...fullRefund, id: 'evt_refund-2' };
     expect(await fulfillStripeWebhook(tenantA, secondEvent, h.deps)).toEqual(ok({ processed: true }));
     expect(h.refundStockReturns).toEqual([{ tenantId: tenantA.id, orderId: order.id, providerEventId: fullRefund.id }]);
   });
@@ -4337,7 +4398,7 @@ describe('external refund fulfilment', () => {
     expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
     expect(h.refundStockReturns).toEqual([]);
 
-    const verifiedRefund = adjustmentEvent({ id: 'evt-refund-confirmed', refund: { ...refundCoverage({ refunded: true, amount: 13899 }), allRefundsSucceeded: true } });
+    const verifiedRefund = adjustmentEvent({ id: 'evt_refund-confirmed', refund: { ...refundCoverage({ refunded: true, amount: 13899 }), allRefundsSucceeded: true } });
     expect(await fulfillStripeWebhook(tenantA, verifiedRefund, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
     expect(h.refundStockReturns).toHaveLength(1);
@@ -4529,7 +4590,7 @@ describe('shipped checkout fulfilment', () => {
     h.deps.products = bundle.deps.products;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
-    const event = completedEvent({ id: 'evt-over-redeemed', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
+    const event = completedEvent({ id: 'evt_over_redeemed', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
     if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
     event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
     event.checkoutSession.metadata.salesLinkId = 'link-1';
@@ -4545,17 +4606,38 @@ describe('shipped checkout fulfilment', () => {
     });
     expect(h.redemptions).toHaveLength(0);
     expect(h.warnings).toEqual([
-      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt-over-redeemed session=cs-coupon order=${order?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
+      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt_over_redeemed session=cs-coupon order=${order?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
     ]);
     expect(h.enrollmentEmails).toHaveLength(1);
     expect(h.autoInvoiceJobs).toHaveLength(1);
 
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
-    expect(await fulfillStripeWebhook(tenantA, { ...event, id: 'evt-over-redeemed-redelivered' }, h.deps)).toEqual(ok({ processed: false }));
-    expect(await fulfillStripeWebhook(tenantA, { ...event, id: 'evt-over-redeemed-async', type: 'checkout.session.async_payment_succeeded' }, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, { ...event, id: 'evt_over_redeemed-redelivered' }, h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(tenantA, { ...event, id: 'evt_over_redeemed-async', type: 'checkout.session.async_payment_succeeded' }, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders).toHaveLength(1);
     expect(h.redemptions).toHaveLength(0);
     expect(h.warnings).toHaveLength(1);
+  });
+
+  it('limits unsafe session identifiers in the paid coupon limit marker without changing the order', async () => {
+    const bundle = shippedPayment((lines) => lines.slice(0, 2));
+    const objectId = 'cs_bad\n\u001b';
+    const h = couponHarness({ claim: false, session: { providerSessionId: objectId, originalCents: 10300, discountCents: 10300, finalCents: 0 } });
+    h.deps.products = bundle.deps.products;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ objectId, couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = 1499;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toEqual([
+      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt_1 session=invalid order=${h.orders[0]?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
+    ]);
+    expect(h.warnings[0]?.split('\n')).toHaveLength(1);
+    expect(h.orders).toMatchObject([{ providerObjectIds: { checkoutSession: objectId } }]);
   });
 
   it('keeps the coupon on a paid shipped order whose event carries no shipping amount when the coupon limit is consumed after Stripe collected the fee', async () => {
@@ -4564,7 +4646,7 @@ describe('shipped checkout fulfilment', () => {
     h.deps.products = bundle.deps.products;
     if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
     h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
-    const event = completedEvent({ id: 'evt-over-redeemed-old-api', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
+    const event = completedEvent({ id: 'evt_over_redeemed_old_api', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
     if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
     event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
     event.checkoutSession.metadata.salesLinkId = 'link-1';
@@ -4576,7 +4658,7 @@ describe('shipped checkout fulfilment', () => {
     expect(order).toMatchObject({ status: 'paid', couponId: h.coupon.id, amountCents: 1499, discountCents: 10300, fulfilmentStatus: 'to_pack', shipping: { amountCents: 1499 } });
     expect(h.redemptions).toHaveLength(0);
     expect(h.warnings).toEqual([
-      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt-over-redeemed-old-api session=cs-coupon order=${order?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
+      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt_over_redeemed_old_api session=cs-coupon order=${order?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
     ]);
   });
 
@@ -4749,6 +4831,29 @@ it('sends no personalisation block when no line is personalised', async () => {
   expect(h.enrollmentEmails[0]?.payload).not.toHaveProperty('purchase.personalizations');
 });
 
+it.each(['workspace', 'organization'] as const)('keeps the %s refusal marker single-line with bounded event identifiers', async (route) => {
+  for (const invalid of ['evt_bad\nforged', 'evt_bad\u0001forged', 'x'.repeat(129)]) {
+    const h = createLegacyCheckoutHarness();
+    const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const recordSourceRefusal = vi.fn(async () => undefined);
+    const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: {
+      recordSourceRefusal, record: async () => { throw new Error('Unexpected outcome'); },
+      resolve: async () => undefined, listUnresolved: async () => [],
+    } };
+    const state: StripeWebhookSourceState = { source: route === 'workspace' ? 'organization' : 'workspace',
+      organizationId: 'org-fixture', latestSwitch: null, credentialDigest: '', observedAt: now };
+    const admission: StripeWebhookAdmission = { endpoint: route === 'workspace' ? { kind: 'workspace' }
+      : { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', secretCrypto,
+      stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state) };
+    const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), id: invalid, type: invalid, livemode: true };
+    expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+    expect(h.errors).toEqual([`[${route === 'workspace' ? 'stripe-webhook] inherited-source' : 'organization-stripe-webhook] inactive-source'} tenant=${legacyTenant.id} mode=live event=invalid type=invalid`]);
+    expect(h.errors.join('')).not.toMatch(/[\r\n\u0000-\u001f]/);
+    expect(recordSourceRefusal).not.toHaveBeenCalled();
+  }
+});
+
 it('refuses an expired grace delivery before contacting the provider or claiming the event', async () => {
   const h = await subscribedHarness();
   const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');
@@ -4757,30 +4862,30 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   h.setNow('1998-07-14T10:59:00.000Z');
   const credentialDigest = 'a'.repeat(64);
   const state: StripeWebhookSourceState = {
-    source: 'organization', organizationId: 'org-fixture', observedAt: '1998-07-14T11:00:00.000Z', credentialDigest,
+    source: 'workspace', organizationId: 'org-fixture', observedAt: '1998-07-14T11:00:00.000Z', credentialDigest,
     latestSwitch: {
       id: 'switch', organizationId: 'org-fixture', at: now,
-      change: { to: 'organization', sameAccountProof: true, credentialDigest },
+      change: { to: 'workspace', sameAccountProof: true, credentialDigest },
     },
   };
   const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
   if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
   const record = vi.fn(async () => { throw new Error('Unexpected rejection'); });
   const deps = { ...h.deps, tenantSecrets, payment: { ...h.deps.payment, enrichWebhookInvoice },
-    paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] },
+    paymentEventRejections: { recordSourceRefusal: async () => undefined, record, resolve: async () => undefined, listUnresolved: async () => [] },
   };
   const admission: StripeWebhookAdmission = {
-    endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+    endpoint: { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', secretCrypto,
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
   };
-  const event = { ...adjustmentEvent(), mode: 'live' as const, livemode: true };
+  const event = { ...adjustmentEvent({ id: 'evt_expired_grace' }), mode: 'live' as const, livemode: true };
   const ownership = vi.spyOn(h.deps.stripeWebhookOwnership, 'hasForeignOwner');
   expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
-  expect(ownership).not.toHaveBeenCalled();
+  expect(ownership).toHaveBeenCalledOnce();
   expect(claim).not.toHaveBeenCalled();
   expect(enrichWebhookInvoice).not.toHaveBeenCalled();
   expect(cancelSubscription).not.toHaveBeenCalled();
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
-  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=${event.id} type=${event.type}`]);
+  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
 });

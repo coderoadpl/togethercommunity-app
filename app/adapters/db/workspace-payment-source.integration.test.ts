@@ -25,6 +25,7 @@ import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
+import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
 import * as paymentEvidence from './payment-source-evidence.js';
@@ -317,18 +318,23 @@ describe('workspace payment source repository', () => {
         .toMatchObject([{ eventId: event.id, attempts, resolvedAt: null }]);
     }
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(base.errors).toContain(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
+    expect(base.errors).toContain(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${event.id}`);
+    expect(base.errors.join(' ')).not.toContain('could not record outcome');
   });
 
   describe('webhook source grace', () => {
-    const directions = ['organization', 'workspace'] as const;
+    const directions = ['workspace'] as const;
     const credentials = ['organization key', 'organization endpoint', 'workspace key', 'workspace signing secret', 'workspace endpoint id'] as const;
-    const switchForGrace = async (target: typeof directions[number]) => {
+    const switchForGrace = async (target: 'organization' | 'workspace') => {
       const h = await harness();
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
-      if (target === 'workspace') await h.inherit('live');
+      if (target === 'workspace') {
+        await h.inherit('live');
+        await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_previous_account', type: 'invoice.paid', objectId: 'in_previous_account', processedAt: at });
+      }
       expect(await h.switchTo(target)).toEqual(changed);
+      expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: true });
       const endpoint = target === 'organization' ? { kind: 'workspace' as const } : { kind: 'organization' as const, organizationId: h.org };
       const stripeWebhookSource = createStripeWebhookSourcePort(h.target.db);
       const eligible = () => checkStripeWebhookSource(h.tenantId, { endpoint, mode: 'live', stripeWebhookSource, secretCrypto: crypto });
@@ -362,6 +368,18 @@ describe('workspace payment source repository', () => {
       expect(await h.eligible()).toBe(false);
     });
 
+    it.each(['another account', 'no key'])('refuses organization grace after an unproven return with %s', async (configuration) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      if (configuration === 'another account') await h.configureWorkspace('live', 'rk_live_other_account');
+      await h.inherit('live');
+      expect(await h.restore()).toEqual(changed);
+      expect(h.proofs).toEqual([]);
+      expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: false });
+      expect(await checkStripeWebhookSource(h.tenantId, { endpoint: { kind: 'organization', organizationId: h.org }, mode: 'live',
+        stripeWebhookSource: createStripeWebhookSourcePort(h.target.db), secretCrypto: crypto })).toBe(false);
+    });
+
     it('admits organization grace only while the link has stayed unchanged since the switch', async () => {
       const h = await switchForGrace('workspace');
       const admission = { endpoint: { kind: 'organization' as const, organizationId: h.org }, mode: 'live' as const,
@@ -389,7 +407,11 @@ describe('workspace payment source repository', () => {
       await h.configureWorkspace(mode);
       await h.inherit(mode);
       await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
-      if (scenario === 'an unlinked workspace') expect(await h.switchTo('workspace', mode)).toEqual(changed);
+      if (scenario === 'an unlinked workspace') {
+        await db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'test:evt_before_return', type: 'invoice.paid', objectId: 'in_before_return', processedAt: at });
+        expect(await h.switchTo('workspace', mode)).toEqual(changed);
+        await db.delete(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, h.tenantId));
+      }
       await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
       await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
       await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
@@ -403,7 +425,7 @@ describe('workspace payment source repository', () => {
       const paymentRefunds = createPaymentRefundRepository(db);
       const eventClaims = createProcessedPaymentEventRepository(db);
       const release = vi.spyOn(eventClaims, 'release');
-      const deps = { ...webhookDeps, paymentRefunds, tenantSecrets, processedPaymentEvents: eventClaims,
+      const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds, tenantSecrets, processedPaymentEvents: eventClaims,
         ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
         paymentEventRejections: createPaymentEventRejectionRepository(db),
       };
@@ -439,18 +461,204 @@ describe('workspace payment source repository', () => {
         const ignored = ok({ received: true, processed: false });
         expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ignored);
         expect(await applyStripeWebhookDelivery(tenant, event, { ...admission, stripeWebhookSource: realSource }, deps)).toEqual(ignored);
-        expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
+        if (scenario === 'an unlinked workspace') expect(release).not.toHaveBeenCalled();
+        else expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
+        const refusals = await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id));
+        if (scenario === 'an unlinked workspace') expect(refusals).toEqual([]);
+        else expect(refusals).toMatchObject([{ eventId: event.id, attempts: 2, resolvedAt: null }]);
         expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id))).toEqual([]);
         expect(await paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: 'paid' });
         expect(await tenantSecrets.findByKey(tenant.id, 'stripe.testLastEventAt')).toBeNull();
+        expect(deps.dispatchEmail).not.toHaveBeenCalled();
         expect(errors).toEqual(Array.from({ length: 2 }, () => `[organization-stripe-webhook] inactive-source tenant=${tenant.id} mode=test event=${event.id} type=${event.type}`));
       } finally {
         await second.end();
       }
     });
 
+    it.each([
+      { scenario: 'applies a delivery on the own route when the workspace is unlinked after admission', failSettlement: false, route: 'workspace' as const },
+      { scenario: 'returns the settlement error on the own route when the workspace is unlinked after admission', failSettlement: true, route: 'workspace' as const },
+      { scenario: 'preserves a settlement error when the organization link disappears after cancellation', failSettlement: true, route: 'organization' as const },
+    ])('$scenario', async ({ failSettlement, route }) => {
+      const h = await harness();
+      const { db, url } = h.target;
+      const mode = 'test';
+      await h.configureWorkspace(mode);
+      await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+      await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+      await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+      if (route === 'organization') { await h.configureOrganization(mode); await h.inherit(mode); }
+      await db.insert(productPrices).values({ id: `${h.tenantId}-price`, tenantId: h.tenantId, productId: 'course', kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(memberSubscriptions).values({ id: `${h.tenantId}-subscription`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', priceId: `${h.tenantId}-price`,
+        provider: 'stripe', providerSubscriptionId: 'sub_order', mode, status: 'active', currentPeriodEnd: at, createdAt: at, updatedAt: at });
+      await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'recurring',
+        status: 'paid', mode, amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: { charge: 'ch_order', invoice: 'in_order', subscription: 'sub_order' }, createdAt: at });
+      const event: PaymentWebhookEvent = {
+        id: 'evt_own_route_refund', type: 'charge.refunded', objectId: 'ch_order', mode, livemode: false, checkoutSession: null,
+        adjustment: { invoiceId: 'in_order', paymentIntentId: null, chargeId: 'ch_order', refund: { full: true, amountRefundedCents: 4900, amountCents: 4900 } },
+      };
+      const { webhookDeps } = createLegacyCheckoutHarness();
+      const cancelSubscription = vi.fn(async () => {
+        if (route === 'organization') {
+          expect(await h.switchTo('workspace', mode)).toEqual(changed);
+          await unlink();
+        }
+        return ok({ canceled: true as const, alreadySettled: false });
+      });
+      const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds: createPaymentRefundRepository(db), tenantSecrets: createTenantSecretRepository(db),
+        subscriptions: createMemberSubscriptionRepository(db), payment: { ...webhookDeps.payment, cancelSubscription },
+        processedPaymentEvents: createProcessedPaymentEventRepository(db),
+        ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
+        paymentEventRejections: createPaymentEventRejectionRepository(db),
+      };
+      const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+      const realSource = createStripeWebhookSourcePort(db);
+      const second = new pg.Client({ connectionString: url });
+      await second.connect();
+      const secondDb = drizzle(second, { schema: dbSchema });
+      const unlink = async () => {
+        const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(secondDb) };
+        expect(await unlinkOrganizationWorkspace(h.octx, { organizationId: h.org, tenantId: h.tenantId }, linkDeps)).toMatchObject(changed);
+      };
+      try {
+        const admission: StripeWebhookAdmission = { endpoint: route === 'workspace' ? { kind: 'workspace' } : { kind: 'organization', organizationId: h.org }, mode, secretCrypto: crypto,
+          stripeWebhookSource: {
+            ...realSource,
+            run: (id, stripeMode, operation, organizationId) => realSource.run(id, stripeMode, (tx) => operation({
+              ...tx, paymentTransaction: { run: (settle, tenantId) => tx.paymentTransaction.run(async (repositories) => {
+                const result = await settle(repositories);
+                return failSettlement ? err(validation('Refund settlement unavailable')) : result;
+              }, tenantId) },
+            }), organizationId),
+            inspect: async (tenantId, stripeMode, decide, organizationId) => {
+              const result = await realSource.inspect(tenantId, stripeMode, decide, organizationId);
+              expect(result).not.toBeNull();
+              if (route === 'workspace') await unlink();
+              return result;
+            },
+          },
+        };
+        const result = await applyStripeWebhookDelivery(tenant, event, admission, deps);
+        expect(result).toEqual(failSettlement
+          ? err(validation(route === 'organization' ? 'Organization webhook refused: validation' : 'Refund settlement unavailable')) : ok({ received: true, processed: true }));
+        expect(cancelSubscription).toHaveBeenCalledOnce();
+        expect(await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: failSettlement ? 'paid' : 'refunded' });
+        expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
+        const claims = await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id));
+        if (failSettlement) expect(claims).toEqual([]);
+        else expect(claims).toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
+      } finally {
+        await second.end();
+      }
+    });
+
+    it('settles partial refunds on the own route after unlink and rolls back a failed settlement', async () => {
+      for (const failSettlement of [false, true]) {
+        const h = await harness();
+        const { db, url } = h.target;
+        const mode = 'test';
+        await h.configureWorkspace(mode);
+        await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+        await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+        await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+        await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+          status: 'paid', mode, amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: { charge: 'ch_order' }, createdAt: at });
+        const event: PaymentWebhookEvent = {
+          id: 'evt_own_route_partial_refund', type: 'charge.refunded', objectId: 'ch_order', mode, livemode: false, checkoutSession: null,
+          adjustment: { invoiceId: null, paymentIntentId: null, chargeId: 'ch_order', refund: { full: false, amountRefundedCents: 100, amountCents: 4900 } },
+        };
+        const { webhookDeps } = createLegacyCheckoutHarness();
+        const cancelSubscription = vi.spyOn(webhookDeps.payment, 'cancelSubscription');
+        const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds: createPaymentRefundRepository(db), tenantSecrets: createTenantSecretRepository(db),
+          processedPaymentEvents: createProcessedPaymentEventRepository(db),
+          ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
+          paymentEventRejections: createPaymentEventRejectionRepository(db),
+        };
+        const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+        const realSource = createStripeWebhookSourcePort(db);
+        const second = new pg.Client({ connectionString: url });
+        await second.connect();
+        const secondDb = drizzle(second, { schema: dbSchema });
+        try {
+          const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, secretCrypto: crypto,
+            stripeWebhookSource: {
+              ...realSource,
+              run: (id, stripeMode, operation, organizationId) => realSource.run(id, stripeMode, (tx) => operation({
+                ...tx, paymentTransaction: { run: (settle, tenantId) => tx.paymentTransaction.run(async (repositories) => {
+                  const result = await settle(repositories);
+                  return failSettlement ? err(validation('Refund settlement unavailable')) : result;
+                }, tenantId) },
+              }), organizationId),
+              recheckAndRun: (id, stripeMode, admits, operation, organizationId) => realSource.recheckAndRun(id, stripeMode, admits, (tx) => operation({
+                ...tx, paymentTransaction: { run: (settle, tenantId) => tx.paymentTransaction.run(async (repositories) => {
+                  const result = await settle(repositories);
+                  return failSettlement ? err(validation('Refund settlement unavailable')) : result;
+                }, tenantId) },
+              }), organizationId),
+              inspect: async (tenantId, stripeMode, decide, organizationId) => {
+                const result = await realSource.inspect(tenantId, stripeMode, decide, organizationId);
+                expect(result).not.toBeNull();
+                const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(secondDb) };
+                expect(await unlinkOrganizationWorkspace(h.octx, { organizationId: h.org, tenantId: h.tenantId }, linkDeps)).toMatchObject(changed);
+                return result;
+              },
+            },
+          };
+          expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(failSettlement
+            ? err(validation('Refund settlement unavailable')) : ok({ received: true, processed: true }));
+          expect(await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode))
+            .toMatchObject({ status: failSettlement ? 'paid' : 'partially_refunded' });
+          expect(cancelSubscription).not.toHaveBeenCalled();
+          expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
+          const claims = await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id));
+          if (failSettlement) expect(claims).toEqual([]);
+          else expect(claims).toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
+        } finally {
+          await second.end();
+        }
+      }
+    });
+
+    it.each([false, true])('closes a consumed subscription refusal, retrying a failed resolution: %s', async (failResolve) => {
+      const h = await harness();
+      const { db } = h.target;
+      await h.configureWorkspace('live');
+      await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+      await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(productPrices).values({ id: `${h.tenantId}-price`, tenantId: h.tenantId, productId: 'course', kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(memberSubscriptions).values({ id: `${h.tenantId}-subscription`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', priceId: `${h.tenantId}-price`,
+        provider: 'stripe', providerSubscriptionId: `sub_${h.n}`, mode: 'live', status: 'active', currentPeriodEnd: at, createdAt: at, updatedAt: at });
+      const event: PaymentWebhookEvent = { id: 'evt_stale', type: 'customer.subscription.updated', objectId: `sub_${h.n}`,
+        createdAt: '2026-11-24T12:00:00.000Z', mode: 'live', livemode: true, checkoutSession: null };
+      const repository = createPaymentEventRejectionRepository(db);
+      await repository.recordSourceRefusal(h.tenantId, { eventId: event.id, eventType: event.type, checkoutSessionId: null,
+        reasonCode: 'conflict', reasonMessage: 'Payment event in live mode arrived on a route that is not the active payment source', seenAt: at }, 'live');
+      const { webhookDeps } = createLegacyCheckoutHarness();
+      const deps = { ...webhookDeps, subscriptions: createMemberSubscriptionRepository(db), stripeWebhookOwnership: createStripeWebhookOwnershipReader(db),
+        paymentRefunds: createPaymentRefundRepository(db), paymentEventRejections: repository, tenantSecrets: createTenantSecretRepository(db),
+        processedPaymentEvents: createProcessedPaymentEventRepository(db), ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` } };
+      const source = createStripeWebhookSourcePort(db);
+      let refuseResolution = failResolve;
+      const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto: crypto, stripeWebhookSource: {
+        ...source, run: (id, mode, action, organizationId) => source.run(id, mode, (tx) => action({ ...tx, paymentEventRejections: {
+          ...tx.paymentEventRejections, resolve: async (...args) => {
+            if (refuseResolution) { refuseResolution = false; throw new Error('Storage unavailable'); }
+            await tx.paymentEventRejections.resolve(...args);
+          },
+        } }), organizationId),
+      } };
+      const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+      expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+      if (failResolve) {
+        expect(await repository.listUnresolved(tenant.id, 10)).toHaveLength(1);
+        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+      }
+      expect(await repository.listUnresolved(tenant.id, 10)).toEqual([]);
+    });
+
     it('selects the switch of the currently linked organization', async () => {
-      const h = await switchForGrace('organization');
+      const h = await switchForGrace('workspace');
       const other = await harness();
       const [audit] = (await h.state()).organizationAudits;
       if (audit === undefined) throw new Error('Missing switch audit fixture');
@@ -911,6 +1119,20 @@ describe('workspace payment source repository', () => {
       },
     });
 
+    it('rechecks provider objects inside an unproven return transaction', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const before = await h.state();
+      const result = await h.restore('live', committingFirst(h, async () => {
+        await h.target.db.insert(processedPaymentEvents).values({ tenantId: h.tenantId, id: 'evt_before_return',
+          type: 'invoice.paid', objectId: 'in_before_return', processedAt: at });
+      }));
+      expect(result).toEqual(conflict('provider_objects_present'));
+      expect(await h.state()).toEqual(before);
+    });
+
     it('refuses a request whose snapshot showed the organization in force after a switch back committed', async () => {
       const h = await harness();
       await h.configureOrganization('live');
@@ -968,6 +1190,91 @@ describe('workspace payment source repository', () => {
   });
 
   describe('two connections', () => {
+    it.each(['create', 'mark pending'] as const)('fences checkout %s until an unproven return commits and then reads the new source', async (write) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const snapshots = createCheckoutSnapshotRepository(h.target.db);
+      const snapshot = { id: `${h.tenantId}-checkout`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at };
+      if (write === 'mark pending') await snapshots.create(h.tenantId, snapshot);
+      const entered = deferred();
+      const release = deferred();
+      const client = new pg.Client({ connectionString: h.target.url });
+      await client.connect();
+      const db = drizzle(client, { schema: dbSchema });
+      const transaction = db.transaction.bind(db);
+      const pause = vi.spyOn(db, 'transaction').mockImplementation((operation, config) => transaction(async (tx) => {
+        const result = await operation(tx);
+        if (config?.isolationLevel === 'read committed') {
+          entered.resolve();
+          await release.promise;
+        }
+        return result;
+      }, config));
+      const restoring = h.restore('live', { workspacePaymentSources: createWorkspacePaymentSourceRepository(db) });
+      let checkout: Promise<unknown> | undefined;
+      try {
+        await entered.promise;
+        let committed = false;
+        checkout = (write === 'create' ? snapshots.create(h.tenantId, { ...snapshot, mode: 'live' })
+          : snapshots.markProviderPending(h.tenantId, snapshot.id, 'live')).then(async () => {
+          committed = true;
+          return createPaymentSourceReader(h.target.db, crypto).read(h.tenantId, 'live');
+        });
+        await untilWaiting(h.target.url, 1);
+        expect(committed).toBe(false);
+      } finally {
+        release.resolve();
+        pause.mockRestore();
+      }
+      try {
+        expect(await restoring).toEqual(changed);
+        expect(await checkout).toEqual({ source: 'workspace' });
+      } finally {
+        await client.end();
+      }
+    });
+
+    it.each(['create', 'mark pending'] as const)('refuses an unproven return after checkout %s commits first', async (write) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const client = new pg.Client({ connectionString: h.target.url });
+      await client.connect();
+      try {
+        const snapshots = createCheckoutSnapshotRepository(drizzle(client, { schema: dbSchema }));
+        const snapshot = { id: `${h.tenantId}-checkout`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at };
+        if (write === 'create') await snapshots.create(h.tenantId, { ...snapshot, mode: 'live' });
+        else {
+          await snapshots.create(h.tenantId, snapshot);
+          await snapshots.markProviderPending(h.tenantId, snapshot.id, 'live');
+        }
+        expect(await h.restore()).toEqual(conflict('checkout_in_progress'));
+        expect((await h.state()).sources).toEqual(['payments_live:organization']);
+      } finally {
+        await client.end();
+      }
+    });
+
+    it('never calls the provider when the checkout marker lock wait expires', async () => {
+      const h = await harness();
+      const snapshots = createCheckoutSnapshotRepository(h.target.db, { lockWaitMs: 30 });
+      const id = `${h.tenantId}-pending`;
+      await snapshots.create(h.tenantId, { id, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at });
+      const lock = await holding(h.target.url, async (client) => {
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`workspace-payment-mode:live:${h.tenantId}`]);
+      });
+      const provider = vi.fn(async () => undefined);
+      try {
+        await expect(snapshots.markProviderPending(h.tenantId, id, 'live').then(provider)).rejects.toThrow('Checkout payment source lock timed out');
+        expect(provider).not.toHaveBeenCalled();
+      } finally {
+        await lock.rollback();
+      }
+    });
+
     it.each(['database default', 'repeatable read default'] as const)('refuses a switch that waited for an organization key rotation (%s)', async (isolation) => {
       const target = targetFor(isolation);
       const h = await harness(target);

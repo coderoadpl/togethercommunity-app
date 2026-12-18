@@ -633,8 +633,12 @@ tenant read, lock or workspace credential lookup. Admission and fulfillment
 rechecks scope their SQL to that organization and accept its current source or
 valid organization-route grace after a return to the workspace. Without
 workspace metadata, stored ownership supplies candidates only from this
-organization and mode; source eligibility filters them until at most two are
-accepted, and exactly one must remain. An unresolved event is acknowledged
+organization and mode; at most two are taken and exactly one must remain.
+The current source is then checked for that workspace, and a handled refusal
+can be recorded for it. Selection precedes admission; only the previous owner
+inside valid grace is admitted despite an inactive current source. A source-inactive
+workspace receives `200` with `processed: false`; failure to save its refusal
+returns a server error so Stripe retries. An unresolved event is acknowledged
 without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit
@@ -673,6 +677,53 @@ before and after the change (from the locked state), whether the proof was made,
 the subject workspace and the acting user. The stored credential fingerprint is
 internal audit evidence used to check webhook grace; it is never returned,
 exported or logged.
+
+The workspace webhook never fulfills while the mode inherits, even when both
+keys passed same-account proof. Only the previous organization route can have
+grace after a proven return to the workspace, for less than one hour with the
+same credential fingerprint and current organization link. An unproven return
+has no grace. On the organization route, before a new claim, outcome or receipt,
+the transaction locks the workspace row for share and checks the captured link.
+The workspace's own route does not depend on that link. Existing claim release
+and settlement of a provider cancellation already performed remain separate.
+The proof cannot authenticate a separately stored signing secret; a mismatched
+secret can still prevent signatures from working after a return.
+
+A handled source refusal with one confirmed owner commits to the existing
+rejection register before 2xx; a failed write returns 500. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session must carry the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Processed, unsupported, foreign, unknown-owner and ambiguous events create no
+refusal row. Positive ownership requires signed metadata naming exactly this
+workspace or its own stored subscription, invoice, payment intent, charge or
+checkout session in the delivery mode, with no foreign owner in either case.
+Ownership may come from tenantId on a nested object of the signed event.
+Customer ownership alone is not positive evidence. Rows contain fixed reasons,
+not payloads or provider diagnostics, and send no staff e-mail. They appear in
+the existing unresolved Sales alert and CLI list until a proper copy processes
+or terminally consumes the event; proper duplicates retry resolution, and
+inactive duplicates cannot reopen a resolved row. The list excludes rows whose
+checkout session already has a live order. No manual dismissal action exists.
+Resolved and test-mode refusal rows conservatively count as live provider
+objects for switching; returning live after a test refusal still needs an
+enabled workspace endpoint on the same account and same-account proof. Event
+identifiers in source-refusal, rejection, checkout-consent and Stripe fulfillment
+log markers are bounded, single-line and allowlisted; invalid values become
+`invalid`. Stored identifiers are unchanged. Checkout session and consent capture
+identifiers in these markers are bounded the same way; the payment failure
+marker prints only the error code and keeps the message inside the serialized
+error chain.
+
+Ordinary checkout creation and pending markers take the shared workspace-and-mode
+lock in short transactions; switches take it exclusively. The marker commits
+before resolving the effective key or calling Stripe, and a lock timeout makes
+no provider call. This also applies to workspaces that never switch. Purchase
+smoke is the exception: the outer transaction retains its fixture lock across
+the provider call, and nested marker locks last until the outer commit.
+Diagnostics from a resolved payment client redact its exact key before generic
+credential masking; failures before key resolution have no resolved key to mask.
 
 `GET /api/tenant/config-sources` answers only the linked organization's slug and
 name and, per mode, the source and two usability flags; it carries no key,

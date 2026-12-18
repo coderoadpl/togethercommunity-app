@@ -8,16 +8,8 @@ import { members, memberSubscriptions, orders, providerCustomerOwners, tenants }
 export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStripeWebhookReader => ({
   isLinked: async (tenantId, organizationId) => (await db.select({ id: tenants.id }).from(tenants)
     .where(and(eq(tenants.id, tenantId), eq(tenants.organizationId, organizationId)))).length === 1,
-  findOwners: async (organizationId, mode, ids, eligible) => {
+  findOwners: async (organizationId, mode, ids) => {
     const inScope = eq(tenants.organizationId, organizationId);
-    const eligibleIds = async (rows: { id: string }[]) => {
-      const accepted: string[] = [];
-      for (const { id } of rows) {
-        if (await eligible(id)) accepted.push(id);
-        if (accepted.length === 2) break;
-      }
-      return accepted;
-    };
     const identifiers = Object.entries(ids).filter(([, value]) => value !== undefined);
     if (identifiers.length === 0) return [];
     const order = exists(db.select({ id: orders.id }).from(orders).where(and(
@@ -32,8 +24,8 @@ export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStrip
     );
     if (subscription !== undefined) {
       const rows = await db.select({ id: tenants.id }).from(tenants)
-        .where(and(inScope, subscription));
-      const owners = await eligibleIds(rows);
+        .where(and(inScope, subscription)).orderBy(tenants.id).limit(2);
+      const owners = rows.map(({ id }) => id);
       if (owners.length > 0) return owners;
     }
     const customer = ids.customer === undefined ? undefined : exists(
@@ -48,7 +40,7 @@ export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStrip
       )),
     );
     const rows = await db.select({ id: tenants.id }).from(tenants)
-      .where(and(inScope, or(order, subscription, customer, member)));
-    return eligibleIds(rows);
+      .where(and(inScope, or(order, subscription, customer, member))).orderBy(tenants.id).limit(2);
+    return rows.map(({ id }) => id);
   },
 });

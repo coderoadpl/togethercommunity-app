@@ -131,10 +131,10 @@ const stripeRefundFailureKind = (failure: z.infer<typeof stripeApiFailureSchema>
 const stripeOutcomeUnknown = (failure: z.infer<typeof stripeApiFailureSchema>): boolean =>
   failure.statusCode === undefined || failure.code === 'idempotency_key_in_use';
 
-export const stripeRefundFailure = (prefix: string, cause: unknown): AppError => {
+export const stripeRefundFailure = (prefix: string, cause: unknown, redact: (message: string) => string = redactProviderCredentials): AppError => {
   const parsed = stripeApiFailureSchema.safeParse(cause);
   const failure = parsed.success ? parsed.data : {};
-  const reason = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
+  const reason = redact(failure.message ?? (cause instanceof Error ? cause.message : String(cause)));
   const serverError = failure.statusCode !== undefined && failure.statusCode >= 500;
   return refundFailure(stripeRefundFailureKind(failure), `${prefix}: ${reason}`, failure.code ?? null, stripeOutcomeUnknown(failure), serverError, { providerMessage: reason });
 };

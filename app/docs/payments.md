@@ -1,5 +1,72 @@
 # Payments
 
+## Currency conversion building block
+
+The currency conversion module under `core/domain/currency-conversion.ts` is a
+pure, bigint-only building block for future catalogue pricing. It supports
+`PLN`, `EUR` and `USD`, exact directed rational rates (`numerator` and
+`denominator`), basis-point markup from 0 through 10,000, and the rounding modes
+`cent`, `whole`, `ending_90` and `ending_99`. A conversion never uses
+floating-point arithmetic.
+
+The conversion formula applies markup before rounding:
+
+```text
+(sourceAmountMinor × rateNumerator × (10,000 + markupBps))
+÷ (rateDenominator × 10,000)
+```
+
+The `cent` mode rounds the exact result to the nearest minor unit, with an exact
+half rounded up. `whole` then rounds that minor-unit result to the nearest 100
+minor units, also half up. `ending_90` and `ending_99` choose the closest
+positive minor-unit amount ending in 90 or 99; an equal-distance tie chooses the
+higher amount. Typed refusals cover unsupported or equal currencies, zero or
+negative source amounts, markup outside 0 through 10,000, non-positive rate
+parts, mismatched rate directions, invalid effective dates, results below one
+minor unit after cent or final rounding, and final results above the PostgreSQL
+integer maximum of 2,147,483,647. Successful conversions include provenance with
+the rate base and quote currencies. Amounts and rate parts must be positive in
+stored provenance; markup may be zero. Bigint values are stored as decimal
+strings so the provenance survives JSON round trips.
+
+A valid publication has exactly the two legs its source publishes, with positive
+parts, one shared ASCII provider reference, a real effective date, and rates within wide
+unit-error guards: PLN per EUR and PLN per USD are between 1 and 10, while USD
+per EUR is between 0.5 and 2. These bounds guard against a factor-of-100 unit
+mistake; they are not a market view. Every directed pair is reduced and must fit
+a signed 64-bit integer. Direct rates are reduced, inverse rates are exact
+inversions, and missing pairs are exact reduced cross-rates through the third
+currency. Cross-rates retain the shared table reference.
+
+Freshness requires both source liveness and table age. The last successful fetch,
+including a fetch that returns the same newest table, must be no more than 72
+hours old and must not be in the future; the Warsaw calendar date must be on or
+after the effective date and no more than seven calendar days after it. The
+later scheduler slice records every successful fetch, so a repeated fetch can
+renew liveness but never the effective-date age limit. Both fetch and current
+instants require an explicit zone offset.
+
+The NBP and ECB adapters accept an injected fetch for deterministic tests. Their
+default transport refuses redirects and applies a 10-second timeout covering
+both fetch and body consumption. An injected transport is responsible for its own
+deadline, redirect policy and buffering limit; the reader checks the length of the
+bytes it receives. Adapters cap responses at 65,536 bytes and rate
+rows at 100, decode strict UTF-8 for parsing and hash the original response bytes. A 404 is an unexpected status for both latest-table
+addresses; nothing new is recognised later by an unchanged effective date. The
+port returns a publication or a typed transport, status, or malformed-publication
+error.
+
+The source conventions are different: NBP table A `mid` values mean PLN per one
+unit of the quoted foreign currency, so the adapter publishes EUR→PLN and
+USD→PLN. ECB daily reference rates mean foreign-currency units per one EUR, so
+the adapter publishes EUR→PLN and EUR→USD. Each publication carries its source,
+effective date, fetch timestamp, provider reference, and SHA-256 hash of the raw
+body bytes.
+
+This is not active application behavior. Nothing in the running application calls
+this building block yet: it has no route, job, environment variable, database
+wiring, or production rate fetch.
+
 ## Purchase confirmation and purchased files
 
 The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
@@ -602,8 +669,9 @@ verification and the signed mode check happen before any lookup.
 Checkout Sessions propagate `tenantId` to subscription metadata and, for one-time
 payments, PaymentIntent metadata. Signature-verified webhook metadata explicitly
 naming a different tenant is acknowledged with HTTP 200 and `processed: false`,
-even if an object ID matches a local record. This includes metadata on expanded customers and
-subscriptions and invoice subscription details.
+even if an object ID matches a local record. This includes tenantId metadata at
+any depth of the event object, such as expanded customers, subscriptions, payment
+intents and invoice subscription details.
 Metadata-free events whose customer, subscription, invoice, payment or order ID
 resolves to another tenant's stored records are foreign too, because shared and
 BYO Stripe accounts routinely deliver other tenants' objects without metadata.
@@ -825,20 +893,20 @@ installation's `/api/webhooks/stripe-organization/:organizationId` address
 (with `?mode=test` for test), not the id of the old endpoint; this
 application's API and CLI do not return endpoint ids.
 An event may be left out only when it belongs to no workspace that is linked
-to this organization and inherits this mode's payment group. An event of a
+to this organization. An event of a
 workspace that inherited this mode's payment group when Stripe created the
 event but has since switched back is not left out: resend it to that
 workspace's own endpoint on the same Stripe account instead. An event with a
 workspace id in the metadata of its object or of any object nested in it
 belongs to that workspace; an event without one, such as a dispute, belongs
-to a workspace that stores its subscription, customer, invoice, payment,
-charge or checkout session, or that will store one of them once another
-recorded or listed event is applied. A payment taken by another system on
+to a workspace that stores its subscription, invoice, payment intent, charge
+or checkout session in this mode. A customer id alone does not establish
+ownership. A payment taken by another system on
 the same Stripe account may be left out when neither applies to it. When it
 is unclear whether an event that the application does not reflect may be
-left out, resend it: an event that resolves to no eligible workspace
+left out, resend it: an event that resolves to no linked workspace
 receives `200` with `processed: false` and writes nothing for a workspace;
-an event that resolves to an eligible workspace is processed as that
+an event that resolves to a linked workspace is handled as that
 workspace's event, and a refusal of it can leave a record and notify staff.
 A successful delivery confirms receipt, not that the event was applied: an
 invoice, refund, dispute or subscription event delivered before the event
@@ -895,19 +963,27 @@ or the retained previous secret strictly before its expiry, unless a later
 rotation has already replaced or cleared that slot. Live and test use
 separate key and endpoint slots. A signed event must match the slot's mode.
 Every workspace id found in signed metadata must name the same workspace.
-The workspace must be linked to this organization and eligible under the same
+The workspace must be linked to this organization. Whether its event is then
+applied follows the same
 [payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
-including grace after switching back. Without workspace metadata, a stored
-subscription takes precedence over customer ownership, as on the workspace route.
-The organization route looks for other stored references only when no eligible
-workspace stores the subscription.
-Zero or multiple eligible owners, or ineligible or conflicting metadata,
-receive `200` with `processed: false` and write nothing for a workspace.
-For multiple eligible stored owners the route logs
-`[organization-stripe-webhook] owner-conflict` once. If a resolved workspace
-exists but is inactive, the route returns the same fixed `404 Not found` as
-the workspace webhook. It neither claims the event nor writes or records
-anything for that workspace, so a later delivery can still be processed.
+including grace after switching back. For a checkout session, signed metadata
+must include this workspace id; without it the event is foreign before owner
+lookup. For non-checkout events without workspace metadata, a stored subscription
+takes precedence over customer ownership, as on the workspace route. The organization route selects
+linked candidates before source admission; it looks for other stored references
+only when no linked workspace stores the subscription. Selection does not filter
+candidates by their payment source. Zero or multiple stored owners, or unlinked
+or conflicting metadata, receive `200` with `processed: false` and write nothing
+for a workspace. For multiple stored owners the route logs
+`[organization-stripe-webhook] owner-conflict` once. A single linked workspace
+whose payment source does not admit this route also receives `200` with
+`processed: false`; on this route, a refusal is recorded only for the previous
+source after a valid return to the workspace. If the workspace never returned
+from the organization source, the organization route writes nothing. A failure
+to record an eligible refusal is a server error, so Stripe retries. Source
+refusal precedes the workspace status check. If source admission succeeds but
+the workspace itself is inactive, the route returns the fixed `404 Not found`
+without claiming or recording the event.
 
 An event resolved to an active workspace passes through the existing fulfillment, ownership,
 mode, duplicate and refusal-recording rules. Invoice enrichment uses the
@@ -919,8 +995,9 @@ loading the slot or a rejected verification promise reaches the server's error
 seam as an internal error, as on the workspace webhook route.
 Configuration and removal do not treat an unparsable slot as empty; they fail.
 Resolved refusals use a fixed response message per code, including in the
-route's response telemetry. A failed write of a refusal or a test receipt is
-only logged and does not change the answer. Signature and ownership inspection
+route's response telemetry. A failed source-refusal write returns a server
+error so Stripe retries. A failed ordinary refusal, resolution or test-receipt
+write after fulfillment is logged and does not change the answer. Signature and ownership inspection
 performs no provider lookup. Confirming full refund coverage may read the provider's
 refund list after signature verification, but only for an active workspace and
 after the endpoint passes locked payment-source admission. The organization route records a test last-event
@@ -1117,8 +1194,9 @@ that owns the object, and refunds and cancellations of that object need a key of
 that account. To avoid leaving a payment object on an account the workspace no
 longer uses, a fresh switch requires no recorded payment object of that mode
 and no recent checkout awaiting a session. The alternative is to prove that
-both configurations use the same account. A fresh switch cannot detect every
-in-flight checkout; see [Known limitations](#known-limitations).
+both configurations use the same account. Starting checkout markers and source
+switches serialize for the same workspace and mode; checkouts started by an
+older release still need to finish or expire before the first switch.
 
 **To the organization** needs the organization's key of that mode to decrypt as
 a key of that mode and its current endpoint row to parse and decrypt (the rule
@@ -1137,8 +1215,9 @@ of the payment source reader). Otherwise the answer is `conflict` with
   customers, members with a stored Stripe customer id, snapshots with a
   provider session, processed payment events of that mode (test events are
   stored with a `test:` prefix), consent captures of a provider checkout session,
-  and for the live mode recorded paid-event refusals and adopted-subscription
-  member events.
+  and for the live mode every recorded payment-event refusal (including resolved
+  rows and source refusals originally seen in test mode) and adopted-subscription
+  member events. This deliberately conservative refusal count is not split by mode.
   Any of them answers `conflict` with `provider_objects_present`. A paid
   coupon checkout declined for stock after promotion setup retains its coupon
   and promotion code IDs, which count even if no checkout session was created.
@@ -1174,8 +1253,10 @@ of the payment source reader). Otherwise the answer is `conflict` with
 Before either a fresh or proven switch to the organization, its own key must
 retrieve its stored endpoint at Stripe: it must be enabled, belong to that
 organization and mode, point to this deployment's organization webhook URL, and
-subscribe to every required event. A failed check is
-`organization_payments_unconfigured`; the provider call is outside the transaction.
+subscribe to every required event. A definite inaccessibility or an endpoint
+that fails these conditions is `organization_payments_unconfigured`. An unavailable
+read (including a malformed response or provider failure) is `integration_unavailable`.
+The provider call is outside the transaction; neither refusal changes a source or audit row.
 
 **Back to the workspace** needs no same-account proof when the same fresh-switch
 check finds no provider objects of that mode and no recent session-less checkout.
@@ -1183,7 +1264,9 @@ This also permits returning to an unconfigured workspace. With provider objects,
 it needs the workspace's own key and signing secret to decrypt, a readable
 endpoint id, a usable organization key of that mode and the same-account proof
 above. If needed, first run `stripe configure` on that account; it stays allowed
-while the workspace inherits.
+while the workspace inherits. Provider objects take precedence over a pending
+checkout in refusal answers: proof is required when both exist; waiting for a
+checkout applies when the pending checkout is the only blocker.
 
 An unreachable provider, a provider error other than the classified missing
 endpoint, or a malformed successful response to the proof yields
@@ -1255,11 +1338,14 @@ grant commits. Every other workspace adopts as before.
 
 ### What is not built
 
-- No workspace-wide gate around checkout, coupons and adoption. Webhook
-  application and switching use a lock scoped to one workspace and mode.
+- No workspace-wide gate around checkout, coupons and adoption. Starting checkout
+  markers, webhook application and switching use a lock scoped to one workspace
+  and mode. Ordinary checkout provider calls do not hold that lock; purchase
+  smoke retains its outer fixture lock across its provider call.
 - No move of provider objects between different accounts. A workspace without
   provider objects can return without configuring the same account.
-- No Studio screen and no translation string.
+- No Studio switch screen. Source refusals use translated text in the existing
+  Sales alert.
 - Adoption cursors are not redacted; adoption is refused instead.
 - A workspace configuration that uses the organization's own key is not refused.
 - Invoicing and the other groups cannot be switched.
@@ -1270,25 +1356,33 @@ grant commits. Every other workspace adopts as before.
    shared lock for the workspace and payment mode. No lock is held during the
    provider call.
 2. The first fulfillment transaction checks the source again under that lock
-   before applying the event or retrying pending checkout consent. Either
-   check acknowledges a source refusal with `processed: false`, without
-   applying the event, canceling in Stripe, or recording a delivery outcome.
+   before applying the event or retrying pending checkout consent. Either check
+   refuses fulfillment with `processed: false`, without applying the event or
+   canceling in Stripe. A handled event whose previous workspace owner is
+   unambiguous must have its source refusal committed before a success answer;
+   failure to commit returns a server error so Stripe retries. A refusal at the
+   first check creates no claim; a refusal at the second can release a claim
+   already created. No test receipt is created for a source refusal.
 3. If Stripe completes a cancellation, the app records it under the shared
    lock using the fulfillment transaction's source decision. The claim must
    still be live when locked for finalization; if it was lost or expired, the
    app rolls back and returns a retryable error. A replacement worker uses the
    same provider idempotency key.
 
-Both checks use the same eligibility rule. The current source's endpoint is
-eligible. The organization endpoint always requires a current link to that
-organization. The other endpoint is eligible during grace only if the latest
-switch for the workspace, mode and organization led to the current source, less
-than one hour of database time has passed since the switch, and the stored
-credential fingerprint still matches. The fingerprint includes the workspace
-link revision, so a link change ends grace; it does not identify which
-credential signed a request. The workspace endpoint also needs same-account
-proof for grace. A fresh switch to the organization therefore gives the
-workspace endpoint no grace.
+Both checks use the current source rule. The current source's endpoint is
+eligible. The workspace endpoint never fulfills while the mode inherits the
+organization's configuration, even after a same-account switch. Only the
+previous organization endpoint can have grace after a return to the workspace:
+the latest switch must record same-account proof for that return, less than
+one hour of database time must have passed, and the stored credential
+fingerprint must still match. An unproven return grants no grace. The
+organization endpoint always requires the current link to that organization;
+the fingerprint includes the link revision, so relinking also ends grace.
+On the organization route, before a new claim, outcome or receipt, the transaction
+holds the workspace row for share and verifies the captured link. The workspace
+route does not depend on the organization link. Detachment refuses new work, without
+preventing release of an existing claim or settlement of a provider cancellation
+that already succeeded.
 
 Both endpoints claim the same event for a workspace (with a `test:` prefix in
 test mode). The shared lock also applies to workspaces that have never
@@ -1305,10 +1399,55 @@ that proof, and later credential changes are not covered by it. Workspace staff 
 such a subscription by removing a member, and owners and admins can refund
 such an order. Only a workspace owner can set the workspace signing secret.
 
-A refused delivery gets a success status, so Stripe lists it as delivered;
-operators can find its event id in `[stripe-webhook] inherited-source` or
+For an inactive source that should record a refusal, a handled event with one
+confirmed workspace owner is stored in `payment_event_rejections` before a
+success status, in either mode, with a fixed `conflict` reason and no payload or
+provider diagnostic. On the organization route this applies only to the previous
+source after a valid return to the workspace; if the workspace never returned
+from the organization source, that route writes nothing. A checkout session
+needs signed metadata naming this workspace; an absent tenant id is foreign.
+A repeated refusal increments the same row's attempt count. Already processed
+events, unsupported types, foreign events, unknown owners and ambiguous owners
+create no row. Positive ownership requires signed metadata naming exactly this
+workspace or at least one of its stored subscription, invoice, payment intent,
+charge or checkout-session references in the delivery mode. In either case no
+other workspace may own any reference. A customer id alone is insufficient on
+either route; metadata-free own refunds and subscription events remain
+recordable. A signed object naming another workspace is never recorded. A
+failed refusal write returns 500; it is not silently acknowledged. These refusals
+send no staff e-mail. Owners and admins see unresolved rows in the existing
+Studio Sales alert and through `orders rejected-payments`; a proper copy that
+processes or terminally consumes the same event resolves the row, including a
+stale subscription update. A proper duplicate retries resolution after a failed
+resolution write; an inactive duplicate cannot reopen it. Resolution failure is
+logged and does not undo fulfillment. The list excludes rows with an existing
+live order. Every refusal row, including resolved and test-mode rows,
+conservatively counts as a provider object for live switching. After even a test
+refusal, an operator returning live to the workspace must configure its own
+enabled endpoint on the same account and pass the existing same-account proof;
+resolving the row does not remove this requirement. Without that account access,
+the unproven return remains blocked. There is no staff action to dismiss or
+manually resolve a row whose event will never be processed. Keep it outstanding
+for manual reconciliation. Compare the event in the provider dashboard and, if
+this was the only copy, resend it to the active source address. The acknowledged
+inactive delivery is not automatically retried by Stripe; a proper copy of the
+same event is the repair path and closes the row when processed.
+
+Operators can also find `[stripe-webhook] inherited-source` or
 `[organization-stripe-webhook] inactive-source` log lines ending in
-`event=<id> type=<type>` and use the resend guidance below.
+`event=<id> type=<type>` and use the resend guidance below. Event identifiers
+are bounded to 128 characters and a single-line provider-safe alphabet;
+invalid identifiers are logged as `invalid`. These markers can feed an existing
+log-drain alert; no new alert job or panel is added.
+
+Starting an ordinary checkout takes the shared workspace-and-mode lock in a short
+transaction to create or mark its pending snapshot. The marker commits before
+the provider resolves the effective key or creates the session, outside the
+lock. A source switch takes the exclusive lock and rechecks recent pending
+checkouts and provider objects. A lock timeout creates no provider session;
+retry after checking whether the checkout or switch completed. For ordinary
+checkout this fence also applies to workspaces that never switch. Purchase smoke is the exception: its outer transaction holds the
+fixture lock across the provider call.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the
@@ -1354,13 +1493,10 @@ retreat, as for a key replacement.
   where payment objects older than the workspace's current key were created.
 - The same-account proof covers both keys' access to the workspace endpoint,
   not the origin of its separately stored signing secret: Stripe returns that
-  secret only when creating the endpoint. During the less-than-60-minute grace
-  window, the previous workspace route trusts that stored secret without
-  confirming the event on the active account, because the payment port has no
-  event-by-id read with an explicit active-source key. A forged delivery signed
-  by that secret can affect only the workspace whose signing secret signed it.
-  A stored secret that is not the endpoint's can also let a switch back succeed
-  while the workspace webhook refuses the endpoint's signatures.
+  secret only when creating the endpoint. A stored secret that is not the
+  endpoint's can let a switch back succeed while the workspace webhook refuses
+  the endpoint's signatures. This does not grant workspace-route fulfillment
+  while the mode inherits.
 - A change made at the provider to the endpoint between the proof and the
   commit (disabling it, changing its address or events, deleting it) is not
   seen; the transaction compares only the stored rows.
@@ -1373,8 +1509,8 @@ retreat, as for a key replacement.
   workspace that removes its payment configuration.
 - A snapshot with a provider session but no known mode blocks both modes, even
   if the session was created in only one mode. Processed events are split by
-  the `test:` prefix. Paid-event refusals and adopted-subscription events block
-  live only.
+  the `test:` prefix. All payment-event refusal rows, including resolved and
+  test-mode source refusals, and adopted-subscription events block live only.
 - In human output, `stripe configure` and `stripe test-mode configure` add the
   line `saved; the organization's configuration stays in force` when
   `GET /api/tenant/config-sources` reports that the configured mode is inherited.
@@ -1401,18 +1537,22 @@ route records it after the answer is decided, in `payment_event_rejections`
   unexpectedly`).
 - A thrown error is recorded as `internal` and then rethrown, so Stripe still
   gets the same 500.
-- Nothing is recorded for a request whose signature fails, for test-mode,
-  foreign-tenant events or sessions whose status is not `paid`, for an
+- For this ordinary paid-checkout failure path, nothing is recorded for a
+  request whose signature fails, for test-mode, foreign-tenant events or
+  sessions whose status is not `paid`, for an
   in-progress conflict (another worker holds the event) or when a live order
   already exists for the session. When a concurrent delivery commits the order
   while the refusal is being recorded, the row is resolved right away.
 - A later delivery of the same event resolves the row (`resolved_at`) only when
   it processed the payment or a live order exists for the session; a 2xx that
   ignored the event (ownership conflict, mode mismatch) leaves it open.
-- Recording never changes the answer: a failed write is only logged, so the
-  refusal still makes Stripe retry and an acceptance stays an acceptance.
+- Recording this ordinary outcome never changes the answer: a failed write is
+  only logged, so the refusal still makes Stripe retry and an acceptance stays
+  an acceptance. Source refusals are different: their durable write is required
+  before a success answer, as described above.
 
-The workspace staff recipients get one e-mail per event: the workspace support
+For ordinary paid-checkout failures, the workspace staff recipients get one
+e-mail per event (source refusals send none): the workspace support
 address when one is set, otherwise every staff member once per address (outbox
 id `payment-event-rejected:<tenantId>:<eventId>:<recipient key>`, where the key
 is the first 16 hex characters of the SHA-256 of the trimmed, lower-cased
@@ -1426,24 +1566,30 @@ again before support has checked it, and the reason.
 
 Owners and admins see the unresolved rows that still have no live order for
 their checkout session in Studio → Sales under **Payments that could not be
-recorded** (`GET /api/orders/rejected-payments`, capability `order:reconcile`);
-the CLI reads the same list with `together orders rejected-payments [--limit
-<n>]`, and `--json` prints one envelope.
+recorded** for ordinary-only lists, or **Payment events that need attention**
+when a source refusal is present (`GET /api/orders/rejected-payments`, capability
+`order:reconcile`). Mixed lists label each hint by its row kind. The CLI reads
+the same list with `together orders rejected-payments [--limit <n>]`, and `--json`
+prints one envelope.
 
-Each refusal that is to be recorded first logs one error line with a stable
-marker that operators can search for or attach a log-drain alert to:
+Each ordinary paid-checkout refusal that is to be recorded first logs one error
+line with a stable marker that operators can search for or attach a log-drain
+alert to:
 `[payment-webhook-rejected] tenant=<id> event=<id> type=<type> reason=<code>`.
 After the row is written, an outbox that refuses the staff e-mail logs
 `... staff e-mail not queued ...`; the next delivery of the event queues it
 again. The rejection record or its resolution commits before the staff
 notification is attempted; a recipient lookup or outbox failure cannot roll
-that record back. The test receipt is written separately. A failure is logged
-by both webhook endpoints as
+that record back. A thrown notification failure logs
+`[stripe-webhook] could not notify staff tenant=<id> event=<id>` without the
+error, not a record-failure marker. The test receipt is written separately.
+A record, resolution or receipt failure is logged by both webhook endpoints as
 `[stripe-webhook] could not record outcome tenant=<id> event=<id>` without the
-error. A refusal still makes Stripe retry, and the retry records the row again.
-After an acceptance Stripe does not retry, so a failed resolution is not
-written again; the list above leaves out rows whose checkout session has a
-live order.
+error. An ordinary refusal still makes Stripe retry, and the retry records the row again.
+After an acceptance Stripe does not retry automatically. A proper copy of the
+same event is the repair path after a failed resolution and closes the row when
+processed; the list above leaves out rows whose checkout session has a live
+order.
 
 Rollback: the e-mail is rendered when it is queued and stored as an
 `m2m-transactional` outbox message with source app `payment-event-rejections`

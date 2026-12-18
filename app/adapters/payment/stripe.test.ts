@@ -2061,9 +2061,10 @@ const termsCheckout = {
   successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
 };
 it.each(['missing', 'error'] as const)('redacts provider credentials from checkout and %s probe diagnostics', async (status) => {
-  const cause = new Error('Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected');
+  const resolvedKey = 'rk_live_resolved_fixture';
+  const cause = new Error(`Keys sk_live_FixtureAlpha_next-tail rk_live_candidate_private sk_test_FixtureGamma_end-tail were rejected; embedded=x${resolvedKey}z`);
   const refundFailure = status === 'missing' ? Object.assign(new Error(cause.message), { code: 'permission_denied' }) : cause;
-  const detail = 'Keys [credential] [credential] [credential] were rejected';
+  const detail = 'Keys [credential] [credential] [credential] were rejected; embedded=x[credential]z';
   const client = new Stripe('rk_live_unused', {
     maxNetworkRetries: 0,
     httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ object: 'list', data: [], has_more: false })),
@@ -2072,7 +2073,7 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
   vi.spyOn(client.webhookEndpoints, 'list').mockRejectedValue(cause);
   vi.spyOn(client.refunds, 'update').mockRejectedValue(refundFailure);
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async () => ok('rk_live_unused') }, clientFactory: () => client,
+    resolver: { resolve: async () => ok(resolvedKey) }, clientFactory: () => client,
   }));
 
   const checkoutResult = await payment.createCheckoutSession(termsCheckout);
@@ -2084,6 +2085,31 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
       { resource: 'Checkout Sessions', permission: 'write', status: 'error', detail },
       { resource: 'Charges and Refunds', permission: 'write', status, detail },
     ]) });
+});
+
+it('redacts an embedded resolver key from promotion and refund diagnostics while retaining provider error codes', async () => {
+  const key = 'rk_live_resolved_fixture';
+  const cause = Object.assign(new Error(`embedded=x${key}z`), { code: 'balance_insufficient', statusCode: 400 });
+  const client = new Stripe('rk_live_unused', { maxNetworkRetries: 0 });
+  vi.spyOn(client.promotionCodes, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'retrieve').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'list').mockRejectedValue(cause);
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({ resolver: { resolve: async () => ok(key) }, clientFactory: () => client }));
+  const promotion = await payment.ensureCouponPromotion?.({ tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SAVE', kind: 'percent', value: 10,
+    currency: 'PLN', recurringDuration: 'first_invoice', stripeCouponId: 'coupon_existing', stripePromotionCodeId: null });
+  expect(promotion).toMatchObject({ ok: false, error: { message: 'Stripe rejected the coupon request: embedded=x[credential]z' } });
+  const failures = [
+    await payment.createRefund?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture', amountCents: 100, idempotencyKey: 'refund_fixture', metadata: { orderId: 'order_fixture', reason: 'out_of_stock' } }),
+    await payment.getRefund?.({ tenantId: 'tenant-a', mode: 'live', refundId: 're_fixture' }),
+    await payment.listRefunds?.({ tenantId: 'tenant-a', mode: 'live', paymentIntentId: 'pi_fixture' }),
+  ];
+  for (const failure of failures) {
+    expect(failure).toMatchObject({ ok: false, error: { code: 'integration_unavailable', details: {
+      providerCode: 'balance_insufficient', providerMessage: 'embedded=x[credential]z', outcomeUnknown: false,
+    } } });
+    expect(JSON.stringify(failure)).not.toContain(key);
+  }
 });
 
 const legal = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' };

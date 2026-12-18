@@ -1523,12 +1523,12 @@ export interface StripeWebhookSourcePort {
     tenantId: string, mode: StripeMode, admits: (state: StripeWebhookSourceState | null) => boolean,
     operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string,
   ): Promise<StripeWebhookSourceDecision<T>>;
-  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<T>;
+  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>, organizationId?: string): Promise<StripeWebhookSourceDecision<T>>;
 }
 
 export interface OrganizationStripeWebhookReader {
   isLinked(tenantId: string, organizationId: string): Promise<boolean>;
-  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1], eligible: (tenantId: string) => Promise<boolean>): Promise<string[]>;
+  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
 }
 
 export interface StripeTermsCollection {
@@ -2334,6 +2334,11 @@ export interface PaymentEventRejectionRepository {
     tenantId: string,
     rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
   ): Promise<PaymentEventRejection>;
+  recordSourceRefusal(
+    tenantId: string,
+    rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
+    mode: StripeMode,
+  ): Promise<void>;
   resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
 }

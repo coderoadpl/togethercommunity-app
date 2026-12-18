@@ -15,6 +15,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
+import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
 import type {
   Clock,
   EmailOutboxRepository,
@@ -118,7 +119,7 @@ const notifyStaff = async (
       onConflict: 'keep-existing',
     });
     if (queued.ok) queuedAny = true;
-    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${rejection.eventId} error=${queued.error.code}`);
+    else deps.logger.error(`[payment-webhook-rejected] staff e-mail not queued tenant=${tenant.id} event=${webhookLogIdentifier(rejection.eventId)} error=${queued.error.code}`);
   }
   return queuedAny;
 };
@@ -130,9 +131,13 @@ const hasLiveOrder = async (tenantId: string, checkoutSessionId: string | null, 
 const recordOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
-  outcome: Result<{ processed: boolean }, AppError>,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
 ): Promise<PaymentEventRejection | undefined> => {
+  if (outcome.ok && (outcome.value.processed || outcome.value.consumed === true)) {
+    await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+    return;
+  }
   if (!isLivePaidCheckout(event)) return;
   if (outcome.ok) {
     if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {
@@ -144,7 +149,7 @@ const recordOutcome = async (
   if (error.code === 'conflict') return;
   const checkoutSessionId = event.objectId;
   if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) return;
-  deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${event.id} type=${event.type} reason=${error.code}`);
+  deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} type=${webhookLogIdentifier(event.type, 'type')} reason=${error.code}`);
   const rejection = await deps.paymentEventRejections.record(tenant.id, {
     eventId: event.id,
     eventType: event.type,
@@ -163,12 +168,17 @@ const recordOutcome = async (
 export const recordStripeWebhookOutcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   event: PaymentWebhookEvent,
-  outcome: Result<{ processed: boolean }, AppError>,
+  outcome: Result<{ processed: boolean; consumed?: boolean }, AppError>,
   deps: PaymentEventRejectionDeps,
   runRecord: (operation: (transaction: PaymentEventRejectionDeps) => Promise<PaymentEventRejection | undefined>) => Promise<PaymentEventRejection | undefined> = (operation) => operation(deps),
 ): Promise<void> => {
   const rejection = await runRecord((transaction) => recordOutcome(tenant, event, outcome, transaction));
-  if (rejection !== undefined && await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  if (rejection === undefined) return;
+  try {
+    if (await notifyStaff(tenant, rejection, deps)) deps.dispatchEmail();
+  } catch {
+    deps.logger.error(safeLogMessage(`[stripe-webhook] could not notify staff tenant=${tenant.id} event=${webhookLogIdentifier(event.id)}`));
+  }
 };
 
 export const listPaymentEventRejections = async (

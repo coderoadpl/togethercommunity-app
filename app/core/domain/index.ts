@@ -96,6 +96,7 @@ export * from './checkout-cart.js';
 export * from './checkout-return.js';
 export * from './attribution.js';
 export * from './commerce.js';
+export * from './currency-conversion.js';
 export * from './order-billing-repair.js';
 export * from './list-layout.js';
 export * from './shipping.js';

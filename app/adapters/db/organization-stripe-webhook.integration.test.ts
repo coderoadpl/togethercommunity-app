@@ -53,7 +53,7 @@ describe('organization webhook ownership and endpoint readiness', () => {
     endpoint: { kind: 'organization', organizationId }, mode, stripeWebhookSource: createStripeWebhookSourcePort(database.db), secretCrypto: crypto,
   });
   const findOwners = (organizationId: string, mode: 'live' | 'test', ids: Parameters<OrganizationStripeWebhookReader['findOwners']>[2]) =>
-    createOrganizationStripeWebhookReader(database.db).findOwners(organizationId, mode, ids, (tenantId) => admission(tenantId, organizationId, mode));
+    createOrganizationStripeWebhookReader(database.db).findOwners(organizationId, mode, ids);
 
   it('requires the workspace link and the inherited group on the requested organization and mode', async () => {
     expect(await admission('a', 'org-a', 'live')).toBe(true);
@@ -61,22 +61,23 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect(await admission('a', 'org-b', 'live')).toBe(false);
   });
 
-  it.each(['paymentIntent', 'subscription', 'customer', 'legacy-customer'])('bounds %s ownership to this organization and inheriting workspaces', async (kind) => {
+  it.each(['paymentIntent', 'subscription', 'customer', 'legacy-customer'])('bounds %s ownership to this organization before checking the source', async (kind) => {
     const ids = (id: string) => kind === 'paymentIntent' ? { paymentIntent: `pi_${id}_live` }
       : kind === 'subscription' ? { subscription: `sub_${id}_live` }
       : { customer: `cus_${kind === 'legacy-customer' ? 'legacy_' : ''}${id}` };
     expect(await findOwners('org-a', 'live', ids('a'))).toEqual(['a']);
-    for (const tenantId of ['b', 'own', 'unlinked', 'missing']) expect(await findOwners('org-a', 'live', ids(tenantId))).toEqual([]);
+    expect(await findOwners('org-a', 'live', ids('own'))).toEqual(['own']);
+    for (const tenantId of ['b', 'unlinked', 'missing']) expect(await findOwners('org-a', 'live', ids(tenantId))).toEqual([]);
     expect(await findOwners('org-b', 'live', ids('a'))).toEqual([]);
   });
 
-  it('uses the stored subscription before other references when selecting eligible owners', async () => {
+  it('uses the stored subscription before other references when selecting linked owners', async () => {
     const ids = { customer: 'cus_a', charge: 'ch_shared_live' };
     expect(await findOwners('org-a', 'live', { ...ids, subscription: 'sub_a2_live' })).toEqual(['a2']);
     expect((await findOwners('org-a', 'live', ids)).sort()).toEqual(['a', 'a2']);
   });
 
-  it('returns both eligible workspaces with the same stored subscription', async () => {
+  it('returns both linked workspaces with the same stored subscription', async () => {
     const providerSubscriptionId = 'sub_shared_live';
     await database.db.insert(memberSubscriptions).values(['a', 'a2'].map((tenantId) => ({
       id: `sub-shared-${tenantId}`, tenantId, memberId: 'member', productId: 'product', priceId: `price-${tenantId}`,
@@ -86,7 +87,7 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect((await findOwners('org-a', 'live', { subscription: providerSubscriptionId })).sort()).toEqual(['a', 'a2']);
   });
 
-  it('returns both eligible owners rather than choosing one and keeps stored payment modes separate', async () => {
+  it('returns both linked owners rather than choosing one and keeps stored payment modes separate', async () => {
     expect((await findOwners('org-a', 'live', { charge: 'ch_shared_live' })).sort()).toEqual(['a', 'a2']);
     expect(await findOwners('org-a', 'test', { paymentIntent: 'pi_a_live', subscription: 'sub_a_live' })).toEqual([]);
     expect(await findOwners('org-a', 'test', { paymentIntent: 'pi_a_test', subscription: 'sub_a_test' })).toEqual(['a']);

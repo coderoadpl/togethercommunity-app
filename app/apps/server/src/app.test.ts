@@ -636,6 +636,7 @@ const deps = (input: {
       release: async () => undefined,
     },
     paymentEventRejections: {
+      recordSourceRefusal: async () => undefined,
       record: async (tenantId, { seenAt, ...rejection }) => ({ tenantId, ...rejection, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }),
       resolve: async () => undefined,
       listUnresolved: async () => [],
@@ -10086,7 +10087,7 @@ describe('checkout consent ordering', () => {
     webhookDeps.paymentTransaction.run = async () => err(internal('Consent storage unavailable'));
     expect((await deliver()).status).toBe(500);
     expect(logger.error).toHaveBeenCalledWith(
-      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:Consent storage unavailable chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
+      '[stripe-webhook] tenant=t-acme event=evt_webhook_consent_storage capture=capture-gone error=internal:failure chain=[{"name":"Error","message":"Consent storage unavailable","code":"internal"}]',
     );
   });
 
@@ -10177,7 +10178,7 @@ describe('checkout consent ordering', () => {
       payment: {
         ...base.payment,
         verifyWebhookEvent: async () => ok({
-          id: 'evt-foreign-invoice', type: 'invoice.paid', objectId: 'in-foreign',
+          id: 'evt_foreign_invoice', type: 'invoice.paid', objectId: 'in-foreign',
           tenantIds: ['another-workspace'], checkoutSession: null,
           invoice: { subscriptionId: 'sub-foreign', paymentIntentId: null, periodEnd: null, amountCents: 1000, currency: 'USD' },
         }),
@@ -10188,7 +10189,7 @@ describe('checkout consent ordering', () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-foreign-invoice reason=foreign tenant`);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_foreign_invoice reason=foreign tenant`);
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(claim).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
@@ -10240,7 +10241,7 @@ describe('checkout consent ordering', () => {
         clientFactory,
       }));
       const payload = JSON.stringify({
-        id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
+        id: 'evt_signed_initial', type: 'invoice.paid', livemode: true,
         data: { object: {
           id: 'in-initial', customer: 'cus-initial',
           parent: { subscription_details: { subscription: subscriptionId } },
@@ -10257,9 +10258,9 @@ describe('checkout consent ordering', () => {
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=foreign tenant`);
+      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=foreign tenant`);
       else expect(warn).not.toHaveBeenCalled();
-      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=ownership conflict`);
+      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=ownership conflict`);
       else expect(error).not.toHaveBeenCalled();
       if (ownership === 'foreign-metadata') expect(foreignOwner).not.toHaveBeenCalled();
       else expect(foreignOwner).toHaveBeenCalledWith(acme.id, {
@@ -10440,7 +10441,7 @@ describe('checkout consent ordering', () => {
     async (type) => {
       const base = deps({ tenants: [acme] });
       const event = {
-        id: 'evt-initial-subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
+        id: 'evt_initial_subscription', type, objectId: type.startsWith('invoice.') ? 'in-initial' : 'sub-initial',
         livemode: true, checkoutSession: null,
         ...(type.startsWith('invoice.') ? {
           invoice: { subscriptionId: 'sub-initial', chargeId: null, paymentIntentId: null, amountCents: null, currency: null, periodEnd: null },

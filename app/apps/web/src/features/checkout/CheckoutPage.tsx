@@ -249,7 +249,10 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       if (couponNeedsEmail(error)) setCouponEmailRequested(true);
     },
   });
+  const couponValidatedFor = (couponValidation.variables?.variantSelections ?? []).map(formatSalesLinkVariantParam).sort().join('&');
+  const variantKey = variantSelections.map(formatSalesLinkVariantParam).sort().join('&');
   const appliedCoupon = !testEnabled && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
+    && couponValidatedFor === variantKey
     && couponValidation.variables.priceId === selectedPrice?.id
     && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
     && couponValidation.data.breakdown.currency === (selectedPrice?.currency ?? product?.currency ?? '')

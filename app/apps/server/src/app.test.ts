@@ -12404,14 +12404,19 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
-it('previews every coupon against the selected standalone currency', async () => {
+it.each([false, true])('previews and applies coupons in the selected currency with sales link %s', async (salesLink) => {
   const h = simulatedBundleApp();
+  const selection = { productId: 'print', ...(salesLink ? { salesLinkSlug: h.link.slug } : {}) };
+  const originalCents = salesLink ? 3130 : 1550;
+  const percentFinalCents = Math.round(originalCents * 0.9);
+  const amountFinalCents = originalCents - 600;
   const now = h.base.clock.nowIso();
   const prices = h.base.prices.listActiveByProducts;
   h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
     price,
     { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: price.amountCents + 500 },
   ]);
+  h.base.prices.findById = async (tenantId, priceId) => (await h.base.prices.listActiveByProducts(tenantId, ['print', 'digital'])).find((price) => price.id === priceId) ?? null;
   const coupon = (id: string, code: string, kind: 'percent' | 'amount', value: number, currency?: string) => couponSchema.parse({
     id, tenantId: acme.id, code, kind, value, ...(currency === undefined ? {} : { currency }), scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null,
     maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now,
@@ -12431,16 +12436,18 @@ it('previews every coupon against the selected standalone currency', async () =>
   const check = async (couponCode: string, currency?: 'EUR') => {
     const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
-      body: JSON.stringify({ productId: 'print', couponCode, ...(currency === undefined ? {} : { currency }) }),
+      body: JSON.stringify({ ...selection, couponCode, ...(currency === undefined ? {} : { currency }) }),
     });
     return { status: response.status, body: responseBodySchema.parse(await response.json()) };
   };
-  expect(await check('EUR_PERCENT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 1395, currency: 'EUR' } } } });
-  expect(await check('EUR_AMOUNT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1550, finalCents: 950, currency: 'EUR' } } } });
-  expect(await check('PLN_AMOUNT', 'EUR')).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation', message: expect.any(String) } } });
-  expect((await check('PLN_AMOUNT', 'EUR')).body.error?.message).not.toContain('print');
-  expect((await check('PLN_AMOUNT', 'EUR')).body.error?.message).not.toContain('price-');
-  expect(await check('EUR_PERCENT')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: 1050, finalCents: 945, currency: 'PLN' } } } });
+  expect(await check('EUR_PERCENT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents, finalCents: percentFinalCents, currency: 'EUR' } } } });
+  expect(await check('EUR_AMOUNT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents, finalCents: amountFinalCents, currency: 'EUR' } } } });
+  expect(await check('PLN_AMOUNT', 'EUR')).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } } });
+  const defaultOriginal = salesLink ? 2130 : 1050;
+  expect(await check('EUR_PERCENT')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: defaultOriginal, finalCents: Math.round(defaultOriginal * 0.9), currency: 'PLN' } } } });
+  const purchased = await purchase(h.app, { host: 'acme.localhost' }, { ...selection, currency: 'EUR', couponCode: 'EUR_AMOUNT', email: 'buyer@example.test' });
+  expect(purchased.status).toBe(200);
+  expect(h.orders).toMatchObject([{ amountCents: amountFinalCents, currency: 'EUR' }]);
 });
 
 const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
@@ -12860,7 +12867,7 @@ describe('cart checkout over the public checkout routes', () => {
     const createCheckoutSession = vi.fn(base.payment.createCheckoutSession);
     base.payment = { ...base.payment, createCheckoutSession, ensureCouponPromotion: async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promo-cart' }) };
     const post = (path: string, body: Record<string, unknown>) => buildApp(base).request(path, { method: 'POST', headers, body: JSON.stringify(body) });
-    return { post, createCheckoutSession, snapshots, stock, orders };
+    return { post, createCheckoutSession, snapshots, stock, orders, base, couponSessions };
   };
   const cartLines = [{ productId: poster, quantity: 2 }, { productId: mug, quantity: 1 }];
   const sessionBody = { lines: cartLines, email: 'buyer@example.test', termsAccepted: true, couponCode: 'CART' };
@@ -12926,6 +12933,21 @@ describe('cart checkout over the public checkout routes', () => {
     const response = await h.post(API_PATHS.checkoutSession, { lines: [{ productId: poster, quantity: 1, grossCents: 1 }], termsAccepted: true });
     expect(response.status).toBe(400);
     expect(h.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('previews and starts a cart coupon against the requested EUR prices', async () => {
+    const h = cartApp();
+    const prices = h.base.prices.listActiveByProducts;
+    h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+      price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 },
+    ]);
+    const preview = await h.post(API_PATHS.couponCheckoutValidation, { ...couponBody, currency: 'EUR' });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ data: { breakdown: { originalCents: 1500, finalCents: 1350, currency: 'EUR' } } });
+    expect((await h.post(API_PATHS.checkoutSession, { ...sessionBody, currency: 'EUR' })).status).toBe(200);
+    expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({ priceCents: 1500, currency: 'EUR',
+      successUrl: expect.stringContaining('&currency=EUR'), cancelUrl: expect.stringContaining('&currency=EUR') });
+    expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 1500, finalCents: 1350, currency: 'EUR' }]);
   });
 
   it('returns the coupon discount for the cart subtotal', async () => {

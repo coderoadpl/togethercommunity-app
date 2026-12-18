@@ -5158,7 +5158,6 @@ export const en: Messages = {
     compactResults: ({ delivered, bounced, complained }) => `delivered ${delivered} · bounces ${bounced} · complaints ${complained}`,
     resultsDelivered: 'Delivered', resultsBounced: 'Bounces', resultsComplained: 'Complaints', resultsFailed: 'Failed', resultsWaiting: 'Waiting to send',
     percentageOfSent: ({ percentage }) => `${percentage} of sent`,
-    unresolvedAcceptance: ({ count }) => `${count} sends have unresolved provider acceptance and will not be retried automatically.`,
     trackingDisabledCampaignMetrics: 'Open and click tracking is disabled. Campaign engagement metrics are unavailable until tracking is enabled.',
     trackingDisabledCampaignForm: 'Open and click tracking is disabled. Statistics for this campaign will not be collected.',
     trackingSettingsLink: 'Integrations → Email',
@@ -5179,6 +5178,61 @@ export const en: Messages = {
     cancelCampaignConfirmBody: 'Remaining messages will not be sent. A canceled campaign cannot be resumed.',
     testSend: 'Send test to myself', testing: 'Sending test…', lockedHint: 'Content and audience are locked once sending begins.',
     pausedReason: 'Pause reason',
+    pausedReasons: {
+      acceptanceUncertain: 'Too many messages were sent without confirmation that Amazon SES accepted them. Review the unconfirmed messages before resuming.',
+      sesBlocked: (cause) => {
+        switch (cause) {
+          case 'auth': return 'Amazon SES rejected the credentials. Fix the SES access keys in Integrations → Email, then resume.';
+          case 'account_paused': return 'Amazon SES has paused sending for this account. Resolve the account status in AWS, then resume.';
+          case 'identity': return 'The sending domain or address is not verified in Amazon SES. Verify it, then resume.';
+          case 'configuration': return 'The Amazon SES configuration set is missing. Fix the email settings, then resume.';
+          default: return `Amazon SES blocked sending (${cause}). Fix the email settings, then resume.`;
+        }
+      },
+    },
+    uncertain: {
+      title: 'Acceptance not confirmed',
+      description: 'Amazon SES did not confirm whether it accepted these messages. Some recipients may already have received them. Unconfirmed messages are never retried automatically.',
+      loading: 'Loading unconfirmed messages…',
+      openCount: ({ count }) => `Open: ${count}`,
+      closedCount: ({ count }) => `Closed: ${count}`,
+      autoCloseAt: ({ date }) => `Open messages without a delivery report are closed as not sent at ${date}.`,
+      causesLabel: 'Causes',
+      cause: (cause) => {
+        switch (cause) {
+          case 'timeout': return 'Timed out';
+          case 'connection_lost': return 'Connection lost';
+          case 'gateway_error': return 'Gateway error';
+          case 'no_message_id': return 'No message ID';
+          case 'lease_expired': return 'Worker stopped';
+          case 'legacy': return 'Earlier sends';
+          case 'unknown': return 'Unknown error';
+          default: return cause;
+        }
+      },
+      feedbackConfirmed: 'Delivery reports: subscription confirmed',
+      feedbackUnconfirmed: 'Delivery reports: subscription not confirmed',
+      feedbackBacklog: ({ backlog, deadLetters }) => `waiting reports ${backlog} · failed reports ${deadLetters}`,
+      markNotSent: 'Mark as not sent',
+      markNotSentTitle: 'Mark unconfirmed messages as not sent?',
+      markNotSentBody: ({ count }) => `${count} messages will be counted as failed. They will not be sent again. A delivery report that arrives later still marks a message as sent.`,
+      retry: 'Retry safely…',
+      retryTitle: 'Retry unconfirmed messages?',
+      retryBody: ({ count }) => `${count} messages will be sent again. Amazon SES may have accepted some of them already, so those recipients can get the message twice. Each message can be retried only once.`,
+      retryConfirm: 'Retry',
+      retryAvailableAt: ({ date }) => `Retry is available from ${date}.`,
+      acknowledgeDuplicateRisk: 'I understand that some recipients may receive this message twice.',
+      typeCount: ({ count }) => `Type ${count} to confirm`,
+      blockedBy: {
+        count_mismatch: 'The number of messages changed. Reload and confirm again.',
+        none_eligible: 'No message can be retried: each was retried once already or its content is no longer stored.',
+        campaign_state: 'Retry is available only for running, paused or finished campaigns.',
+        sns_subscription_unconfirmed: 'Retry needs a confirmed delivery-report subscription, so a duplicate can be detected.',
+        feedback_backlog: 'Retry waits until every delivery report has been processed and none has failed.',
+        quarantine: 'Retry is available after the waiting period for late delivery reports.',
+      },
+      resolved: ({ affected, remaining }) => remaining === 0 ? `Updated ${affected} messages.` : `Updated ${affected} messages. ${remaining} remain; repeat the action to continue.`,
+    },
     cancelledCampaignHint: 'This campaign was canceled. Audience recounting and test sends are no longer available.',
     finishedCampaignHint: 'This campaign is finished. Its content, audience, and test sends are locked.',
     counters: ({ toSend, sent, failed }) => `to send: ${toSend} · sent: ${sent} · failed: ${failed}`,

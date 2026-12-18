@@ -87,6 +87,7 @@ import {
   m2mEnrollRequestSchema,
   marketingAudiencePreviewInputSchema,
   marketingCampaignActionInputSchema,
+  marketingCampaignUncertainInputSchema,
   marketingCampaignCreateInputSchema,
   marketingCampaignScheduleInputSchema,
   marketingCampaignUpdateInputSchema,
@@ -424,6 +425,9 @@ import {
   startDmConversation,
   unblockDmParticipant,
   pauseCampaign,
+  getCampaignUncertain,
+  markCampaignUncertainNotSent,
+  retryCampaignUncertain,
   pollSesOnboarding,
   previewMarketingAudience,
   probeStorageConnection,
@@ -1579,6 +1583,29 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const hidden = await telemetryReportsHidden(ctxOf(c), deps.telemetryStore);
     if (!hidden.ok) return respond(hidden);
     return respond(result.ok ? ok({ campaign: hidden.value ? campaignWithoutStatistics(result.value) : result.value }) : result);
+  });
+
+  app.get(API_PATHS.marketingCampaignUncertain, async (c) => {
+    if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
+    return respond(await getCampaignUncertain(ctxOf(c), { campaignId: c.req.param('id') }, {
+      campaigns: deps.marketing.campaigns, marketingOutbox: deps.marketing.marketingOutbox, sesSettings: deps.marketing.sesSettings,
+      clock: deps.clock, policy: deps.marketing.uncertainPolicy,
+    }));
+  });
+
+  app.post(API_ROUTES.marketingCampaignUncertainResolve.path, async (c) => {
+    if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
+    const body: unknown = await readJson(c.req.raw);
+    const parsed = marketingCampaignUncertainInputSchema.safeParse(body);
+    if (!parsed.success) return respond(err(validation('Invalid uncertain resolution payload', parsed.error.flatten())));
+    if (parsed.data.campaignId !== c.req.param('id')) return respond(err(validation('Campaign id does not match the path')));
+    const uncertainDeps = {
+      campaigns: deps.marketing.campaigns, marketingOutbox: deps.marketing.marketingOutbox, sesSettings: deps.marketing.sesSettings,
+      clock: deps.clock, policy: deps.marketing.uncertainPolicy,
+    };
+    return respond(parsed.data.action === 'retry'
+      ? await retryCampaignUncertain(ctxOf(c), parsed.data, { ...uncertainDeps, scheduler: deps.marketing.scheduler })
+      : await markCampaignUncertainNotSent(ctxOf(c), parsed.data, uncertainDeps));
   });
 
   app.post(API_PATHS.marketingCampaignUpdate, async (c) => {

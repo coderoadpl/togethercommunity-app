@@ -139,10 +139,11 @@ export * from './usecases/marketing-contact-imports.js';
 
 export type { HtmlToText, MarketingWaiter } from './marketing-delivery-ports.js';
 
-export type { MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingDeliveryRepos, MarketingDeliveryTransaction } from './marketing-delivery-ports.js';
+export type { MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingUncertainAction, MarketingUncertainOutcome, MarketingUncertainScope, MarketingUncertainSummary } from './marketing-delivery-ports.js';
 
 export { enqueueMarketingMessages } from './usecases/marketing-outbox.js';
-export { dispatchMarketingOutbox } from './usecases/marketing-dispatch.js';
+export { dispatchMarketingOutbox, uncertainCutoff, type MarketingDispatchPolicy } from './usecases/marketing-dispatch.js';
+export * from './usecases/marketing-uncertain.js';
 
 export { recordVerifiedMarketingSnsEnvelope, processMarketingSnsInbox, retryMarketingSnsInbox, listMarketingSnsInbox } from './usecases/marketing-sns-inbox.js';
 

@@ -1,5 +1,6 @@
 import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+import type { SesSendFailure } from '../domain/marketing-ses-outcome.js';
 import type { EmailTransportBundle, EmailTransportKey, EmailTransportSource, EmailTransportStatus } from '../domain/workspace-email-source.js';
 
 import type {
@@ -2817,7 +2818,7 @@ export interface ConsentDefinitionRepository {
 }
 
 export interface CampaignRepository {
-  addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number }): Promise<void>;
+  addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;
   create(tenantId: string, campaign: Campaign): Promise<void>;
   findById(tenantId: string, campaignId: string): Promise<Campaign | null>;
   list(tenantId: string): Promise<Campaign[]>;
@@ -2878,7 +2879,7 @@ export interface CampaignSendRepository {
     cursor?: string;
     limit: number;
   }, hmac: EmailHmac): Promise<{ sends: MarketingMessageDto[]; nextCursor: string | null }>;
-  hasPendingByCampaign(tenantId: string, campaignId: string): Promise<boolean>;
+  hasPendingByCampaign(tenantId: string, campaignId: string, input?: { uncertainBefore?: string }): Promise<boolean>;
   pseudonymizeMember(tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string }): Promise<number>;
   ageOutRenderedBodies(tenantId: string, olderThan: string, purgedAt: string): Promise<number>;
 }
@@ -2947,7 +2948,7 @@ export interface SesMarketingSender {
     text: string;
     headers: Record<string, string>;
     configurationSet: string | null;
-  }): Promise<Result<{ messageId: string }, AppError>>;
+  }): Promise<Result<{ messageId: string }, SesSendFailure>>;
 }
 
 export interface SesMarketingQuotaReader {

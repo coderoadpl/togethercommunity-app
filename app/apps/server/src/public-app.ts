@@ -1,5 +1,5 @@
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
-import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
+import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
@@ -581,10 +581,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (tenant.value === null) return respondPublic(err(tenantNotFound()));
     if (deps.salesLinkManagement === undefined) return respondPublic(err(internal('Sales links are unavailable')));
+    const currency = currencyParameterSchema.safeParse(c.req.queries('currency') ?? []);
+    if (!currency.success) return respondPublic(err(validation('Invalid sales-link query')));
     const query = salesLinkContracts.getPublicSalesLink.input.safeParse({
       slug: c.req.param('slug') ?? '',
       variant: c.req.queries(SALES_LINK_VARIANT_PARAM) ?? [],
-      ...(c.req.query('currency') === undefined ? {} : { currency: c.req.query('currency') }),
+      ...(currency.data === undefined ? {} : { currency: currency.data }),
     });
     if (!query.success) return respondPublic(err(validation('Invalid sales-link query')));
     const result = await getPublicSalesLink(

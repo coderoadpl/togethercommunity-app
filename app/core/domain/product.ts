@@ -12,6 +12,7 @@ export const currencySchema = z.string().regex(/^[A-Z]{3}$/, 'Currency must be a
 
 export const SUPPORTED_CURRENCIES = ['PLN', 'EUR', 'USD'] as const;
 export const supportedCurrencySchema = z.enum(SUPPORTED_CURRENCIES);
+export const currencyParameterSchema = z.array(supportedCurrencySchema).max(1).transform((values) => values[0]);
 export type SupportedCurrency = z.infer<typeof supportedCurrencySchema>;
 
 export const PRODUCT_TYPES = ['course', 'digital_download', 'membership', 'physical'] as const;

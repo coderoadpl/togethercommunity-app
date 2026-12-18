@@ -13329,6 +13329,24 @@ describe('stock-tracked sales links', () => {
 });
 
 describe('direct public sales-link checkout', () => {
+  it.each(['currency=eur', 'currency=GBP', 'currency=', 'currency=EUR&currency=PLN', 'currency=PLN&currency=PLN'])('refuses invalid or repeated currency parameters: %s', async (query) => {
+    const h = await directSalesLinkApp();
+    const headers = { host: 'acme.localhost' };
+    const page = await h.app.request(`/offer/bundle?${query}`, { headers });
+    expect(page.status).toBe(400);
+    const html = await page.text();
+    expect(html).toContain('Choose exactly one supported currency: PLN, EUR or USD.');
+    expect(html).not.toContain('<form');
+    expect(html).not.toContain('return start(false)');
+    const api = await h.app.request(`/api/public/sales-links/bundle?${query}`, { headers });
+    expect(api.status).toBe(400);
+    const form = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' }, body: query,
+    });
+    expect(form.status).toBe(400);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
   it.each(['coupon-preview:ip', 'coupon-preview:tenant'])('omits coupon previews when %s is exhausted without blocking checkout', async (scope) => {
     const h = await directSalesLinkApp();
     const claim = vi.spyOn(h.base.rateLimitBuckets, 'claim').mockImplementation(async (input) => input.scope !== scope);
@@ -14424,6 +14442,24 @@ it.each([undefined, 'BUNDLE'])('keeps the swapped first product through simulate
     lines: [{ productId: 'white', name: 'White print', grossCents: 2100 }, { productId: 'digital' }] });
   expect(h.grants.map((grant) => grant.productId)).toEqual(['digital']);
   if (couponCode !== undefined) expect([...h.couponSessions.values()]).toMatchObject([{ productId: 'white', originalCents: 3180, finalCents: 2862 }]);
+});
+
+it('keeps the public offer, coupon preview and simulated variant order in the link currency', async () => {
+  const h = bundleVariantApp();
+  h.sibling.currency = 'EUR';
+  const listPrices = h.base.prices.listActiveByProducts;
+  h.base.prices.listActiveByProducts = async (tenantId, ids) => (await listPrices(tenantId, ids)).flatMap((price) => price.productId === h.sibling.id
+    ? [price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 }] : [price]);
+  const headers = { host: 'acme.localhost', 'content-type': 'application/json' };
+  const input = { productId: h.first.id, salesLinkSlug: h.link.slug, email: 'buyer@example.test', couponCode: 'BUNDLE', variantSelections: h.variantSelections };
+  const offer = await h.app.request('/api/public/sales-links/bundle?variant=print.white', { headers });
+  expect(await offer.json()).toMatchObject({ ok: true, data: { currency: 'PLN', totalCents: 3180 } });
+  const preview = await h.app.request(API_PATHS.couponCheckoutValidation, { method: 'POST', headers, body: JSON.stringify(input) });
+  expect(await preview.json()).toMatchObject({ ok: true, data: { breakdown: { currency: 'PLN', originalCents: 3180, finalCents: 2862 } } });
+  const simulated = await purchase(h.app, headers, input);
+  expect(simulated.status).toBe(200);
+  expect(h.orders).toMatchObject([{ currency: 'PLN', amountCents: 2862 }]);
+  expect([...h.snapshots.values()]).toMatchObject([{ currency: 'PLN', lines: [{ productId: 'white', grossCents: 2100 }, { productId: 'digital' }] }]);
 });
 
 it('uses selected prices for coupon previews and rejects a coupon scoped to the saved bundle', async () => {

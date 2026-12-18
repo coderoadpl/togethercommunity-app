@@ -34,7 +34,7 @@ export const renderDirectSalesLinkPage = (input: {
   homeUrl: string;
   offerKnown?: boolean;
   total?: { cents: number; currency: string } | undefined;
-  error?: 'unavailable' | 'soldOut';
+  error?: 'unavailable' | 'soldOut' | 'invalidCurrency';
 }): string => {
   const copy = directSalesLinkCopy(input.language);
   const money = (cents: number, currency: string): string => formatDirectSalesLinkMoney(input.language, cents, currency);

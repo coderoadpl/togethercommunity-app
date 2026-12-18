@@ -17,13 +17,16 @@ export const RejectedPaymentsSection = () => {
   }
   const rows = rejections.data?.rejections ?? [];
   if (rows.length === 0) return null;
+  const hasOrdinaryRows = rows.some((row) => parseStripeSourceRefusal(row) === null);
+  const hasSourceRefusals = rows.some((row) => parseStripeSourceRefusal(row) !== null);
+  const heading = hasSourceRefusals ? t.sales.paymentEventsAttentionHeading : t.sales.rejectedPaymentsHeading;
   return (
     <Alert severity="error" data-testid="rejected-payments">
-      <Typography variant="subtitle2" component="h2">{t.sales.rejectedPaymentsHeading}</Typography>
-      {rows.some((row) => parseStripeSourceRefusal(row) === null) && <Typography variant="body2">{t.sales.rejectedPaymentsHint}</Typography>}
-      {rows.some((row) => parseStripeSourceRefusal(row) !== null) && <Typography variant="body2">{t.sales.sourceRefusalsHint}</Typography>}
+      <Typography variant="subtitle2" component="h2">{heading}</Typography>
+      {hasOrdinaryRows && <Typography variant="body2">{hasSourceRefusals ? t.sales.paidCheckoutHint : t.sales.rejectedPaymentsHint}</Typography>}
+      {hasSourceRefusals && <Typography variant="body2">{hasOrdinaryRows ? t.sales.mixedSourceRefusalsHint : t.sales.sourceRefusalsHint}</Typography>}
       <ResponsiveTable>
-        <Table size="small" aria-label={t.sales.rejectedPaymentsHeading}>
+        <Table size="small" aria-label={heading}>
           <TableHead>
             <TableRow>
               <TableCell>{t.sales.rejectedPaymentsReason}</TableCell>

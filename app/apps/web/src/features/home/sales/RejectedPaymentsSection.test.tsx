@@ -35,8 +35,10 @@ describe('RejectedPaymentsSection', () => {
     reply([rejection, { ...rejection, eventId: 'evt_refused', ...stripeSourceRefusalReason('test') }]);
     const rendered = renderWithProviders(<LanguageProvider><RejectedPaymentsSection /></LanguageProvider>);
     const section = await screen.findByTestId('rejected-payments');
-    expect(within(section).getByText(t.sales.rejectedPaymentsHint)).toBeVisible();
-    expect(within(section).getByText(t.sales.sourceRefusalsHint)).toBeVisible();
+    expect(within(section).getByText(t.sales.paymentEventsAttentionHeading)).toBeVisible();
+    expect(within(section).getByRole('table', { name: t.sales.paymentEventsAttentionHeading })).toBeVisible();
+    expect(within(section).getByText(t.sales.paidCheckoutHint)).toBeVisible();
+    expect(within(section).getByText(t.sales.mixedSourceRefusalsHint)).toBeVisible();
     expect(within(section).getByText(t.sales.sourceRefusalReason({ mode: 'test' }))).toBeVisible();
     const ordinary = within(section).getAllByTestId('rejected-payment-row')[0]?.outerHTML;
     rendered.unmount();
@@ -48,12 +50,16 @@ describe('RejectedPaymentsSection', () => {
     expect(within(ordinarySection).getByTestId('rejected-payment-row').outerHTML).toBe(ordinary);
   });
 
-  it('does not describe source-only events as paid checkouts or promise provider retries', async () => {
+  it.each(['en', 'pl'] as const)('uses neutral heading and guidance for source-only events in %s', async (language) => {
+    const t = language === 'pl' ? pl : en;
+    languagePreference.save(language);
     reply([{ ...rejection, ...stripeSourceRefusalReason('live') }]);
-    renderWithProviders(<RejectedPaymentsSection />);
+    renderWithProviders(<LanguageProvider><RejectedPaymentsSection /></LanguageProvider>);
     const section = await screen.findByTestId('rejected-payments');
-    expect(within(section).queryByText(en.sales.rejectedPaymentsHint)).toBeNull();
-    expect(within(section).getByText(en.sales.sourceRefusalsHint)).toBeVisible();
+    expect(within(section).getByText(t.sales.paymentEventsAttentionHeading)).toBeVisible();
+    expect(within(section).getByRole('table', { name: t.sales.paymentEventsAttentionHeading })).toBeVisible();
+    expect(within(section).queryByText(t.sales.rejectedPaymentsHint)).toBeNull();
+    expect(within(section).getByText(t.sales.sourceRefusalsHint)).toBeVisible();
   });
 
   it('lists each payment that could not be recorded with its reason, sightings, attempts and ids', async () => {

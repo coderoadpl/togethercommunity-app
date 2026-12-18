@@ -82,6 +82,7 @@ export const createDirectSalesLinkCheckout = async (
   if (!coupon.ok) return coupon;
   if (coupon.value.kind === 'together') {
     const query = attributionToSearchParams(input.attribution);
+    if (input.currency !== undefined) query.set('currency', input.currency);
     query.set('checkout', 'together');
     query.set('code', normalizeCouponCode(input.couponCode ?? ''));
     const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl);

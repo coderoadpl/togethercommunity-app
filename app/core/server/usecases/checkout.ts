@@ -307,7 +307,7 @@ export const startCheckoutSession = async (
   const checkoutPath = selection.cartLines !== undefined ? `${tenantBaseUrl}${HOSTED_CART_PATH}`
     : selection.salesLinkSlug === undefined ? `${tenantBaseUrl}/checkout/${encodeURIComponent(product.id)}` : `${tenantBaseUrl}/offer/${encodeURIComponent(selection.salesLinkSlug)}`;
   const cartQuery = selection.cartLines === undefined ? '' : `&${CART_LINES_PARAM}=${encodeURIComponent(formatCartLinesParam(selection.cartLines))}`;
-  const checkoutQuery = selection.salesLinkId === undefined ? '' : `&salesLinkId=${encodeURIComponent(selection.salesLinkId)}`;
+  const checkoutQuery = `${selection.salesLinkId === undefined ? '' : `&salesLinkId=${encodeURIComponent(selection.salesLinkId)}`}${input.currency === undefined ? '' : `&currency=${encodeURIComponent(input.currency)}`}`;
   const campaignQuery = attributionToSearchParams(fields).toString();
   const variantQuery = new URLSearchParams((selection.variantSelections ?? []).map((item) => [SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(item)])).toString();
   const returnQuery = selection.returnUrl === undefined || selection.salesLinkId !== undefined

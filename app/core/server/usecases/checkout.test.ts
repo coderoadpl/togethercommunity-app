@@ -645,6 +645,8 @@ it.each(['single', 'sales-link', 'direct'] as const)('buys fixed EUR prices thro
   expect(await start('EUR')).toMatchObject({ ok: true });
   expect(h.calls[0]).toMatchObject({ currency: 'EUR', priceCents: path === 'single' ? 1500 : 3000 });
   expect(h.snapshots[0]).toMatchObject({ currency: 'EUR' });
+  expect(h.calls[0]?.successUrl).toContain('&currency=EUR');
+  expect(h.calls[0]?.cancelUrl).toContain('&currency=EUR');
   expect(await start()).toMatchObject({ ok: true });
   expect(h.calls[1]).toMatchObject({ currency: 'PLN', priceCents: path === 'single' ? 4900 : 7000 });
 });
@@ -1114,6 +1116,18 @@ it.each(['promotion', 'capture'] as const)('fails direct checkout instead of cha
   expect(h.deps.logger.warn).toHaveBeenCalledExactlyOnceWith(stage === 'promotion'
     ? '[direct-checkout] Coupon promotion unavailable tenant=tenant-a: Promotion creation failed'
     : '[direct-checkout] Coupon capture unavailable tenant=tenant-a: Coupon checkout is not configured');
+});
+
+it('preserves the selected currency when a direct coupon routes to Together checkout', async () => {
+  const h = await directCouponCheckout({ maxRedemptionsPerMember: 1 });
+  const basePrices = await h.deps.prices.listActiveByProducts(tenant.id, h.link.productIds);
+  h.deps.prices.listActiveByProducts = async () => [...basePrices, ...basePrices.map((price) => ({ ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: price.amountCents + 500 }))];
+  const { createDirectSalesLinkCheckout } = await import('./direct-sales-link-checkout.js');
+  expect(await createDirectSalesLinkCheckout(tenant, 'https://workspace.example.com', {
+    slug: h.link.slug, currency: 'EUR', couponCode: 'SAVE',
+    termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => '',
+  }, h.deps)).toEqual(ok({ url: 'https://workspace.example.com/offer/collection?currency=EUR&checkout=together&code=SAVE' }));
+  expect(h.calls).toHaveLength(0);
 });
 
 it('routes a member-limited coupon to email collection before applying a discount', async () => {

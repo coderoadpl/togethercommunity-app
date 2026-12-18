@@ -12421,7 +12421,7 @@ it('previews every coupon against the selected standalone currency', async () =>
     EUR_AMOUNT: coupon('coupon-eur-amount', 'EUR_AMOUNT', 'amount', 600, 'EUR'),
     PLN_AMOUNT: coupon('coupon-pln-amount', 'PLN_AMOUNT', 'amount', 600, 'PLN'),
   };
-  h.base.coupons = { ...h.base.coupons, findByCode: async (_tenantId, code) => coupons[code as keyof typeof coupons] ?? null };
+  h.base.coupons.findByCode = async (_tenantId, code) => coupons[code as keyof typeof coupons] ?? null;
   const check = async (couponCode: string, currency?: 'EUR') => {
     const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },

@@ -769,7 +769,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const result = await validateCartCoupon(tenantId, { code: parsed.data.couponCode, email: parsed.data.email }, selection.value, {
       coupons: deps.coupons, couponRedemptions: deps.couponRedemptions, priceHistory: deps.priceHistory, clock: deps.clock, payment: deps.payment,
     });
-    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenantId, result.value.coupon.id) : [];
+    const hasShippedProduct = selection.value.products?.some((product) => product.deliveryMethod === 'shipping') ?? selection.value.product.deliveryMethod === 'shipping';
+    const unlockedShippingRates = result.ok && hasShippedProduct ? await couponShippingForRequest(c, tenantId, result.value.coupon.id) : [];
     return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration,
       ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }) }) : result;
   };
@@ -813,7 +814,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         clock: deps.clock,
       },
     );
-    const unlockedShippingRates = result.ok ? await couponShippingForRequest(c, tenant.value.tenant.id, result.value.coupon.id) : [];
+    const hasShippedProduct = selection.value.products?.some((product) => product.deliveryMethod === 'shipping') ?? selection.value.product.deliveryMethod === 'shipping';
+    const unlockedShippingRates = result.ok && hasShippedProduct ? await couponShippingForRequest(c, tenant.value.tenant.id, result.value.coupon.id) : [];
     return respondPublic(
       result.ok
         ? ok({

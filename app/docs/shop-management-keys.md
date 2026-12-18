@@ -330,9 +330,12 @@ account. Whether a proposal is accepted or refused depends on
 live state, so a propose-mode key always holds the read scope of the family it
 proposes in. A settings write or proposal that introduces an unlocking coupon id
 not already stored on the delivery option with the same id also requires
-`coupon:catalog:read`; without it, the refusal is produced before any coupon
-lookup and is identical for an own, missing or foreign id. Existing stored ids
-may be retained on that same option or removed without that capability. The key otherwise learns
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. The key otherwise learns
 nothing from a refused or accepted proposal that it could not read with that
 read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the

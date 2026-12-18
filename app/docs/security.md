@@ -1055,9 +1055,12 @@ scopes on every shop key.
   `shop:catalog:read` beside it rests on the creation schema and the database
   check. A settings write or proposal that introduces an unlocking coupon id
   not already stored on the delivery option with the same id also requires
-  `coupon:catalog:read`; without it, the refusal is produced before any coupon
-  lookup and is identical for an own, missing or foreign id. Existing stored ids
-  may be retained on that same option or removed without that capability. Whether a dry run accepts
+  `coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+  lookup, identically for an own, missing or foreign id. Existing stored ids
+  may be retained on that same option or removed without that capability.
+  Retention is checked again under the settings lock, after earlier items of
+  the same group; a direct settings write may by then have verified ownership
+  of an id it retained at first. Whether a dry run accepts
   or refuses a proposal depends on live state (a negative stock adjustment, the
   effect size), so a write-only key could otherwise probe values it cannot read;
   with the rule, a propose-mode key learns nothing from a refused or accepted

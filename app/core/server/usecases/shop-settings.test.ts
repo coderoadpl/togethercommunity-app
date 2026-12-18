@@ -94,6 +94,26 @@ const harness = () => {
 };
 
 describe('shop settings use-cases', () => {
+  it('refuses every new coupon reference before lookup for a settings-only key', async () => {
+    const h = harness();
+    const lookups: string[] = [];
+    const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'owned', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
+    const deps = { ...h.deps, coupons: { findById: async (_tenantId: string, id: string) => {
+      lookups.push(id);
+      return id === 'owned' ? coupon : null;
+    } } };
+    const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
+    const answers = [];
+    for (const id of ['owned', 'missing', 'foreign']) {
+      answers.push(await updateShopSettings(ctx, { shippingRates: [{ id: 'delivery', label: 'Delivery', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }] }, deps));
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[2]).toEqual(answers[0]);
+    expect(lookups).toEqual([]);
+    expect(h.writes).toEqual([]);
+  });
+
   it('round-trips coupon gates through management-key reads and writes with workspace ownership checks', async () => {
     const h = harness();
     const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;

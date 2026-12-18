@@ -55,6 +55,7 @@ import {
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
+import { checkSettingsCouponRead } from './tenant-settings.js';
 import {
   authorizeProposalFamily,
   invalid,
@@ -309,6 +310,10 @@ export const submitGroupedChangeProposal = async (
   const proposalId = deps.ids.nextId();
   const ownerEquivalent: Ctx = { identity: ctx.identity };
   const dryRun = await fileRefusalAfterDryRun(await deps.changeProposalTransaction.dryRun<ChangeProposalEffect>(tenantId, async (scope) => {
+    if (operationName === 'settings.update') {
+      const couponRead = await checkSettingsCouponRead(ctx, tenantId, prepared.value.input, scope.repositories.tenants);
+      if (!couponRead.ok) return couponRead;
+    }
     const inside = await scope.repositories.changeProposalGroups.findByKey(tenantId, keyId, groupId);
     if (inside === null) return err(keyGroupMissing(groupId));
     const readAt = deps.clock.nowIso();

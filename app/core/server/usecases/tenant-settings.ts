@@ -87,6 +87,22 @@ const keyGrantCoversPatch = (
   grant?.operation === 'shop-settings:update'
   && Object.entries(patch).every(([field, value]) => value === undefined || grant.fields.includes(field));
 
+export const checkSettingsCouponRead = async (
+  ctx: Ctx,
+  tenantId: string,
+  input: unknown,
+  tenants: Pick<TenantRepository, 'findSettings'>,
+): Promise<Result<null, AppError>> => {
+  const parsed = updateTenantSettingsInputSchema.safeParse(input);
+  if (!parsed.success) return err(validation('Invalid tenant settings', parsed.error.flatten()));
+  if (ctx.machineActor === undefined || parsed.data.shippingRates === undefined || (ctx.capabilities ?? []).includes('coupon:catalog:read')) return ok(null);
+  const current = await tenants.findSettings(tenantId);
+  if (current === null) return err(tenantNotFound());
+  const existingCouponIds = new Set(current.shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []) ?? []);
+  return parsed.data.shippingRates.some((rate) => (rate.unlockedByCouponIds ?? []).some((id) => !existingCouponIds.has(id)))
+    ? err(forbidden('Reading coupon catalog is required to introduce an unlocking coupon')) : ok(null);
+};
+
 export const updateTenantSettings = async (
   ctx: Ctx,
   input: UpdateTenantSettingsInput,
@@ -107,15 +123,8 @@ export const updateTenantSettings = async (
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
   const shippingRates = parsed.data.shippingRates;
-  if (ctx.machineActor !== undefined && shippingRates !== undefined) {
-    const current = await deps.tenants.findSettings(tenant.value);
-    if (current === null) return err(tenantNotFound());
-    const existingCouponIds = new Set(current.shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []) ?? []);
-    const introducesCouponId = shippingRates.some((rate) => (rate.unlockedByCouponIds ?? []).some((id) => !existingCouponIds.has(id)));
-    if (introducesCouponId && !(ctx.capabilities ?? []).includes('coupon:catalog:read')) {
-      return err(forbidden('Reading coupon catalog is required to introduce an unlocking coupon'));
-    }
-  }
+  const couponRead = await checkSettingsCouponRead(ctx, tenant.value, parsed.data, deps.tenants);
+  if (!couponRead.ok) return couponRead;
   const couponIds = new Set(shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []));
   for (const id of couponIds) {
     const coupon = await deps.coupons?.findById(tenant.value, id);

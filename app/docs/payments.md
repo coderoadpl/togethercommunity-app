@@ -900,8 +900,8 @@ applied follows the same
 [payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
 including grace after switching back. For a checkout session, signed metadata
 must include this workspace id; without it the event is foreign before owner
-lookup. Without checkout metadata, a stored subscription takes precedence over
-customer ownership, as on the workspace route. The organization route selects
+lookup. For non-checkout events without workspace metadata, a stored subscription
+takes precedence over customer ownership, as on the workspace route. The organization route selects
 linked candidates before source admission; it looks for other stored references
 only when no linked workspace stores the subscription. Selection does not filter
 candidates by their payment source. Zero or multiple stored owners, or unlinked
@@ -1498,9 +1498,11 @@ again before support has checked it, and the reason.
 
 Owners and admins see the unresolved rows that still have no live order for
 their checkout session in Studio → Sales under **Payments that could not be
-recorded** (`GET /api/orders/rejected-payments`, capability `order:reconcile`);
-the CLI reads the same list with `together orders rejected-payments [--limit
-<n>]`, and `--json` prints one envelope.
+recorded** for ordinary-only lists, or **Payment events that need attention**
+when a source refusal is present (`GET /api/orders/rejected-payments`, capability
+`order:reconcile`). Mixed lists label each hint by its row kind. The CLI reads
+the same list with `together orders rejected-payments [--limit <n>]`, and `--json`
+prints one envelope.
 
 Each ordinary paid-checkout refusal that is to be recorded first logs one error
 line with a stable marker that operators can search for or attach a log-drain

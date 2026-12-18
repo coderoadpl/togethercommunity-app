@@ -199,6 +199,15 @@ describe('hosted cart checkout', () => {
     await waitFor(() => expect(coupons[0]).toMatchObject({ currency: 'EUR', couponCode: 'CART' }));
   });
 
+  it('retains the first recurring plan as the default in a mixed-price standalone offer', async () => {
+    serve();
+    renderCheckoutRoutes('/checkout/journal');
+    const monthly = await screen.findByTestId('checkout-price-price-journal-monthly');
+    expect(within(monthly).getByRole('radio')).toBeChecked();
+    expect(within(screen.getByTestId('checkout-price-price-journal')).getByRole('radio')).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: en.checkout.currencyChoiceLabel })).not.toBeInTheDocument();
+  });
+
   it('offers the unambiguous currency intersection even when another currency has duplicate prices', async () => {
     const prices = (id: string) => [
       { id: `${id}-pln-1`, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' },

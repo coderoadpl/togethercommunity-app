@@ -12421,6 +12421,7 @@ it('previews every coupon against the selected standalone currency', async () =>
     EUR_AMOUNT: coupon('coupon-eur-amount', 'EUR_AMOUNT', 'amount', 600, 'EUR'),
     PLN_AMOUNT: coupon('coupon-pln-amount', 'PLN_AMOUNT', 'amount', 600, 'PLN'),
   };
+  if (h.base.coupons === undefined) throw new Error('Coupon repository is not configured');
   h.base.coupons.findByCode = async (_tenantId, code) => coupons[code as keyof typeof coupons] ?? null;
   const check = async (couponCode: string, currency?: 'EUR') => {
     const response = await h.app.request(API_PATHS.couponCheckoutValidation, {

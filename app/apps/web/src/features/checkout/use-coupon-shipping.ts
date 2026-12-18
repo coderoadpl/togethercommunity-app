@@ -19,13 +19,13 @@ export const useCouponShipping = (
     const unlockedAdded = unlockedIds.some((id) => !previousUnlockedIds.current.includes(id));
     if (previousUnlockedSelection.current !== null && !rates.some((rate) => rate.id === previousUnlockedSelection.current)) {
       dispatch({ type: 'shippingRateRemoved' });
-    } else if (state.shippingRateId === null && unlockedAdded && previousEffectiveSelection.current !== null &&
+    } else if (state.shippingRateId === null && !state.shippingSelectionCleared && unlockedAdded && previousEffectiveSelection.current !== null &&
       publicRates.some((rate) => rate.id === previousEffectiveSelection.current)) {
       dispatch({ type: 'shippingRateSelected', rateId: previousEffectiveSelection.current });
     }
     previousUnlockedSelection.current = selectedId !== null && unlockedIds.includes(selectedId) ? selectedId : null;
-    previousEffectiveSelection.current = selectedId ?? (state.shippingRateId === null && rates.length === 1 ? rates[0]?.id ?? null : null);
+    previousEffectiveSelection.current = selectedId;
     previousUnlockedIds.current = unlockedIds;
-  }, [dispatch, publicRates, rates, selectedId, state.shippingRateId, unlockedIds]);
+  }, [dispatch, publicRates, rates, selectedId, state.shippingRateId, state.shippingSelectionCleared, unlockedIds]);
   return { rates, unlockedRateIds: unlockedIds };
 };

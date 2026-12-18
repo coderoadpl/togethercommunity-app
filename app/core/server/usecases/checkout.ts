@@ -380,9 +380,8 @@ export const startCheckoutSession = async (
       if (!promotedShipping.ok) return promotedShipping;
       const checkoutSessionId = await pendingCoupon.capture();
       applied = { breakdown: pendingCoupon.breakdown, discount: promotion.value, checkoutSessionId };
-    } else {
-      await markProviderPending();
     }
+    if (applied?.discount.promotionCodeId === undefined) await markProviderPending();
     return deps.payment.createCheckoutSession({
       tenantId: tenant.id,
       ...(attribution === undefined ? {} : { attribution }),

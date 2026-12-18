@@ -7,7 +7,6 @@ export type RateProviderError =
   | { kind: 'malformed_publication'; message: string };
 
 // Latest-table endpoints have no quiet 404: consumers recognise unchanged effective dates as nothing new.
-// Adapters own the fetch-and-body timeout, so a caller cannot accidentally leave a refresh unbounded.
 export interface RateProviderPort {
   fetchPublication(now: string): Promise<Result<RatePublication, RateProviderError>>;
 }

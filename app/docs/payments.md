@@ -48,8 +48,10 @@ instants require an explicit zone offset.
 
 The NBP and ECB adapters accept an injected fetch for deterministic tests. Their
 default transport refuses redirects and applies a 10-second timeout covering
-both fetch and body consumption. Adapters cap responses at 65,536 bytes and rate
-rows at 100, hash the raw response bytes, then decode strict UTF-8 for parsing. A 404 is an unexpected status for both latest-table
+both fetch and body consumption. An injected transport is responsible for its own
+deadline, redirect policy and buffering limit; the reader checks the length of the
+bytes it receives. Adapters cap responses at 65,536 bytes and rate
+rows at 100, decode strict UTF-8 for parsing and hash the original response bytes. A 404 is an unexpected status for both latest-table
 addresses; nothing new is recognised later by an unchanged effective date. The
 port returns a publication or a typed transport, status, or malformed-publication
 error.

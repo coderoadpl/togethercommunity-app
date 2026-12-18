@@ -553,6 +553,67 @@ describe('workspace payment source repository', () => {
       }
     });
 
+    it('settles partial refunds on the own route after unlink and rolls back a failed settlement', async () => {
+      for (const failSettlement of [false, true]) {
+        const h = await harness();
+        const { db, url } = h.target;
+        const mode = 'test';
+        await h.configureWorkspace(mode);
+        await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+        await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+        await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+        await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+          status: 'paid', mode, amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: { charge: 'ch_order' }, createdAt: at });
+        const event: PaymentWebhookEvent = {
+          id: 'evt_own_route_partial_refund', type: 'charge.refunded', objectId: 'ch_order', mode, livemode: false, checkoutSession: null,
+          adjustment: { invoiceId: null, paymentIntentId: null, chargeId: 'ch_order', refund: { full: false, amountRefundedCents: 100, amountCents: 4900 } },
+        };
+        const { webhookDeps } = createLegacyCheckoutHarness();
+        const cancelSubscription = vi.spyOn(webhookDeps.payment, 'cancelSubscription');
+        const deps = { ...webhookDeps, dispatchEmail: vi.fn(), paymentRefunds: createPaymentRefundRepository(db), tenantSecrets: createTenantSecretRepository(db),
+          processedPaymentEvents: createProcessedPaymentEventRepository(db),
+          ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
+          paymentEventRejections: createPaymentEventRejectionRepository(db),
+        };
+        const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+        const realSource = createStripeWebhookSourcePort(db);
+        const second = new pg.Client({ connectionString: url });
+        await second.connect();
+        const secondDb = drizzle(second, { schema: dbSchema });
+        try {
+          const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, secretCrypto: crypto,
+            stripeWebhookSource: {
+              ...realSource,
+              run: (id, stripeMode, operation, organizationId) => realSource.run(id, stripeMode, (tx) => operation({
+                ...tx, paymentTransaction: { run: (settle, tenantId) => tx.paymentTransaction.run(async (repositories) => {
+                  const result = await settle(repositories);
+                  return failSettlement ? err(validation('Refund settlement unavailable')) : result;
+                }, tenantId) },
+              }), organizationId),
+              inspect: async (tenantId, stripeMode, decide, organizationId) => {
+                const result = await realSource.inspect(tenantId, stripeMode, decide, organizationId);
+                expect(result).not.toBeNull();
+                const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(secondDb) };
+                expect(await unlinkOrganizationWorkspace(h.octx, { organizationId: h.org, tenantId: h.tenantId }, linkDeps)).toMatchObject(changed);
+                return result;
+              },
+            },
+          };
+          expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(failSettlement
+            ? err(validation('Refund settlement unavailable')) : ok({ received: true, processed: true }));
+          expect(await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode))
+            .toMatchObject({ status: failSettlement ? 'paid' : 'partially_refunded' });
+          expect(cancelSubscription).not.toHaveBeenCalled();
+          expect(await db.select().from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenant.id))).toEqual([]);
+          const claims = await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id));
+          if (failSettlement) expect(claims).toEqual([]);
+          else expect(claims).toMatchObject([{ id: `test:${event.id}`, status: 'processed' }]);
+        } finally {
+          await second.end();
+        }
+      }
+    });
+
     it.each([false, true])('closes a consumed subscription refusal, retrying a failed resolution: %s', async (failResolve) => {
       const h = await harness();
       const { db } = h.target;

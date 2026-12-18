@@ -175,7 +175,7 @@ const selectCheckoutProducts = async (
       candidate.id === id && salesLinkVariantEligible(base, candidate, activePrices, basePrices.value[0]?.currency ?? '', settings)), true);
     if (!selected.ok) return selected;
     const products = selected.value;
-    const resolvedPrices = resolveSalesLinkPrices(products, activePrices, input.currency);
+    const resolvedPrices = resolveSalesLinkPrices(products, activePrices, input.currency ?? basePrices.value[0]?.currency);
     if (!resolvedPrices.ok) return resolvedPrices;
     const product = products[0];
     if (product === undefined) return err(notFound('Sales link not found'));

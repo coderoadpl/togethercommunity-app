@@ -651,6 +651,54 @@ it.each(['single', 'sales-link', 'direct'] as const)('buys fixed EUR prices thro
   expect(h.calls[1]).toMatchObject({ currency: 'PLN', priceCents: path === 'single' ? 4900 : 7000 });
 });
 
+it('keeps the sales-link currency when a selected variant has a different base currency', async () => {
+  const h = await directCheckout();
+  const base = h.products[0];
+  if (base === undefined) throw new Error('Missing product fixture');
+  base.variantGroup = 'edition';
+  const variant = { ...base, id: 'alternate', slug: 'alternate', currency: 'EUR', variantLabel: 'Alternate' };
+  h.products.push(variant);
+  h.link.productIds = [base.id];
+  const prices = await h.deps.prices.listActiveByProducts(tenant.id, [base.id, variant.id]);
+  const variantPrice = prices.find((price) => price.productId === variant.id);
+  const basePrice = prices.find((price) => price.productId === base.id);
+  if (variantPrice === undefined || basePrice === undefined) throw new Error('Missing variant price fixture');
+  prices.push({ ...variantPrice, id: 'alternate-pln', currency: 'PLN', amountCents: 3200 }, { ...basePrice, id: 'base-eur', currency: 'EUR', amountCents: 900 });
+  h.deps.prices.listActiveByProducts = async () => prices;
+  const { getPublicSalesLink } = await import('./sales-links.js');
+  const { validateCheckoutSelection, createCheckoutSession } = await import('./checkout.js');
+  const { validateSelectionCoupon } = await import('./checkout-coupon.js');
+  const selections = [{ productId: base.id, variantProductId: variant.id }];
+  if (h.deps.salesLinks === undefined || h.deps.tenants === undefined || h.deps.clock === undefined || h.deps.ids === undefined) throw new Error('Missing checkout dependencies');
+  const offer = await getPublicSalesLink(tenant.id, h.link.slug, {
+    salesLinks: h.deps.salesLinks, products: { findByIds: async (_, ids) => h.products.filter((item) => ids.includes(item.id)), listPublishedByTenant: async () => h.products },
+    prices: h.deps.prices, tenants: h.deps.tenants, clock: h.deps.clock, ids: h.deps.ids,
+  }, selections);
+  expect(offer).toMatchObject({ ok: true, value: { currency: 'PLN', totalCents: 3200 } });
+  const input = { productId: base.id, salesLinkSlug: h.link.slug, variantSelections: selections };
+  const selection = await validateCheckoutSelection(tenant.id, input, h.deps, { shipping: 'ignore' });
+  expect(selection).toMatchObject({ ok: true, value: { productPrices: [{ currency: 'PLN', amountCents: 3200 }] } });
+  if (!selection.ok) throw new Error(selection.error.message);
+  h.deps.coupons = { findByCode: async () => ({ ...freeCoupon, value: 10 }), findById: async () => freeCoupon, cacheStripeIds: async () => freeCoupon };
+  h.deps.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => true };
+  h.deps.priceHistory = { lowestSince: async (_, input) => input.currentAmountCents };
+  const coupon = await validateSelectionCoupon(tenant.id, { code: 'SAVE', email: 'buyer@example.test', amountCents: 3200, currency: 'PLN' }, selection.value, h.deps);
+  expect(coupon).toMatchObject({ ok: true, value: { breakdown: { currency: 'PLN', originalCents: 3200 } } });
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', input, h.deps)).toMatchObject({ ok: true });
+  expect(h.snapshots[0]).toMatchObject({ currency: 'PLN', lines: [{ grossCents: 3200 }] });
+  expect(h.calls[0]).toMatchObject({ currency: 'PLN', priceCents: 3200 });
+  if (!offer.ok) throw new Error(offer.error.message);
+  for (const currency of offer.value.currencies) {
+    const fetched = await getPublicSalesLink(tenant.id, h.link.slug, {
+      salesLinks: h.deps.salesLinks, products: { findByIds: async (_, ids) => h.products.filter((item) => ids.includes(item.id)), listPublishedByTenant: async () => h.products },
+      prices: h.deps.prices, tenants: h.deps.tenants, clock: h.deps.clock, ids: h.deps.ids,
+    }, selections, currency);
+    expect(fetched.ok).toBe(true);
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { ...input, currency }, h.deps)).toMatchObject({ ok: true });
+    expect(h.calls.at(-1)).toMatchObject({ currency, priceCents: fetched.ok ? fetched.value.totalCents : -1 });
+  }
+});
+
 it('rejects a single explicit price in a different requested currency', async () => {
   const deps = checkoutDeps();
   deps.prices.findById = async () => ({ ...recurringPrice, kind: 'one_time', interval: null });
@@ -812,8 +860,8 @@ it('uses replacement price amounts, currencies and identifiers throughout bundle
   expect(h.snapshots[0]).toMatchObject({ currency: 'EUR', lines: [{ priceId: 'replacement-0', grossCents: 5900 }, { priceId: 'replacement-1', grossCents: 3100 }] });
   const discounted = await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id, couponCode: 'FREE', email: 'buyer@example.test' }, h.deps);
   expect(discounted).toMatchObject({ ok: true, value: { coupon: { originalCents: 9000, currency: 'EUR', lowestPriceLast30DaysCents: 9000 } } });
-  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ priceId: 'replacement-0', currentAmountCents: 5900 }));
-  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ priceId: 'replacement-1', currentAmountCents: 3100 }));
+  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ productId: product.id, priceId: 'replacement-0', currentAmountCents: 5900 }));
+  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ productId: 'physical-1', priceId: 'replacement-1', currentAmountCents: 3100 }));
 });
 
 it.each(['missing', 'ambiguous', 'imported', 'inactive', 'currency'])('rejects invalid bundle prices before checkout: %s', async (reason) => {

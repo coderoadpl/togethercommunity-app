@@ -1,4 +1,4 @@
-import { err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkPresentationSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection, type SupportedCurrency } from '#core/domain/index.js';
+import { SUPPORTED_CURRENCIES, err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkPresentationSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection, type SupportedCurrency } from '#core/domain/index.js';
 import { authorizeRequiredTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
@@ -102,9 +102,10 @@ const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps
   });
   if (lines.length !== products.value.products.length) return err(notFound('Sales link was not found'));
   const available = purchasableSets(selected.value.map((product) => ({ productId: product.id, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), stock);
-  const currencyPrices = [...new Set(prices.map((price) => price.currency))].flatMap((currency) => {
+  const currencyPrices = SUPPORTED_CURRENCIES.flatMap((currency) => {
+    const resolvedBases = resolveSalesLinkPrices(bases, prices, currency);
     const resolved = resolveSalesLinkPrices(selected.value, prices, currency);
-    return resolved.ok ? [{ currency, totalCents: resolved.value.reduce((sum, price) => sum + price.amountCents, 0) }] : [];
+    return resolvedBases.ok && resolved.ok ? [{ currency, totalCents: resolved.value.reduce((sum, price) => sum + price.amountCents, 0) }] : [];
   });
   const { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl } = salesLink;
   return ok({ currencies: currencyPrices.map((price) => price.currency), prices: currencyPrices, salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: selectedCurrency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });

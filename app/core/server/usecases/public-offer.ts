@@ -230,9 +230,7 @@ const toPublicProduct = (product: Product, prices: PublicOfferPrice[]): PublicOf
   images: product.images ?? [],
   priceCents: product.priceCents,
   currency: product.currency,
-  currencies: SUPPORTED_CURRENCIES.filter((currency) => prices.length === 0
-    ? currency === product.currency
-    : resolveSellableOneTimePrice(prices, currency).kind === 'selected'),
+  currencies: SUPPORTED_CURRENCIES.filter((currency) => resolveSellableOneTimePrice(prices, currency).kind === 'selected'),
   prices,
   stock: publicProductStock(null),
   maxQuantity: cartLineMaxQuantity(product.type),

@@ -249,12 +249,13 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const currencySwitch = currencyPrices.length > 1 && (salesLinkSlug !== undefined ||
     (oneTimePrices.length === product?.prices.length && currencyPrices.length === oneTimePrices.length));
   const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
-  const defaultPrice = requestedCurrency !== undefined
+  const defaultPrice = requestedCurrency !== undefined || oneTimePrices.length === product?.prices.length
     ? defaultResolution.kind === 'selected' ? defaultResolution.price : undefined
-    : defaultResolution.kind === 'selected' && oneTimePrices.length === product?.prices.length ? defaultResolution.price : product?.prices[0];
+    : product?.prices[0];
   const chosenPrice = product?.prices.find((price) => price.id === selectedPriceId);
   const selectedPrice = (chosenPrice !== undefined && (requestedCurrency === undefined || chosenPrice.currency === requestedCurrency) ? chosenPrice : defaultPrice) ?? null;
-  const priceBlocked = salesLinkSlug === undefined && requestedCurrency !== undefined && selectedPrice === null;
+  const priceBlocked = salesLinkSlug === undefined && selectedPrice === null &&
+    (requestedCurrency !== undefined || defaultResolution.kind === 'ambiguous');
   const priceBlockedReason = !priceBlocked ? null : defaultResolution.kind === 'ambiguous' ? t.checkout.priceSelectionRequired : t.checkout.currencyUnavailable;
   const priceOptions = requestedCurrency !== undefined && oneTimePrices.length === product?.prices.length
     ? oneTimePrices.filter((price) => price.currency === requestedCurrency) : product?.prices ?? [];

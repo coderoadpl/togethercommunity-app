@@ -1829,6 +1829,19 @@ describe('SettingsPanel shipping', () => {
   const locker = { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: 'inpost_locker' as const, active: true };
   const legacyDpd = { ...locker, id: 'legacy-dpd', label: 'Historical delivery', carrier: 'dpd', pickupPoint: 'dpd_pickup' } as const;
 
+  it('uses Polish text for coupon picker controls and an empty search', async () => {
+    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [{ ...locker, unlockedByCouponIds: ['coupon-old'] }] }, true, [], [], null, { language: 'pl' });
+    server.use(http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [{ id: 'coupon-old', code: 'OLD', status: 'archived' }] } })));
+    await openSettingsSection(pl.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    await card.findByText(`OLD (${pl.shipping.couponArchived})`);
+    expect(card.getByLabelText(pl.common.clear)).toHaveAttribute('title', pl.common.clear);
+    await userEvent.click(card.getByRole('button', { name: pl.common.open }));
+    expect(card.getByRole('button', { name: pl.common.close })).toBeInTheDocument();
+    await userEvent.type(card.getByRole('combobox', { name: `${pl.shipping.couponOnly} 1` }), 'NO-MATCH');
+    expect(await screen.findByText(pl.common.noOptions)).toBeInTheDocument();
+  });
+
   it('keeps archived unlocking codes visible and removable while preserving gates on unrelated rate edits', async () => {
     const gated = { ...locker, unlockedByCouponIds: ['coupon-old'] };
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [gated] });

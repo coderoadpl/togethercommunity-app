@@ -10171,7 +10171,7 @@ describe('checkout consent ordering', () => {
       payment: {
         ...base.payment,
         verifyWebhookEvent: async () => ok({
-          id: 'evt-foreign-invoice', type: 'invoice.paid', objectId: 'in-foreign',
+          id: 'evt_foreign_invoice', type: 'invoice.paid', objectId: 'in-foreign',
           tenantIds: ['another-workspace'], checkoutSession: null,
           invoice: { subscriptionId: 'sub-foreign', paymentIntentId: null, periodEnd: null, amountCents: 1000, currency: 'USD' },
         }),
@@ -10182,7 +10182,7 @@ describe('checkout consent ordering', () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-foreign-invoice reason=foreign tenant`);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_foreign_invoice reason=foreign tenant`);
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(claim).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
@@ -10234,7 +10234,7 @@ describe('checkout consent ordering', () => {
         clientFactory,
       }));
       const payload = JSON.stringify({
-        id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
+        id: 'evt_signed_initial', type: 'invoice.paid', livemode: true,
         data: { object: {
           id: 'in-initial', customer: 'cus-initial',
           parent: { subscription_details: { subscription: subscriptionId } },
@@ -10251,9 +10251,9 @@ describe('checkout consent ordering', () => {
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, data: { received: true, processed: false } });
-      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=foreign tenant`);
+      if (ownership === 'foreign-metadata' || ownership === 'foreign-subscription') expect(warn).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=foreign tenant`);
       else expect(warn).not.toHaveBeenCalled();
-      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt-signed-initial reason=ownership conflict`);
+      if (ownership === 'conflicting-subscription') expect(error).toHaveBeenCalledExactlyOnceWith(`[stripe-webhook] ignored tenant=${acme.id} event=evt_signed_initial reason=ownership conflict`);
       else expect(error).not.toHaveBeenCalled();
       if (ownership === 'foreign-metadata') expect(foreignOwner).not.toHaveBeenCalled();
       else expect(foreignOwner).toHaveBeenCalledWith(acme.id, {

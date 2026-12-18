@@ -254,6 +254,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
     ? couponValidation.data : undefined;
   const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
+  const resetCouponOnRefusal = (error: unknown) => {
+    if (error instanceof ApiError && ['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
+  };
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
@@ -264,6 +267,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       setPurchaseComplete(true);
       setMagicLinkUrl(data.magicLink?.url ?? null);
     },
+    onError: resetCouponOnRefusal,
   });
 
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
@@ -273,7 +277,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ...actions.createCheckoutSession,
     onSuccess: (data) => window.location.assign(data.url),
     onError: (error) => {
-      if (error instanceof ApiError && ['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
+      resetCouponOnRefusal(error);
       if (!stripeTermsRefused(error) || termsOnPageFallback) return;
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);

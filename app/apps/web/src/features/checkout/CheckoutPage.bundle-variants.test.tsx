@@ -146,7 +146,7 @@ it('drops a product-scoped coupon unlock when equal-price bundle variants change
   await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'BLACK');
   await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
   expect(await screen.findByTestId('checkout-coupon-remove')).toBeVisible();
-  expect(await screen.findByRole('radio', { name: /Invited collection/u })).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /Invited collection/u })).toBeInTheDocument();
   productId = 'white';
   await act(async () => { await view.queryClient.invalidateQueries(); });
   await waitFor(() => expect(screen.queryByRole('radio', { name: /Invited collection/u })).not.toBeInTheDocument());

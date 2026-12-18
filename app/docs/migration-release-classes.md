@@ -96,6 +96,8 @@ The fixed product-price rollout is application-only and does not add or alter a
 SQL migration. An older release can therefore start against the same database
 without a migration rollback or journal change. That database compatibility does
 not mean that the older checkout understands the new currency choice.
+Pending price change proposals and shop manifests carrying a currency other than
+PLN, EUR or USD are refused when applied after rollout.
 
 Before serving an older application release, reduce every product used by a
 legacy standalone, cart or sales-link checkout to the price shape that release

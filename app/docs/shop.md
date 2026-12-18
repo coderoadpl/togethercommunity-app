@@ -228,8 +228,10 @@ step before Stripe with what Together needs before payment:
    associates history with its price row and compares the selected currency;
    unlinked legacy history is considered only for the base currency. Historical
    rows do not snapshot currency changes or a deleted price's currency. Hosted
-   product and cart pages conservatively hide the historical-price line outside
-   the product's base currency.
+   product, sales-link (including bundle) and cart pages show the line when the
+   server preview's currency matches the displayed currency, including non-base
+   currencies. A preview with a different currency or original amount is dropped
+   until the code is validated again.
 5. The workspace purchase consents, the staff test-mode switch for staff, and
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
@@ -280,7 +282,7 @@ and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
 the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
 for its summary above the pay button, so its coupon panel (`breakdown="discount"`
 on `CouponField`) shows only the discount and the lowest price of the last 30
-days, and otherwise keeps its own layout, a
+days from the currency-matched preview described above, and otherwise keeps its own layout, a
 plain list of delivery options with the parcel locker block (**Choose a parcel
 locker** or the chosen locker, and **I know the code**) directly under the
 locker option, before the next option.

@@ -412,14 +412,18 @@ only when every product has the same intersection of at least two unambiguous
 currencies. Explicit `priceId` values remain supported, but a requested
 currency that differs from that price is rejected.
 
-Invoices currently support PLN order amounts only. Delivery fees remain one
-shared configured amount charged in the checkout currency, not separate
-per-currency rates. The lowest-price-in-30-days lookup joins history to its
+Invoices currently support PLN order amounts only. Delivery fees and the
+free-delivery threshold each remain one shared configured amount interpreted in
+the checkout currency, not separate per-currency amounts. The
+lowest-price-in-30-days lookup joins history to its
 price row and compares only the selected currency. Unlinked legacy history is
 considered only for the product's base currency; a missing history falls back to
 the selected current amount. Historical rows do not snapshot currency changes
-or a deleted price's currency. Hosted product and cart pages conservatively hide
-the historical-price line outside the product's base currency.
+or a deleted price's currency. Hosted product, sales-link (including bundle)
+and cart pages show the historical-price line for an applied coupon when the
+server preview's currency matches the displayed currency, including non-base
+currencies. A stale preview with a different currency or original amount is not
+shown or applied; the code must be validated again.
 
 ## 6. Connect an anonymous storefront from another origin
 
@@ -673,8 +677,12 @@ window.location.assign(cartSession.url);
 ```
 
 Each line has `productId`, `quantity` and an optional `priceId` (an active
-one-time price of that product; without it the product needs exactly one).
-`email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
+one-time price of that product). Without an ID, a named `currency` requires
+exactly one matching active, non-imported one-time price. Without a currency,
+a lone eligible price is used; with several, the unique price in the product's
+base currency is used. Missing or ambiguous selections are refused. An explicit
+price ID must match the named currency, and every line must use one currency.
+`currency`, `email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
 `couponCode`, `billing`, `invoiceRequested`, `shipping`, `attribution` and
 `clientReference` work
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
@@ -690,7 +698,9 @@ product with its unit price and quantity, and the buyer cannot change the
 quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
-(and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
+with the checkout's optional `currency` and `email` to
+`POST /api/public/checkout/coupon`. The preview resolves the same prices and
+currency as checkout. The discount
 applies to the subtotal of the product lines without the delivery fee. Free delivery
 uses the same subtotal before the discount, but if a coupon makes every product
 free, the selected rate's base `amountCents` applies. A coupon limited to some
@@ -703,7 +713,7 @@ The cart answers with the same error envelope as the other routes:
 | --- | --- |
 | a body or line that breaks the schema or the limits below, a duplicate product, a forbidden or unknown field | `validation` (400) |
 | a line above the quantity allowed for its product (`"<title>" can be ordered in a quantity of at most <n>`) | `validation` (400) |
-| a membership product, a product without exactly one active one-time price, a recurring `priceId`, products in different currencies, a product without a VAT rate | `validation` (400) |
+| a membership product, no unique active one-time price under the currency selection rule above, a recurring or currency-mismatched `priceId`, products in different currencies, a product without a VAT rate | `validation` (400) |
 | an unknown or unpublished product, a product sold only through sales links, an unknown or inactive `priceId` | `not_found` (404) |
 | a tracked product with fewer available pieces than its line quantity | `sold_out` (409) |
 | a shipped product without `shipping` | `shipping_required` (400) |
@@ -748,12 +758,15 @@ summary above the pay button lists the products, the discount of an applied
 code, the delivery (with a placeholder until an option is chosen, when the cart
 ships) and the total to pay. A malformed or empty `lines` parameter shows an error
 and sends no request. The page picks each line's price by the session route's
-rule, so a product with one one-time and one recurring price is sold at its
-one-time price, while a membership or a product without exactly one active
-one-time price has to be removed before paying. A cart whose products are
-priced in different currencies shows the session route's refusal, no total and
-no coupon field, and cannot be paid until the products in the other currency
-are removed. The cart page has two path segments below `/checkout/`, so
+currency selection rule above, ignoring recurring prices. Membership products
+cannot be bought in a cart. A missing or ambiguous price blocks payment. A cart
+whose resolved products use different currencies shows the refusal, no total
+and no coupon field. Choose a common supported currency when the switch offers
+one, or revise the affected lines. Switching currency preserves current lines
+and their bounded quantities, including unavailable lines. A preview is used
+only while its currency and original amount match the current cart; a changed
+price or currency drops the old discount and requires validation again.
+The cart page has two path segments below `/checkout/`, so
 `/checkout/<product-id>` and `/checkout/<slug>` keep opening the
 single-product page for every product, including one whose slug is `cart`.
 
@@ -844,19 +857,28 @@ through the EUR path. Replace every placeholder with a value from the command's
 JSON response; do not put credentials in the manifest, command history or
 checkout request.
 
-1. Create a product with PLN as its legacy base currency, add one active
-   one-time price in PLN and one in EUR, then publish it:
+1. Create a course to deliver, then a course product with access to that course
+   and PLN as its legacy base currency. Read the full course and product IDs
+   from the `--json` envelopes (`data.course.id` and `data.product.id`);
+   non-JSON create output abbreviates the ID. Add one active one-time price in
+   PLN and one in EUR before publishing:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> product create \
-     --title "Example product" --type digital_download --price-cents 19900 --currency PLN
-   pnpm --silent run cli --tenant <workspace> price add --product <product-id> \
+   pnpm --silent run cli --json --tenant <workspace> course create --name "Example course"
+   pnpm --silent run cli --json --tenant <workspace> product create \
+     --title "Example product" --type course --price-cents 19900 --currency PLN \
+     --vat-rate 23 --access-items '[{"level":"course","courseId":"<course-id>"}]'
+   pnpm --silent run cli --json --tenant <workspace> price add --product <product-id> \
      --kind one_time --price-cents 19900 --currency PLN
-   pnpm --silent run cli --tenant <workspace> price add --product <product-id> \
+   pnpm --silent run cli --json --tenant <workspace> price add --product <product-id> \
      --kind one_time --price-cents 4500 --currency EUR
-   pnpm --silent run cli --tenant <workspace> product publish <product-id>
-   pnpm --silent run cli --tenant <workspace> price list --product <product-id>
+   pnpm --silent run cli --json --tenant <workspace> product publish <product-id>
+   pnpm --silent run cli --json --tenant <workspace> price list --product <product-id>
    ```
+
+   Publishing a non-physical product requires a delivery mechanism. Here it is
+   the course access item; a digital-download product can instead attach a ready
+   download or product-gated space before publishing.
 
    The price list must show one active one-time price in each currency. The
    public offer then reports `currencies: ["PLN", "EUR"]` (in its supported
@@ -867,7 +889,7 @@ checkout request.
    CLI equivalent:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> checkout session \
+   pnpm --silent run cli --json --tenant <workspace> checkout session \
      --product <product-id> --currency EUR --email buyer@example.test \
      --accept-terms
    ```
@@ -894,7 +916,7 @@ checkout request.
    buyer and fulfillment state. The CLI equivalent is:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> orders list --mode live \
+   pnpm --silent run cli --json --tenant <workspace> orders list --mode live \
      --status paid --product <product-id>
    ```
 
@@ -912,7 +934,7 @@ checkout request.
    currency columns:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> orders export \
+   pnpm --silent run cli --json --tenant <workspace> orders export \
      --format csv --status paid --product <product-id> --out eur-orders.csv
    ```
 
@@ -920,7 +942,7 @@ checkout request.
    converting EUR to PLN:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> orders summary
+   pnpm --silent run cli --json --tenant <workspace> orders summary
    ```
 
 9. If the paid order must be refunded, preview the provider remainder first,
@@ -928,8 +950,8 @@ checkout request.
    Use a stable request key for automation:
 
    ```bash
-   pnpm --silent run cli --tenant <workspace> order refund-preview <order-id>
-   pnpm --silent run cli --tenant <workspace> order refund <order-id> \
+   pnpm --silent run cli --json --tenant <workspace> order refund-preview <order-id>
+   pnpm --silent run cli --json --tenant <workspace> order refund <order-id> \
      --remainder <eur-remainder> --reason "Customer request" \
      --request-key eur-refund-<order-id> --yes
    ```

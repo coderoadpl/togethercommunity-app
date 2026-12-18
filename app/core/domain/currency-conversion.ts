@@ -101,6 +101,7 @@ export type PublicationNormalizationError = { kind: 'malformed_publication' };
 
 const MAX_MINOR_AMOUNT = 2_147_483_647n;
 const MAX_MARKUP_BPS = 10_000n;
+const MAX_SIGNED_BIGINT = 9_223_372_036_854_775_807n;
 const isSupportedCurrency = (value: string): value is SupportedCurrency =>
   SUPPORTED_CURRENCIES.some((currency) => currency === value);
 
@@ -195,6 +196,24 @@ const rateKey = (baseCurrency: string, quoteCurrency: string): string => `${base
 const malformedPublication = (): Result<DirectedRate[], PublicationNormalizationError> =>
   err({ kind: 'malformed_publication' });
 
+const fitsSignedBigint = (rate: Rational): boolean =>
+  rate.numerator <= MAX_SIGNED_BIGINT && rate.denominator <= MAX_SIGNED_BIGINT;
+
+const isBetween = (rate: Rational, minimumNumerator: bigint, minimumDenominator: bigint, maximumNumerator: bigint, maximumDenominator: bigint): boolean =>
+  rate.numerator * minimumDenominator >= minimumNumerator * rate.denominator
+  && rate.numerator * maximumDenominator <= maximumNumerator * rate.denominator;
+
+const PLAUSIBILITY_BOUNDS = [
+  { base: 'EUR', quote: 'PLN', minimum: { numerator: 1n, denominator: 1n }, maximum: { numerator: 10n, denominator: 1n } },
+  { base: 'USD', quote: 'PLN', minimum: { numerator: 1n, denominator: 1n }, maximum: { numerator: 10n, denominator: 1n } },
+  { base: 'EUR', quote: 'USD', minimum: { numerator: 1n, denominator: 2n }, maximum: { numerator: 2n, denominator: 1n } },
+] as const;
+
+const rateWithinPlausibilityBounds = (rate: PublicationRate): boolean => {
+  const bounds = PLAUSIBILITY_BOUNDS.find((bound) => bound.base === rate.baseCurrency && bound.quote === rate.quoteCurrency);
+  return bounds === undefined || isBetween(rate, bounds.minimum.numerator, bounds.minimum.denominator, bounds.maximum.numerator, bounds.maximum.denominator);
+};
+
 export const normalizePublication = (
   publication: RatePublication,
 ): Result<DirectedRate[], PublicationNormalizationError> => {
@@ -216,7 +235,7 @@ export const normalizePublication = (
   if (direct.size !== expected.length || expected.some(([base, quote]) => !direct.has(rateKey(base, quote)))) return malformedPublication();
   const references = new Set(publication.rates.map((rate) => rate.providerReference));
   const sharedReference = publication.rates[0]?.providerReference;
-  if (sharedReference === undefined || references.size !== 1) return malformedPublication();
+  if (sharedReference === undefined || references.size !== 1 || publication.rates.some((rate) => !rateWithinPlausibilityBounds(rate))) return malformedPublication();
 
   const normalized = SUPPORTED_CURRENCIES.flatMap((baseCurrency) => SUPPORTED_CURRENCIES
     .filter((quoteCurrency) => quoteCurrency !== baseCurrency)
@@ -224,12 +243,14 @@ export const normalizePublication = (
       const directRate = direct.get(rateKey(baseCurrency, quoteCurrency));
       if (directRate !== undefined) {
         const rational = reduce(directRate.numerator, directRate.denominator);
+        if (!fitsSignedBigint(rational)) return null;
         return { ...directRate, ...rational, derivation: 'direct' };
       }
 
       const inverseRate = direct.get(rateKey(quoteCurrency, baseCurrency));
       if (inverseRate !== undefined) {
         const rational = invert(inverseRate);
+        if (!fitsSignedBigint(rational)) return null;
         return {
           baseCurrency,
           quoteCurrency,
@@ -252,6 +273,7 @@ export const normalizePublication = (
         ?? (reverseSecond === undefined ? undefined : invert(reverseSecond));
       if (first === undefined || second === undefined) return null;
       const rational = multiply(first, second);
+      if (!fitsSignedBigint(rational)) return null;
       return {
         baseCurrency,
         quoteCurrency,
@@ -261,7 +283,7 @@ export const normalizePublication = (
       };
     }));
   const rates = normalized.filter((rate): rate is DirectedRate => rate !== null);
-  if (rates.length !== normalized.length) return malformedPublication();
+  if (rates.length !== normalized.length || rates.some((rate) => !rateWithinPlausibilityBounds(rate))) return malformedPublication();
   return ok(rates);
 };
 

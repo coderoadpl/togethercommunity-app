@@ -227,6 +227,28 @@ describe('normalizePublication', () => {
     expect(normalizePublication({ ...nbpPublication, rates })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
   });
 
+  it('refuses implausible rates and rates that exceed signed bigint bounds after reduction', () => {
+    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 100n }, nbpRates[1]] })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
+    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 9_223_372_036_854_775_808n, denominator: 2_000_000_000_000_000_001n }, nbpRates[1]] })).toEqual({ ok: false, error: { kind: 'malformed_publication' } });
+    const ecbRates = normalizedRates(ecbPublication).filter((rate) => rate.derivation === 'direct');
+    const pln = ecbRates.find((rate) => rate.quoteCurrency === 'PLN');
+    const usd = ecbRates.find((rate) => rate.quoteCurrency === 'USD');
+    if (pln === undefined || usd === undefined) throw new Error('expected published legs');
+    expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 44504n, denominator: 100n }, usd] }).ok).toBe(false);
+    expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: 1n, denominator: 1n }, { ...usd, numerator: 2n, denominator: 1n }] }).ok).toBe(false);
+    for (const [plnPerEur, plnPerUsd] of [[1n, 1n], [10n, 10n], [1n, 2n], [2n, 1n]] as const) {
+      expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: plnPerEur, denominator: 1n }, { ...nbpRates[1], numerator: plnPerUsd, denominator: 1n }] }).ok).toBe(true);
+    }
+    for (const [plnNumerator, usdNumerator, usdDenominator] of [[1n, 1n, 1n], [10n, 1n, 1n], [1n, 1n, 2n], [2n, 2n, 1n]] as const) {
+      expect(normalizePublication({ ...ecbPublication, rates: [{ ...pln, numerator: plnNumerator, denominator: 1n }, { ...usd, numerator: usdNumerator, denominator: usdDenominator }] }).ok).toBe(true);
+    }
+    expect(normalizePublication({ ...nbpPublication, effectiveDate: '2026-02-30' }).ok).toBe(false);
+    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], numerator: 44504n, denominator: 1_000_000n }, nbpRates[1]] }).ok).toBe(false);
+    const maximum = 9_223_372_036_854_775_807n;
+    const largeLeg = { numerator: maximum, denominator: maximum - 1n };
+    expect(normalizePublication({ ...nbpPublication, rates: nbpRates.map((rate) => ({ ...rate, ...largeLeg })) }).ok).toBe(true);
+    expect(normalizePublication({ ...nbpPublication, rates: [{ ...nbpRates[0], ...largeLeg }, { ...nbpRates[1], numerator: maximum - 2n, denominator: maximum - 3n }] }).ok).toBe(false);
+  });
 });
 
 describe('isRateFresh', () => {

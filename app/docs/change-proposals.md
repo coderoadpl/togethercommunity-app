@@ -994,7 +994,7 @@ read scope: a settings write or proposal that introduces an unlocking coupon id
 not already stored on the delivery option with the same id requires
 `coupon:catalog:read`; without it, the refusal is produced before any coupon
 lookup and is identical for an own, missing or foreign id. Existing stored ids
-may be retained or removed without that capability. A propose-mode key otherwise
+may be retained on that same option or removed without that capability. A propose-mode key otherwise
 learns nothing from a refused or accepted proposal that it could not read with
 its read scope, except for product access lists (below) and three refusals of a course key: the refusal of a change of
 nothing tells whether a proposed sales address equals the stored one or

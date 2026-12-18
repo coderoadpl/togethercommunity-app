@@ -1057,7 +1057,7 @@ scopes on every shop key.
   not already stored on the delivery option with the same id also requires
   `coupon:catalog:read`; without it, the refusal is produced before any coupon
   lookup and is identical for an own, missing or foreign id. Existing stored ids
-  may be retained or removed without that capability. Whether a dry run accepts
+  may be retained on that same option or removed without that capability. Whether a dry run accepts
   or refuses a proposal depends on live state (a negative stock adjustment, the
   effect size), so a write-only key could otherwise probe values it cannot read;
   with the rule, a propose-mode key learns nothing from a refused or accepted

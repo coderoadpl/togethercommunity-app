@@ -332,7 +332,7 @@ proposes in. A settings write or proposal that introduces an unlocking coupon id
 not already stored on the delivery option with the same id also requires
 `coupon:catalog:read`; without it, the refusal is produced before any coupon
 lookup and is identical for an own, missing or foreign id. Existing stored ids
-may be retained or removed without that capability. The key otherwise learns
+may be retained on that same option or removed without that capability. The key otherwise learns
 nothing from a refused or accepted proposal that it could not read with that
 read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the

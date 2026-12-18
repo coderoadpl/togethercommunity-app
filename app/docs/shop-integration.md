@@ -44,7 +44,11 @@ is one minor currency unit; minimum percentage is integer 1%, which needs a
 subtotal of at least 50 minor units to round to a nonzero discount. Stripe test
 mode rejects coupons and gated rates. Development simulated payments can apply
 coupons, but coupon-less simulation cannot unlock rates. Free-order delivery
-restrictions remain unchanged.
+restrictions remain unchanged. Both real and simulated shipped checkouts recheck
+current coupon eligibility and delivery terms after reserving stock. Failure of
+this check releases the hold before a coupon checkout capture or order is created. Real
+checkout also rechecks after preparing the provider promotion; that promotion
+may remain cached after a refusal, but it does not claim a redemption.
 
 **Known limits:** A preceding release strips the new key on read and offers a
 gated rate publicly; its next full shipping-settings write erases the gate.

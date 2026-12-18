@@ -2,14 +2,14 @@ import { withWorkspaceEmailTransport } from '#core/server/testing/email-transpor
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { appError, DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 
 import { createMarketingDirectoryEventRepository } from './marketing-contact-repositories.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { marketingOutbox, campaignSends, unsubscribeTokens, emailEvents, marketingContacts, members, user } from './schema.js';
+import { marketingOutbox, campaignSends, campaigns, unsubscribeTokens, emailEvents, marketingContacts, marketingSnsInbox, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
@@ -123,10 +123,91 @@ describe('durable marketing outbox', () => {
     if (first === null || second === null) return;
     expect(await fixture.deps.marketingOutbox.save('delivery-a', { ...first, status: 'dispatching' })).toBe(false);
     fixture.setNow('2026-09-09T10:00:04.000Z');
-    const result = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'third', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, { ...fixture.deps, ses: { send: async () => err(appError('integration_unavailable', 'Timeout after submission')) } });
+    const result = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'third', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, { ...fixture.deps, ses: { send: async () => err({ kind: 'ambiguous', cause: 'timeout', detail: 'Timeout after submission' }) } });
     expect(result.ok && result.value.uncertain).toBe(1);
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'fourth', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, fixture.deps);
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.db.select().from(marketingOutbox).where(eq(marketingOutbox.id, first.id)))[0]?.status).toBe('uncertain');
   }, 60000);
+
+  const ambiguous = { ses: { send: async () => err({ kind: 'ambiguous' as const, cause: 'timeout' as const, detail: 'Timeout after submission' }) } };
+  const uncertainCampaign = async (emails: string[]) => {
+    const current = await createDeliveryFixture();
+    fixture = current;
+    await current.db.insert(campaigns).values({ id: 'campaign-a', tenantId: 'delivery-a', name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running', toSend: emails.length, createdAt: DELIVERY_NOW });
+    for (const email of emails) await current.consent(email);
+    await sendMarketingMessages(deliveryCtx(), emails.map(message), withWorkspaceEmailTransport(current.deps));
+    await current.db.update(campaignSends).set({ campaignId: 'campaign-a' });
+    const result = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, { ...current.deps, ...ambiguous });
+    expect(result.ok && result.value.uncertain).toBe(emails.length);
+    return current;
+  };
+  const failedCount = async () => (await fixture?.db.select({ failed: campaigns.failed }).from(campaigns))?.[0]?.failed;
+
+  it('expires unconfirmed acceptance into a failure once, and a later Send event reopens it as sent', async () => {
+    fixture = await uncertainCampaign(['one@example.test']);
+    const outbox = fixture.deps.marketingOutbox;
+    expect(await outbox.listTenantIds({ uncertainBefore: '2026-09-09T09:00:00.000Z' })).toEqual([]);
+    expect(await outbox.listTenantIds({ uncertainBefore: '2026-09-09T11:00:00.000Z' })).toEqual(['delivery-a']);
+    expect(await fixture.deps.sends.hasPendingByCampaign('delivery-a', 'campaign-a')).toBe(true);
+    expect(await fixture.deps.sends.hasPendingByCampaign('delivery-a', 'campaign-a', { uncertainBefore: '2026-09-09T11:00:00.000Z' })).toBe(false);
+    expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T09:00:00.000Z', limit: 100 })).toBe(0);
+    expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T11:00:00.000Z', limit: 100 })).toBe(1);
+    expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T11:01:00.000Z', cutoff: '2026-09-09T11:01:00.000Z', limit: 100 })).toBe(0);
+    expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, resolvedBy: marketingOutbox.resolvedBy, lastError: marketingOutbox.lastError }).from(marketingOutbox))
+      .toEqual([{ status: 'failed', resolution: 'expired', resolvedBy: 'system', lastError: 'acceptance_unconfirmed' }]);
+    expect(await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).toEqual([{ status: 'failed' }]);
+    expect(await failedCount()).toBe(1);
+    expect((await fixture.db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.type, 'failed')))).toHaveLength(1);
+    const [send] = await fixture.deps.sends.listByCampaign('delivery-a', 'campaign-a');
+    if (send === undefined) throw new Error('Send is missing');
+    await outbox.reconcile('delivery-a', { ...send, sesMessageId: 'ses-late' }, {
+      id: 'late-send', tenantId: 'delivery-a', mailKind: 'marketing', refId: send.id, type: 'accepted', meta: { sesMessageId: 'ses-late' }, occurredAt: '2026-09-09T11:02:00.000Z', createdAt: '2026-09-09T11:02:00.000Z',
+    });
+    expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, sesMessageId: marketingOutbox.sesMessageId }).from(marketingOutbox))
+      .toEqual([{ status: 'sent', resolution: 'feedback', sesMessageId: 'ses-late' }]);
+    expect(await fixture.db.select({ sent: campaigns.sent, failed: campaigns.failed }).from(campaigns)).toEqual([{ sent: 1, failed: 0 }]);
+  }, 60000);
+
+  it('marks unconfirmed rows as not sent only for the exact open count', async () => {
+    fixture = await uncertainCampaign(['one@example.test', 'two@example.test']);
+    const outbox = fixture.deps.marketingOutbox;
+    expect(await outbox.uncertainSummary('delivery-a', 'campaign-a', { quarantineBefore: DELIVERY_NOW, subscriptionConfirmed: false })).toMatchObject({
+      campaignStatus: expect.any(String), open: 2, closed: 0, byCause: { timeout: 2 }, retryCandidates: 2, subscriptionConfirmed: false, feedbackBacklog: 0, deadLetters: 0,
+    });
+    const action = { actor: 'owner', now: '2026-09-09T10:10:00.000Z' };
+    expect(await outbox.markNotSent('delivery-a', 'campaign-a', { ...action, expectedCount: 1 })).toEqual(err('count_mismatch'));
+    expect(await outbox.markNotSent('delivery-a', 'campaign-a', { ...action, expectedCount: 2 })).toEqual({ ok: true, value: { affected: 2, remaining: 0 } });
+    expect(await outbox.markNotSent('delivery-a', 'campaign-a', { ...action, expectedCount: 0 })).toEqual(err('none_eligible'));
+    expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, resolvedBy: marketingOutbox.resolvedBy }).from(marketingOutbox))
+      .toEqual([{ status: 'failed', resolution: 'operator_not_sent', resolvedBy: 'owner' }, { status: 'failed', resolution: 'operator_not_sent', resolvedBy: 'owner' }]);
+    expect(await failedCount()).toBe(2);
+    expect(await outbox.uncertainSummary('delivery-a', 'campaign-a', { quarantineBefore: '2026-09-09T11:00:00.000Z', subscriptionConfirmed: true })).toMatchObject({ open: 0, closed: 2, retryCandidates: 2, retryEligible: 2 });
+  }, 60000);
+
+  it('retries closed rows once, only past the quarantine and with confirmed, drained feedback', async () => {
+    fixture = await uncertainCampaign(['one@example.test', 'two@example.test']);
+    const outbox = fixture.deps.marketingOutbox;
+    expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T11:00:00.000Z', limit: 100 })).toBe(2);
+    await fixture.db.update(campaigns).set({ status: 'finished', finishedAt: '2026-09-09T11:00:00.000Z' });
+    const retry = (quarantineBefore: string, expectedCount = 2, subscriptionConfirmed = true) => outbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: '2026-09-09T11:30:00.000Z', quarantineBefore, expectedCount, subscriptionConfirmed });
+    expect(await retry('2026-09-09T11:00:00.000Z', 2, false)).toEqual(err('sns_subscription_unconfirmed'));
+    await fixture.db.insert(marketingSnsInbox).values({ id: 'inbox-dead', tenantId: 'delivery-a', topicArn: 'topic-a', snsMessageId: 'sns-dead', messageType: 'Notification', bodySha256: 'sha', verifiedAt: '2026-09-09T10:30:00.000Z', receivedAt: '2026-09-09T10:30:00.000Z', status: 'dead_letter', nextAttemptAt: '2026-09-09T10:30:00.000Z' });
+    expect(await retry('2026-09-09T11:00:00.000Z')).toEqual(err('feedback_backlog'));
+    await fixture.db.update(marketingSnsInbox).set({ status: 'processed' });
+    expect(await retry('2026-09-09T09:00:00.000Z')).toEqual(err('quarantine'));
+    expect(await retry('2026-09-09T11:00:00.000Z', 1)).toEqual(err('count_mismatch'));
+    expect(await retry('2026-09-09T11:00:00.000Z')).toEqual({ ok: true, value: { affected: 2, remaining: 0 } });
+    expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, operatorRetries: marketingOutbox.operatorRetries }).from(marketingOutbox))
+      .toEqual([{ status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }, { status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }]);
+    expect(await fixture.db.select({ status: campaigns.status, failed: campaigns.failed, finishedAt: campaigns.finishedAt }).from(campaigns)).toEqual([{ status: 'running', failed: 0, finishedAt: null }]);
+    expect((await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).map((row) => row.status)).toEqual(['pending', 'pending']);
+    fixture.setNow('2026-09-09T11:31:00.000Z');
+    const again = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'retry', deadlineAt: '2026-09-09T11:31:50.000Z', maxSends: 10 }, { ...fixture.deps, ...ambiguous });
+    const uncertainAgain = again.ok ? again.value.uncertain : 0;
+    expect(uncertainAgain).toBeGreaterThan(0);
+    expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T13:00:00.000Z', cutoff: '2026-09-09T13:00:00.000Z', limit: 100 })).toBe(uncertainAgain);
+    expect(await retry('2026-09-09T13:00:00.000Z')).toEqual(err('none_eligible'));
+  }, 60000);
 });
+

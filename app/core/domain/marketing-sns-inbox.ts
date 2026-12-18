@@ -21,6 +21,7 @@ export type VerifiedSesEvent = {
   occurredAt: string;
   raw: unknown;
 } & (
+  | { kind: 'send' }
   | { kind: 'delivery' }
   | { kind: 'open' }
   | { kind: 'click'; linkUrl: string }
@@ -57,7 +58,7 @@ export const storedCanonicalSnsEnvelopeSchema = z.discriminatedUnion('Type', [
 export const marketingSnsReceiptSchema = marketingSnsInboxSchema.omit({ rawBody: true });
 const payloadSchema = z.object({
   notificationType: z.string().optional(), eventType: z.string().optional(),
-  mail: z.object({ messageId: z.string().min(1), tags: z.record(z.array(z.string())).optional(),
+  mail: z.object({ messageId: z.string().min(1), timestamp: z.string().datetime().optional().catch(undefined), tags: z.record(z.array(z.string())).optional(),
     destination: z.array(z.string().email()).optional().catch(undefined) }),
   delivery: z.object({ timestamp: z.string().datetime(), recipients: z.array(z.string().email()).optional() }).optional(),
   open: z.object({ timestamp: z.string().datetime() }).optional(),
@@ -84,6 +85,7 @@ export const parseMarketingSesEvents = (raw: unknown, topicArn: string): Verifie
   const base = { topicArn, messageId: value.mail.messageId, raw, campaignSendId: value.mail.tags?.['together-send-id']?.[0] };
   const type = value.eventType ?? value.notificationType;
   const destination = value.mail.destination?.length === 1 ? value.mail.destination[0] : undefined;
+  if (type === 'Send' && value.mail.timestamp !== undefined) return [{ ...base, kind: 'send', occurredAt: value.mail.timestamp }];
   if (type === 'Open' && value.open !== undefined) return [{ ...base, kind: 'open', occurredAt: value.open.timestamp }];
   if (type === 'Click' && value.click !== undefined) return [{ ...base, kind: 'click', occurredAt: value.click.timestamp, linkUrl: value.click.link }];
   if (type === 'Delivery' && value.delivery !== undefined) {

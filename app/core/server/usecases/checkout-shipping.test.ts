@@ -190,7 +190,31 @@ describe('coupon-unlocked delivery', () => {
     }, h.deps);
     expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
     expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
+    expect(h.orders).toEqual([]);
     expect(stock.events).toContainEqual(expect.objectContaining({ type: 'released' }));
+  });
+
+  it('refuses a public delivery coupon archived during promotion without capturing a coupon checkout', async () => {
+    const h = withCoupon(harness());
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, accessory.id, 5);
+    h.deps.stock = stock.repository;
+    let coupon: Coupon = { ...fullCoupon, kind: 'amount', value: 1, currency: 'PLN' };
+    if (h.deps.coupons === undefined) throw new Error('Expected coupon dependencies');
+    h.deps.coupons.findByCode = async () => coupon;
+    h.deps.payment.ensureCouponPromotion = async () => {
+      coupon = { ...coupon, status: 'archived' };
+      return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-gift' });
+    };
+    const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
+      productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: 'courier' },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+    expect(h.couponSessions).toEqual([]);
+    expect(h.orders).toEqual([]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
 
   it.each(['amount', 'percent'] as const)('applies the smallest %s discount and mirrors its unchanged value to the provider', async (kind) => {

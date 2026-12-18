@@ -22,6 +22,7 @@ import {
   type AppError,
   type CheckoutCartInput,
   type CheckoutSessionInput,
+  type Coupon,
   type CouponCheckoutBreakdown,
   type Product,
   type ProductPrice,
@@ -304,6 +305,7 @@ export const startCheckoutSession = async (
     ? '' : `&${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(selection.returnUrl)}`;
   const purchaseKind = price?.kind === 'recurring' ? 'subscription' : 'one_time';
   const reserveStock = () => mode === 'test' ? Promise.resolve(ok(null)) : reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.products ?? [product], lines }, deps);
+  let pendingCoupon: { coupon: Coupon; breakdown: CouponCheckoutBreakdown } | undefined;
   let applied:
     | {
         breakdown: CouponCheckoutBreakdown;
@@ -334,10 +336,10 @@ export const startCheckoutSession = async (
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
     if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
-    const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
-    if (!capturedCoupon.ok) return capturedCoupon;
-    const checkoutSessionId = capturedCoupon.value;
     if (freeCoupon) {
+      const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
+      if (!capturedCoupon.ok) return capturedCoupon;
+      const checkoutSessionId = capturedCoupon.value;
       if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
       const freeHold = await reserveStock();
       if (!freeHold.ok) return freeHold;
@@ -349,15 +351,9 @@ export const startCheckoutSession = async (
         free: true,
       });
     }
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, validated.value, deps);
-    if (!promotion.ok) return promotion;
-    applied = {
-      breakdown: validated.value.breakdown,
-      promotionCodeId: promotion.value.stripePromotionCodeId,
-      checkoutSessionId,
-    };
+    pendingCoupon = validated.value;
   }
-  const appliedShipping = await checkSelectedShippingCoupon(tenant.id, selection, deps, applied?.breakdown.couponId);
+  const appliedShipping = await checkSelectedShippingCoupon(tenant.id, selection, deps, pendingCoupon?.breakdown.couponId);
   if (!appliedShipping.ok) return appliedShipping;
   if (totalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
     if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
@@ -375,12 +371,21 @@ export const startCheckoutSession = async (
   }
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
-  const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
+  const couponQuery = pendingCoupon === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, applied?.breakdown.couponId, deps, mode);
+    const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
     if (!finalShipping.ok) return finalShipping;
+    if (pendingCoupon !== undefined) {
+      const promotion = await ensureCheckoutCouponPromotion(tenant.id, pendingCoupon, deps);
+      if (!promotion.ok) return promotion;
+      const promotedShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon.breakdown.couponId, deps, mode);
+      if (!promotedShipping.ok) return promotedShipping;
+      const capturedCoupon = await captureCouponCheckout(tenant.id, { ...pendingCoupon, memberEmail: input.email ?? null }, selection, deps);
+      if (!capturedCoupon.ok) return capturedCoupon;
+      applied = { breakdown: pendingCoupon.breakdown, promotionCodeId: promotion.value.stripePromotionCodeId, checkoutSessionId: capturedCoupon.value };
+    }
     return deps.payment.createCheckoutSession({
     tenantId: tenant.id,
     ...(attribution === undefined ? {} : { attribution }),

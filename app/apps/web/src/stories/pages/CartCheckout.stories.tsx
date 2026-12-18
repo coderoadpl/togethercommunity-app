@@ -201,7 +201,7 @@ const applyPerUnitWithCourier = async (canvasElement: HTMLElement, language: 'en
   await expect(canvas.getByTestId('cart-summary-total')).toHaveTextContent('265');
 };
 export const PerUnitMixedCart: Story = {
-  parameters: { fixture: perUnitFixture, docs: { description: { story: 'EACH10 takes 10 PLN off each of three 42 PLN workbooks. The 159 PLN desk stand and 10 PLN courier are not discounted: 285 − 30 + 10 = 265 PLN.' } } },
+  parameters: { fixture: perUnitFixture, docs: { description: { story: 'EACH10 takes 10 PLN off each of three 42 PLN workbooks. The 159 PLN desk stand and 10 PLN courier are not discounted: 285 - 30 + 10 = 265 PLN.' } } },
   play: async ({ canvasElement }) => applyPerUnitWithCourier(canvasElement, 'en'),
 };
 export const PerUnitMixedCartPolish: Story = {

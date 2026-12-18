@@ -1053,11 +1053,15 @@ scopes on every shop key.
   function for single and grouped proposals, each enforce it; for a coupon
   proposal the use-case checks `coupon:catalog:read`, and the
   `shop:catalog:read` beside it rests on the creation schema and the database
-  check. Whether a dry run
-  accepts or refuses a proposal depends on live state (a negative stock
-  adjustment, the effect size), so a write-only key could otherwise probe
-  values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope.
+  check. A settings write or proposal that introduces an unlocking coupon id
+  not already stored in the workspace delivery options also requires
+  `coupon:catalog:read`; without it, the refusal is produced before any coupon
+  lookup and is identical for an own, missing or foreign id. Existing stored ids
+  may be retained or removed without that capability. Whether a dry run accepts
+  or refuses a proposal depends on live state (a negative stock adjustment, the
+  effect size), so a write-only key could otherwise probe values it cannot read;
+  with the rule, a propose-mode key learns nothing from a refused or accepted
+  proposal that it could not read with its read scope.
   The course, module and lesson checks of a product's access list therefore run
   only at the approval, for every propose-mode key, whether or not it holds
   `shop:courses:read`: the submission picks the approval-time check from its

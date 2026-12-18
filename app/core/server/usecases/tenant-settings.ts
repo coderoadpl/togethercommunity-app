@@ -107,6 +107,15 @@ export const updateTenantSettings = async (
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
   const shippingRates = parsed.data.shippingRates;
+  if (ctx.machineActor !== undefined && shippingRates !== undefined) {
+    const current = await deps.tenants.findSettings(tenant.value);
+    if (current === null) return err(tenantNotFound());
+    const existingCouponIds = new Set(current.shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []) ?? []);
+    const introducesCouponId = shippingRates.some((rate) => (rate.unlockedByCouponIds ?? []).some((id) => !existingCouponIds.has(id)));
+    if (introducesCouponId && !(ctx.capabilities ?? []).includes('coupon:catalog:read')) {
+      return err(forbidden('Reading coupon catalog is required to introduce an unlocking coupon'));
+    }
+  }
   const couponIds = new Set(shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []));
   for (const id of couponIds) {
     const coupon = await deps.coupons?.findById(tenant.value, id);

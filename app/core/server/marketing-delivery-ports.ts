@@ -9,7 +9,7 @@ export interface MarketingWaiter {
 import type { AppError, CampaignSend, EmailEvent, Result } from '#core/domain/index.js';
 import type { MarketingOutbox } from '#core/domain/marketing-outbox.js';
 import type { MarketingSnsInbox } from '#core/domain/marketing-sns-inbox.js';
-import type { CampaignRepository, CampaignSendRepository, EmailEventRepository, EmailOutboxRepository, SuppressionRepository, TenantSesSettingsRepository, UnsubscribeTokenRepository } from './ports.js';
+import type { EffectiveEmailTransport, CampaignRepository, CampaignSendRepository, EmailEventRepository, EmailOutboxRepository, SuppressionRepository, TenantSesSettingsRepository, UnsubscribeTokenRepository } from './ports.js';
 
 export interface MarketingOutboxRepository {
   enqueue(tenantId: string, row: MarketingOutbox): Promise<void>;
@@ -33,6 +33,7 @@ export interface MarketingSnsInboxRepository {
 }
 
 export interface MarketingDeliveryRepos {
+  emailTransport: EffectiveEmailTransport;
   marketingOutbox: MarketingOutboxRepository;
   snsInbox: MarketingSnsInboxRepository;
   sends: CampaignSendRepository;

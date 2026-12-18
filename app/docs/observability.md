@@ -251,7 +251,9 @@ dedicated e-mail transport is skipped by those probes instead of failing them �
 the response cannot distinguish "nothing to check" from "checked and fine", and
 that is deliberate; the per-check subject counts stay internal (they are
 asserted in `core/server/usecases/deep-health.test.ts`, so an inert probe is
-caught by the suite rather than by reading production output). The public
+caught by the suite rather than by reading production output). A tenant whose
+inherited organization e-mail source has no usable transport is not skipped: it
+adds the `email-transport` warning without failing deep health. The public
 `storageCors` field is only an aggregate status: `ok`, `warning`, or
 `not-applicable`. Per-tenant CORS results, tenant counts, and origins stay in the
 server-side report available to operator-authenticated code paths.
@@ -266,7 +268,7 @@ server-side report available to operator-authenticated code paths.
 | `public-offer` | per tenant | Builds the public offer (products, prices, preview lessons, branding). |
 | `course-content` | per tenant | Loads a course and the first lesson it references: the first publicly visible course through the anonymous structure, or — when every course is members-only — the first course through its modules. |
 | `tenant-secret-decryption` | per tenant | Decrypts every stored secret with the master key. The operator report names keys with decryption failures or empty values; the public report exposes only a generic failure. Secret values are never returned or logged. |
-| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. |
+| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. A tenant whose inherited organization source has no usable transport adds a warning without failing deep health. |
 | `storage-presign` | per tenant | Signs a GET URL for the configured bucket. No request is sent to the bucket. |
 | `storage-cors` | per tenant | Sends a presigned `PUT` preflight for the platform origin and every verified custom domain. Database-backed results and rate limits are shared for ten minutes; blocked, unknown, and budget-limited origins add a warning without failing deep health. The public response exposes only the aggregate `storageCors` status, never origins or per-tenant entries. |
 | `deadline` | platform | Present only when the 20-second budget ran out; names the probes that did not finish. |

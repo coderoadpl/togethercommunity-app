@@ -18,7 +18,7 @@ import type {
   SpaceRepository,
   TenantRepository,
   TenantSecretRepository,
-  TenantSesSettingsRepository,
+  EffectiveEmailTransport,
 } from '../ports.js';
 
 export interface TenantSetupReadinessDeps {
@@ -26,22 +26,8 @@ export interface TenantSetupReadinessDeps {
   tenantSecrets: Pick<TenantSecretRepository, 'listByTenant'>;
   paymentSource: PaymentSourceReader;
   spaces: Pick<SpaceRepository, 'list'>;
-  sesSettings: Pick<TenantSesSettingsRepository, 'findByTenant'> | null;
+  emailTransport: EffectiveEmailTransport;
 }
-
-const SMTP_SECRET_KEYS: readonly TenantSecretKey[] = [
-  'smtp.host',
-  'smtp.port',
-  'smtp.user',
-  'smtp.password',
-  'smtp.secure',
-];
-
-const SES_CREDENTIAL_KEYS: readonly TenantSecretKey[] = [
-  'ses.accessKeyId',
-  'ses.secretAccessKey',
-  'ses.region',
-];
 
 export const getTenantSetupReadiness = async (
   ctx: Ctx,
@@ -51,25 +37,16 @@ export const getTenantSetupReadiness = async (
   if (!tenant.ok) return tenant;
   const tenantId = tenant.value;
 
-  const [settings, secrets, livePaymentSource, spaces, senderSettings] = await Promise.all([
+  const [settings, secrets, livePaymentSource, spaces, emailStatus] = await Promise.all([
     deps.tenants.findSettings(tenantId),
     deps.tenantSecrets.listByTenant(tenantId),
     deps.paymentSource.read(tenantId, 'live'),
     deps.spaces.list(tenantId),
-    deps.sesSettings === null ? Promise.resolve(null) : deps.sesSettings.findByTenant(tenantId),
+    deps.emailTransport.status(tenantId),
   ]);
 
   const stored = new Set(secrets.map((secret: TenantSecret) => secret.key));
   const has = (key: TenantSecretKey): boolean => stored.has(key);
-  const hasAll = (keys: readonly TenantSecretKey[]): boolean => keys.every(has);
-
-  const senderIdentityConfigured = senderSettings !== null;
-  const sesTransportConfigured =
-    senderSettings !== null
-    && senderSettings.identityVerifiedAt !== null
-    && hasAll(SES_CREDENTIAL_KEYS);
-  const smtpTransportConfigured = hasAll(SMTP_SECRET_KEYS);
-  const resendTransportConfigured = has('resend.apiKey');
 
   const invoicingProvider = settings?.invoicingProvider ?? null;
 
@@ -78,9 +55,7 @@ export const getTenantSetupReadiness = async (
       stripeConfigured: livePaymentSource.source === 'workspace'
         ? has('stripe.restrictedKey') && has('stripe.webhookSecret')
         : organizationPaymentsReady(livePaymentSource),
-      emailSendingConfigured:
-        senderIdentityConfigured
-        && (sesTransportConfigured || smtpTransportConfigured || resendTransportConfigured),
+      emailSendingConfigured: emailStatus.emailSendingConfigured,
       storageConfigured: has('s3.configuration'),
       legalTermsConfigured: tenantLegalUrls(settings) !== null,
       publicHomeConfigured: spaces.some((space) => space.publicReadOnly),

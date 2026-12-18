@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { afterEach, expect, it } from 'vitest';
 
 import { applyVerifiedSesEvent, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
@@ -13,7 +14,7 @@ it('replicates applied delivery through the operational transaction without copy
   fixture = await createDeliveryFixture();
   await createTelemetrySettingsRepository(fixture.db).save('delivery-a', { provider: 'mongodb', region: 'EU', connectedAt: DELIVERY_NOW, lastProbeAt: DELIVERY_NOW, lastProbeResult: 'ok', egressMode: 'unknown' });
   await fixture.consent('member@example.test');
-  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private subject', bodyHtml: '<p>Private body</p>', data: {} }], fixture.deps);
+  await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private subject', bodyHtml: '<p>Private body</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
   await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, fixture.deps);
   const [send] = await fixture.db.select().from(campaignSends);
   if (send === undefined) throw new Error('Missing operational send');

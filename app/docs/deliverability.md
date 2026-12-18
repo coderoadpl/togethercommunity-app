@@ -83,6 +83,22 @@ Transactional sends pick the first configured transport in the order tenant SES,
 Resend, platform pool. The panel tests each transport with the same diagnostic and delivers a test
 message to the signed-in creator's address.
 
+Transport selection reads the `email_transport` source, all nine credential keys and
+workspace sender settings in one database statement. Without a source row it reads
+only workspace credentials, preserving local readiness and secret-listing behaviour.
+An organization source reads only that organization's credentials: missing or
+unreadable values never fall back to dormant workspace rows. Organization SES
+credentials are withheld, including from onboarding and the SES control plane;
+SMTP and Resend remain readable. An organization source with no usable transport
+fails with `integration_not_configured`, never using the ordinary platform pool.
+Forced platform authentication mail and smoke sinks retain their priority. The
+masked secret list remains a private workspace inventory, not shared credentials.
+
+This is read-side support only. No e-mail source switch is available yet. Shared
+SMTP/Resend activation still requires guarded enrollment, organization-secret write
+fencing, sender-domain authorization, display-name validation, sanitized provider
+errors and an operator enrollment policy.
+
 ## Marketing message bodies and replies
 
 Campaigns have an optional plaintext editor field (`bodyText`). Leaving it unset generates text

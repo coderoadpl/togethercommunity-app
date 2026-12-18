@@ -111,11 +111,12 @@ export const withCheckoutShipping = async (
     : await validatedShippingCouponId(tenantId, selection, couponInput, deps, couponMode);
   const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot, couponId);
   if (!resolved.ok) return resolved;
-  if (resolved.value === null) return ok(selection);
+  const resolvedShipping = resolved.value;
+  if (resolvedShipping === null) return ok(selection);
   const point = shippingInput?.data.pickupPoint;
-  const selectedRate = settings?.shippingRates?.find((rate) => rate.id === resolved.value.rateId);
-  const verified = resolved.value.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolved.value, deps.pickupPoints)
-    : await verifyFurgonetkaPickupPoint(tenantId, slot, resolved.value, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
+  const selectedRate = settings?.shippingRates?.find((rate) => rate.id === resolvedShipping.rateId);
+  const verified = resolvedShipping.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolvedShipping, deps.pickupPoints)
+    : await verifyFurgonetkaPickupPoint(tenantId, slot, resolvedShipping, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
   return verified.ok ? ok({ ...selection, shipping: verified.value, ...(selectedRate === undefined ? {} : { shippingRateTerms: shippingRateTermsFrom(selectedRate) }), ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
 };
 

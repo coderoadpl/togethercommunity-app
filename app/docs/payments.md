@@ -898,22 +898,24 @@ Every workspace id found in signed metadata must name the same workspace.
 The workspace must be linked to this organization. Whether its event is then
 applied follows the same
 [payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
-including grace after switching back. Without workspace metadata, a stored
-subscription takes precedence over customer ownership, as on the workspace route.
-The organization route selects linked candidates before source admission; it
-looks for other stored references only when no linked workspace stores the
-subscription. Selection does not filter candidates by their payment source.
-Zero or multiple stored owners, or unlinked or conflicting metadata,
-receive `200` with `processed: false` and write nothing for a workspace.
-For multiple stored owners the route logs
+including grace after switching back. For a checkout session, signed metadata
+must include this workspace id; without it the event is foreign before owner
+lookup. Without checkout metadata, a stored subscription takes precedence over
+customer ownership, as on the workspace route. The organization route selects
+linked candidates before source admission; it looks for other stored references
+only when no linked workspace stores the subscription. Selection does not filter
+candidates by their payment source. Zero or multiple stored owners, or unlinked
+or conflicting metadata, receive `200` with `processed: false` and write nothing
+for a workspace. For multiple stored owners the route logs
 `[organization-stripe-webhook] owner-conflict` once. A single linked workspace
 whose payment source does not admit this route also receives `200` with
-`processed: false`, and a positively owned handled refusal is recorded for
-that workspace. The previous owner admitted by valid grace is the one exception
-to the current-source rule. A failure to record the refusal is a server error,
-so Stripe retries. Source refusal precedes the workspace status check. If source
-admission succeeds but the workspace itself is inactive, the route returns the
-fixed `404 Not found` without claiming or recording the event.
+`processed: false`; on this route, a refusal is recorded only for the previous
+source after a valid return to the workspace. If the workspace never returned
+from the organization source, the organization route writes nothing. A failure
+to record an eligible refusal is a server error, so Stripe retries. Source
+refusal precedes the workspace status check. If source admission succeeds but
+the workspace itself is inactive, the route returns the fixed `404 Not found`
+without claiming or recording the event.
 
 An event resolved to an active workspace passes through the existing fulfillment, ownership,
 mode, duplicate and refusal-recording rules. Invoice enrichment uses the
@@ -1329,33 +1331,39 @@ that proof, and later credential changes are not covered by it. Workspace staff 
 such a subscription by removing a member, and owners and admins can refund
 such an order. Only a workspace owner can set the workspace signing secret.
 
-A source-refused handled event with one confirmed workspace owner is stored in
-`payment_event_rejections` before a success status, in either mode, with a fixed
-`conflict` reason and no payload or provider diagnostic. A repeated refusal
-increments the same row's attempt count. Already processed events, unsupported
-types, foreign events, unknown owners and ambiguous owners create no row.
-Positive ownership requires signed metadata naming exactly this workspace or
-at least one of its stored subscription, invoice, payment intent, charge or
-checkout-session references in the delivery mode. In either case no other
-workspace may own any reference. A customer id alone is insufficient on either
-route; metadata-free own refunds and subscription events remain recordable.
-A failed refusal write returns 500; it is not silently acknowledged. These refusals send no staff e-mail. Owners
-and admins see unresolved rows in the existing Studio Sales alert and through
-`orders rejected-payments`; a proper copy that processes or terminally consumes
-the same event resolves the row, including a stale subscription update. A proper
-duplicate retries resolution after a failed resolution write; an inactive
-duplicate cannot reopen it. Resolution failure is logged and does not undo
-fulfillment. The list excludes rows with an existing live order. Every refusal
-row, including resolved and test-mode rows, conservatively counts as a provider
-object for live switching. After even a test refusal, an operator returning live
-to the workspace must configure its own enabled endpoint on the same account
-and pass the existing same-account proof; resolving the row does not remove
-this requirement. Without that account access, the unproven return remains
-blocked. There is no staff action to dismiss or manually resolve a row whose
-event will never be processed. Keep it outstanding for manual reconciliation.
-Compare the event in the provider dashboard and, if this was the only copy,
-resend it to the active source address. The acknowledged inactive delivery will
-not retry by itself.
+For an inactive source that should record a refusal, a handled event with one
+confirmed workspace owner is stored in `payment_event_rejections` before a
+success status, in either mode, with a fixed `conflict` reason and no payload or
+provider diagnostic. On the organization route this applies only to the previous
+source after a valid return to the workspace; if the workspace never returned
+from the organization source, that route writes nothing. A checkout session
+needs signed metadata naming this workspace; an absent tenant id is foreign.
+A repeated refusal increments the same row's attempt count. Already processed
+events, unsupported types, foreign events, unknown owners and ambiguous owners
+create no row. Positive ownership requires signed metadata naming exactly this
+workspace or at least one of its stored subscription, invoice, payment intent,
+charge or checkout-session references in the delivery mode. In either case no
+other workspace may own any reference. A customer id alone is insufficient on
+either route; metadata-free own refunds and subscription events remain
+recordable. A signed object naming another workspace is never recorded. A
+failed refusal write returns 500; it is not silently acknowledged. These refusals
+send no staff e-mail. Owners and admins see unresolved rows in the existing
+Studio Sales alert and through `orders rejected-payments`; a proper copy that
+processes or terminally consumes the same event resolves the row, including a
+stale subscription update. A proper duplicate retries resolution after a failed
+resolution write; an inactive duplicate cannot reopen it. Resolution failure is
+logged and does not undo fulfillment. The list excludes rows with an existing
+live order. Every refusal row, including resolved and test-mode rows,
+conservatively counts as a provider object for live switching. After even a test
+refusal, an operator returning live to the workspace must configure its own
+enabled endpoint on the same account and pass the existing same-account proof;
+resolving the row does not remove this requirement. Without that account access,
+the unproven return remains blocked. There is no staff action to dismiss or
+manually resolve a row whose event will never be processed. Keep it outstanding
+for manual reconciliation. Compare the event in the provider dashboard and, if
+this was the only copy, resend it to the active source address. The acknowledged
+inactive delivery is not automatically retried by Stripe; a proper copy of the
+same event is the repair path and closes the row when processed.
 
 Operators can also find `[stripe-webhook] inherited-source` or
 `[organization-stripe-webhook] inactive-source` log lines ending in
@@ -1508,9 +1516,10 @@ error, not a record-failure marker. The test receipt is written separately.
 A record, resolution or receipt failure is logged by both webhook endpoints as
 `[stripe-webhook] could not record outcome tenant=<id> event=<id>` without the
 error. An ordinary refusal still makes Stripe retry, and the retry records the row again.
-After an acceptance Stripe does not retry, so a failed resolution is not
-written again; the list above leaves out rows whose checkout session has a
-live order.
+After an acceptance Stripe does not retry automatically. A proper copy of the
+same event is the repair path after a failed resolution and closes the row when
+processed; the list above leaves out rows whose checkout session has a live
+order.
 
 Rollback: the e-mail is rendered when it is queued and stored as an
 `m2m-transactional` outbox message with source app `payment-event-rejections`

@@ -1186,16 +1186,22 @@ its outer transaction holds the fixture lock across the provider call. The
 workspace webhook never fulfills while the mode inherits. Only the previous organization route can have less-than-one-hour
 grace after a same-account-proven return, with matching credentials and link.
 An unambiguous handled source refusal is saved before acknowledging delivery
-(or returns 500 if saving fails), without staff e-mail. Owners and admins can
-read open rows with `orders rejected-payments` or in the existing Studio Sales
-alert. The command lists payment events, not only paid checkouts; source
-refusals show the delivery mode through the same parser as the panel. Signed
-metadata naming exactly the workspace or one of its stored non-customer object
-references in this mode must positively identify it, with no foreign owner.
-A proper copy that processes or terminally consumes the event closes its row;
-a proper duplicate retries a failed resolution. Compare a refusal with the
-provider dashboard and resend it to the active source address if this was the
-only copy: the acknowledged delivery does not retry by itself. There is no
+(or returns 500 if saving fails), without staff e-mail. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session needs the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Owners and admins can read open rows with `orders rejected-payments` or in the
+existing Studio Sales alert. The command lists payment events, not only paid
+checkouts; source refusals show the delivery mode through the same parser as the
+panel. Signed metadata naming exactly the workspace or one of its stored
+non-customer object references in this mode must positively identify it, with no
+foreign owner. A proper copy that processes or terminally consumes the event
+closes its row; a proper duplicate retries a failed resolution. The list omits
+rows whose checkout session already has a live order. Compare a refusal with
+the provider dashboard and resend it to the active source address if this was
+the only copy: the acknowledged delivery does not retry by itself, while a
+proper copy is the repair path that closes the row when processed. There is no
 manual dismiss or resolve command for an event that will never be processed.
 All refusal rows, even resolved or test-mode source refusals, conservatively
 count as live provider objects when switching. Returning live after a test

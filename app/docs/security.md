@@ -690,21 +690,26 @@ The proof cannot authenticate a separately stored signing secret; a mismatched
 secret can still prevent signatures from working after a return.
 
 A handled source refusal with one confirmed owner commits to the existing
-rejection register before 2xx; a failed write returns 500. Processed,
-unsupported, foreign, unknown-owner and ambiguous events create no refusal row.
-Positive ownership requires signed metadata naming exactly this workspace or
-its own stored subscription, invoice, payment intent, charge or checkout session
-in the delivery mode, with no foreign owner in either case. Customer ownership
-alone is not positive evidence. Rows
-contain fixed reasons, not payloads or provider diagnostics, and send no staff
-e-mail. They appear in the existing unresolved Sales alert and CLI list until
-a proper copy processes or terminally consumes the event; proper duplicates
-retry resolution, and inactive duplicates cannot reopen a resolved row. No
-manual dismissal action exists. Resolved and test-mode refusal rows
-conservatively count as live provider objects for switching; returning live
-after a test refusal still needs an enabled workspace endpoint on the same
-account and same-account proof. Refusal log identifiers are bounded, single-line and
-allowlisted; invalid values become `invalid`.
+rejection register before 2xx; a failed write returns 500. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session must carry the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Processed, unsupported, foreign, unknown-owner and ambiguous events create no
+refusal row. Positive ownership requires signed metadata naming exactly this
+workspace or its own stored subscription, invoice, payment intent, charge or
+checkout session in the delivery mode, with no foreign owner in either case.
+Customer ownership alone is not positive evidence. Rows contain fixed reasons,
+not payloads or provider diagnostics, and send no staff e-mail. They appear in
+the existing unresolved Sales alert and CLI list until a proper copy processes
+or terminally consumes the event; proper duplicates retry resolution, and
+inactive duplicates cannot reopen a resolved row. The list excludes rows whose
+checkout session already has a live order. No manual dismissal action exists.
+Resolved and test-mode refusal rows conservatively count as live provider
+objects for switching; returning live after a test refusal still needs an
+enabled workspace endpoint on the same account and same-account proof. Refusal
+log identifiers are bounded, single-line and allowlisted; invalid values become
+`invalid`.
 
 Ordinary checkout creation and pending markers take the shared workspace-and-mode
 lock in short transactions; switches take it exclusively. The marker commits

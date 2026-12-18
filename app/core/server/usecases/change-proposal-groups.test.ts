@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   appError,
+  buildCouponCreation,
+  couponCreateInputSchema,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
   CHANGE_PROPOSAL_LIST_MAX_BYTES,
@@ -218,8 +220,10 @@ const launchChain = async (h: Harness) => {
 };
 
 describe('grouped settings proposals', () => {
-  it('refuses newly associated delivery coupons before the proposal dry run lookup', async () => {
+  it.each(['delivery-a', 'delivery-b', 'delivery-c'])('refuses newly associated delivery coupons before the proposal dry run lookup on %s', async (rateId) => {
     const h = harness();
+    const coupon = buildCouponCreation(TENANT, couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-live', eventId: 'coupon-event' }, NOW).coupon;
+    h.state.coupons.push(coupon, { ...coupon, id: 'coupon-owned', code: 'OWNED' }, { ...coupon, id: 'coupon-foreign', code: 'FOREIGN', tenantId: NEIGHBOUR });
     const groupId = await h.group();
     const lookups: string[] = [];
     const dryRun = h.transaction.dryRun;
@@ -233,19 +237,42 @@ describe('grouped settings proposals', () => {
     }, options);
     h.state.settings[0]!.settings = {
       ...shopSettings,
-      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+      shippingRates: [
+        { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] },
+        { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+      ],
     };
     const answers = [];
-    for (const id of ['coupon-live', 'coupon-missing', 'coupon-foreign']) {
+    for (const id of ['coupon-live', 'coupon-owned', 'coupon-missing', 'coupon-foreign']) {
+      if (rateId === 'delivery-a' && id === 'coupon-live') continue;
       answers.push(await h.join(groupId, 'settings.update', {
-        shippingRates: [{ id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }],
+        shippingRates: [{ id: rateId, label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }],
       }, keyCtx()));
       expect(h.items(groupId)).toEqual([]);
     }
     expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(answers[1]).toEqual(answers[0]);
-    expect(answers[2]).toEqual(answers[0]);
+    expect(answers).toHaveLength(rateId === 'delivery-a' ? 3 : 4);
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
     expect(lookups).toEqual([]);
+
+    const retainedHarness = harness();
+    retainedHarness.state.coupons.push(coupon);
+    const retainedGroup = await retainedHarness.group();
+    retainedHarness.state.settings[0]!.settings = {
+      ...shopSettings,
+      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    };
+    const retained = await retainedHarness.join(retainedGroup, 'settings.update', {
+      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    }, keyCtx());
+    expect(retained).toMatchObject({ ok: true, value: { status: 'open', items: [{ status: 'pending' }] } });
+    expect(retainedHarness.items(retainedGroup)).toHaveLength(1);
+
+    const allowed = await retainedHarness.join(retainedGroup, 'settings.update', {
+      shippingRates: [{ id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    }, { ...keyCtx(), capabilities: shopManagementKeyCapabilities({ scopes: [...SCOPES, 'shop:coupons:read'], mode: 'propose' }) });
+    expect(allowed).toMatchObject({ ok: true, value: { status: 'open' } });
+    expect(retainedHarness.items(retainedGroup)).toHaveLength(2);
   });
 });
 

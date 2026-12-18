@@ -117,17 +117,19 @@ describe('shop settings use-cases', () => {
   it('retains a coupon only on the delivery option where it is already stored', async () => {
     const h = harness({ ...stored, shippingRates: [
       { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] },
+      { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
     ] });
     const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
     const sameOption = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-1'] };
+    const existingPublicOption = { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
     const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
     const lookups: string[] = [];
     const deps = { ...h.deps, coupons: { findById: async (_tenantId: string, id: string) => {
       lookups.push(id);
-      return id === coupon.id ? coupon : null;
+      return id === coupon.id ? coupon : id === 'owned' ? { ...coupon, id } : id === 'foreign' ? { ...coupon, id, tenantId: 'tenant-other' } : null;
     } } };
     const answers = [];
-    for (const rateId of ['delivery-a', 'delivery-b']) {
+    for (const rateId of ['delivery-a', 'delivery-b', 'delivery-c']) {
       for (const id of ['coupon-1', 'owned', 'missing', 'foreign']) {
         if (rateId === 'delivery-a' && id === 'coupon-1') continue;
         answers.push(await updateShopSettings(ctx, { shippingRates: [{ ...sameOption, id: rateId, unlockedByCouponIds: [id] }] }, deps));
@@ -137,7 +139,7 @@ describe('shop settings use-cases', () => {
     for (const answer of answers) expect(answer).toEqual(answers[0]);
     expect(lookups).toEqual([]);
     expect(h.writes).toEqual([]);
-    const retained = await updateShopSettings(ctx, { shippingRates: [sameOption] }, deps);
+    const retained = await updateShopSettings(ctx, { shippingRates: [sameOption, existingPublicOption] }, deps);
     expect(retained).toMatchObject({ ok: true });
     expect(h.writes).toHaveLength(1);
   });

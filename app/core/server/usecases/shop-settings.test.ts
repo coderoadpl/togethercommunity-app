@@ -120,8 +120,8 @@ describe('shop settings use-cases', () => {
       { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
     ] });
     const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
-    const sameOption = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-1'] };
-    const existingPublicOption = { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const sameOption = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-1'] };
+    const existingPublicOption = { id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
     const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
     const lookups: string[] = [];
     const deps = { ...h.deps, coupons: { findById: async (_tenantId: string, id: string) => {

@@ -104,6 +104,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "",

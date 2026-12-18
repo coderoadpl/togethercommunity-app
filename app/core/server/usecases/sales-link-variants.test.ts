@@ -68,6 +68,34 @@ it('prices, taxes and renders compliance from the chosen available sibling inste
   expect(h.listStock).toHaveBeenCalledOnce();
 });
 
+it('resolves a sibling in the requested currency instead of its base currency', async () => {
+  const h = setup();
+  h.prices.push(...h.prices.map((price) => ({ ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 })));
+  const result = await getPublicSalesLink('workspace', h.link.slug, h.deps, [{ productId: 'black', variantProductId: 'white' }], 'EUR');
+  expect(result).toMatchObject({ ok: true, value: { currency: 'EUR', totalCents: 1000, lines: [
+    { productId: 'white', grossCents: 500 }, { productId: 'guide', grossCents: 500 },
+  ] } });
+});
+
+it('advertises only supported currencies that resolve both base and selected products', async () => {
+  const h = setup();
+  h.link.productIds = ['black'];
+  const whitePrice = h.prices.find((price) => price.productId === 'white');
+  const blackPrice = h.prices.find((price) => price.productId === 'black');
+  if (whitePrice === undefined || blackPrice === undefined) throw new Error('Missing price fixture');
+  h.prices.push({ ...whitePrice, id: 'white-eur', currency: 'EUR' }, { ...whitePrice, id: 'white-gbp', currency: 'GBP' });
+  const selections = [{ productId: 'black', variantProductId: 'white' }];
+  const result = await getPublicSalesLink('workspace', h.link.slug, h.deps, selections);
+  expect(result).toMatchObject({ ok: true, value: { currencies: ['PLN'] } });
+  h.prices.push({ ...blackPrice, id: 'black-eur', currency: 'EUR' }, { ...blackPrice, id: 'black-gbp', currency: 'GBP' });
+  const available = await getPublicSalesLink('workspace', h.link.slug, h.deps, selections);
+  expect(available).toMatchObject({ ok: true, value: { currencies: ['PLN', 'EUR'] } });
+  for (const currency of ['PLN', 'EUR'] as const) {
+    expect(await getPublicSalesLink('workspace', h.link.slug, h.deps, selections, currency))
+      .toMatchObject({ ok: true, value: { currency, totalCents: whitePrice.amountCents } });
+  }
+});
+
 describe('eligible public siblings', () => {
   it.each(['ambiguous', 'currency', 'membership', 'type', 'delivery', 'vat', 'unpublished', 'imported', 'inactive', 'group', 'tenant'])('excludes %s and ignores its selection', async (reason) => {
     const h = setup();

@@ -686,6 +686,15 @@ const directOrders: Order[] = [
   },
 ];
 
+it('serializes a fixed EUR amount without converting it at the payment boundary', async () => {
+  const h = createLegacyCheckoutHarness();
+  const stripe = withStripeAdapter(h);
+  expect(await stripe.provider.createCheckoutSession({ ...courseInput, currency: 'EUR', priceCents: 4500 })).toMatchObject({ ok: true });
+  const body = new URLSearchParams(stripe.bodies[0]);
+  expect(body.get('line_items[0][price_data][currency]')).toBe('eur');
+  expect(body.get('line_items[0][price_data][unit_amount]')).toBe('4500');
+});
+
 describe('Stripe parameters of legacy checkout requests', () => {
   it.each([
     ['a single product', courseInput, courseParams],

@@ -37,6 +37,7 @@ import {
   productVisibilitySchema,
   productVatRateSchema,
   SUPPORTED_CURRENCIES,
+  supportedCurrencySchema,
   type PriceKind,
   type Product,
   type ProductPrice,
@@ -44,6 +45,7 @@ import {
   type ProductImage,
   type ProductSalesChannel,
   type ProductVisibility,
+  type SupportedCurrency,
 } from '#core/domain/index.js';
 
 import { DeliveryMethodField } from './DeliveryMethodField.js';
@@ -447,9 +449,12 @@ const PricesSection = ({ product }: { product: Product }) => {
   const [kind, setKind] = useState<PriceKind>(product.type === 'membership' ? 'recurring' : 'one_time');
   const [interval, setInterval] = useState<'month' | 'year'>('month');
   const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState<string>(product.currency);
+  const parsedProductCurrency = supportedCurrencySchema.safeParse(product.currency);
+  const [currency, setCurrency] = useState<SupportedCurrency>(parsedProductCurrency.success ? parsedProductCurrency.data : 'PLN');
   const [amountError, setAmountError] = useState(false);
   const [deactivating, setDeactivating] = useState<ProductPrice | null>(null);
+  const oneTimePrices = (prices.data?.prices ?? []).filter((price) => price.active && !price.imported && price.kind === 'one_time');
+  const duplicateCurrencyPrices = new Set(oneTimePrices.map((price) => price.currency)).size < oneTimePrices.length;
 
   const createPrice = useMutation({
     ...actions.createProductPrice,
@@ -498,6 +503,12 @@ const PricesSection = ({ product }: { product: Product }) => {
         }
         data-testid="prices-section"
       >
+        <Stack spacing={1} sx={{ mb: 2 }}>
+          <Typography variant="body2">{t.products.multiCurrencyPricesDescription}</Typography>
+          {duplicateCurrencyPrices ? <Alert severity="warning">{t.products.duplicateCurrencyPriceWarning}</Alert> : null}
+          <Typography variant="body2">{t.products.invoiceCurrencyLimitation}</Typography>
+          <Typography variant="body2">{t.products.deliveryFeeCurrencyLimitation}</Typography>
+        </Stack>
         {prices.isPending ? (
           <StatusView state={{ kind: 'loading', label: t.products.loading }} surface={false} />
         ) : prices.isError ? (

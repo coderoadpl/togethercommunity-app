@@ -9,6 +9,7 @@ export const directSalesLinkCopyEn = {
   offerUnavailableTitle: 'Offer not available',
   unavailable: 'This offer has ended or is not available right now.',
   soldOut: 'This offer is sold out.',
+  invalidCurrency: 'Choose exactly one supported currency: PLN, EUR or USD.',
   temporaryProblem: DIRECT_CHECKOUT_PROVIDER_FAILURE,
   tryAgain: 'Try again',
   homeLink: 'Go to the home page',

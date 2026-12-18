@@ -12419,6 +12419,52 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
+it.each([false, true])('previews and applies coupons in the selected currency with sales link %s', async (salesLink) => {
+  const h = simulatedBundleApp();
+  const selection = { productId: 'print', ...(salesLink ? { salesLinkSlug: h.link.slug } : {}) };
+  const originalCents = salesLink ? 3130 : 1550;
+  const percentFinalCents = Math.round(originalCents * 0.9);
+  const amountFinalCents = originalCents - 600;
+  const now = h.base.clock.nowIso();
+  const prices = h.base.prices.listActiveByProducts;
+  h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+    price,
+    { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: price.amountCents + 500 },
+  ]);
+  h.base.prices.findById = async (tenantId, priceId) => (await h.base.prices.listActiveByProducts(tenantId, ['print', 'digital'])).find((price) => price.id === priceId) ?? null;
+  const coupon = (id: string, code: string, kind: 'percent' | 'amount', value: number, currency?: string) => couponSchema.parse({
+    id, tenantId: acme.id, code, kind, value, ...(currency === undefined ? {} : { currency }), scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null,
+    maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now,
+  });
+  const coupons = {
+    EUR_PERCENT: coupon('coupon-eur-percent', 'EUR_PERCENT', 'percent', 10),
+    EUR_AMOUNT: coupon('coupon-eur-amount', 'EUR_AMOUNT', 'amount', 600, 'EUR'),
+    PLN_AMOUNT: coupon('coupon-pln-amount', 'PLN_AMOUNT', 'amount', 600, 'PLN'),
+  };
+  if (h.base.coupons === undefined) throw new Error('Coupon repository is not configured');
+  h.base.coupons.findByCode = async (_tenantId, code) => Object.entries(coupons).find(([key]) => key === code)?.[1] ?? null;
+  const responseBodySchema = z.object({
+    ok: z.boolean(),
+    data: z.object({ breakdown: z.object({ originalCents: z.number(), finalCents: z.number(), currency: z.string() }).optional() }).optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+  });
+  const check = async (couponCode: string, currency?: 'EUR') => {
+    const response = await h.app.request(API_PATHS.couponCheckoutValidation, {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ ...selection, couponCode, ...(currency === undefined ? {} : { currency }) }),
+    });
+    return { status: response.status, body: responseBodySchema.parse(await response.json()) };
+  };
+  expect(await check('EUR_PERCENT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents, finalCents: percentFinalCents, currency: 'EUR' } } } });
+  expect(await check('EUR_AMOUNT', 'EUR')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents, finalCents: amountFinalCents, currency: 'EUR' } } } });
+  expect(await check('PLN_AMOUNT', 'EUR')).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } } });
+  const defaultOriginal = salesLink ? 2130 : 1050;
+  expect(await check('EUR_PERCENT')).toMatchObject({ status: 200, body: { data: { breakdown: { originalCents: defaultOriginal, finalCents: Math.round(defaultOriginal * 0.9), currency: 'PLN' } } } });
+  const purchased = await purchase(h.app, { host: 'acme.localhost' }, { ...selection, currency: 'EUR', couponCode: 'EUR_AMOUNT', email: 'buyer@example.test' });
+  expect(purchased.status).toBe(200);
+  expect(h.orders).toMatchObject([{ amountCents: amountFinalCents, currency: 'EUR' }]);
+});
+
 it('stores per-unit line discounts through simulated coupon payment', async () => {
   const h = simulatedBundleApp('first-only');
   if (h.base.coupons === undefined) throw new Error('Missing coupon repository');
@@ -13128,6 +13174,21 @@ describe('cart checkout over the public checkout routes', () => {
     expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
+  it('previews and starts a cart coupon against the requested EUR prices', async () => {
+    const h = cartApp();
+    const prices = h.base.prices.listActiveByProducts;
+    h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+      price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 },
+    ]);
+    const preview = await h.post(API_PATHS.couponCheckoutValidation, { ...couponBody, currency: 'EUR' });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ data: { breakdown: { originalCents: 1500, finalCents: 1350, currency: 'EUR' } } });
+    expect((await h.post(API_PATHS.checkoutSession, { ...sessionBody, currency: 'EUR' })).status).toBe(200);
+    expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({ priceCents: 1500, currency: 'EUR',
+      successUrl: expect.stringContaining('&currency=EUR'), cancelUrl: expect.stringContaining('&currency=EUR') });
+    expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 1500, finalCents: 1350, currency: 'EUR' }]);
+  });
+
   it('returns the coupon discount for the cart subtotal', async () => {
     const h = cartApp();
     const response = await h.post(API_PATHS.couponCheckoutValidation, { lines: cartLines, email: 'buyer@example.test', couponCode: 'CART' });
@@ -13523,6 +13584,24 @@ describe('stock-tracked sales links', () => {
 });
 
 describe('direct public sales-link checkout', () => {
+  it.each(['currency=eur', 'currency=GBP', 'currency=', 'currency=EUR&currency=PLN', 'currency=PLN&currency=PLN'])('refuses invalid or repeated currency parameters: %s', async (query) => {
+    const h = await directSalesLinkApp();
+    const headers = { host: 'acme.localhost' };
+    const page = await h.app.request(`/offer/bundle?${query}`, { headers });
+    expect(page.status).toBe(400);
+    const html = await page.text();
+    expect(html).toContain('Choose exactly one supported currency: PLN, EUR or USD.');
+    expect(html).not.toContain('<form');
+    expect(html).not.toContain('return start(false)');
+    const api = await h.app.request(`/api/public/sales-links/bundle?${query}`, { headers });
+    expect(api.status).toBe(400);
+    const form = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' }, body: query,
+    });
+    expect(form.status).toBe(400);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
   it('keeps provider credentials out of the checkout error and server logs', async () => {
     const h = await directSalesLinkApp();
     const markers = ['sk_live_FixtureAlpha', 'rk_live_FixtureBeta', 'sk_test_FixtureGamma'];
@@ -14658,6 +14737,24 @@ it.each([undefined, 'BUNDLE'])('keeps the swapped first product through simulate
     lines: [{ productId: 'white', name: 'White print', grossCents: 2100 }, { productId: 'digital' }] });
   expect(h.grants.map((grant) => grant.productId)).toEqual(['digital']);
   if (couponCode !== undefined) expect([...h.couponSessions.values()]).toMatchObject([{ productId: 'white', originalCents: 3180, finalCents: 2862 }]);
+});
+
+it('keeps the public offer, coupon preview and simulated variant order in the link currency', async () => {
+  const h = bundleVariantApp();
+  h.sibling.currency = 'EUR';
+  const listPrices = h.base.prices.listActiveByProducts;
+  h.base.prices.listActiveByProducts = async (tenantId, ids) => (await listPrices(tenantId, ids)).flatMap((price) => price.productId === h.sibling.id
+    ? [price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 }] : [price]);
+  const headers = { host: 'acme.localhost', 'content-type': 'application/json' };
+  const input = { productId: h.first.id, salesLinkSlug: h.link.slug, email: 'buyer@example.test', couponCode: 'BUNDLE', variantSelections: h.variantSelections };
+  const offer = await h.app.request('/api/public/sales-links/bundle?variant=print.white', { headers });
+  expect(await offer.json()).toMatchObject({ ok: true, data: { currency: 'PLN', totalCents: 3180 } });
+  const preview = await h.app.request(API_PATHS.couponCheckoutValidation, { method: 'POST', headers, body: JSON.stringify(input) });
+  expect(await preview.json()).toMatchObject({ ok: true, data: { breakdown: { currency: 'PLN', originalCents: 3180, finalCents: 2862 } } });
+  const simulated = await purchase(h.app, headers, input);
+  expect(simulated.status).toBe(200);
+  expect(h.orders).toMatchObject([{ currency: 'PLN', amountCents: 2862 }]);
+  expect([...h.snapshots.values()]).toMatchObject([{ currency: 'PLN', lines: [{ productId: 'white', grossCents: 2100 }, { productId: 'digital' }] }]);
 });
 
 it('uses selected prices for coupon previews and rejects a coupon scoped to the saved bundle', async () => {

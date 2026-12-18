@@ -228,6 +228,15 @@ const harness = (input: { products: Product[]; prices?: ProductPrice[] }) => {
   return { deps, purchases, orders, subscriptions, grants, members };
 };
 
+it.each([undefined, 'EUR'] as const)('records a fixed-currency simulated order with requested currency %s', async (currency) => {
+  const base: ProductPrice = { ...monthlyPrice('pln', 't-acme', 'p1'), kind: 'one_time', interval: null, amountCents: 1000 };
+  const h = harness({ products: [product('p1', 't-acme', true)], prices: [base, { ...base, id: 'eur', currency: 'EUR', amountCents: 300 }] });
+  expect(await simulatePurchase('t-acme', {
+    email: 'buyer@example.test', productId: 'p1', ...(currency === undefined ? {} : { currency }),
+  }, h.deps)).toMatchObject({ ok: true });
+  expect(h.orders[0]).toMatchObject({ currency: currency ?? 'PLN', amountCents: currency === 'EUR' ? 300 : 1000 });
+});
+
 describe('simulatePurchase', () => {
   it('refuses coupon-gated delivery on both coupon-less simulation entry points before any side effects', async () => {
     const shipped: Product = { ...product('printed', 'tenant-1', true), type: 'physical', deliveryMethod: 'shipping', vatRate: 23 };

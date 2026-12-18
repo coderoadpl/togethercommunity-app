@@ -6,7 +6,7 @@ import { invoiceSchema } from './invoice.js';
 import { orderLinePersonalizationSchema } from './personalization.js';
 import { stripeModeSchema } from './integration.js';
 
-import { currencySchema, PRODUCT_TYPES } from './product.js';
+import { currencySchema, PRODUCT_TYPES, supportedCurrencySchema } from './product.js';
 import { productVatRateSchema } from './product-vat.js';
 import { checkoutShippingSnapshotSchema, fulfilmentStatusSchema, orderShippingSchema } from './shipping.js';
 import { orderShipmentSchema } from './fulfilment.js';
@@ -67,7 +67,7 @@ export const newProductPriceSchema = z
       .number()
       .int('Amount must be a whole number of cents')
       .nonnegative('Amount must not be negative'),
-    currency: currencySchema.default('PLN'),
+    currency: supportedCurrencySchema.default('PLN'),
   })
   .superRefine(requireIntervalMatchesKind);
 

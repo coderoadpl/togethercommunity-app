@@ -659,19 +659,19 @@ describe('hosted cart checkout', () => {
     const money = (amount: number) => formatPrice(amount, 'PLN', language);
     serve({ onlyRate: 'courier' });
     server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
-      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 11000, discountCents: 3000, finalCents: 8000, lowestPriceLast30DaysCents: 11000, currency: 'PLN' },
+      breakdown: { couponId: 'coupon', code: 'PERUNIT', originalCents: 9500, discountCents: 3000, finalCents: 6500, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     } })));
-    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.3`, true);
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`, true);
     await screen.findByRole('heading', { name: t.checkout.cartTitle });
     await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
     await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'PERUNIT');
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
-    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(9999))));
+    await waitFor(() => expect(summaryAmount('total')).toHaveTextContent(exact(money(8499))));
     expect(summaryAmount('discount')).toHaveTextContent(exact(`−${money(3000)}`));
-    expect(summaryAmount('products')).toHaveTextContent(exact(money(11000)));
+    expect(summaryAmount('products')).toHaveTextContent(exact(money(9500)));
     expect(summaryAmount('delivery')).toHaveTextContent(exact(money(1999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(9999) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(8499) })));
   });
 
   it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {

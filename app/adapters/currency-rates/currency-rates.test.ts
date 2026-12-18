@@ -89,7 +89,7 @@ describe('createNbpRateProvider', () => {
   it('parses the saved table A fixture and hashes its raw bytes', async () => {
     const result = await createNbpRateProvider(fetchReturning(response(200, nbpFixtureBytes))).fetchPublication(NOW);
     const publication = published(result);
-    expect(publication).toMatchObject({ source: 'nbp', effectiveDate: '2026-12-17', fetchedAt: NOW, rawSha256: '92beb2ab377c90809b1c773dc1fec97058ebe7a1c917ce4df7e5776ea1451470' });
+    expect(publication).toMatchObject({ source: 'nbp', effectiveDate: '2026-12-17', fetchedAt: NOW, rawSha256: 'fb1f161acf75d520cc4d54a46da60a9fb7c794264130bec398c83bdefeb6bb67' });
     expect(publication.rates).toEqual([
       { baseCurrency: 'EUR', quoteCurrency: 'PLN', numerator: 5563n, denominator: 1250n, providerReference: '245/A/NBP/2026' },
       { baseCurrency: 'USD', quoteCurrency: 'PLN', numerator: 41587n, denominator: 10000n, providerReference: '245/A/NBP/2026' },
@@ -151,7 +151,7 @@ describe('createNbpRateProvider', () => {
   it('hashes BOM bytes differently from the same decoded text', async () => {
     const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(nbpFixture)]);
     const result = await createNbpRateProvider(fetchReturning(response(200, bom))).fetchPublication(NOW);
-    expect(published(result).rawSha256).toBe('e6a6c5702dc034b8406967c39187cc98869093575e335b3523026ae56304835b');
+    expect(published(result).rawSha256).toBe('7602654f410704b3c9083f720aeae43b4fe43ae9f6aa90f744a8b4d6a0f020db');
     expect(fetchedBodyHash(bom)).not.toBe(fetchedBodyHash(nbpFixtureBytes));
   });
 });

@@ -569,9 +569,10 @@ release's shipping schemas and proves they parse what this release writes.
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
 lines only, as in Stripe, so the paid total minus the shipping fee is spread
-over the product lines with the cumulative rounding used before, while the
-shipping line keeps its face value (`allocatePaidOrderLineGross` in
-`core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
+over the product lines, weighted by each line's gross minus any per-unit
+discount recorded on the line (`discountCents`), with the cumulative rounding
+used before, while the shipping line keeps its face value
+(`allocatePaidOrderLineGross` in `core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
 uninvoiced consumer sales summary use that allocation. The shipping line becomes
 an invoice position named after the option with its own VAT rate.
 

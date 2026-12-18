@@ -14,6 +14,7 @@ import {
   type SalesLinkVariantSelection,
   type CheckoutShippingInput,
   type CheckoutPersonalizationRequest,
+  type SupportedCurrency,
 } from '#core/domain/index.js';
 
 import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductRepository, PurchaseRepository, SalesLinkRepository, TenantRepository } from '../ports.js';
@@ -59,6 +60,7 @@ export interface SimulatePurchaseInputData {
   salesLinkSlug?: string;
   variantSelections?: SalesLinkVariantSelection[];
   priceId?: string;
+  currency?: SupportedCurrency;
   billing?: BillingData;
   invoiceRequested?: boolean;
   shipping?: CheckoutShippingInput;

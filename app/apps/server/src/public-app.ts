@@ -1,5 +1,5 @@
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
-import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
+import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
@@ -581,7 +581,21 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (tenant.value === null) return respondPublic(err(tenantNotFound()));
     if (deps.salesLinkManagement === undefined) return respondPublic(err(internal('Sales links are unavailable')));
-    const result = await getPublicSalesLink(tenant.value.tenant.id, c.req.param('slug') ?? '', deps.salesLinkManagement, parseSalesLinkVariantParams(c.req.queries(SALES_LINK_VARIANT_PARAM) ?? []));
+    const currency = currencyParameterSchema.safeParse(c.req.queries('currency') ?? []);
+    if (!currency.success) return respondPublic(err(validation('Invalid sales-link query')));
+    const query = salesLinkContracts.getPublicSalesLink.input.safeParse({
+      slug: c.req.param('slug') ?? '',
+      variant: c.req.queries(SALES_LINK_VARIANT_PARAM) ?? [],
+      ...(currency.data === undefined ? {} : { currency: currency.data }),
+    });
+    if (!query.success) return respondPublic(err(validation('Invalid sales-link query')));
+    const result = await getPublicSalesLink(
+      tenant.value.tenant.id,
+      query.data.slug,
+      deps.salesLinkManagement,
+      parseSalesLinkVariantParams(query.data.variant ?? []),
+      query.data.currency,
+    );
     if (!result.ok) return respondPublic(result);
     const workspace = tenant.value.tenant;
     const contexts = await Promise.all(result.value.lines.map(({ productId: productRef }) => getPublicOffer(workspace, {

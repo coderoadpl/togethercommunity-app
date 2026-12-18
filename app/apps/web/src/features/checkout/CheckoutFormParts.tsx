@@ -186,7 +186,7 @@ type CouponValidation = {
 
 type CouponBreakdown = 'full' | 'discount';
 
-export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, onCodeChange, onApply, validation, currency, language, recurring, breakdown = 'full' }: {
+export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, onCodeChange, onApply, validation, currency, language, recurring, showLowestPrice = true, breakdown = 'full' }: {
   visible: boolean;
   testEnabled: boolean;
   code: string;
@@ -197,6 +197,7 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
   currency: string;
   language: 'pl' | 'en';
   recurring: boolean;
+  showLowestPrice?: boolean;
   breakdown?: CouponBreakdown;
 }) => {
   const t = useTranslations();
@@ -219,7 +220,7 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
       {testEnabled ? <CouponTestModeNote /> : null}
       {visible && !testEnabled ? (
         <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
-          breakdown={breakdown} />
+          showLowestPrice={showLowestPrice} breakdown={breakdown} />
       ) : null}
     </>
   );
@@ -236,7 +237,7 @@ export const CouponTestModeNote = () => {
 
 type CouponRowProps = { variant?: 'standalone' } | { variant: 'row'; onRemove: () => void };
 
-export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency, language, recurring, breakdown = 'full', children, ...rowProps }: {
+export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency, language, recurring, showLowestPrice = true, breakdown = 'full', children, ...rowProps }: {
   code: string;
   onCodeChange: (code: string) => void;
   onApply: () => void;
@@ -244,6 +245,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
   currency: string;
   language: 'pl' | 'en';
   recurring: boolean;
+  showLowestPrice?: boolean;
   breakdown?: CouponBreakdown;
   children?: ReactNode;
 } & CouponRowProps) => {
@@ -353,7 +355,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
                   : t.checkout.couponFirstInvoice}
               </Typography>
             )}
-            <FinePrint component="p" variant="caption">
+            {!showLowestPrice ? null : <FinePrint component="p" variant="caption">
               {t.checkout.omnibusLowest({
                 price: formatPrice(
                   validation.data.breakdown.lowestPriceLast30DaysCents,
@@ -361,7 +363,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
                   language,
                 ),
               })}
-            </FinePrint>
+            </FinePrint>}
           </Stack>
         </Paper>
       )}

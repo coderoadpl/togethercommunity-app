@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, salesLinkContracts, TENANT_HEADER } from '#core/contract/index.js';
-import { attributionFields, attributionFromSearchParams, attributionToSearchParams, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, COUPON_CODE_MAX_LENGTH, err, forbidden, internal, isStripeTermsUrlMissing, normalizeCouponCode, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, tenantNotFound, validation, type Attribution } from '#core/domain/index.js';
+import { attributionFields, attributionFromSearchParams, attributionToSearchParams, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, COUPON_CODE_MAX_LENGTH, err, forbidden, internal, isStripeTermsUrlMissing, normalizeCouponCode, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, currencyParameterSchema, tenantNotFound, validation, type Attribution } from '#core/domain/index.js';
 import { authLinkBaseUrl, createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLinkCoupon, resolveTenant } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
@@ -16,9 +16,10 @@ import { SOCIAL_CRAWLER_PATTERN } from './social-preview.js';
 const togetherCheckoutUrl = (
   baseUrl: string,
   slug: string,
-  input: { attribution?: Attribution | undefined; couponCode?: string | undefined; returnUrl?: string | undefined },
+  input: { attribution?: Attribution | undefined; currency?: string | undefined; couponCode?: string | undefined; returnUrl?: string | undefined },
 ): string => {
   const query = attributionToSearchParams(input.attribution);
+  if (input.currency !== undefined) query.set('currency', input.currency);
   if (input.couponCode !== undefined && input.couponCode !== '') query.set('code', input.couponCode);
   if (input.returnUrl !== undefined) query.set('return', input.returnUrl);
   query.set('checkout', 'together');
@@ -40,7 +41,9 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     if (deps.salesLinkManagement === undefined) return respond(err(internal('Sales links are unavailable')));
     const tenant = resolved.value.tenant;
     const slug = c.req.param('slug');
-    const offer = await getPublicSalesLink(tenant.id, slug, deps.salesLinkManagement);
+    const currencyQuery = currencyParameterSchema.safeParse(c.req.queries('currency') ?? []);
+    const currency = currencyQuery.success ? currencyQuery.data : undefined;
+    const offer = currencyQuery.success ? await getPublicSalesLink(tenant.id, slug, deps.salesLinkManagement, [], currency) : err(validation('Invalid sales-link query'));
     const settings = await deps.tenants.findSettings(tenant.id);
     const baseUrl = await authLinkBaseUrl(resolved.value, deps);
     const requestedReturnUrl = c.req.query('return');
@@ -58,6 +61,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
       language: settings?.defaultLanguage ?? 'en',
       endpoint: API_PATHS.directSalesLinkCheckout.replace(':slug', encodeURIComponent(slug)),
       ...(returnUrl === undefined ? {} : { returnUrl }),
+      ...(currency === undefined ? {} : { currency }),
       crawler,
       nonce: c.get('secureHeadersNonce') ?? '',
       homeUrl: `${baseUrl}/`,
@@ -65,7 +69,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
       total: offer.ok ? { cents: offer.value.totalCents, currency: offer.value.currency } : undefined,
     };
     const headers = { 'cache-control': 'no-store', vary: 'User-Agent' };
-    if (!offer.ok) return new Response(renderDirectSalesLinkPage({ ...page, mode: 'live', error: 'unavailable' }), {
+    if (!offer.ok) return new Response(renderDirectSalesLinkPage({ ...page, mode: 'live', error: currencyQuery.success ? 'unavailable' : 'invalidCurrency' }), {
       status: HTTP_STATUS_BY_ERROR_CODE[offer.error.code], headers: { ...headers, 'content-type': 'text/html; charset=UTF-8' },
     });
     const products = await deps.products.findByIds(tenant.id, offer.value.lines.map((line) => line.productId));
@@ -83,7 +87,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     const couponTooLong = couponCode !== undefined && couponCode.length > COUPON_CODE_MAX_LENGTH;
     const previewAllowed = !crawler && !missingLegal && couponCode !== undefined && (couponTooLong || await claimCouponPreview(c, tenant.id, deps));
     const coupon = previewAllowed && !couponTooLong
-      ? await resolveDirectSalesLinkCoupon(tenant.id, { slug, couponCode }, deps) : undefined;
+      ? await resolveDirectSalesLinkCoupon(tenant.id, { slug, couponCode, ...(currency === undefined ? {} : { currency }) }, deps) : undefined;
     if (coupon !== undefined && !coupon.ok) deps.logger.warn(`[direct-checkout] Coupon preview unavailable tenant=${tenant.id}: ${coupon.error.message}`);
     const couponDecision = coupon?.ok ? coupon.value : undefined;
     if (!page.crawler && !missingLegal && (couponDecision?.kind === 'together' || variantChoice || products.some(requiresWorkspaceCheckout))) {
@@ -116,6 +120,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     const origin = c.req.header('origin');
     if (origin !== undefined && (!URL.canParse(origin) || new URL(origin).host !== (c.req.header('host') ?? new URL(c.req.url).host))) return respond(err(forbidden('Checkout must start from this workspace')));
     const formFields = form ? new URLSearchParams(await c.req.text()) : null;
+    if (formFields !== null && !currencyParameterSchema.safeParse(formFields.getAll('currency')).success) return respond(err(validation('Invalid checkout payload')));
     const parsed = salesLinkContracts.directSalesLinkCheckout.input.safeParse(formFields === null ? await readJson(c.req.raw) : {
       ...Object.fromEntries([...formFields].filter(([key]) => !Object.values(attributionFields).some((parameter) => parameter === key))),
       attribution: attributionFromSearchParams(formFields),
@@ -126,6 +131,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     const created = await createDirectSalesLinkCheckout(resolved.value.tenant, baseUrl, {
       slug,
       ...(parsed.data.couponCode === undefined ? {} : { couponCode: parsed.data.couponCode }),
+      ...(parsed.data.currency === undefined ? {} : { currency: parsed.data.currency }),
       ...(parsed.data.attribution === undefined ? {} : { attribution: parsed.data.attribution }),
       ...(parsed.data.returnUrl === undefined ? {} : { returnUrl: parsed.data.returnUrl }),
       termsAcceptanceMessage: (legal, language) => directSalesLinkCopy(language).termsAcceptanceMessage(legal),

@@ -11,6 +11,9 @@ import { slugify } from './slug.js';
 export const currencySchema = z.string().regex(/^[A-Z]{3}$/, 'Currency must be a 3-letter uppercase code');
 
 export const SUPPORTED_CURRENCIES = ['PLN', 'EUR', 'USD'] as const;
+export const supportedCurrencySchema = z.enum(SUPPORTED_CURRENCIES);
+export const currencyParameterSchema = z.array(supportedCurrencySchema).max(1).transform((values) => values[0]);
+export type SupportedCurrency = z.infer<typeof supportedCurrencySchema>;
 
 export const PRODUCT_TYPES = ['course', 'digital_download', 'membership', 'physical'] as const;
 
@@ -244,7 +247,7 @@ export const newProductSchema = z.object({
   coverUrl: productCoverUrlSchema.nullable().default(null),
   images: productImagesSchema.optional(),
   priceCents: z.number().int('Price must be a whole number of cents').nonnegative('Price must not be negative'),
-  currency: currencySchema.default('PLN'),
+  currency: supportedCurrencySchema.default('PLN'),
   accessItems: z.array(accessItemSchema).default([]),
 });
 

@@ -75,6 +75,24 @@ const createCart = (couponScope: Coupon['scope'] = { kind: 'all' }) => {
   return { h, deps };
 };
 
+it('sends the fixed EUR cart total to the payment provider and retains the one-price default', async () => {
+  const { h, deps } = createCart();
+  const listPrices = deps.prices.listActiveByProducts;
+  deps.prices.listActiveByProducts = async (tenantId, productIds) => {
+    const base = await listPrices(tenantId, productIds);
+    return [...base, ...base.map((price) => ({ ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 800 }))];
+  };
+  const input = { lines: [{ productId: POSTER, quantity: 2 }], currency: 'EUR' as const };
+  const selected = await validateCartSelection(legacyTenant.id, input, deps);
+  if (!selected.ok) throw new Error(selected.error.message);
+  const { startCheckoutSession } = await import('./checkout.js');
+  expect(await startCheckoutSession(legacyTenant, 'https://acme.example.com', { productId: POSTER, currency: 'EUR' }, selected.value, deps)).toMatchObject({ ok: true });
+  expect(h.paymentInputs[0]).toMatchObject({ currency: 'EUR', priceCents: 1600, lines: [{ quantity: 2, grossCents: 1600 }] });
+  deps.prices.listActiveByProducts = listPrices;
+  const original = await validateCartSelection(legacyTenant.id, { lines: input.lines }, deps);
+  expect(original.ok && original.value.productPrices?.[0]).toMatchObject({ currency: 'PLN', amountCents: 3500 });
+});
+
 describe('cart selection', () => {
   it('rejects a second line for the same product', async () => {
     const { deps } = createCart();
@@ -132,6 +150,25 @@ describe('cart selection', () => {
     expect(named.ok && named.value.productPrices?.map((item) => item.id)).toStrictEqual(['price-bag-large']);
     expect(await validateCartSelection(legacyTenant.id, { lines: [{ productId: TWO_PRICES, priceId: 'price-poster', quantity: 1 }] }, deps))
       .toStrictEqual(err(notFound('No active price "price-poster" for this product')));
+  });
+
+  it('selects the product base currency by default and an explicit cart currency when requested', async () => {
+    const { deps } = createCart();
+    const listPrices = deps.prices.listActiveByProducts;
+    deps.prices.listActiveByProducts = async (tenantId, productIds) => (await listPrices(tenantId, productIds)).map((item) =>
+      item.productId === TWO_PRICES && item.id === 'price-bag-large' ? { ...item, currency: 'EUR' } : item);
+    const base = await validateCartSelection(legacyTenant.id, { lines: [{ productId: TWO_PRICES, quantity: 1 }] }, deps);
+    expect(base.ok && base.value.productPrices?.map((item) => item.id)).toEqual(['price-bag-small']);
+    const euro = await validateCartSelection(legacyTenant.id, { lines: [{ productId: TWO_PRICES, quantity: 1 }], currency: 'EUR' }, deps);
+    expect(euro.ok && euro.value.productPrices?.map((item) => item.id)).toEqual(['price-bag-large']);
+  });
+
+  it('names the product when a requested currency is unavailable and rejects explicit mismatches', async () => {
+    const { deps } = createCart();
+    expect(await validateCartSelection(legacyTenant.id, { lines: [{ productId: EURO, quantity: 1 }], currency: 'PLN' }, deps))
+      .toStrictEqual(err(validation('No active one-time price for "Imported mug" in PLN')));
+    expect(await validateCartSelection(legacyTenant.id, { lines: [{ productId: TWO_PRICES, priceId: 'price-bag-small', quantity: 1 }], currency: 'EUR' }, deps))
+      .toStrictEqual(err(validation('Price "price-bag-small" uses PLN, but EUR was requested')));
   });
 
   it('rejects an unpublished product and a product without a resolvable VAT rate', async () => {

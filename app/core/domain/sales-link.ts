@@ -68,6 +68,8 @@ export const salesLinkOfferSchema = z.object({
   descriptionHtml: z.string(),
   lines: z.array(salesLinkLineSchema).min(1),
   currency: currencySchema,
+  currencies: z.array(currencySchema).optional(),
+  prices: z.array(z.object({ currency: currencySchema, totalCents: z.number().int().nonnegative() })).optional(),
   totalCents: z.number().int().nonnegative(),
   soldOut: z.boolean().default(false),
   available: z.number().int().min(0).nullable().default(null),

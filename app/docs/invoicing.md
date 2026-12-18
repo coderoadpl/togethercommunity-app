@@ -4,6 +4,16 @@ Together delegates VAT invoice issuance to the tenant's iFirma account. The tena
 
 Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses Together's own immutable per-tenant P_2 numbering, stores the exact XML and SHA-256 before transport, and processes every network step asynchronously.
 
+## Currency limitation
+
+Checkout and order ledgers retain the selected currency, but the current invoice
+paths do not issue non-PLN orders automatically. iFirma rejects an order whose
+ledger currency is not PLN in `adapters/invoicing/ifirma.ts`, and the KSeF path
+rejects it in `core/server/usecases/invoices.ts` before generating the FA(3)
+summary, whose currency schema is PLN in `core/domain/fa3.ts`. Staff should
+therefore treat an EUR or USD invoice request as requiring handling outside these
+automatic paths; this feature does not convert amounts or change tax handling.
+
 ## Connect iFirma
 
 1. Sign in to iFirma and open the account API configuration.

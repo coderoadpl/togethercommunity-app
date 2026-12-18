@@ -2663,6 +2663,10 @@ export interface Messages {
     pricesHeading: string;
     pricesDescription: string;
     membershipPricesDescription: string;
+    multiCurrencyPricesDescription: string;
+    duplicateCurrencyPriceWarning: string;
+    invoiceCurrencyLimitation: string;
+    deliveryFeeCurrencyLimitation: string;
     checkoutConsentsHeading: string;
     checkoutConsentsDescription: string;
     checkoutConsentsLabel: string;
@@ -3998,6 +4002,10 @@ export interface Messages {
     marketingConsentDocument: string;
     marketingConsentDoiHint: string;
     priceChoiceLabel: string;
+    currencyChoiceLabel: string;
+    invalidCurrency: string;
+    currencyUnavailable: string;
+    priceSelectionRequired: string;
     buyPrice: (params: { price: string }) => string;
     subscribeMonthlyPrice: (params: { price: string }) => string;
     subscribeYearlyPrice: (params: { price: string }) => string;

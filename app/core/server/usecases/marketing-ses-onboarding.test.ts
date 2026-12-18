@@ -1,7 +1,11 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
+  emailTransportSecret,
+  emailTransportStatus,
+  type EmailTransportBundle,
   err,
   integrationUnavailable,
   ok,
@@ -208,7 +212,7 @@ const deps = (
   repository: InMemoryTenantSesSettingsRepository,
   controlPlane: FakeSesOnboardingControlPlane,
   warnings: string[] = [],
-) => ({
+) => withWorkspaceEmailTransport({
   settings: repository,
   credentials: {
     resolve: async () => ok({
@@ -271,12 +275,45 @@ const senderInput = {
 };
 
 describe('SES onboarding wizard', () => {
+  it.each(['scheduled', 'credential-save', 'sender-save'] as const)('uses the first coherent bundle for a %s identity check', async (operation) => {
+    const first: EmailTransportBundle = { source: 'workspace', settings: settings(), secrets: {
+      'ses.accessKeyId': ok('first-key'), 'ses.secretAccessKey': ok('first-secret'), 'ses.region': ok('eu-central-1'),
+    } };
+    const second: EmailTransportBundle = { source: 'workspace', settings: settings({ identity: 'other.example.test' }), secrets: { 'ses.region': ok('eu-west-1') } };
+    const read = vi.fn<(tenantId: string) => Promise<EmailTransportBundle>>(async () => first).mockResolvedValueOnce(first).mockResolvedValue(second);
+    const emailTransport = { read, status: async () => emailTransportStatus(first) };
+    const credentials = { resolve: vi.fn(async (tenantId: string, snapshot?: EmailTransportBundle) => {
+      const selected = snapshot ?? await read(tenantId);
+      const region = emailTransportSecret(selected, 'ses.region');
+      return region.ok ? ok({ accessKeyId: 'first-key', secretAccessKey: 'first-secret', region: region.value }) : region;
+    }) };
+    const repository = new InMemoryTenantSesSettingsRepository([settings()]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    const readIdentity = vi.spyOn(controlPlane, 'readIdentity');
+    const identityDeps = { ...deps(repository, controlPlane), emailTransport, credentials };
+    if (operation === 'scheduled') {
+      expect((await refreshSesIdentity(ctx, identityDeps)).ok).toBe(true);
+    } else if (operation === 'credential-save') {
+      expect((await setTenantSecret(ctx, { key: 'ses.region', value: 'eu-central-1' }, {
+        tenantSecrets: secretRepository(sesSecretRows), secretCrypto, ids: { nextId: () => 'secret-one' }, clock: { nowIso: () => NOW }, sesIdentity: identityDeps,
+      })).ok).toBe(true);
+    } else {
+      expect((await updateTenantSesMarketingSettings(ctx, senderInput, {
+        ...identityDeps, tokens: { nextToken: () => 'example-webhook-token-123456' }, pool: platformPool,
+        snsDeliveries: new InMemorySnsWebhookDeliveryRepository(), sesOnboarding: { credentials, controlPlane },
+      })).ok).toBe(true);
+    }
+    expect(read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    expect(credentials.resolve).toHaveBeenCalledTimes(1);
+    expect(readIdentity).toHaveBeenCalledWith({ accessKeyId: 'first-key', secretAccessKey: 'first-secret', region: 'eu-central-1' }, operation === 'sender-save' ? senderInput.identity : first.settings?.identity);
+  });
+
   it('starts domain verification idempotently and returns copy-paste DKIM records', async () => {
     const repository = new InMemoryTenantSesSettingsRepository([settings()]);
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const first = await startSesIdentityVerification(ctx, { kind: 'domain' }, deps(repository, controlPlane));
-    const second = await startSesIdentityVerification(ctx, { kind: 'domain' }, deps(repository, controlPlane));
+    const first = await startSesIdentityVerification(ctx, { kind: 'domain' }, withWorkspaceEmailTransport(deps(repository, controlPlane)));
+    const second = await startSesIdentityVerification(ctx, { kind: 'domain' }, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(first).toEqual(second);
     expect(first).toMatchObject({ ok: true, value: { identity: 'tenant.test', kind: 'domain' } });
@@ -292,7 +329,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.failEventDestinationOnce = true;
 
-    const first = await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    const first = await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(first).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -300,7 +337,7 @@ describe('SES onboarding wizard', () => {
       snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
     });
 
-    const resumed = await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    const resumed = await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(resumed).toMatchObject({
       ok: true,
@@ -320,7 +357,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.subscriptionConfirmed = false;
 
-    const result = await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    const result = await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -342,7 +379,7 @@ describe('SES onboarding wizard', () => {
     })]);
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -362,7 +399,7 @@ describe('SES onboarding wizard', () => {
     })]);
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const result = await refreshSesIdentity(ctx, deps(repository, controlPlane));
+    const result = await refreshSesIdentity(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -391,11 +428,11 @@ describe('SES onboarding wizard', () => {
       memberVideoAutoplay: false,
     };
 
-    const forbidden = await refreshSesIdentity({ identity }, deps(repository, controlPlane));
+    const forbidden = await refreshSesIdentity({ identity }, withWorkspaceEmailTransport(deps(repository, controlPlane)));
     const authorized = await refreshSesIdentity({
       identity,
       capabilities: capabilitiesForPrincipal('operator-secret'),
-    }, deps(repository, controlPlane));
+    }, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(forbidden).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(authorized).toMatchObject({
@@ -415,7 +452,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityFailure = true;
 
-    const result = await refreshSesIdentity(ctx, deps(repository, controlPlane));
+    const result = await refreshSesIdentity(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -491,7 +528,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.identityVerified = true;
     controlPlane.infrastructureReady = false;
 
-    const result = await refreshSesIdentity(ctx, deps(repository, controlPlane));
+    const result = await refreshSesIdentity(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -542,7 +579,7 @@ describe('SES onboarding wizard', () => {
     const repository = new InMemoryTenantSesSettingsRepository([settings()]);
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const result = await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    const result = await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { subscriptionEndpoint: WEBHOOK_URL } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -566,7 +603,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.subscriptionConfirmed = false;
 
-    await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
       snsSubscriptionEndpoint: WEBHOOK_URL,
@@ -587,7 +624,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.subscriptionConfirmed = false;
 
-    const result = await provisionSesInfrastructure(ctx, deps(repository, controlPlane));
+    const result = await provisionSesInfrastructure(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { subscriptionEndpoint: WEBHOOK_URL } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -616,7 +653,7 @@ describe('SES onboarding wizard', () => {
     const result = await resubscribeSesWebhookAfterDomainRemoval(
       'tenant-1',
       'together.test',
-      deps(repository, controlPlane),
+      withWorkspaceEmailTransport(deps(repository, controlPlane)),
     );
 
     expect(result).toEqual({ ok: true, value: { endpoint: WEBHOOK_URL } });
@@ -638,7 +675,7 @@ describe('SES onboarding wizard', () => {
     expect(await resubscribeSesWebhookAfterDomainRemoval(
       'tenant-1',
       'courses.example.org',
-      deps(repository, controlPlane),
+      withWorkspaceEmailTransport(deps(repository, controlPlane)),
     )).toEqual({ ok: true, value: null });
     expect(controlPlane.subscribedEndpoints).toEqual([]);
     expect(controlPlane.unsubscribedArns).toEqual([]);
@@ -664,7 +701,7 @@ describe('SES onboarding wizard', () => {
     await resubscribeSesWebhookAfterDomainRemoval(
       'tenant-1',
       'together.test',
-      deps(repository, controlPlane, warnings),
+      withWorkspaceEmailTransport(deps(repository, controlPlane, warnings)),
     );
     controlPlane.subscriptionConfirmed = true;
     controlPlane.subscriptions = [
@@ -672,7 +709,7 @@ describe('SES onboarding wizard', () => {
       { arn: 'arn:old', endpoint: LEGACY_WEBHOOK_URL },
     ];
 
-    const result = await refreshSesIdentity(ctx, deps(repository, controlPlane, warnings));
+    const result = await refreshSesIdentity(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane, warnings)));
 
     expect(result).toMatchObject({
       ok: true,
@@ -707,8 +744,8 @@ describe('SES onboarding wizard', () => {
       { arn: 'arn:same-host-other-path', endpoint: `https://${new URL(WEBHOOK_URL).host}/api/webhooks/ses/another_webhook_token` },
     ];
 
-    await pollSesOnboarding(ctx, deps(repository, controlPlane));
-    await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
+    await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
       snsSubscriptionEndpoint: WEBHOOK_URL,
@@ -742,7 +779,7 @@ describe('SES onboarding wizard', () => {
       { arn: 'arn:foreign-token', endpoint: 'https://community.example.test/api/webhooks/ses/another_webhook_token' },
     ];
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: true } } });
     expect(controlPlane.subscribedEndpoints).toEqual([WEBHOOK_URL]);
@@ -772,7 +809,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.subscriptionConfirmed = false;
     const warnings: string[] = [];
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane, warnings));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane, warnings)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: true, webhook: true } } });
     expect(controlPlane.subscribedEndpoints).toEqual([WEBHOOK_URL]);
@@ -809,7 +846,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.unsubscribeFailureArns.add('arn:old-one');
     const warnings: string[] = [];
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane, warnings));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane, warnings)));
 
     expect(result.ok).toBe(true);
     expect(controlPlane.unsubscribeAttempts).toEqual(['arn:old-one', 'arn:old-two']);
@@ -835,7 +872,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.listSubscriptionsFailure = true;
     const warnings: string[] = [];
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane, warnings));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane, warnings)));
 
     expect(result.ok).toBe(true);
     expect(warnings).toEqual([
@@ -854,7 +891,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(controlPlane.subscribedEndpoints).toEqual([]);
     expect(controlPlane.unsubscribedArns).toEqual([]);
@@ -872,7 +909,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.identityVerified = true;
     controlPlane.subscriptionConfirmed = false;
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: false } } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -893,7 +930,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: true } } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -914,7 +951,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: true } } });
     expect(await repository.findByTenant('tenant-1')).toMatchObject({
@@ -939,7 +976,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    const result = await pollSesOnboarding(ctx, deps(repository, controlPlane));
+    const result = await pollSesOnboarding(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toMatchObject({ ok: true, value: { checklist: { snsSubscription: true } } });
     expect(controlPlane.subscribedEndpoints).toEqual([]);
@@ -958,7 +995,7 @@ describe('SES onboarding wizard', () => {
     })]);
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const result = await sendSesSimulatorTest(ctx, deps(repository, controlPlane));
+    const result = await sendSesSimulatorTest(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)));
 
     expect(result).toEqual(ok({
       messageId: 'ses-simulator-message',
@@ -977,7 +1014,7 @@ describe('SES onboarding wizard', () => {
       { identity: 'owner@tenant.test', kind: 'email', verified: false, dkimVerified: false },
     ];
 
-    expect(await listSesIdentities(ctx, deps(repository, controlPlane))).toEqual(ok({
+    expect(await listSesIdentities(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)))).toEqual(ok({
       identities: controlPlane.accountIdentities,
       accessDeniedAction: null,
     }));
@@ -988,7 +1025,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.accessDeniedAction = 'ses:ListIdentities';
 
-    expect(await listSesIdentities(ctx, deps(repository, controlPlane))).toEqual(ok({
+    expect(await listSesIdentities(ctx, withWorkspaceEmailTransport(deps(repository, controlPlane)))).toEqual(ok({
       identities: [],
       accessDeniedAction: 'ses:ListIdentities',
     }));
@@ -998,10 +1035,10 @@ describe('SES onboarding wizard', () => {
     const repository = new InMemoryTenantSesSettingsRepository();
     const controlPlane = new FakeSesOnboardingControlPlane();
 
-    const result = await listSesIdentities(ctx, {
+    const result = await listSesIdentities(ctx, withWorkspaceEmailTransport({
       ...deps(repository, controlPlane),
       credentials: { resolve: async () => err(integrationUnavailable('SES credentials are missing')) },
-    });
+    }));
 
     expect(result).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
   });
@@ -1011,7 +1048,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, {
+    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, withWorkspaceEmailTransport({
       settings: repository,
       secrets: secretRepository(sesSecretRows),
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -1020,7 +1057,7 @@ describe('SES onboarding wizard', () => {
       pool: platformPool,
       snsDeliveries: new InMemorySnsWebhookDeliveryRepository(),
       sesOnboarding: { credentials: deps(repository, controlPlane).credentials, controlPlane },
-    });
+    }));
 
     expect(saved).toMatchObject({
       ok: true,
@@ -1035,7 +1072,7 @@ describe('SES onboarding wizard', () => {
     controlPlane.identityVerified = true;
     const configuration = vi.spyOn(controlPlane, 'ensureConfigurationSet');
     const destination = vi.spyOn(controlPlane, 'ensureEventDestination');
-    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, {
+    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, withWorkspaceEmailTransport({
       settings: repository,
       secrets: secretRepository(sesSecretRows),
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -1044,7 +1081,7 @@ describe('SES onboarding wizard', () => {
       pool: platformPool,
       snsDeliveries: new InMemorySnsWebhookDeliveryRepository(),
       sesOnboarding: { credentials: deps(repository, controlPlane).credentials, controlPlane },
-    });
+    }));
     expect(saved).toMatchObject({ ok: true, value: { settings: { identity: senderInput.identity, identityVerifiedAt: NOW, identityCheckError } } });
     expect(configuration).not.toHaveBeenCalled();
     expect(destination).not.toHaveBeenCalled();
@@ -1055,7 +1092,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityFailure = true;
 
-    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, {
+    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, withWorkspaceEmailTransport({
       settings: repository,
       secrets: secretRepository(sesSecretRows),
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -1064,7 +1101,7 @@ describe('SES onboarding wizard', () => {
       pool: platformPool,
       snsDeliveries: new InMemorySnsWebhookDeliveryRepository(),
       sesOnboarding: { credentials: deps(repository, controlPlane).credentials, controlPlane },
-    });
+    }));
 
     expect(saved).toMatchObject({
       ok: true,
@@ -1084,7 +1121,7 @@ describe('SES onboarding wizard', () => {
     const controlPlane = new FakeSesOnboardingControlPlane();
     controlPlane.identityVerified = true;
 
-    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, {
+    const saved = await updateTenantSesMarketingSettings(ctx, senderInput, withWorkspaceEmailTransport({
       settings: repository,
       secrets: secretRepository([]),
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -1093,12 +1130,28 @@ describe('SES onboarding wizard', () => {
       pool: platformPool,
       snsDeliveries: new InMemorySnsWebhookDeliveryRepository(),
       sesOnboarding: { credentials: deps(repository, controlPlane).credentials, controlPlane },
-    });
+    }));
 
     expect(saved).toMatchObject({
       ok: true,
       value: { settings: { identityCheckedAt: null, replyTo: null, identityVerifiedAt: null } },
     });
+  });
+
+  it('does not refresh SES after saving a dormant workspace credential under an organization source', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings()]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    const readIdentity = vi.spyOn(controlPlane, 'readIdentity');
+    const tenantSecrets = secretRepository(sesSecretRows);
+    const identity = withWorkspaceEmailTransport({ ...deps(repository, controlPlane), tenantSecrets });
+    const localRead = identity.emailTransport.read;
+    const saved = await setTenantSecret(ctx, { key: 'ses.region', value: 'eu-central-1' }, {
+      tenantSecrets, secretCrypto, ids: { nextId: () => 'secret-dormant' }, clock: { nowIso: () => NOW },
+      sesIdentity: { ...identity, emailTransport: { ...identity.emailTransport, read: async (tenantId) => ({ ...await localRead(tenantId), source: 'organization' }) } },
+    });
+    expect(saved.ok).toBe(true);
+    expect(readIdentity).not.toHaveBeenCalled();
+    expect(await repository.findByTenant('tenant-1')).toMatchObject({ identityCheckedAt: null });
   });
 
   it('reads the identity status as soon as an AWS credential is saved', async () => {
@@ -1111,12 +1164,13 @@ describe('SES onboarding wizard', () => {
       secretCrypto,
       ids: { nextId: () => 'secret-1' },
       clock: { nowIso: () => NOW },
-      sesIdentity: {
+      sesIdentity: withWorkspaceEmailTransport({
         settings: repository,
+        tenantSecrets: secretRepository(sesSecretRows),
         credentials: deps(repository, controlPlane).credentials,
         controlPlane,
         webhookBaseUrl: async () => 'https://app.together.test/api/webhooks/ses',
-      },
+      }),
     });
 
     expect(stored.ok).toBe(true);
@@ -1136,12 +1190,13 @@ describe('SES onboarding wizard', () => {
       secretCrypto,
       ids: { nextId: () => 'secret-1' },
       clock: { nowIso: () => NOW },
-      sesIdentity: {
+      sesIdentity: withWorkspaceEmailTransport({
         settings: repository,
+        tenantSecrets: secretRepository(sesSecretRows),
         credentials: deps(repository, controlPlane).credentials,
         controlPlane,
         webhookBaseUrl: async () => 'https://app.together.test/api/webhooks/ses',
-      },
+      }),
     };
 
     await setTenantSecret(ctx, { key: 'resend.apiKey', value: 're_abcdefghijkl' }, secretDeps);

@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -54,7 +55,7 @@ const addConsentSend = async (group: string, changesAddress: boolean) => {
   await addMember(memberId, email);
   await fixture.consent(email, memberId);
   const [result] = directoryValue(await sendMarketingMessages(ctx, [{ to: email, memberId: null, campaignId: null,
-    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], fixture.deps));
+    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps)));
   if (result?.status !== 'queued') throw new Error(`Expected a queued send for ${group}`);
   expect(await fixture.db.query.campaignSends.findFirst({ where: eq(campaignSends.id, result.sendId) })).toMatchObject({
     ownerRecordedAt: expect.any(String), ownerMemberId: null, ownerContactId: null, consentRowId: expect.any(String),
@@ -246,9 +247,9 @@ const snapshotSend = async (contactId: string, memberId: string, subject: string
   const draft = directoryValue(await createCampaign(ctx, { name: 'Recipient proof', subject, bodyHtml: '<p>Message</p>', consentDefinitionId: 'consent',
     audience: { version: 2, includeLists: [list.id], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: false } }, fixture.deps));
   const campaign = directoryValue(await scheduleCampaign(ctx, { campaignId: draft.id, sendAt: DELIVERY_NOW }, fixture.deps));
-  directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'proof-worker', tickSeconds: 50 }, {
+  directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'proof-worker', tickSeconds: 50 }, withWorkspaceEmailTransport({
     ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null },
-  }));
+  })));
   const [row] = await fixture.deps.sends.listByCampaign(tenantId, campaign.id);
   expect(row).toMatchObject({ memberId, contactId, audienceSnapshotId: campaign.audienceSnapshotId });
   if (row === undefined) throw new Error('Missing snapshot send');

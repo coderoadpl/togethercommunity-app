@@ -109,7 +109,7 @@ const parseSuppression = (row: typeof suppressions.$inferSelect) => suppressionS
 const parseUnsubscribe = (row: typeof unsubscribeTokens.$inferSelect) => unsubscribeTokenSchema.parse({
   ...row, createdAt: iso(row.createdAt), usedAt: nullableIso(row.usedAt),
 });
-const parseSesSettings = (row: typeof tenantSesSettings.$inferSelect) => tenantSesSettingsSchema.parse({
+export const parseSesSettings = (row: typeof tenantSesSettings.$inferSelect) => tenantSesSettingsSchema.parse({
   ...row, identityVerifiedAt: nullableIso(row.identityVerifiedAt), identityCheckedAt: nullableIso(row.identityCheckedAt),
   quotaRefreshedAt: nullableIso(row.quotaRefreshedAt), webhookVerifiedAt: nullableIso(row.webhookVerifiedAt),
   snsSubscriptionConfirmedAt: nullableIso(row.snsSubscriptionConfirmedAt),

@@ -1,3 +1,4 @@
+import { workspaceEmailTransport } from './email-transport-fake.js';
 import { appError, err, ok } from '#core/domain/index.js';
 import type { MarketingOutbox } from '#core/domain/marketing-outbox.js';
 import type { MarketingSnsInbox } from '#core/domain/marketing-sns-inbox.js';
@@ -75,9 +76,12 @@ class InMemoryMarketingSnsInboxRepository implements MarketingSnsInboxRepository
   }
 }
 
-export const createInMemoryMarketingDelivery = (repos: () => Omit<MarketingDeliveryRepos, 'marketingOutbox' | 'snsInbox'>) => {
+export const createInMemoryMarketingDelivery = (repos: () => Omit<MarketingDeliveryRepos, 'marketingOutbox' | 'snsInbox' | 'emailTransport'> & Partial<Pick<MarketingDeliveryRepos, 'emailTransport'>>) => {
   const marketingOutbox = new InMemoryMarketingOutboxRepository();
   const snsInbox = new InMemoryMarketingSnsInboxRepository();
-  const delivery: MarketingDeliveryTransaction = { run: async (_tenantId, operation) => operation({ ...repos(), marketingOutbox, snsInbox }) };
+  const delivery: MarketingDeliveryTransaction = { run: async (_tenantId, operation) => {
+    const current = repos();
+    return operation({ ...current, emailTransport: current.emailTransport ?? workspaceEmailTransport({ settings: current.sesSettings }), marketingOutbox, snsInbox });
+  } };
   return { marketingOutbox, snsInbox, delivery };
 };

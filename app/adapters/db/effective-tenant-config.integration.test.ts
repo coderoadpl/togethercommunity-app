@@ -1,8 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   CONFIG_GROUP_POLICY,
   CONFIG_GROUPS,
+  EMAIL_TRANSPORT_KEYS,
+  emailTransportSecret,
+  err,
+  notFound,
   ok,
   organizationSecretKeySchema,
   tenantSecretKeySchema,
@@ -10,12 +15,14 @@ import {
   type TenantSecretKey,
 } from '#core/domain/index.js';
 
+import { createEffectiveEmailTransport } from '../crypto/effective-email-transport.js';
 import { createEffectiveTenantSecretResolver } from '../crypto/effective-tenant-secret-resolver.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
+import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createTenantSecretRepository } from './repositories.js';
-import { organizationSecrets, organizations, tenantConfigSources, tenantSecrets, tenants } from './schema.js';
+import { organizationSecrets, organizations, tenantConfigSources, tenantSecrets, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -62,13 +69,21 @@ describe('effective tenant secret resolver over the database', () => {
       { id: 'linked-partial', slug: 'linked-partial', name: 'Linked partial', createdAt: at, organizationId: 'org-partial' },
       { id: 'linked-idle', slug: 'linked-idle', name: 'Linked idle', createdAt: at, organizationId: 'org-full' },
       { id: 'legacy-storage', slug: 'legacy-storage', name: 'Legacy storage', createdAt: at },
+      { id: 'partial-mail', slug: 'partial-mail', name: 'Partial mail', createdAt: at, organizationId: 'org-partial' },
+      { id: 'orphan-mail', slug: 'orphan-mail', name: 'Orphan mail', createdAt: at },
+      { id: 'racing-mail', slug: 'racing-mail', name: 'Racing mail', createdAt: at, organizationId: 'org-full' },
+      { id: 'transaction-mail', slug: 'transaction-mail', name: 'Transaction mail', createdAt: at },
     ]);
+    await database.db.insert(tenantSesSettings).values({ tenantId: 'transaction-mail', fromAddress: 'sender@example.test', fromName: 'Example', identity: 'example.test', webhookToken: 'example-webhook-token-123456' });
     await database.db.insert(tenantSecrets).values([
       ...tenantSecretRows('acme', tenantSecretKeySchema.options),
       ...tenantSecretRows('akademia', tenantSecretKeySchema.options),
       ...tenantSecretRows('linked-partial', tenantSecretKeySchema.options),
       ...tenantSecretRows('linked-idle', tenantSecretKeySchema.options),
       ...tenantSecretRows('legacy-storage', legacyKeys),
+      ...tenantSecretRows('partial-mail', EMAIL_TRANSPORT_KEYS),
+      ...tenantSecretRows('orphan-mail', EMAIL_TRANSPORT_KEYS),
+      ...tenantSecretRows('racing-mail', EMAIL_TRANSPORT_KEYS),
     ]);
     await database.db.insert(organizationSecrets).values([
       ...organizationSecretRows('org-full', organizationSecretKeySchema.options),
@@ -78,6 +93,8 @@ describe('effective tenant secret resolver over the database', () => {
     await database.db.insert(tenantConfigSources).values([
       ...sourceRows('akademia', CONFIG_GROUPS),
       ...sourceRows('linked-partial', ['payments_live', 'invoicing']),
+      ...sourceRows('partial-mail', ['email_transport']),
+      ...sourceRows('orphan-mail', ['email_transport']),
     ]);
     legacy = createTenantSecretResolver(createTenantSecretRepository(database.db), crypto);
     effective = createEffectiveTenantSecretResolver(legacy, createEffectiveTenantConfigReader(database.db), crypto);
@@ -105,7 +122,7 @@ describe('effective tenant secret resolver over the database', () => {
     for (const key of tenantSecretKeySchema.options) {
       const expected = CONFIG_GROUP_POLICY[key] === 'workspace'
         ? await legacy.resolve('akademia', key)
-        : ok(plaintext('org-full', key));
+        : key.startsWith('ses.') ? err(notFound('Inherited SES is not available')) : ok(plaintext('org-full', key));
       expect({ key, result: await effective.resolve('akademia', key) }).toEqual({ key, result: expected });
     }
     expect(await effective.resolve('akademia', 'stripe.webhookSecret')).toEqual(ok('akademia:stripe.webhookSecret'));
@@ -120,6 +137,68 @@ describe('effective tenant secret resolver over the database', () => {
     expect(await effective.resolve('linked-partial', 'ifirma.username')).toEqual(ok('org-partial:ifirma.username'));
     expect(await effective.resolve('linked-partial', 'ifirma.invoiceApiKey')).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(await effective.resolve('linked-partial', 'ksef.token')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it.each(['acme', 'studio', 'linked-idle'])('reads the local email bundle for %s exactly like workspace rows', async (tenantId) => {
+    const bundle = await createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto).read(tenantId);
+    expect(bundle.source).toBe('workspace');
+    for (const key of EMAIL_TRANSPORT_KEYS) expect(emailTransportSecret(bundle, key)).toEqual(await legacy.resolve(tenantId, key));
+  });
+
+  it('yields organization SMTP and Resend but no inherited SES or dormant workspace keys', async () => {
+    const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
+    const bundle = await transport.read('akademia');
+    expect(bundle.source).toBe('organization');
+    for (const key of EMAIL_TRANSPORT_KEYS) {
+      if (key.startsWith('ses.')) expect(bundle.secrets[key]).toBeUndefined();
+      else expect(emailTransportSecret(bundle, key)).toEqual(ok(plaintext('org-full', key)));
+    }
+    expect(await transport.status('akademia')).toMatchObject({ source: 'organization', inheritedSesAvailable: false, credentialsConfigured: false });
+  });
+
+  it('executes one statement for source, selected keys and local sender settings', async () => {
+    const select = vi.spyOn(database.db, 'select');
+    try {
+      await createEffectiveTenantConfigReader(database.db).readEmailTransport('acme');
+      expect(select).toHaveBeenCalledTimes(1);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('keeps bundle reads on the marketing transaction connection', async () => {
+    const result = await createMarketingDeliveryTransaction(database.db, crypto).run('transaction-mail', async (repos) => {
+      const current = (await repos.emailTransport.read('transaction-mail')).settings;
+      if (current === null) throw new Error('Expected sender settings');
+      await repos.sesSettings.upsert('transaction-mail', { ...current, fromName: 'Updated sender' });
+      expect((await repos.emailTransport.read('transaction-mail')).settings?.fromName).toBe('Updated sender');
+      return ok(undefined);
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('does not fill partial or orphaned inherited bundles from dormant local rows', async () => {
+    const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
+    const partial = await transport.read('partial-mail');
+    expect(partial.source).toBe('organization');
+    expect(emailTransportSecret(partial, 'smtp.host')).toEqual(ok('org-partial:smtp.host'));
+    expect(emailTransportSecret(partial, 'smtp.password')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await transport.read('orphan-mail')).toEqual({ source: 'organization', settings: null, secrets: {} });
+  });
+
+  it('never pairs a workspace host with an organization password during concurrent source changes', async () => {
+    const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
+    for (let iteration = 0; iteration < 12; iteration++) {
+      const [bundle] = await Promise.all([
+        transport.read('racing-mail'),
+        database.db.insert(tenantConfigSources).values(sourceRows('racing-mail', ['email_transport'])).onConflictDoNothing(),
+      ]);
+      const owner = bundle.source === 'workspace' ? 'racing-mail' : 'org-full';
+      for (const key of ['smtp.host', 'smtp.password', 'resend.apiKey'] as const) {
+        expect(emailTransportSecret(bundle, key)).toEqual(ok(plaintext(owner, key)));
+      }
+      await database.db.delete(tenantConfigSources).where(eq(tenantConfigSources.tenantId, 'racing-mail'));
+    }
   });
 
   it('reads the inherited organization settings only for a switched group', async () => {

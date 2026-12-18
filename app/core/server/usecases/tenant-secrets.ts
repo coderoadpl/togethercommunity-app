@@ -19,6 +19,7 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
+  EffectiveEmailTransport,
   IdGenerator,
   MarketingSesCredentialResolver,
   PaymentSourceReader,
@@ -36,6 +37,7 @@ export interface TenantSecretDeps {
   ids: IdGenerator;
   clock: Clock;
   sesIdentity?: {
+    emailTransport: EffectiveEmailTransport;
     settings: TenantSesSettingsRepository;
     credentials: MarketingSesCredentialResolver;
     controlPlane: SesOnboardingControlPlane;
@@ -43,19 +45,7 @@ export interface TenantSecretDeps {
   };
 }
 
-const sesCredentialKeys: readonly TenantSecretKey[] = [
-  'ses.accessKeyId',
-  'ses.secretAccessKey',
-  'ses.region',
-];
-
-const sesCredentialsComplete = async (
-  tenantId: string,
-  deps: TenantSecretDeps,
-): Promise<boolean> => {
-  const stored = await deps.tenantSecrets.listByTenant(tenantId);
-  return sesCredentialKeys.every((key) => stored.some((secret) => secret.key === key));
-};
+const sesCredentialKeys = ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const;
 
 const checkSesIdentityAfterCredentialSave = async (
   tenantId: string,
@@ -63,12 +53,13 @@ const checkSesIdentityAfterCredentialSave = async (
   deps: TenantSecretDeps,
 ): Promise<void> => {
   const sesIdentity = deps.sesIdentity;
-  if (sesIdentity === undefined || !sesCredentialKeys.includes(key)) return;
+  if (sesIdentity === undefined || !sesCredentialKeys.some((candidate) => candidate === key)) return;
   try {
-    if (!await sesCredentialsComplete(tenantId, deps)) return;
-    const settings = await sesIdentity.settings.findByTenant(tenantId);
+    const bundle = await sesIdentity.emailTransport.read(tenantId);
+    if (bundle.source !== 'workspace' || !sesCredentialKeys.every((key) => bundle.secrets[key] !== undefined)) return;
+    const settings = bundle.settings;
     if (settings === null || settings.identity.trim() === '') return;
-    await refreshTenantSesIdentityStatus(tenantId, settings, { ...sesIdentity, clock: deps.clock });
+    await refreshTenantSesIdentityStatus(tenantId, settings, { ...sesIdentity, clock: deps.clock }, bundle);
   } catch {
     return;
   }

@@ -1625,7 +1625,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       events: deps.marketing.events,
       audience: deps.marketing.audience, suppressions: deps.marketing.suppressions,
       unsubscribes: deps.marketing.unsubscribes, sesSettings: deps.marketing.sesSettings,
-      ses: deps.marketing.marketingSes, credentials: deps.marketing.marketingCredentials,
+      ses: deps.marketing.marketingSes, credentials: deps.marketing.marketingCredentials, emailTransport: deps.emailTransport,
       quotaReader: deps.marketing.quotaReader, throttle: deps.marketing.throttle,
       hmac: deps.marketing.hmac, tenants: deps.tenants, ids: deps.ids, tokens: { nextToken: () => crypto.randomUUID().replaceAll('-', '') },
       clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
@@ -1728,7 +1728,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       webhookBaseUrl: sesWebhookBaseUrl,
     }, {
       settings: deps.marketing.sesSettings,
-      secrets: deps.tenantSecrets,
+      emailTransport: deps.emailTransport,
       pool: deps.marketing.platformTransactionalPool,
       snsDeliveries: deps.marketing.snsDeliveries,
     }));
@@ -1748,7 +1748,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const parsed = marketingSesSettingsUpdateInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid SES settings payload', parsed.error.flatten())));
     return respond(await updateTenantSesMarketingSettings(ctxOf(c), parsed.data, {
-      settings: deps.marketing.sesSettings, secrets: deps.tenantSecrets,
+      settings: deps.marketing.sesSettings, emailTransport: deps.emailTransport,
       tokens: { nextToken: () => crypto.randomUUID().replaceAll('-', '') }, clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       pool: deps.marketing.platformTransactionalPool,
@@ -1768,6 +1768,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await pollSesOnboarding(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -1782,6 +1783,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await listSesIdentities({ identity: c.get('identity') }, {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -1799,6 +1801,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) return respond(err(validation('Invalid SES identity payload', parsed.error.flatten())));
     return respond(await startSesIdentityVerification(ctxOf(c), parsed.data, {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -1813,6 +1816,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await provisionSesInfrastructure(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -1827,6 +1831,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await sendSesSimulatorTest(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -2564,6 +2569,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(marketing?.sesOnboarding === undefined ? {} : {
         sesIdentity: {
           settings: marketing.sesSettings,
+          emailTransport: deps.emailTransport,
           credentials: marketing.sesOnboarding.credentials,
           controlPlane: marketing.sesOnboarding.controlPlane,
           webhookBaseUrl: sesWebhookBaseUrl,
@@ -2620,6 +2626,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       resubscribeSesWebhookAfterDomainRemoval: (tenantId: string, domain: string) =>
         resubscribeSesWebhookAfterDomainRemoval(tenantId, domain, {
           settings: marketing.sesSettings,
+          emailTransport: deps.emailTransport,
           credentials: sesOnboarding.credentials,
           controlPlane: sesOnboarding.controlPlane,
           clock: deps.clock,
@@ -2770,7 +2777,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       tenantSecrets: deps.tenantSecrets,
       paymentSource: deps.paymentSource,
       spaces: deps.spaces,
-      sesSettings: deps.marketing?.sesSettings ?? null,
+      emailTransport: deps.emailTransport,
     });
     return respond(result.ok ? ok({ setup: result.value }) : result);
   });

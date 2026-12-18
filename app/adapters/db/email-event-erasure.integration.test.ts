@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { and, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -12,6 +13,7 @@ import { applyVerifiedSesEvent, liftMarketingSuppression } from '#core/server/us
 import { sendM2mTransactionalMessage } from '#core/server/usecases/m2m-transactional-email.js';
 import { createMarketingSignupForm, submitMarketingSignupForm } from '#core/server/usecases/marketing-signup-forms.js';
 
+import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
@@ -30,6 +32,7 @@ import * as dbSchema from './schema.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
+const secretCrypto = createSecretCrypto(Buffer.alloc(32, 1).toString('base64'));
 const now = '2026-11-01T12:00:00.000Z';
 const address = 'private@example.test';
 const hmac = createEmailHmac(Buffer.alloc(32, 7).toString('base64'));
@@ -84,7 +87,7 @@ const feedback = (tenantId: string, mailKind: 'marketing' | 'transactional', kin
   if (kind === 'click') return { ...base, kind, linkUrl: meta.linkUrl };
   return { ...base, kind };
 };
-const apply = (tenantId: string, event: VerifiedSesEvent) => createMarketingDeliveryTransaction(database.db).run(tenantId, (repos) =>
+const apply = (tenantId: string, event: VerifiedSesEvent) => createMarketingDeliveryTransaction(database.db, secretCrypto).run(tenantId, (repos) =>
   applyVerifiedSesEvent(deliveryWebhookCtx(tenantId), event, { ...repos, hmac, ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now } }));
 
 it('scrubs linked provider payloads without a literal address and preserves another tenant', async () => {
@@ -301,7 +304,7 @@ it('scrubs send linkage even when its email differs from the erased member addre
 });
 
 const inboxDeps = () => ({
-  ...createMarketingDeliveryRepos(database.db), hash: createContentHash(), delivery: createMarketingDeliveryTransaction(database.db),
+  ...createMarketingDeliveryRepos(database.db, secretCrypto), hash: createContentHash(), delivery: createMarketingDeliveryTransaction(database.db, secretCrypto),
   hmac, ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now },
   credentials: { resolve: async () => ok({ accessKeyId: 'test', secretAccessKey: 'test', region: 'eu-central-1' }) },
   sns: { verify: async () => { throw new Error('Already verified'); }, confirmSubscription: async () => ok(undefined) },
@@ -568,10 +571,10 @@ it('records a complaint when a concurrent staff lift of the erasure block wins',
   await staff.connect();
   try {
     await staff.query('begin');
-    const staffRepos = createMarketingDeliveryRepos(drizzle(staff, { schema: dbSchema }));
+    const staffRepos = createMarketingDeliveryRepos(drizzle(staff, { schema: dbSchema }), secretCrypto);
     expect(await staffRepos.suppressions.lift(tenantId, { ...erasure, liftedAt: now, liftedBy: 'staff' }))
       .toMatchObject({ id: erasure.id, liftedBy: 'staff' });
-    const feedbackRepos = createMarketingDeliveryRepos(feedbackDb);
+    const feedbackRepos = createMarketingDeliveryRepos(feedbackDb, secretCrypto);
     const complaint = feedbackRepos.suppressions.record(tenantId, { ...erasure, id: `${tenantId}-complaint`, reason: 'complaint' });
     await Promise.race([updateStarted, complaint]);
     await staff.query('commit');
@@ -1087,10 +1090,10 @@ it('blocks an address erased on another connection after the transactional API p
         return before;
       } },
       rateLimits: { claim: async () => true, release: async () => undefined }, limits: { perDay: 10, perMinute: 10 },
-      transports: { resolve: async () => ({
+      transports: orderedEmailTransports({ resolve: async () => ({
         send: async () => ok({ messageId: 'provider' }), healthcheck: async () => ok({ healthy: true }),
         test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
-      }) },
+      }) }),
       ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now }, hash: { compute: (value) => value },
     }));
   expect(result).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });

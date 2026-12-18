@@ -64,6 +64,14 @@ export const captureCouponCheckout = async (
 
 export type CheckoutCouponDiscount = Pick<Parameters<PaymentProvider['createCheckoutSession']>[0], 'promotionCodeId' | 'perUnitCoupon'>;
 
+export const checkoutSessionExpiry = (
+  holdExpiresAt: string | undefined,
+  discount: CheckoutCouponDiscount | undefined,
+): { expiresAt?: string } => {
+  const expiresAt = holdExpiresAt ?? discount?.perUnitCoupon?.redeemBy;
+  return expiresAt === undefined ? {} : { expiresAt };
+};
+
 export const ensureCheckoutCouponPromotion = async (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown },

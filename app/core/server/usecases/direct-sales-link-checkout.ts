@@ -1,5 +1,5 @@
 import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { captureCouponCheckout, checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
@@ -139,7 +139,7 @@ export const createDirectSalesLinkCheckout = async (
     directCheckout: { ...legal, termsAcceptanceMessage, ...(disclosureMessage === undefined ? {} : { disclosureMessage }) },
     ...applied,
     ...(checkoutBranding === undefined ? {} : { checkoutBranding }),
-    ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
+    ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied),
   }));
   if (!created.ok) return created;
   try {

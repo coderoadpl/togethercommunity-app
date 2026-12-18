@@ -1013,7 +1013,7 @@ it('carries a computed per-unit discount through direct checkout without a cache
   expect(await h.start(undefined, 'SAVE')).toMatchObject({ ok: true });
   expect(h.ensurePromotion).not.toHaveBeenCalled();
   expect(h.calls[0]).not.toHaveProperty('promotionCodeId');
-  expect(h.calls[0]).toMatchObject({ priceCents: 7000, perUnitCoupon: { couponId: h.coupon.id, code: 'SAVE', discountCents: 2000, redeemBy: '2026-10-08T13:00:00.000Z' } });
+  expect(h.calls[0]).toMatchObject({ priceCents: 7000, expiresAt: '2026-10-08T13:00:00.000Z', perUnitCoupon: { couponId: h.coupon.id, code: 'SAVE', discountCents: 2000, redeemBy: '2026-10-08T13:00:00.000Z' } });
   expect(h.sessions[0]).toMatchObject({ originalCents: 7000, discountCents: 2000, finalCents: 5000 });
 });
 

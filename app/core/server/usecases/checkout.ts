@@ -54,7 +54,7 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
+import { captureCouponCheckout, checkoutSessionExpiry, ensureCheckoutCouponPromotion, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
@@ -411,7 +411,7 @@ export const startCheckoutSession = async (
           ...applied.discount,
           couponCheckoutSessionId: applied.checkoutSessionId,
         }),
-    ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
+    ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
   }));
   if (!created.ok) return created;
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {

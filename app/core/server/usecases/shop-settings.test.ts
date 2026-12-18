@@ -99,7 +99,7 @@ describe('shop settings use-cases', () => {
     const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
     const deps = { ...h.deps, coupons: { findById: async (tenantId: string, id: string) => tenantId === coupon.tenantId && id === coupon.id ? coupon : null } };
     const gated = shippingRateSchema.parse({ id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [coupon.id] });
-    const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
+    const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write', 'coupon:catalog:read']);
     expect(await updateShopSettings(ctx, { shippingRates: [gated] }, deps)).toMatchObject({ ok: true });
     const read = await getShopSettings(ctx, deps);
     if (!read.ok) throw new Error('Expected shop settings');

@@ -1063,7 +1063,7 @@ describe('fulfillStripeWebhook', () => {
   it('keeps pending consent unchanged when the duplicate delivery source is refused', async () => {
     const h = await consentHarness();
     delete h.deps.marketing;
-    const event = { ...completedEvent({ id: 'evt-pending-source', checkoutConsentCaptureId: 'capture-pending-source' }), mode: 'live' as const, livemode: true };
+    const event = { ...completedEvent({ id: 'evt_pending_source', checkoutConsentCaptureId: 'capture-pending-source' }), mode: 'live' as const, livemode: true };
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     h.deps.marketing = { definitions: h.definitions };
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
@@ -1083,7 +1083,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.consentJobs).toMatchObject([{ completedAt: null }]);
     expect(h.consents).toHaveLength(0);
     expect(resolve).not.toHaveBeenCalled();
-    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=invalid type=${event.type}`);
+    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live event=evt_pending_source type=${event.type}`);
   });
 
   it('retries pending consent after an outbox failure without rolling back paid access or duplicating consent', async () => {
@@ -3134,6 +3134,7 @@ it('releases the claim without applying or recording a delivery refused by the t
 it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when outcome %s fails', async (failure) => {
   const setup = async (fail: boolean) => {
     const { h, event } = await testCheckout();
+    event.id = 'evt_outcome_ok';
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
     if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
     const upsert = vi.fn(tenantSecrets.upsert);
@@ -3163,7 +3164,7 @@ it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when o
   expect(baseline.h.errors).toEqual([]);
   const { h, event, upsert, deliver } = await setup(true);
   expect(await deliver()).toEqual(expected);
-  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=invalid`]);
+  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=evt_outcome_ok`]);
   expect(h.orders.filter((order) => order.mode === 'test')).toEqual([expect.objectContaining({ status: 'paid' })]);
   expect(h.events.has(`test:${event.id}`)).toBe(true);
   expect(await deliver()).toEqual(ok({ received: true, processed: false }));
@@ -4798,7 +4799,7 @@ it('refuses an expired grace delivery before contacting the provider or claiming
     endpoint: { kind: 'organization', organizationId: 'org-fixture' }, mode: 'live', secretCrypto,
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
   };
-  const event = { ...adjustmentEvent(), mode: 'live' as const, livemode: true };
+  const event = { ...adjustmentEvent({ id: 'evt_expired_grace' }), mode: 'live' as const, livemode: true };
   const ownership = vi.spyOn(h.deps.stripeWebhookOwnership, 'hasForeignOwner');
   expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
   expect(ownership).toHaveBeenCalledOnce();
@@ -4807,5 +4808,5 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(cancelSubscription).not.toHaveBeenCalled();
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
-  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=invalid type=${event.type}`]);
+  expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
 });

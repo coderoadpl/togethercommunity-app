@@ -3981,6 +3981,9 @@ export interface Messages {
     marketingConsentDoiHint: string;
     priceChoiceLabel: string;
     currencyChoiceLabel: string;
+    invalidCurrency: string;
+    currencyUnavailable: string;
+    priceSelectionRequired: string;
     buyPrice: (params: { price: string }) => string;
     subscribeMonthlyPrice: (params: { price: string }) => string;
     subscribeYearlyPrice: (params: { price: string }) => string;

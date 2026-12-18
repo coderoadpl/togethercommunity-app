@@ -92,6 +92,23 @@ it('shows the common fixed currencies and sends EUR through a sales-link checkou
   await waitFor(() => expect(payload).toMatchObject({ salesLinkSlug: 'stand-offer', currency: 'EUR' }));
 });
 
+it.each([
+  { count: 1, currency: 'PLN' }, { count: 2, currency: 'PLN' },
+  { count: 1, currency: 'EUR' }, { count: 2, currency: 'EUR' },
+])('shows currency-matched coupon history for a $count-line sales link in $currency', async ({ count, currency }) => {
+  window.history.replaceState(null, '', `/offer/stand-offer?checkout=together${currency === 'PLN' ? '' : '&currency=EUR'}`);
+  serve({ ...offer, lines: offer.lines.slice(0, count), currency, totalCents: 1230 * count });
+  server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+    breakdown: { couponId: 'coupon', code: 'SAVE', originalCents: 1230 * count, discountCents: 123 * count, finalCents: 1107 * count, lowestPriceLast30DaysCents: 1000 * count, currency }, recurringDuration: 'first_invoice',
+  } })));
+  renderOffer();
+  await userEvent.click(await screen.findByRole('button', { name: en.checkout.couponReveal }));
+  await userEvent.type(screen.getByLabelText(en.checkout.couponLabel), 'SAVE');
+  await userEvent.click(screen.getByRole('button', { name: en.checkout.couponApply }));
+  const expected = en.checkout.omnibusLowest({ price: formatPrice(1000 * count, currency, 'en') });
+  expect(await screen.findByText((text) => text.replace(/\s/gu, ' ') === expected.replace(/\s/gu, ' '))).toBeVisible();
+});
+
 it('marks a sibling already chosen by another line as unavailable before its stock reason', async () => {
   serve({ ...offer, lines: [line, { ...line, productId: 'red', baseProductId: 'red', name: 'Red stand', variants: [] }] });
   renderOffer();

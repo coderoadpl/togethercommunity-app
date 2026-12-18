@@ -197,11 +197,11 @@ const selectCheckoutProducts = async (
     if (input.currency !== undefined && price.currency !== input.currency) {
       return err(validation(`Price "${input.priceId}" uses ${price.currency}, but ${input.currency} was requested`));
     }
-  } else {
+  } else if (input.currency !== undefined) {
     const activePrices = (await deps.prices.listActiveByProducts(tenantId, [product.id])).filter((price) => price.productId === product.id);
     const resolution = resolveSellableOneTimePrice(activePrices, input.currency, product.currency);
     if (resolution.kind === 'selected') price = resolution.price;
-    else if (resolution.kind === 'currency_unavailable' || (resolution.kind === 'missing' && input.currency !== undefined && input.currency !== product.currency)) {
+    else if (resolution.kind === 'currency_unavailable' || (resolution.kind === 'missing' && input.currency !== product.currency)) {
       return err(validation(`No active one-time price for "${product.title}" in ${input.currency}`));
     } else if (resolution.kind === 'ambiguous') {
       return err(validation('Product requires an explicit active one-time price'));

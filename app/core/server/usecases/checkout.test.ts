@@ -660,6 +660,24 @@ it('rejects a single explicit price in a different requested currency', async ()
   }, deps)).toEqual(err(validation(`Price "${recurringPrice.id}" uses PLN, but EUR was requested`)));
 });
 
+it('keeps the product price for a single checkout without a currency or price id', async () => {
+  const h = await directCheckout();
+  const basePrices = await h.deps.prices.listActiveByProducts(tenant.id, [product.id]);
+  h.deps.prices.listActiveByProducts = async () => basePrices.flatMap((price) => [
+    { ...price, id: `${price.id}-a`, amountCents: 3000 },
+    { ...price, id: `${price.id}-b`, amountCents: 3500 },
+    { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 1500 },
+  ]);
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id }, h.deps)).toMatchObject({ ok: true });
+  expect(h.calls[0]).toMatchObject({ currency: 'PLN', priceCents: product.priceCents });
+  expect(h.calls[0]?.priceId).toBeUndefined();
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, currency: 'EUR' }, h.deps)).toMatchObject({ ok: true });
+  expect(h.calls[1]).toMatchObject({ currency: 'EUR', priceCents: 1500 });
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, currency: 'PLN' }, h.deps))
+    .toEqual(err(validation('Product requires an explicit active one-time price')));
+});
+
 it('creates one checkout with ordered product lines and freezes their VAT amounts', async () => {
   const h = bundleCheckout();
   const { createCheckoutSession } = await import('./checkout.js');

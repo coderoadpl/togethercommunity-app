@@ -132,6 +132,20 @@ it.each([false, true])('accepts one local one-time price alongside recurring, im
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ active: true }));
 });
 
+it('activates and saves a link with one base price and one additional currency per product', async () => {
+  server.use(http.get('/api/products/:productId/prices', ({ params }) => {
+    const price = { id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' };
+    return HttpResponse.json({ ok: true, data: { prices: [price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 }] } });
+  }));
+  const save = vi.fn();
+  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, active: false }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  await waitFor(() => expect(screen.queryByText(en.studioEditor.checking)).not.toBeInTheDocument());
+  expect(screen.getByRole('switch', { name: en.salesLinks.active })).toBeEnabled();
+  await userEvent.click(screen.getByRole('switch', { name: en.salesLinks.active }));
+  await saveAfterChecks();
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ active: true }));
+});
+
 it('requires a single eligible price and a shared currency before activation', async () => {
   server.use(http.get('/api/products/:productId/prices', ({ params }) => {
     const price = { id: `price-${String(params['productId'])}`, productId: params['productId'], tenantId: 't1', kind: 'one_time', interval: null, amountCents: 2500, currency: params['productId'] === 'product-1' ? 'EUR' : 'PLN', active: true, createdAt: '2026-10-08T10:00:00.000Z' };

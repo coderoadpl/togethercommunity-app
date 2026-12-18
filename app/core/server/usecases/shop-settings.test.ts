@@ -59,9 +59,9 @@ const keyCtx = (capabilities: Ctx['capabilities']): Ctx => ({
   machineActor: { kind: 'shop_management_key', apiKeyId: 'key-1', mode: 'direct' },
 });
 
-const harness = () => {
+const harness = (initial: TenantSettings = stored) => {
   const writes: TenantSettings[] = [];
-  let current = stored;
+  let current = initial;
   const deps: TenantSettingsDeps = {
     tenants: {
       findById: async () => null,
@@ -112,6 +112,34 @@ describe('shop settings use-cases', () => {
     expect(answers[2]).toEqual(answers[0]);
     expect(lookups).toEqual([]);
     expect(h.writes).toEqual([]);
+  });
+
+  it('retains a coupon only on the delivery option where it is already stored', async () => {
+    const h = harness({ ...stored, shippingRates: [
+      { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] },
+    ] });
+    const ctx = keyCtx(['tenant:settings:read', 'tenant:settings:write']);
+    const sameOption = { id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other' as const, pickupPoint: 'none' as const, active: true, unlockedByCouponIds: ['coupon-1'] };
+    const coupon = buildCouponCreation('tenant-1', couponCreateInputSchema.parse({ code: 'EXAMPLE', kind: 'amount', value: 1, currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'one_time' }), { couponId: 'coupon-1', eventId: 'event-1' }, '2026-11-05T12:00:00.000Z').coupon;
+    const lookups: string[] = [];
+    const deps = { ...h.deps, coupons: { findById: async (_tenantId: string, id: string) => {
+      lookups.push(id);
+      return id === coupon.id ? coupon : null;
+    } } };
+    const answers = [];
+    for (const rateId of ['delivery-a', 'delivery-b']) {
+      for (const id of ['coupon-1', 'owned', 'missing', 'foreign']) {
+        if (rateId === 'delivery-a' && id === 'coupon-1') continue;
+        answers.push(await updateShopSettings(ctx, { shippingRates: [{ ...sameOption, id: rateId, unlockedByCouponIds: [id] }] }, deps));
+      }
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
+    expect(lookups).toEqual([]);
+    expect(h.writes).toEqual([]);
+    const retained = await updateShopSettings(ctx, { shippingRates: [sameOption] }, deps);
+    expect(retained).toMatchObject({ ok: true });
+    expect(h.writes).toHaveLength(1);
   });
 
   it('round-trips coupon gates through management-key reads and writes with workspace ownership checks', async () => {

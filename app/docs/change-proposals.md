@@ -991,7 +991,7 @@ effect, a before value, a live label or the deciding account. Whether a proposal
 live state (a stock adjustment below zero is refused, a large before value
 can hit the effect limit), which is why a write scope always comes with its
 read scope: a settings write or proposal that introduces an unlocking coupon id
-not already stored in the workspace delivery options requires
+not already stored on the delivery option with the same id requires
 `coupon:catalog:read`; without it, the refusal is produced before any coupon
 lookup and is identical for an own, missing or foreign id. Existing stored ids
 may be retained or removed without that capability. A propose-mode key otherwise

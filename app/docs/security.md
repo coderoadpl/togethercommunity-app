@@ -1054,7 +1054,7 @@ scopes on every shop key.
   proposal the use-case checks `coupon:catalog:read`, and the
   `shop:catalog:read` beside it rests on the creation schema and the database
   check. A settings write or proposal that introduces an unlocking coupon id
-  not already stored in the workspace delivery options also requires
+  not already stored on the delivery option with the same id also requires
   `coupon:catalog:read`; without it, the refusal is produced before any coupon
   lookup and is identical for an own, missing or foreign id. Existing stored ids
   may be retained or removed without that capability. Whether a dry run accepts

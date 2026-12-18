@@ -217,6 +217,38 @@ const launchChain = async (h: Harness) => {
   return { groupId, created, priced, stocked, published, linked, teapot };
 };
 
+describe('grouped settings proposals', () => {
+  it('refuses newly associated delivery coupons before the proposal dry run lookup', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const lookups: string[] = [];
+    const dryRun = h.transaction.dryRun;
+    h.transaction.dryRun = (tenantId, operation, options) => dryRun(tenantId, (scope) => {
+      const findById = scope.repositories.coupons.findById;
+      scope.repositories.coupons.findById = (workspaceId, couponId) => {
+        lookups.push(couponId);
+        return findById(workspaceId, couponId);
+      };
+      return operation(scope);
+    }, options);
+    h.state.settings[0]!.settings = {
+      ...shopSettings,
+      shippingRates: [{ id: 'delivery-a', label: 'A', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-live'] }],
+    };
+    const answers = [];
+    for (const id of ['coupon-live', 'coupon-missing', 'coupon-foreign']) {
+      answers.push(await h.join(groupId, 'settings.update', {
+        shippingRates: [{ id: 'delivery-b', label: 'B', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: [id] }],
+      }, keyCtx()));
+      expect(h.items(groupId)).toEqual([]);
+    }
+    expect(answers[0]).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[2]).toEqual(answers[0]);
+    expect(lookups).toEqual([]);
+  });
+});
+
 describe('creating a change proposal group', () => {
   it('opens an empty group for a propose-mode key and answers its key receipt', async () => {
     const h = harness();

@@ -329,7 +329,7 @@ its read scope; it never carries the effect, a before value or the deciding
 account. Whether a proposal is accepted or refused depends on
 live state, so a propose-mode key always holds the read scope of the family it
 proposes in. A settings write or proposal that introduces an unlocking coupon id
-not already stored in the workspace delivery options also requires
+not already stored on the delivery option with the same id also requires
 `coupon:catalog:read`; without it, the refusal is produced before any coupon
 lookup and is identical for an own, missing or foreign id. Existing stored ids
 may be retained or removed without that capability. The key otherwise learns

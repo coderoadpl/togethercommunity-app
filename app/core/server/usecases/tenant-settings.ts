@@ -98,8 +98,11 @@ export const checkSettingsCouponRead = async (
   if (access.machineActor === undefined || parsed.data.shippingRates === undefined || (access.capabilities ?? []).includes('coupon:catalog:read')) return ok(null);
   const current = await tenants.findSettings(tenantId);
   if (current === null) return err(tenantNotFound());
-  const existingCouponIds = new Set(current.shippingRates?.flatMap((rate) => rate.unlockedByCouponIds ?? []) ?? []);
-  return parsed.data.shippingRates.some((rate) => (rate.unlockedByCouponIds ?? []).some((id) => !existingCouponIds.has(id)))
+  const existingRates = new Map((current.shippingRates ?? []).map((rate) => [rate.id, new Set(rate.unlockedByCouponIds ?? [])]));
+  return parsed.data.shippingRates.some((rate) => {
+    const existingCouponIds = existingRates.get(rate.id);
+    return (rate.unlockedByCouponIds ?? []).some((id) => !existingCouponIds?.has(id));
+  })
     ? err(forbidden('Reading coupon catalog is required to introduce an unlocking coupon')) : ok(null);
 };
 

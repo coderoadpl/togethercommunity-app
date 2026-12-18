@@ -25,6 +25,7 @@ export const renderDirectSalesLinkPage = (input: {
   language: Language;
   mode: 'test' | 'live';
   endpoint: string;
+  currency?: string;
   returnUrl?: string;
   couponCode?: string;
   coupon?: CouponCheckoutBreakdown | null;
@@ -90,7 +91,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 </style>
 </head>
 <body style="${escapeHtml(appearance)}">
-<main data-attribution="${escapeHtml(JSON.stringify(input.attribution ?? {}))}" data-endpoint="${escapeHtml(input.endpoint)}"${input.returnUrl === undefined ? '' : ` data-return-url="${escapeHtml(input.returnUrl)}"`} ${input.couponCode === undefined ? '' : `data-coupon-code="${escapeHtml(input.couponCode)}" `}data-mode="${escapeHtml(input.mode)}" data-redirecting="${escapeHtml(copy.redirecting)}" data-temporary-problem="${escapeHtml(copy.temporaryProblem)}" data-sold-out="${escapeHtml(copy.soldOut)}" data-unavailable="${escapeHtml(copy.unavailable)}"${input.error === undefined ? '' : ' data-state="error"'}>
+<main data-attribution="${escapeHtml(JSON.stringify(input.attribution ?? {}))}" data-endpoint="${escapeHtml(input.endpoint)}"${input.currency === undefined ? '' : ` data-currency="${escapeHtml(input.currency)}"`}${input.returnUrl === undefined ? '' : ` data-return-url="${escapeHtml(input.returnUrl)}"`} ${input.couponCode === undefined ? '' : `data-coupon-code="${escapeHtml(input.couponCode)}" `}data-mode="${escapeHtml(input.mode)}" data-redirecting="${escapeHtml(copy.redirecting)}" data-temporary-problem="${escapeHtml(copy.temporaryProblem)}" data-sold-out="${escapeHtml(copy.soldOut)}" data-unavailable="${escapeHtml(copy.unavailable)}"${input.error === undefined ? '' : ' data-state="error"'}>
 ${input.branding?.logoUrl ? `<img class="logo" src="${escapeHtml(input.branding.logoUrl)}" alt="">` : ''}
 <h1>${escapeHtml(displayName)}</h1>
 ${input.mode === 'test' ? '<strong>TEST</strong>' : ''}
@@ -102,7 +103,7 @@ ${canSubmit ? '<div class="spinner" aria-hidden="true"></div>' : ''}
 <p role="status">${escapeHtml(input.error === undefined ? copy.redirecting : copy[input.error])}</p>
 ${input.error === undefined ? '' : `<div class="actions"><a href="${escapeHtml(input.homeUrl)}">${escapeHtml(copy.homeLink)}</a></div>`}
 ${canSubmit ? `<div class="actions" data-error-actions hidden><button type="button" data-retry>${escapeHtml(copy.tryAgain)}</button><a href="${escapeHtml(input.homeUrl)}">${escapeHtml(copy.homeLink)}</a></div>` : ''}
-${canSubmit ? `<noscript><form method="post" action="${escapeHtml(input.endpoint)}">${input.returnUrl === undefined ? '' : `<input type="hidden" name="returnUrl" value="${escapeHtml(input.returnUrl)}">`}${input.couponCode === undefined ? '' : `<input type="hidden" name="couponCode" value="${escapeHtml(input.couponCode)}">`}${attribution.map(({ parameter, value }) => `<input type="hidden" name="${parameter}" value="${escapeHtml(value)}">`).join('')}<button type="submit">${escapeHtml(copy.continueToPayment)}</button></form></noscript>` : ''}
+${canSubmit ? `<noscript><form method="post" action="${escapeHtml(input.endpoint)}">${input.currency === undefined ? '' : `<input type="hidden" name="currency" value="${escapeHtml(input.currency)}">`}${input.returnUrl === undefined ? '' : `<input type="hidden" name="returnUrl" value="${escapeHtml(input.returnUrl)}">`}${input.couponCode === undefined ? '' : `<input type="hidden" name="couponCode" value="${escapeHtml(input.couponCode)}">`}${attribution.map(({ parameter, value }) => `<input type="hidden" name="${parameter}" value="${escapeHtml(value)}">`).join('')}<button type="submit">${escapeHtml(copy.continueToPayment)}</button></form></noscript>` : ''}
 </main>
 ${canSubmit ? `<script nonce="${escapeHtml(input.nonce)}">
 (() => {
@@ -116,7 +117,7 @@ ${canSubmit ? `<script nonce="${escapeHtml(input.nonce)}">
     actions.hidden = true;
     let code = null;
     try {
-      const response = await fetch(page.dataset.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(page.dataset.couponCode === undefined ? {} : { couponCode: page.dataset.couponCode }), attribution: JSON.parse(page.dataset.attribution ?? '{}'), ...(page.dataset.returnUrl === undefined ? {} : { returnUrl: page.dataset.returnUrl }) }) });
+      const response = await fetch(page.dataset.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(page.dataset.couponCode === undefined ? {} : { couponCode: page.dataset.couponCode }), ...(page.dataset.currency === undefined ? {} : { currency: page.dataset.currency }), attribution: JSON.parse(page.dataset.attribution ?? '{}'), ...(page.dataset.returnUrl === undefined ? {} : { returnUrl: page.dataset.returnUrl }) }) });
       const result = await response.json().catch(() => null);
       code = typeof result?.error?.code === 'string' ? result.error.code : null;
       if (!response.ok || result?.ok !== true || typeof result.data?.url !== 'string') throw new Error();

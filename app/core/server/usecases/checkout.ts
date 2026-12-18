@@ -17,6 +17,7 @@ import {
   ok,
   productLines,
   resolveCheckoutBranding,
+  resolveSellableOneTimePrice,
   stripeKeyModeConflicts,
   validation,
   type AppError,
@@ -137,7 +138,7 @@ export const testCheckoutRejection = (
 
 const selectCheckoutProducts = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections'>,
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'currency' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections'>,
   deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'stock' | 'tenants'>,
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const selections = input.variantSelections ?? [];
@@ -167,14 +168,14 @@ const selectCheckoutProducts = async (
       candidates.push(candidate);
     }
     const activePrices = await deps.prices.listActiveByProducts(tenantId, [...new Set([...link.productIds, ...candidates.map((product) => product.id)])]);
-    const basePrices = resolveSalesLinkPrices(bases, activePrices);
+    const basePrices = resolveSalesLinkPrices(bases, activePrices, input.currency);
     if (!basePrices.ok) return basePrices;
     const settings = selections.length === 0 ? null : await deps.tenants?.findSettings(tenantId) ?? null;
     const selected = selectSalesLinkVariants(bases, selections, (base, id) => candidates.find((candidate) =>
       candidate.id === id && salesLinkVariantEligible(base, candidate, activePrices, basePrices.value[0]?.currency ?? '', settings)), true);
     if (!selected.ok) return selected;
     const products = selected.value;
-    const resolvedPrices = resolveSalesLinkPrices(products, activePrices);
+    const resolvedPrices = resolveSalesLinkPrices(products, activePrices, input.currency);
     if (!resolvedPrices.ok) return resolvedPrices;
     const product = products[0];
     if (product === undefined) return err(notFound('Sales link not found'));
@@ -193,6 +194,18 @@ const selectCheckoutProducts = async (
     if (!price || price.productId !== product.id || !price.active || price.imported === true || (price.interval !== null && price.interval !== 'month' && price.interval !== 'year')) {
       return err(notFound(`No active price "${input.priceId}" for this product`));
     }
+    if (input.currency !== undefined && price.currency !== input.currency) {
+      return err(validation(`Price "${input.priceId}" uses ${price.currency}, but ${input.currency} was requested`));
+    }
+  } else {
+    const activePrices = (await deps.prices.listActiveByProducts(tenantId, [product.id])).filter((price) => price.productId === product.id);
+    const resolution = resolveSellableOneTimePrice(activePrices, input.currency, product.currency);
+    if (resolution.kind === 'selected') price = resolution.price;
+    else if (resolution.kind === 'currency_unavailable' || (resolution.kind === 'missing' && input.currency !== undefined && input.currency !== product.currency)) {
+      return err(validation(`No active one-time price for "${product.title}" in ${input.currency}`));
+    } else if (resolution.kind === 'ambiguous') {
+      return err(validation('Product requires an explicit active one-time price'));
+    }
   }
 
   if ((product.type === 'physical' || product.deliveryMethod === 'shipping') && price?.kind === 'recurring') {
@@ -209,7 +222,7 @@ const selectCheckoutProducts = async (
 
 export const validateCheckoutSelection = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'currency' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
   deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout'>,
   options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {

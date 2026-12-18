@@ -60,6 +60,38 @@ it('renders named navigation between the title and prices with current and disab
   expect(nav.compareDocumentPosition(screen.getByTestId('checkout-pay-cta')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 });
 
+it('preserves the requested currency when navigating to a sibling', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&currency=EUR');
+  renderOffer();
+  const nav = await screen.findByRole('navigation', { name: 'Variant: Printed stand' });
+  expect(within(nav).getByRole('link', { name: 'White · PLA' })).toHaveAttribute('href', '/offer/stand-offer?checkout=together&currency=EUR&variant=black.white');
+});
+
+it('shows the common fixed currencies and sends EUR through a sales-link checkout', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&currency=EUR');
+  let requestedCurrency: string | null = null;
+  let payload: unknown;
+  server.use(
+    http.get('/api/public/sales-links/:slug', ({ request }) => {
+      requestedCurrency = new URL(request.url).searchParams.get('currency');
+      return HttpResponse.json({ ok: true, data: { ...offer, currency: 'EUR', totalCents: 1000,
+        currencies: ['PLN', 'EUR'], prices: [{ currency: 'PLN', totalCents: 2460 }, { currency: 'EUR', totalCents: 1000 }] } });
+    }),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      payload = await request.json();
+      return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Example refusal' } }, { status: 400 });
+    }),
+  );
+  renderOffer();
+  const currencies = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+  expect(within(currencies).getByRole('radio', { name: /EUR/u })).toBeChecked();
+  expect(within(currencies).getAllByRole('radio')).toHaveLength(2);
+  expect(requestedCurrency).toBe('EUR');
+  await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+  await waitFor(() => expect(payload).toMatchObject({ salesLinkSlug: 'stand-offer', currency: 'EUR' }));
+});
+
 it('marks a sibling already chosen by another line as unavailable before its stock reason', async () => {
   serve({ ...offer, lines: [line, { ...line, productId: 'red', baseProductId: 'red', name: 'Red stand', variants: [] }] });
   renderOffer();

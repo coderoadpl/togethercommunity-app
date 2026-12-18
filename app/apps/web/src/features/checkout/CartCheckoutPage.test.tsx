@@ -9,7 +9,7 @@ import { CART_CURRENCY_MISMATCH_MESSAGE, HOSTED_CART_PATH } from '#core/domain/i
 import { en } from '../../i18n/en.js';
 import { formatPrice } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
-import { server } from '../../test/server.js';
+import { anonymousMe, server } from '../../test/server.js';
 import { CartCheckoutPage } from './CartCheckoutPage.js';
 import { CheckoutPage } from './CheckoutPage.js';
 
@@ -170,6 +170,45 @@ describe('hosted cart checkout', () => {
   afterEach(() => {
     document.getElementById('inpost-geowidget-script')?.remove();
     document.getElementById('inpost-geowidget-style')?.remove();
+  });
+
+  it.each(['single', 'cart'] as const)('renders and submits an explicit EUR fixed price on the %s page', async (path) => {
+    const bodies: unknown[] = [];
+    server.use(anonymousMe());
+    serve({ overrides: { [ebook]: { prices: [...products[ebook].prices,
+      { id: 'price-ebook-eur', kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' }],
+    } }, onSession: (body) => bodies.push(body) });
+    if (path === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1&currency=EUR`);
+    else {
+      window.history.replaceState(null, '', `/checkout/${ebook}?currency=EUR`);
+      const root = createRootRoute({ component: () => <CheckoutPage productRef={ebook} /> });
+      const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [`/checkout/${ebook}?currency=EUR`] }) });
+      renderWithProviders(<RouterProvider router={router} />);
+    }
+    const choices = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    expect(within(choices).getByRole('radio', { name: /EUR/u })).toBeChecked();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(500));
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ currency: 'EUR' }));
+  });
+
+  it('offers the unambiguous currency intersection even when another currency has duplicate prices', async () => {
+    const prices = (id: string) => [
+      { id: `${id}-pln-1`, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' },
+      { id: `${id}-pln-2`, kind: 'one_time', interval: null, amountCents: 1200, currency: 'PLN' },
+      { id: `${id}-eur`, kind: 'one_time', interval: null, amountCents: 500, currency: 'EUR' },
+      { id: `${id}-usd`, kind: 'one_time', interval: null, amountCents: 600, currency: 'USD' },
+    ];
+    serve({ overrides: { [ebook]: { prices: prices(ebook) }, [organizer]: { prices: prices(organizer) } } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1~${organizer}.1&currency=EUR`);
+    const choices = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    expect(within(choices).getAllByRole('radio')).toHaveLength(2);
+    expect(within(choices).getByRole('radio', { name: 'EUR' })).toBeChecked();
+    expect(within(choices).getByRole('radio', { name: 'USD' })).not.toBeChecked();
+    expect(within(choices).queryByRole('radio', { name: 'PLN' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(eur(1000));
   });
 
   it.each([

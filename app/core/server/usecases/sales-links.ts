@@ -1,4 +1,4 @@
-import { err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkPresentationSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection } from '#core/domain/index.js';
+import { err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkPresentationSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection, type SupportedCurrency } from '#core/domain/index.js';
 import { authorizeRequiredTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
@@ -6,7 +6,7 @@ import { renderPostContent } from '../post-content.js';
 import { resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants } from './checkout-selection.js';
 import { toPublicCompliance, toPublicPersonalization } from './public-offer.js';
 
-const validatedProducts = async (tenantId: string, link: Pick<SalesLink, 'productIds' | 'active'>, deps: SalesLinkDeps): Promise<Result<{ products: Product[]; prices: ProductPrice[] }, AppError>> => {
+const validatedProducts = async (tenantId: string, link: Pick<SalesLink, 'productIds' | 'active'>, deps: SalesLinkDeps, requestedCurrency?: SupportedCurrency): Promise<Result<{ products: Product[]; prices: ProductPrice[] }, AppError>> => {
   const found = await deps.products.findByIds(tenantId, link.productIds);
   const products = link.productIds.flatMap((id) => found.filter((product) => product.id === id));
   if (products.length !== link.productIds.length) return err(validation('Every sales-link product must belong to this workspace'));
@@ -14,9 +14,9 @@ const validatedProducts = async (tenantId: string, link: Pick<SalesLink, 'produc
   let prices: ProductPrice[] = [];
   if (link.active) {
     if (products.some((product) => !product.published)) return err(validation('Publish every product before activating the sales link'));
-    const resolved = resolveSalesLinkPrices(products, await deps.prices.listActiveByProducts(tenantId, link.productIds));
+    prices = await deps.prices.listActiveByProducts(tenantId, link.productIds);
+    const resolved = resolveSalesLinkPrices(products, prices, requestedCurrency);
     if (!resolved.ok) return resolved;
-    prices = resolved.value;
     const settings = await deps.tenants.findSettings(tenantId);
     if (products.some((product) => resolveProductVat(product, settings) === null)) return err(validation('Configure a VAT rate for every sales-link product'));
   }
@@ -70,26 +70,31 @@ export const deleteSalesLink = async (ctx: Ctx, input: { id: string; expectedRev
   const deleted = await deps.salesLinks.delete(tenant.value, input.id, deps.clock.nowIso(), input.expectedRevision);
   return deleted.ok ? ok({ deleted: true as const }) : deleted;
 };
-const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps: SalesLinkDeps, selections?: SalesLinkVariantSelection[]) => {
+const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] | undefined, requestedCurrency?: SupportedCurrency) => {
   if (!salesLinkAvailable(salesLink, deps.clock.nowIso())) return err(notFound('Sales link was not found'));
-  const products = await validatedProducts(tenantId, salesLink, deps);
+  const products = await validatedProducts(tenantId, salesLink, deps, requestedCurrency);
   if (!products.ok) return err(notFound('Sales link was not found'));
   const settings = await deps.tenants.findSettings(tenantId);
   const bases = products.value.products;
-  const first = products.value.prices[0];
-  if (first === undefined) return err(notFound('Sales link was not found'));
   const published = selections === undefined || !bases.some((base) => base.variantGroup != null) ? [] : await deps.products.listPublishedByTenant(tenantId);
   const candidates = published.filter((product) => bases.some((base) => base.variantGroup != null && base.variantGroup === product.variantGroup));
-  const prices = candidates.length === 0 ? products.value.prices : await deps.prices.listActiveByProducts(tenantId, [...new Set([...salesLink.productIds, ...candidates.map((product) => product.id)])]);
-  const siblings = (base: Product) => published.filter((candidate) => candidate.id === base.id || salesLinkVariantEligible(base, candidate, prices, first.currency, settings));
+  const prices = candidates.length === 0
+    ? products.value.prices
+    : await deps.prices.listActiveByProducts(tenantId, [...new Set([...salesLink.productIds, ...candidates.map((product) => product.id)])]);
+  const basePrices = resolveSalesLinkPrices(bases, prices, requestedCurrency);
+  if (!basePrices.ok || basePrices.value[0] === undefined) return err(notFound('Sales link was not found'));
+  const selectedCurrency = requestedCurrency ?? basePrices.value[0].currency;
+  const siblings = (base: Product) => published.filter((candidate) => candidate.id === base.id || salesLinkVariantEligible(base, candidate, prices, selectedCurrency, settings));
   const selected = selectSalesLinkVariants(bases, selections ?? [], (base, id) => siblings(base).find((product) => product.id === id), false);
   if (!selected.ok) return selected;
+  const selectedPrices = resolveSalesLinkPrices(selected.value, prices, selectedCurrency);
+  if (!selectedPrices.ok) return err(notFound('Sales link was not found'));
   const stockIds = [...new Set([...selected.value.map((product) => product.id), ...bases.flatMap((base) => siblings(base).map((product) => product.id))])];
   const stock = await deps.stock?.listByProducts(tenantId, stockIds) ?? [];
   const stockOf = publicStockLookup(stock);
   const lines = selected.value.flatMap((product, index) => {
     const base = bases[index];
-    const price = prices.find((item) => item.productId === product.id && item.active && item.kind === 'one_time' && item.imported !== true);
+    const price = selectedPrices.value[index];
     const vat = resolveProductVat(product, settings);
     if (vat === null || price === undefined || base === undefined) return [];
     const vatRate = vat.kind === 'rate' ? vat.percent : 'exempt';
@@ -97,18 +102,22 @@ const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps
   });
   if (lines.length !== products.value.products.length) return err(notFound('Sales link was not found'));
   const available = purchasableSets(selected.value.map((product) => ({ productId: product.id, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), stock);
+  const currencyPrices = [...new Set(prices.map((price) => price.currency))].flatMap((currency) => {
+    const resolved = resolveSalesLinkPrices(selected.value, prices, currency);
+    return resolved.ok ? [{ currency, totalCents: resolved.value.reduce((sum, price) => sum + price.amountCents, 0) }] : [];
+  });
   const { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl } = salesLink;
-  return ok({ salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: first.currency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });
+  return ok({ currencies: currencyPrices.map((price) => price.currency), prices: currencyPrices, salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: selectedCurrency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });
 };
 
-export const getPublicSalesLink = async (tenantId: string, slug: string, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] = []) => {
+export const getPublicSalesLink = async (tenantId: string, slug: string, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] = [], requestedCurrency?: SupportedCurrency) => {
   const salesLink = await deps.salesLinks.findBySlug(tenantId, slug);
-  return salesLink === null ? err(notFound('Sales link was not found')) : buildPublicSalesLink(tenantId, salesLink, deps, selections);
+  return salesLink === null ? err(notFound('Sales link was not found')) : buildPublicSalesLink(tenantId, salesLink, deps, selections, requestedCurrency);
 };
 
 export const listPublicSalesLinks = async (tenantId: string, deps: SalesLinkDeps, preloaded?: SalesLink[]) => {
   const links = (preloaded ?? await deps.salesLinks.list(tenantId)).filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
-  const offers = await Promise.all(links.map((link) => buildPublicSalesLink(tenantId, link, deps)));
+  const offers = await Promise.all(links.map((link) => buildPublicSalesLink(tenantId, link, deps, undefined)));
   return offers.flatMap((offer, index) => {
     const link = links[index];
     if (!offer.ok || link === undefined) return [];

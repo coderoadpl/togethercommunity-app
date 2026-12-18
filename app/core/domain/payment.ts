@@ -7,6 +7,7 @@ import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSc
 import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
+import { supportedCurrencySchema } from './product.js';
 import { checkoutReturnUrlSchema } from './checkout-return.js';
 import { checkoutPersonalizationsSchema } from './personalization.js';
 import { integrationNotConfigured, integrationUnavailable, type AppError } from './errors.js';
@@ -23,6 +24,7 @@ export const checkoutSessionInputSchema = z.object({
   salesLinkSlug: z.string().min(1).optional(),
   variantSelections: z.array(salesLinkVariantSelectionSchema).max(50).default([]),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   email: z.string().email().optional(),
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),

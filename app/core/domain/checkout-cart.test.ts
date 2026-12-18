@@ -11,6 +11,7 @@ import {
   cartLinesSchema,
   formatCartLinesParam,
   parseCartLinesParam,
+  resolveSellableOneTimePrice,
   singleSellableOneTimePrice,
 } from './checkout-cart.js';
 import type { PriceKind } from './commerce.js';
@@ -148,6 +149,26 @@ describe('cart line price', () => {
   interface TestPrice { id: string; kind: PriceKind; active?: boolean; imported?: boolean }
   const oneTime: TestPrice = { id: 'one-time', kind: 'one_time', active: true };
   const recurring: TestPrice = { id: 'recurring', kind: 'recurring', active: true };
+
+  it('selects one price regardless of its currency, then prefers the base currency when several exist', () => {
+    const eur = { id: 'eur', kind: 'one_time' as const, currency: 'EUR' };
+    const pln = { id: 'pln', kind: 'one_time' as const, currency: 'PLN' };
+    const prices = [eur, pln];
+    expect(resolveSellableOneTimePrice([eur])).toEqual({ kind: 'selected', price: eur });
+    expect(resolveSellableOneTimePrice(prices, undefined, 'PLN')).toEqual({ kind: 'selected', price: pln });
+    expect(resolveSellableOneTimePrice(prices, undefined, 'USD')).toEqual({ kind: 'ambiguous' });
+  });
+
+  it('requires exactly one matching price for an explicit currency', () => {
+    const prices = [
+      { id: 'eur', kind: 'one_time' as const, currency: 'EUR' },
+      { id: 'pln', kind: 'one_time' as const, currency: 'PLN' },
+    ];
+    expect(resolveSellableOneTimePrice(prices, 'EUR')).toEqual({ kind: 'selected', price: prices[0] });
+    expect(resolveSellableOneTimePrice(prices, 'USD')).toEqual({ kind: 'currency_unavailable' });
+    expect(resolveSellableOneTimePrice([...prices, { id: 'eur-2', kind: 'one_time' as const, currency: 'EUR' }], 'EUR'))
+      .toEqual({ kind: 'ambiguous' });
+  });
 
   it('takes the single sellable one-time price next to a recurring price', () => {
     expect(singleSellableOneTimePrice([recurring, oneTime])).toBe(oneTime);

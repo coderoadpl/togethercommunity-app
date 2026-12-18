@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Course, Product, ProductType, Tenant } from '#core/domain/index.js';
+import type { Course, Product, ProductPrice, ProductType, Tenant } from '#core/domain/index.js';
 
 import type { ConsentDefinitionRepository, ProductRepository, TenantRepository } from '../ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
@@ -119,6 +119,19 @@ const fakeProducts = (initial: Product[]): ProductRepository => ({
 });
 
 describe('getPublicOffer', () => {
+  it('advertises only unambiguous active one-time currencies while preserving all price rows', async () => {
+    const item = product('published', 't-acme', true);
+    const prices: ProductPrice[] = ['PLN', 'PLN', 'EUR'].map((currency, index) => ({
+      id: `price-${String(index)}`, tenantId: item.tenantId, productId: item.id,
+      kind: 'one_time', interval: null, active: true, amountCents: 500, currency, createdAt: item.createdAt,
+    }));
+    const result = await getPublicOffer(tenant, {
+      products: fakeProducts([item]), prices: { ...noPrices, listActiveByProducts: async () => prices },
+      lessons: noLessons, courses: noCourses, tenants: fakeTenants(),
+    });
+    expect(result).toMatchObject({ ok: true, value: { products: [{ currencies: ['EUR'], prices: [{ currency: 'PLN' }, { currency: 'PLN' }, { currency: 'EUR' }] }] } });
+  });
+
   it('exposes the flags and the available count of tracked products without the stored levels', async () => {
     const stock = createStockRepositoryFake();
     stock.track('t-acme', 'download', 2, 3);
@@ -232,6 +245,7 @@ describe('getPublicOffer', () => {
             vatRate: null,
             vatExemptionBasis: null,
             currency: 'PLN',
+            currencies: ['PLN'],
             prices: [],
             stock: { tracked: false, soldOut: false, low: false, available: null },
             maxQuantity: 1,
@@ -253,6 +267,7 @@ describe('getPublicOffer', () => {
             vatRate: null,
             vatExemptionBasis: null,
             currency: 'PLN',
+            currencies: ['PLN'],
             prices: [],
             stock: { tracked: false, soldOut: false, low: false, available: null },
             maxQuantity: 1,
@@ -274,6 +289,7 @@ describe('getPublicOffer', () => {
             vatRate: null,
             vatExemptionBasis: null,
             currency: 'PLN',
+            currencies: ['PLN'],
             prices: [],
             stock: { tracked: false, soldOut: false, low: false, available: null },
             maxQuantity: 1,

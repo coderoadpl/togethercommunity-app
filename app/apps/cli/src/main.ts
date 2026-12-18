@@ -33,7 +33,7 @@ import {
   accessItemSchema,
   appError,
   cartLinesSchema,
-  currencySchema,
+  supportedCurrencySchema,
   contactCampaignAudienceInputSchema,
   devGrantInputSchema,
   err,
@@ -255,7 +255,7 @@ const productCreateOptionsSchema = z.object({
   title: z.string().trim().min(1).max(200),
   priceCents: centsSchema.optional(),
   price: priceMajorSchema.optional(),
-  currency: currencySchema.optional(),
+  currency: supportedCurrencySchema.optional(),
   description: z.string().optional(),
   coverUrl: z.string().url().optional(),
   accessItems: z.string().optional(),
@@ -367,6 +367,7 @@ const simulatePurchaseOptionsSchema = shippingSelectionOptionsSchema.merge(perso
   email: z.string().email(),
   product: z.string().min(1),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   acceptTerms: z.literal(true).optional(),
 });
 const priceAddOptionsSchema = z.object({
@@ -375,7 +376,7 @@ const priceAddOptionsSchema = z.object({
   interval: z.enum(['month', 'year']).optional(),
   priceCents: centsSchema.optional(),
   price: priceMajorSchema.optional(),
-  currency: currencySchema.optional(),
+  currency: supportedCurrencySchema.optional(),
 });
 const ordersListOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
@@ -469,6 +470,7 @@ const checkoutSessionOptionsSchema = shippingSelectionOptionsSchema.merge(person
   line: z.array(checkoutLineOptionSchema).default([]),
   email: z.string().email().optional(),
   language: transactionalLanguageSchema.optional(),
+  currency: supportedCurrencySchema.optional(),
   acceptTerms: z.literal(true).optional(),
   clientReference: z.string().optional(),
 });
@@ -1096,6 +1098,7 @@ checkout
   .option('--line <productId:quantity>', 'a cart line; repeat for each product, without --product or --sales-link', (value: string, previous: string[]) => [...previous, value], [])
   .option('--email <email>')
   .option('--language <language>', 'checkout language (pl or en)')
+  .option('--currency <currency>', 'checkout currency: PLN, EUR or USD')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
   .option('--pickup-point <code>', 'pickup point code for a point delivery option')
   .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
@@ -1119,6 +1122,7 @@ checkout
       const common = {
         ...(options.email === undefined ? {} : { email: options.email }),
         ...(options.language === undefined ? {} : { language: options.language }),
+        ...(options.currency === undefined ? {} : { currency: options.currency }),
         ...(options.acceptTerms === undefined ? {} : { termsAccepted: true }),
         ...(shipping.value === null ? {} : { shipping: shipping.value }),
         ...(options.clientReference === undefined ? {} : { clientReference: options.clientReference }),
@@ -3780,6 +3784,7 @@ program
   .requiredOption('--email <email>')
   .requiredOption('--product <id>')
   .option('--price-id <id>', 'buy a specific price; a recurring price starts a simulated subscription')
+  .option('--currency <currency>', 'checkout currency: PLN, EUR or USD')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
   .option('--pickup-point <code>', 'pickup point code for a point delivery option')
   .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
@@ -3809,6 +3814,7 @@ program
           email: options.email,
           productId: options.product,
           ...(options.priceId === undefined ? {} : { priceId: options.priceId }),
+          ...(options.currency === undefined ? {} : { currency: options.currency }),
           ...(options.acceptTerms === undefined ? {} : { termsAccepted: true }),
           ...(shipping.value === null ? {} : { shipping: shipping.value }),
           ...personalizations.value,

@@ -42,6 +42,29 @@ interface SellablePriceCandidate {
 export const isSellableOneTimePrice = (price: SellablePriceCandidate): boolean =>
   price.active !== false && price.kind === 'one_time' && price.imported !== true;
 
+export type SellableOneTimePriceResolution<T> =
+  | { kind: 'selected'; price: T }
+  | { kind: 'missing' }
+  | { kind: 'ambiguous' }
+  | { kind: 'currency_unavailable' };
+
+export const resolveSellableOneTimePrice = <T extends SellablePriceCandidate & { currency: string }>(
+  prices: readonly T[],
+  requestedCurrency?: string,
+  baseCurrency?: string,
+): SellableOneTimePriceResolution<T> => {
+  const candidates = prices.filter(isSellableOneTimePrice);
+  if (requestedCurrency !== undefined) {
+    const matching = candidates.filter((price) => price.currency === requestedCurrency);
+    if (matching.length === 1 && matching[0] !== undefined) return { kind: 'selected', price: matching[0] };
+    return matching.length === 0 ? { kind: 'currency_unavailable' } : { kind: 'ambiguous' };
+  }
+  if (candidates.length === 1 && candidates[0] !== undefined) return { kind: 'selected', price: candidates[0] };
+  if (candidates.length === 0) return { kind: 'missing' };
+  const baseMatches = baseCurrency === undefined ? [] : candidates.filter((price) => price.currency === baseCurrency);
+  return baseMatches.length === 1 && baseMatches[0] !== undefined ? { kind: 'selected', price: baseMatches[0] } : { kind: 'ambiguous' };
+};
+
 export const singleSellableOneTimePrice = <T extends SellablePriceCandidate>(prices: readonly T[]): T | null => {
   const [price, ...others] = prices.filter(isSellableOneTimePrice);
   return price === undefined || others.length > 0 ? null : price;

@@ -68,6 +68,15 @@ it('prices, taxes and renders compliance from the chosen available sibling inste
   expect(h.listStock).toHaveBeenCalledOnce();
 });
 
+it('resolves a sibling in the requested currency instead of its base currency', async () => {
+  const h = setup();
+  h.prices.push(...h.prices.map((price) => ({ ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 })));
+  const result = await getPublicSalesLink('workspace', h.link.slug, h.deps, [{ productId: 'black', variantProductId: 'white' }], 'EUR');
+  expect(result).toMatchObject({ ok: true, value: { currency: 'EUR', totalCents: 1000, lines: [
+    { productId: 'white', grossCents: 500 }, { productId: 'guide', grossCents: 500 },
+  ] } });
+});
+
 describe('eligible public siblings', () => {
   it.each(['ambiguous', 'currency', 'membership', 'type', 'delivery', 'vat', 'unpublished', 'imported', 'inactive', 'group', 'tenant'])('excludes %s and ignores its selection', async (reason) => {
     const h = setup();

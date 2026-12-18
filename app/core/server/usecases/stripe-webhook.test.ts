@@ -3333,7 +3333,7 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   expect(h.errors).toEqual([]);
 });
 
-const bundlePayment = () => {
+const bundlePayment = (currency = 'PLN') => {
   const h = harness();
   const lines: OrderLine[] = [
     { productId: 'product-1', name: 'Digital item', productType: 'digital_download', grossCents: 4900, netCents: 3984, vatRate: 23, vatCents: 916, vatExemptionBasis: null, issuedCount: null },
@@ -3349,7 +3349,7 @@ const bundlePayment = () => {
     create: async () => undefined,
     attachProviderSession: async () => undefined,
     findById: async (tenantId, id) => tenantId === tenantA.id && id === 'snapshot-1' ? {
-      id, tenantId, salesLinkId: 'link-1', lines, currency: 'PLN', createdAt: now,
+      id, tenantId, salesLinkId: 'link-1', lines, currency, createdAt: now,
     } : null,
   };
   const event = completedEvent({ amountTotalCents: 12400 });
@@ -3359,6 +3359,21 @@ const bundlePayment = () => {
   }
   return { ...h, event, lines };
 };
+
+it('fulfills and refunds a EUR snapshot while keeping EUR amounts in the confirmation', async () => {
+  const h = bundlePayment('EUR');
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders[0]).toMatchObject({ status: 'paid', currency: 'EUR', amountCents: 12400, lines: h.lines });
+  expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: { currency: 'EUR', totalCents: 12400, lines: [
+    { name: 'Digital item', grossCents: 4900 }, { name: 'Course item', grossCents: 5400 }, { name: 'Printed item', grossCents: 2100 },
+  ] } });
+  expect((await fulfillStripeWebhook(tenantA, {
+    id: 'eur-refund', type: 'charge.refunded', objectId: 'charge-1', checkoutSession: null,
+    adjustment: { chargeId: 'charge-1', paymentIntentId: 'pi-1', invoiceId: null,
+      refund: { full: true, amountRefundedCents: 12400, amountCents: 12400 } },
+  }, h.deps)).ok).toBe(true);
+  expect(h.orders[0]).toMatchObject({ status: 'refunded', currency: 'EUR', amountCents: 12400 });
+});
 
 it.each(['missing', 'for a different product'] as const)('rejects a checkout price that is %s', async (kind) => {
   const price = monthlyPrice(tenantA.id);

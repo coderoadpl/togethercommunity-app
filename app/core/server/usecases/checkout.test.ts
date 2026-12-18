@@ -625,6 +625,39 @@ const bundleCheckout = () => {
   return { deps, link, products, calls, snapshots };
 };
 
+it.each(['single', 'sales-link', 'direct'] as const)('buys fixed EUR prices through the %s checkout and defaults to PLN', async (path) => {
+  const h = await directCheckout();
+  const basePrices = await h.deps.prices.listActiveByProducts(tenant.id, h.link.productIds);
+  h.deps.prices.listActiveByProducts = async () => [...basePrices, ...basePrices.map((price) => ({
+    ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 1500,
+  }))];
+  const { createCheckoutSession } = await import('./checkout.js');
+  const { createDirectSalesLinkCheckout } = await import('./direct-sales-link-checkout.js');
+  const start = (currency?: 'EUR') => path === 'direct'
+    ? createDirectSalesLinkCheckout(tenant, 'https://workspace.example.com', {
+      slug: h.link.slug, ...(currency === undefined ? {} : { currency }),
+      termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => '',
+    }, h.deps)
+    : createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, ...(path === 'sales-link' ? { salesLinkId: h.link.id } : {}),
+      ...(currency === undefined ? {} : { currency }),
+    }, h.deps);
+  expect(await start('EUR')).toMatchObject({ ok: true });
+  expect(h.calls[0]).toMatchObject({ currency: 'EUR', priceCents: path === 'single' ? 1500 : 3000 });
+  expect(h.snapshots[0]).toMatchObject({ currency: 'EUR' });
+  expect(await start()).toMatchObject({ ok: true });
+  expect(h.calls[1]).toMatchObject({ currency: 'PLN', priceCents: path === 'single' ? 4900 : 7000 });
+});
+
+it('rejects a single explicit price in a different requested currency', async () => {
+  const deps = checkoutDeps();
+  deps.prices.findById = async () => ({ ...recurringPrice, kind: 'one_time', interval: null });
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://alpha.example.com', {
+    productId: product.id, priceId: recurringPrice.id, currency: 'EUR',
+  }, deps)).toEqual(err(validation(`Price "${recurringPrice.id}" uses PLN, but EUR was requested`)));
+});
+
 it('creates one checkout with ordered product lines and freezes their VAT amounts', async () => {
   const h = bundleCheckout();
   const { createCheckoutSession } = await import('./checkout.js');
@@ -759,8 +792,8 @@ it('uses replacement price amounts, currencies and identifiers throughout bundle
   expect(h.snapshots[0]).toMatchObject({ currency: 'EUR', lines: [{ priceId: 'replacement-0', grossCents: 5900 }, { priceId: 'replacement-1', grossCents: 3100 }] });
   const discounted = await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id, couponCode: 'FREE', email: 'buyer@example.test' }, h.deps);
   expect(discounted).toMatchObject({ ok: true, value: { coupon: { originalCents: 9000, currency: 'EUR', lowestPriceLast30DaysCents: 9000 } } });
-  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ productId: product.id, priceId: 'replacement-0', currentAmountCents: 5900 }));
-  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ productId: 'physical-1', priceId: 'replacement-1', currentAmountCents: 3100 }));
+  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ priceId: 'replacement-0', currentAmountCents: 5900 }));
+  expect(history).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ priceId: 'replacement-1', currentAmountCents: 3100 }));
 });
 
 it.each(['missing', 'ambiguous', 'imported', 'inactive', 'currency'])('rejects invalid bundle prices before checkout: %s', async (reason) => {

@@ -378,6 +378,48 @@ Without it staff get an alert e-mail and the refund is attempted again every
 hour for 72 hours, so adding the permission lets the next attempt pay it; after
 72 hours the refund has to be made by hand in the Stripe Dashboard.
 
+### Fixed prices by currency
+
+The product's legacy `priceCents` and `currency` remain the base-price fallback.
+For new fixed prices, Together accepts only `PLN`, `EUR` and `USD`. Add at most
+one active, non-imported `one_time` price per currency; duplicate active prices
+make automatic selection ambiguous and are refused by checkout. Recurring
+prices keep their existing rules and are not part of this fixed-price choice.
+
+Add and inspect prices through the existing staff API or CLI:
+
+```bash
+pnpm --silent run cli --tenant acme price add --product <product-id> \
+  --kind one_time --price-cents 4900 --currency EUR
+pnpm --silent run cli --tenant acme price list --product <product-id>
+```
+
+A hosted product or sales-link checkout accepts `?currency=EUR` (or `PLN` or
+`USD`). The public offer exposes its available `currencies` and active `prices`,
+so an external storefront should offer only the values returned by that offer
+and send the chosen value as `currency` in the checkout request. A sales-link
+URL uses the same query parameter without storing a currency on the link.
+
+Selection is deterministic: an explicit currency selects the single matching
+active one-time price; without one, a lone active one-time price is selected in
+any currency, while several prices use the product's base currency only when it
+has exactly one matching price. Otherwise checkout reports an ambiguity. A
+cart request resolves every line in its requested currency and reports the
+product name when that currency is unavailable. Without a requested currency,
+the existing same-currency cart rule remains in force. A cart switch is shown
+only when every product has the same intersection of at least two unambiguous
+currencies. Explicit `priceId` values remain supported, but a requested
+currency that differs from that price is rejected.
+
+Invoices currently support PLN order amounts only. Delivery fees remain one
+shared configured amount charged in the checkout currency, not separate
+per-currency rates. The lowest-price-in-30-days lookup joins history to its
+price row and compares only the selected currency. Unlinked legacy history is
+considered only for the product's base currency; a missing history falls back to
+the selected current amount. Historical rows do not snapshot currency changes
+or a deleted price's currency. Hosted product and cart pages conservatively hide
+the historical-price line outside the product's base currency.
+
 ## 6. Connect an anonymous storefront from another origin
 
 Use the workspace origin and `credentials: 'omit'`. These public JSON routes
@@ -793,6 +835,108 @@ must retain the prior parsed offer and handle `304` **before** calling `.json()`
 The browser examples send no conditional header and expect a JSON response.
 The open-CORS registration does not expose `ETag` to cross-origin JavaScript;
 do not assume a browser can discover it from `response.headers`.
+
+## EUR checkout walkthrough
+
+This walkthrough uses the CLI to configure a product, then follows one buyer
+through the EUR path. Replace every placeholder with a value from the command's
+JSON response; do not put credentials in the manifest, command history or
+checkout request.
+
+1. Create a product with PLN as its legacy base currency, add one active
+   one-time price in PLN and one in EUR, then publish it:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> product create \
+     --title "Example product" --type digital_download --price-cents 19900 --currency PLN
+   pnpm --silent run cli --tenant <workspace> price add --product <product-id> \
+     --kind one_time --price-cents 19900 --currency PLN
+   pnpm --silent run cli --tenant <workspace> price add --product <product-id> \
+     --kind one_time --price-cents 4500 --currency EUR
+   pnpm --silent run cli --tenant <workspace> product publish <product-id>
+   pnpm --silent run cli --tenant <workspace> price list --product <product-id>
+   ```
+
+   The price list must show one active one-time price in each currency. The
+   public offer then reports `currencies: ["PLN", "EUR"]` (in its supported
+   order) and the two active prices.
+
+2. Start the checkout with an explicit EUR request. The hosted page can be
+   opened as `/checkout/<product-id>?currency=EUR`; an integration can use the
+   CLI equivalent:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> checkout session \
+     --product <product-id> --currency EUR --email buyer@example.test \
+     --accept-terms
+   ```
+
+   The checkout use-case resolves the EUR price on the server. The buyer's
+   browser never supplies an amount. For a cart, pass the same `--currency EUR`
+   with repeated `--line` options; every line must have an unambiguous EUR price.
+
+3. The payment adapter sends Stripe one inline one-time line item with the
+   selected amount and lowercase provider currency `eur`, together with the
+   normal checkout metadata and success/cancel URLs. No Stripe price object is
+   created for this selection. Shipping, when present, is also charged in EUR;
+   shipping settings remain one shared configured amount rather than a
+   per-currency table.
+
+4. Stripe posts the signed `checkout.session.completed` event to the workspace
+   live webhook at `/api/webhooks/stripe/<tenant-id>`. Together verifies the
+   signature, records the paid order with `amountCents: 4500` and
+   `currency: "EUR"`, creates the normal grants or issued product records, and
+   makes the event idempotent. A webhook retry does not create a second order.
+
+5. Staff can verify the order in **Studio → Sales → Orders**. The order detail
+   and list show the immutable EUR amount and currency, the selected product,
+   buyer and fulfillment state. The CLI equivalent is:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> orders list --mode live \
+     --status paid --product <product-id>
+   ```
+
+   Open the matching order in Studio for its protected detail. The success page
+   is not proof of payment; use the paid order or the session-status endpoint
+   when reconciling an order.
+
+6. After the payment transaction commits, the existing confirmation and access
+   e-mail is queued or dispatched by the normal post-commit dispatcher. It
+   includes the order's EUR amounts where the template displays money. E-mail
+   delivery is separate from webhook acknowledgement, so a queued message is
+   not proof that the buyer received it.
+
+7. Export the same order data that the Studio sales export uses, preserving the
+   currency columns:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> orders export \
+     --format csv --status paid --product <product-id> --out eur-orders.csv
+   ```
+
+8. Check the dashboard summary. Revenue is grouped by currency rather than
+   converting EUR to PLN:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> orders summary
+   ```
+
+9. If the paid order must be refunded, preview the provider remainder first,
+   then confirm the irreversible operation with the displayed EUR remainder.
+   Use a stable request key for automation:
+
+   ```bash
+   pnpm --silent run cli --tenant <workspace> order refund-preview <order-id>
+   pnpm --silent run cli --tenant <workspace> order refund <order-id> \
+     --remainder <eur-remainder> --reason "Customer request" \
+     --request-key eur-refund-<order-id> --yes
+   ```
+
+   The refund amount is interpreted in the order's EUR currency. Together keeps
+   the original order currency, updates the order status and sends the normal
+   refund notification. An issued invoice is not silently corrected; follow the
+   invoicing procedure for a correcting document.
 
 ## 7. Preserve the hosted payment return
 

@@ -339,6 +339,17 @@ describe('exportOrders', () => {
 });
 
 
+it('groups EUR revenue and exports the EUR order amount without conversion', async () => {
+  const eur = orderItem('eur-order', { currency: 'EUR', amountCents: 4500 });
+  const h = harness([eur]);
+  h.deps.orders.revenueSince = async () => [{ currency: 'EUR', amountCents: 4500 }];
+  const summary = await getSalesSummary({ identity: identity('owner') }, h.deps);
+  expect(summary).toMatchObject({ ok: true, value: { revenueLast30Days: [{ currency: 'EUR', amountCents: 4500 }] } });
+  const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
+  expect(csv.ok && csv.value.content).toContain('EUR');
+  expect(csv.ok && csv.value.content).toContain('4500');
+});
+
 it('shows the originating sales-link title in staff order details', async () => {
   const order = orderItem('bundle-order', { salesLinkId: 'link', salesLinkTitle: 'In-person offer' });
   const result = await getOrder({ identity: identity('owner') }, order.id, {

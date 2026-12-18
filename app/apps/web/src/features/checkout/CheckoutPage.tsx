@@ -26,7 +26,7 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
+import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, resolveSellableOneTimePrice, SALES_LINK_VARIANT_PARAM, supportedCurrencySchema } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
@@ -126,10 +126,11 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const t = useTranslations();
   const { language } = useLanguage();
   const search = new URLSearchParams(window.location.search);
+  const requestedCurrency = supportedCurrencySchema.safeParse(search.get('currency')).data;
   const [checkoutStatus, setCheckoutStatus] = useState(() => search.get('status'));
   const statusPage = checkoutStatus === 'success' || checkoutStatus === 'cancelled';
   const singleOffer = useQuery({ ...actions.checkoutOffer(productRef), enabled: !statusPage && salesLinkSlug === undefined });
-  const bundleOffer = useQuery({ ...actions.salesLinks.publicOffer(salesLinkSlug ?? '', search.getAll(SALES_LINK_VARIANT_PARAM)), enabled: !statusPage && salesLinkSlug !== undefined });
+  const bundleOffer = useQuery({ ...actions.salesLinks.publicOffer(salesLinkSlug ?? '', search.getAll(SALES_LINK_VARIANT_PARAM), requestedCurrency), enabled: !statusPage && salesLinkSlug !== undefined });
   const offer = salesLinkSlug === undefined ? singleOffer : bundleOffer;
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const returnParam = salesLinkSlug === undefined ? search.get(CHECKOUT_RETURN_PARAM) : null;
@@ -203,6 +204,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     const search = new URLSearchParams(window.location.search);
     const params = attributionToSearchParams(attributionFromSearchParams(search));
     if (search.get('checkout') === 'together') params.set('checkout', 'together');
+    const currency = supportedCurrencySchema.safeParse(search.get('currency')).data;
+    if (currency !== undefined) params.set('currency', currency);
     const code = search.get('code');
     if (code) params.set('code', code);
     if (search.get('test_purchase') === '1') params.set('test_purchase', '1');
@@ -235,7 +238,18 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ? offerProduct?.compliance == null ? [] : [{ productId: offerProduct.id, title: offerProduct.title, coverUrl: offerProduct.coverUrl, compliance: offerProduct.compliance }]
     : (bundle?.lines ?? []).flatMap((line) => line.compliance == null ? [] : [{ productId: line.productId, title: line.name, coverUrl: line.coverUrl, compliance: line.compliance }]);
   const multiProduct = (bundle?.lines.length ?? 0) > 1;
-  const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? product?.prices[0] ?? null;
+  const oneTimePrices = product?.prices.filter((price) => price.kind === 'one_time') ?? [];
+  const oneTimeCurrencies = [...new Set(oneTimePrices.map((price) => price.currency))];
+  const currencyPrices = salesLinkSlug === undefined
+    ? oneTimePrices
+    : (bundle?.prices ?? []).map((price) => ({ id: price.currency, currency: price.currency, amountCents: price.totalCents }));
+  const currencySwitch = salesLinkSlug === undefined
+    ? oneTimePrices.length === product?.prices.length && oneTimePrices.length > 1 && oneTimePrices.length === oneTimeCurrencies.length
+    : currencyPrices.length > 1;
+  const requestedPrice = requestedCurrency === undefined ? undefined : oneTimePrices.find((price) => price.currency === requestedCurrency);
+  const defaultResolution = resolveSellableOneTimePrice(oneTimePrices, requestedCurrency, product?.currency);
+  const defaultPrice = defaultResolution.kind === 'selected' ? defaultResolution.price : product?.prices[0];
+  const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? requestedPrice ?? defaultPrice ?? null;
   const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const personalization = usePersonalizations(salesLinkSlug === undefined ? offerProduct === undefined || selectedPrice?.kind === 'recurring' ? [] : [{ productId: offerProduct.id, name: offerProduct.title, personalization: offerProduct.personalization }] : bundle?.lines ?? []);
   const shippingRequired = salesLinkSlug === undefined
@@ -275,6 +289,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   });
   const appliedCoupon = testEnabled ? undefined : couponValidation.data;
   const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
+  const checkoutCurrency = requestedCurrency;
   const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
   const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
   const payableCents = productsPayableCents + deliveryCents;
@@ -315,6 +330,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       setAutoValidatedFor(autoValidationKey);
       couponValidation.mutate({
         productId,
+        ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
         ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
         ...(variantSelections.length === 0 ? {} : { variantSelections }),
         ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
@@ -323,10 +339,11 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
       });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [autoCouponCode, autoValidationDue, autoValidationKey, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
+  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
 
   const purchaseRequest = () => ({
     productId,
+    ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
     ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
     ...(variantSelections.length === 0 ? {} : { variantSelections }),
     language,
@@ -388,6 +405,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   if (togetherCheckout) retryParams.set('checkout', 'together');
   const retryCouponCode = search.get('code');
   if (retryCouponCode !== null && retryCouponCode !== '') retryParams.set('code', retryCouponCode);
+  if (requestedCurrency !== undefined) retryParams.set('currency', requestedCurrency);
   if (returnParam !== null) retryParams.set(CHECKOUT_RETURN_PARAM, returnParam);
   for (const value of search.getAll(SALES_LINK_VARIANT_PARAM)) retryParams.append(SALES_LINK_VARIANT_PARAM, value);
   const retryUrl = `${window.location.pathname}${retryParams.size === 0 ? '' : `?${retryParams.toString()}`}`;
@@ -754,7 +772,32 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
               </Stack>
             </CheckoutVariantGroup>
           )}
-          {product.prices.length > 1 ? (
+          {currencySwitch ? (
+            <FormControl>
+              <FormLabel id="checkout-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
+              <RadioGroup
+                aria-labelledby="checkout-currency-choice"
+                value={selectedCurrency}
+                onChange={(event) => {
+                  const params = new URLSearchParams(window.location.search);
+                  params.set('currency', event.target.value);
+                  window.location.assign(`${window.location.pathname}?${params.toString()}`);
+                }}
+              >
+                {currencyPrices.map((price) => (
+                  <CheckoutPriceOption key={price.id} variant="outlined" selected={price.currency === selectedCurrency} sx={{ px: '0.75rem', my: '0.3rem' }}>
+                    <FormControlLabel
+                      value={price.currency}
+                      control={<Radio />}
+                      label={`${price.currency} — ${formatOfferPrice(price.amountCents, price.currency, language, t.common.free)}`}
+                      data-testid={`checkout-currency-${price.currency}`}
+                    />
+                  </CheckoutPriceOption>
+                ))}
+              </RadioGroup>
+            </FormControl>
+          ) : null}
+          {product.prices.length > 1 && !currencySwitch ? (
             <FormControl>
               <FormLabel id="checkout-price-choice">{t.checkout.priceChoiceLabel}</FormLabel>
               <RadioGroup
@@ -861,6 +904,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                   currency={selectedCurrency}
                   language={language}
                   recurring={selectedPrice?.kind === 'recurring'}
+                  showLowestPrice={offerProduct !== undefined && selectedCurrency === offerProduct.currency}
                   variant="row"
                   onRemove={removeCoupon}
                 >

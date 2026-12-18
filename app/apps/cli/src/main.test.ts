@@ -691,6 +691,20 @@ describe('terms acceptance flag', () => {
     expect(soleJson()).toMatchObject({ ok: true, data: { orderId: 'order-1' } });
     expect(process.exitCode).toBe(0);
   });
+
+  it('passes an explicit currency through single, cart and simulated checkout', async () => {
+    await run('--json', 'checkout', 'session', '--product', 'product-1', '--currency', 'EUR');
+    expect(h.createCheckoutSession).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', currency: 'EUR' });
+
+    h.createCartCheckoutSession.mockClear();
+    const cartProduct = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+    await run('--json', 'checkout', 'session', '--line', `${cartProduct}:1`, '--currency', 'USD');
+    expect(h.createCartCheckoutSession).toHaveBeenCalledExactlyOnceWith({ lines: [{ productId: cartProduct, quantity: 1 }], currency: 'USD' });
+
+    h.simulatePurchase.mockClear();
+    await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test', '--currency', 'EUR');
+    expect(h.simulatePurchase).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', email: 'buyer@example.test', currency: 'EUR' });
+  });
 });
 
 describe('cart checkout CLI', () => {

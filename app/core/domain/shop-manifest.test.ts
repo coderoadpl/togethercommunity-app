@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { productSchema } from './product.js';
 import { productPriceSchema } from './commerce.js';
 import { productStockSchema } from './stock.js';
-import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
+import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestProductPrices, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
 
 const productInput = { slug: 'paperback', title: 'Paperback', price: { amountCents: 4900, currency: 'PLN' }, published: true };
 const manifest = { version: 1, shops: [{ workspace: 'acme', products: [productInput] }] };
@@ -116,5 +116,29 @@ describe('shop manifest v1', () => {
     if (price === undefined) throw new Error('Expected an active price');
     expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, { ...price, id: 'price2' }] }).deactivatePriceIds).toEqual(['price2']);
     expect(diffManifestProduct(desired, { ...current, prices: current.prices.map((price) => ({ ...price, imported: true })) }).price).toBe('add');
+  });
+
+  it('accepts additional currency prices, rejects duplicate currencies, and round-trips them unchanged', () => {
+    const input = { ...manifest, shops: [{ ...manifest.shops[0], products: [{ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' }] }] }] };
+    const parsed = shopManifestSchema.parse(input);
+    expect(manifestProductPrices(parsed.shops[0]?.products[0] ?? shopManifestProductSchema.parse(productInput))).toEqual([
+      productInput.price, { amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' },
+    ]);
+    expect(shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(shopManifestProductSchema.safeParse({ ...productInput, prices: [{ amountCents: 1200, currency: 'PLN' }] }).success).toBe(false);
+  });
+
+  it('reconciles every desired currency price independently', () => {
+    const desired = shopManifestProductSchema.parse({ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }] });
+    const basePrice = current.prices[0];
+    if (basePrice === undefined) throw new Error('Expected an active price');
+    const euro = productPriceSchema.parse({ ...basePrice, id: 'price-eur', amountCents: 1200, currency: 'EUR' });
+    const stale = productPriceSchema.parse({ ...basePrice, id: 'stale' });
+    expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, euro, stale] })).toMatchObject({
+      price: 'unchanged', priceOperations: [
+        { action: 'unchanged', matchingId: 'price1', price: { amountCents: 4900, currency: 'PLN' } },
+        { action: 'unchanged', matchingId: 'price-eur', price: { amountCents: 1200, currency: 'EUR' } },
+      ], deactivatePriceIds: ['stale'],
+    });
   });
 });

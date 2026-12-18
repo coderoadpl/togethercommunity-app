@@ -1301,6 +1301,20 @@ describe('product price history repository', () => {
     expect(lowest).toBe(9900);
   });
 
+  it('compares replacement history only within the selected price currency', async () => {
+    const prices = createProductPriceRepository(db);
+    for (const [id, currency, amountCents] of [['eur-old', 'EUR', 100], ['eur-new', 'EUR', 500], ['usd', 'USD', 25]] as const) {
+      await prices.create(ACME, price({ id: `price-omnibus-${id}`, tenantId: ACME, productId: 'prod-omnibus',
+        kind: 'one_time', interval: null, currency, amountCents, createdAt: '1998-07-17T00:00:00.000Z' }));
+    }
+    const history = createProductPriceHistoryRepository(db);
+    const query = { productId: 'prod-omnibus', since: '1998-06-27T00:00:00.000Z', through: '1998-07-27T23:59:59.999Z' };
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-omnibus-eur-new', currentAmountCents: 500 })).toBe(100);
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-omnibus-new', currentAmountCents: 14900 })).toBe(9900);
+    expect(await history.lowestSince(ACME, { ...query, priceId: 'price-omnibus-usd', currentAmountCents: 25 })).toBe(25);
+    expect(await history.lowestSince(GLOBEX, { ...query, priceId: 'price-omnibus-eur-new', currentAmountCents: 500 })).toBe(500);
+  });
+
   it('timestamps a price update when the change becomes effective', async () => {
     await db.insert(productPrices).values({
       id: 'price-omnibus-update',

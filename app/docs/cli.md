@@ -115,10 +115,12 @@ endpoint for the selected tenant. A workspace with a terms or privacy URL
 refuses either request until the buyer accepts the terms: pass
 `--accept-terms` to send `termsAccepted: true`. Without the flag the request
 carries no terms field. For single-product, sales-link, cart and simulated
-checkout, pass `--shipping-rate` for products that ship and `--shipping-phone`
-for every InPost rate, including courier. The phone must be a Polish mobile
-number; `locker_phone_invalid` exits with code 33 (HTTP 400). A locker rate
-also needs `--pickup-point`.
+checkout, pass `--currency PLN`, `--currency EUR` or `--currency USD` to request
+an explicit fixed-price currency. Omit it to preserve the server's default
+selection rule. Pass `--shipping-rate` for products that ship and
+`--shipping-phone` for every InPost rate, including courier. The phone must be a
+Polish mobile number; `locker_phone_invalid` exits with code 33 (HTTP 400). A
+locker rate also needs `--pickup-point`.
 
 ```bash
 pnpm --silent run cli --tenant studio checkout session --product product-id \

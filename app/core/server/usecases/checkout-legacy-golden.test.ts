@@ -88,6 +88,7 @@ describe('legacy checkout session start', () => {
         mode: 'live',
         productId: 'course-1',
         productName: 'Course One',
+        priceId: 'price-course-1',
         checkoutSnapshotId: 'checkout-id-1',
         priceCents: 4900,
         currency: 'PLN',

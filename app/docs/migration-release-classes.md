@@ -89,3 +89,32 @@ rule without inventing a safety class. The marker is required for those unknowns
 and rejected for new migration numbers or non-unknown declarations. It changes
 neither the detector nor the validation strength. `0177` detects as `window` and
 `0189` as `alone` from SQL alone; there are no filename-specific overrides.
+
+## Older-release rollback for fixed product prices
+
+The fixed product-price rollout is application-only and does not add or alter a
+SQL migration. An older release can therefore start against the same database
+without a migration rollback or journal change. That database compatibility does
+not mean that the older checkout understands the new currency choice.
+
+Before serving an older application release, reduce every product used by a
+legacy standalone, cart or sales-link checkout to the price shape that release
+expects: one active, non-imported, one-time price per product, and one shared
+currency across every product in a sales link. Use the supported price
+management command or route to deactivate the extra active prices; do not edit
+SQL or delete price history. If the extra rows remain active, older cart and
+sales-link resolution can report an ambiguity or same-currency failure.
+
+The older standalone checkout ignores the new currency request and falls back
+to the product's legacy base `priceCents` and `currency`. It cannot offer the
+new hosted currency switch or intentionally select an EUR or USD fixed price.
+After rollback, treat those legacy base values and the remaining single active
+price as the source of truth for buyer-facing amounts. Do not advertise a
+currency that the old release cannot select.
+
+When returning to the fixed-price release, re-check each product's active price
+list, restore only the intended one-per-currency rows, and verify the public
+offer and a hosted checkout in each advertised currency. Existing orders remain
+immutable in their recorded amount and currency; rollback changes only which
+new checkouts can be selected. Follow the normal release-class review and
+runtime smoke gates before switching traffic in either direction.

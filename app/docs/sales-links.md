@@ -19,12 +19,18 @@ item in one offer, and sells only the digital item through another offer. Both
 links use the same underlying products. Orders retain the originating sales-link
 identifier, allowing staff to distinguish the two purchase paths.
 
-Activation requires published products in one currency with active one-time
-non-imported prices (exactly one per product) and resolved VAT rates. Recurring membership purchases remain on their
-existing checkout path. Publication changes are checked again when an offer is
-read or checkout begins. Delete is available only before the first paid order;
-after payment, deactivate instead. Refunded orders still preserve that history.
-Edits use a revision check so one editor cannot silently overwrite another.
+Activation requires published products with active non-imported one-time prices
+and resolved VAT rates. Each product must have at most one active one-time price
+per currency. A link can expose PLN, EUR and USD prices independently; a buyer
+selects a currency with `?currency=EUR`, and every selected line must have exactly
+one matching price. Without a requested currency, one-price products keep their
+existing default and several prices prefer the product base currency only when it
+is unambiguous. The link still requires one common currency for the selected
+lines. Recurring membership purchases remain on their existing checkout path.
+Publication changes are checked again when an offer is read or checkout begins.
+Delete is available only before the first paid order; after payment, deactivate
+instead. Refunded orders still preserve that history. Edits use a revision check
+so one editor cannot silently overwrite another.
 
 ## Catalogue variants
 

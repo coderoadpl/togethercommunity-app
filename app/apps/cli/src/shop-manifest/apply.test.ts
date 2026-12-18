@@ -31,6 +31,22 @@ describe('shop apply', () => {
     expect(state.prices).toHaveLength(1);
   });
 
+  it('applies every additional manifest currency price and leaves the second run unchanged', async () => {
+    const { api, state } = createManifestFake();
+    const shop = manifestFixture.shops[0];
+    const product = shop?.products[0];
+    if (shop === undefined || product === undefined) throw new Error('Missing manifest fixture');
+    const input = { ...manifestFixture, shops: [{ ...shop, products: [{ ...product, prices: [
+      { amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' },
+    ] }] }] };
+    const first = await applyManifest(input, () => api);
+    expect(first.ok).toBe(true);
+    expect(state.prices.map((price) => [price.amountCents, price.currency])).toEqual([[4900, 'PLN'], [1200, 'EUR'], [1300, 'USD']]);
+    state.requests.length = 0;
+    expect(await applyManifest(input, () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(writes(state.requests)).toEqual([]);
+  });
+
   it('updates by slug, replaces active prices, sets on-hand, clears cover and unpublishes', async () => {
     const { api, state } = createManifestFake();
     state.settings.invoiceSellerName = 'Acme';

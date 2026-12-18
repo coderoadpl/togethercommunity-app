@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { attributionSchema, COUPON_CODE_MAX_LENGTH, salesLinkSchema, salesLinkInputSchema, salesLinkUpdateSchema, salesLinkOfferSchema, tenantBrandingSchema, tenantSocialLinkSchema, languageSchema } from '#core/domain/index.js';
+import { attributionSchema, COUPON_CODE_MAX_LENGTH, salesLinkSchema, salesLinkInputSchema, salesLinkUpdateSchema, salesLinkOfferSchema, tenantBrandingSchema, tenantSocialLinkSchema, languageSchema, supportedCurrencySchema } from '#core/domain/index.js';
 
 const idInput = z.object({ id: z.string().min(1) }).strict();
 const publicTenantSchema = z.object({
@@ -9,13 +9,13 @@ const publicTenantSchema = z.object({
 });
 const marketingConsentSchema = z.object({ definitionId: z.string(), label: z.string(), doubleOptIn: z.boolean(), documentUrl: z.string().nullable() });
 export const salesLinkContracts = {
-  directSalesLinkCheckout: { input: z.object({ attribution: attributionSchema, couponCode: z.string().max(COUPON_CODE_MAX_LENGTH).optional(), returnUrl: z.string().max(2000).optional() }).strict(), output: z.object({ url: z.string().url() }) },
+  directSalesLinkCheckout: { input: z.object({ attribution: attributionSchema, currency: supportedCurrencySchema.optional(), couponCode: z.string().max(COUPON_CODE_MAX_LENGTH).optional(), returnUrl: z.string().max(2000).optional() }).strict(), output: z.object({ url: z.string().url() }) },
   listSalesLinks: { input: z.object({}).strict(), output: z.object({ salesLinks: z.array(salesLinkSchema) }) },
   getSalesLink: { input: idInput, output: z.object({ salesLink: salesLinkSchema }) },
   createSalesLink: { input: salesLinkInputSchema, output: z.object({ salesLink: salesLinkSchema }) },
   updateSalesLink: { input: salesLinkUpdateSchema, output: z.object({ salesLink: salesLinkSchema }) },
   deleteSalesLink: { input: idInput, output: z.object({ deleted: z.literal(true) }) },
-  getPublicSalesLink: { input: z.object({ slug: z.string().min(1), variant: z.array(z.string()).optional() }).strict(), output: salesLinkOfferSchema.extend({ tenant: publicTenantSchema, marketingConsents: z.array(marketingConsentSchema) }) },
+  getPublicSalesLink: { input: z.object({ slug: z.string().min(1), variant: z.array(z.string()).optional(), currency: supportedCurrencySchema.optional() }).strict(), output: salesLinkOfferSchema.extend({ tenant: publicTenantSchema, marketingConsents: z.array(marketingConsentSchema) }) },
 } as const;
 export const SALES_LINK_ROUTES = {
   directSalesLinkCheckout: { method: 'POST', path: '/api/public/sales-links/:slug/checkout' },

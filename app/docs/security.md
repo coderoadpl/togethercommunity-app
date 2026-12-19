@@ -785,9 +785,14 @@ simulator operations (`startSesIdentityVerification`,
 `provisionSesInfrastructure`, `pollSesOnboarding`, `sendSesSimulatorTest`)
 require `organization:config-source:write` through `authorizeOrganization`
 (active organization, verified organization owner, no impersonation, no machine
-key) in addition to `marketing:ses:write`, and re-verify organization ownership,
-verified custom domain ownership, sibling non-overlap and the CAS SES state
-fingerprint inside the transaction. Inherited SES resources are fenced to
+key) in addition to `marketing:ses:write`. Every write that persists sender or
+verification state (`POST /api/marketing/ses-settings`,
+`provisionSesInfrastructure`, `pollSesOnboarding`, `recheckSesIdentity`, and
+transactional repair error persistence) guards the update with the CAS SES state
+fingerprint inside the transaction, and protected-field updates in
+`POST /api/marketing/ses-settings` also re-verify active organization status and
+organization ownership under the organization-then-workspace row lock. Inherited
+SES resources are fenced to
 workspace-derived names, the configured region and the bound account, and stored
 `identityCheckError` and repair messages are sanitized so raw AWS account IDs,
 ARNs and SDK error bodies are never persisted. See

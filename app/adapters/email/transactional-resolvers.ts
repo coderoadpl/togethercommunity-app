@@ -67,11 +67,23 @@ export const createTenantSesTransactionalResolver = (
           infrastructure.logger.warn(`[transactional-ses] missing configuration tenant=${tenantId} repair=${repaired.ok ? 'ready' : repaired.error.code} retry=outbox`);
           if (!repaired.ok) {
             const current = await transport.read(tenantId);
-            if (current.settings !== null) {
-              await settings.upsert(tenantId, {
+            if (current.settings !== null && current.source === bundle.source && current.sesStateFingerprint === bundle.sesStateFingerprint) {
+              const nextSettings = {
                 ...current.settings,
                 identityCheckError: sanitizeSesProviderError(repaired.error.message),
-              });
+              };
+              if (settings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
+                await settings.upsertIfSesStateMatches(tenantId, nextSettings, {
+                  source: bundle.source,
+                  sesStateFingerprint: bundle.sesStateFingerprint,
+                  identity: current.settings.identity,
+                  fromAddress: current.settings.fromAddress,
+                  configurationSet: current.settings.configurationSet,
+                  snsTopicArn: current.settings.snsTopicArn,
+                });
+              } else {
+                await settings.upsert(tenantId, nextSettings);
+              }
             }
           }
         },

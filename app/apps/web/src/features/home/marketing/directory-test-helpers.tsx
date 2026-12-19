@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { MARKETING_CONTACT_ROUTES } from '#core/contract/marketing-contacts.js';
 import { PanelContextProvider } from '../panel-context.js';
-import { validateContactImportSearch } from './ContactImportWizard.js';
+import { validateContactImportSearch } from './marketing-search.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 

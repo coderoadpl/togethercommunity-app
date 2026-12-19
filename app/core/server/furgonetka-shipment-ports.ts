@@ -18,7 +18,7 @@ type FurgonetkaAcquisition =
   | { kind: 'acquired'; shipment: FurgonetkaShipmentRecord }
   | { kind: 'lease_held' | 'order_changed' | 'other_provider' | 'other_account' };
 
-export type FurgonetkaConsentSource =
+type FurgonetkaConsentSource =
   | { source: 'workspace' }
   | { source: 'organization'; organizationId: string };
 

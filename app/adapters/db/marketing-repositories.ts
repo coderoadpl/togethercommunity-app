@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
@@ -14,11 +15,13 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
+  isSesCredentialKey,
   marketingConsentSchema,
   marketingMessageDto,
   marketingSendSubjectKind,
   normalizeEmail,
   REDACTED_MARKETING_SEND_SUBJECT,
+  SES_CREDENTIAL_KEYS,
   snsWebhookDeliverySchema,
   snsWebhookDeliveryStaleBefore,
   suppressionSchema,
@@ -29,6 +32,7 @@ import {
   type Campaign,
   type CampaignEngagementStats,
   type CampaignResults,
+  type EmailTransportSource,
   type MarketingMessageDto,
 } from '#core/domain/index.js';
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
@@ -53,7 +57,6 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { readSesVerificationState } from './email-transport-state.js';
 import { isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
@@ -69,11 +72,16 @@ import {
   marketingIdempotencyKeys,
   marketingThrottleBuckets,
   members,
+  organizations,
+  organizationSecrets,
   productGrants,
   snsWebhookDeliveries,
   suppressions,
+  tenantConfigSources,
   tenantDocuments,
   tenantDocumentVersions,
+  tenants,
+  tenantSecrets,
   tenantSesSettings,
   unsubscribeTokens,
 } from './schema.js';
@@ -116,6 +124,53 @@ export const parseSesSettings = (row: typeof tenantSesSettings.$inferSelect) => 
   snsSubscriptionConfirmedAt: nullableIso(row.snsSubscriptionConfirmedAt),
   reputationAlertedAt: nullableIso(row.reputationAlertedAt),
 });
+
+interface SecretFingerprintRow {
+  key: string;
+  ciphertext: string;
+  iv: string;
+  authTag: string;
+  updatedAt: string;
+}
+
+export const sesStateFingerprintOf = (
+  source: EmailTransportSource,
+  sourceUpdatedAt: string | null,
+  rows: ReadonlyArray<SecretFingerprintRow | null>,
+): string => {
+  const byKey = new Map<string, string>();
+  for (const row of rows) {
+    if (row === null || !isSesCredentialKey(row.key)) continue;
+    byKey.set(row.key, `${row.updatedAt}:${row.iv}:${row.authTag}:${row.ciphertext}`);
+  }
+  const parts = [source, sourceUpdatedAt ?? '', ...SES_CREDENTIAL_KEYS.map((key) => byKey.get(key) ?? '')];
+  return createHash('sha256').update(parts.join('\0')).digest('hex');
+};
+
+const readSesVerificationState = async (
+  db: Db,
+  tenantId: string,
+): Promise<{ source: EmailTransportSource; sesStateFingerprint: string }> => {
+  const rows = await db.select({
+    source: tenantConfigSources.source,
+    sourceUpdatedAt: tenantConfigSources.updatedAt,
+    workspace: tenantSecrets,
+    organization: organizationSecrets,
+  }).from(tenants)
+    .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'email_transport')))
+    .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
+    .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, SES_CREDENTIAL_KEYS)))
+    .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizations.status, 'active'),
+      eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SES_CREDENTIAL_KEYS)))
+    .where(eq(tenants.id, tenantId));
+  const source: EmailTransportSource = rows[0]?.source ?? 'workspace';
+  const sourceUpdatedAt = rows[0]?.sourceUpdatedAt ?? null;
+  const secretRows = rows.map((row) => (source === 'organization' ? row.organization : row.workspace));
+  return {
+    source,
+    sesStateFingerprint: sesStateFingerprintOf(source, sourceUpdatedAt, secretRows),
+  };
+};
 const parseSnsWebhookDelivery = (row: typeof snsWebhookDeliveries.$inferSelect) => snsWebhookDeliverySchema.parse({
   ...row, receivedAt: iso(row.receivedAt),
 });
@@ -345,7 +400,17 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
   addDeliveryCounts: async (tenantId, campaignId, counts) => {
     await db.update(campaigns).set({ skipped: sql`${campaigns.skipped} + ${counts.skipped ?? 0}`, sent: sql`${campaigns.sent} + ${counts.sent}`, failed: sql`${campaigns.failed} + ${counts.failed}`, errorCount: counts.sent > 0 ? 0 : sql`${campaigns.errorCount} + ${counts.failed}` }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
   },
-  create: async (tenantId, campaign) => { await db.insert(campaigns).values(campaignValues(tenantId, campaign)); },
+  create: async (tenantId, campaign) => {
+    const values = campaignValues(tenantId, campaign);
+    if (values.status === 'running') {
+      await db.transaction(async (tx) => {
+        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+        await tx.insert(campaigns).values(values);
+      });
+      return;
+    }
+    await db.insert(campaigns).values(values);
+  },
   findById: async (tenantId, campaignId) => {
     const [row] = await db.select().from(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId))).limit(1);
     return row === undefined ? null : parseCampaign(row);
@@ -353,7 +418,15 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
   list: async (tenantId) => (await db.select().from(campaigns).where(eq(campaigns.tenantId, tenantId)).orderBy(desc(campaigns.createdAt), desc(campaigns.id))).map(parseCampaign),
   delete: async (tenantId, campaignId) => (await db.delete(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId))).returning({ id: campaigns.id })).length > 0,
   update: async (tenantId, campaign) => {
-    const [row] = await db.update(campaigns).set(campaignValues(tenantId, campaign)).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+    const values = campaignValues(tenantId, campaign);
+    if (values.status === 'running') {
+      return db.transaction(async (tx) => {
+        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+        const [row] = await tx.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+        return row === undefined ? null : parseCampaign(row);
+      });
+    }
+    const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
     return row === undefined ? null : parseCampaign(row);
   },
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
@@ -773,20 +846,37 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
     return parseSesSettings(row);
   },
   upsertIfSesStateMatches: async (tenantId, settings, expected) => db.transaction(async (tx) => {
+    const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
+      .where(eq(tenants.id, tenantId)).for('no key update');
+    if (tenant === undefined) return null;
     const [locked] = await tx.select({
       fromAddress: tenantSesSettings.fromAddress,
       identity: tenantSesSettings.identity,
+      configurationSet: tenantSesSettings.configurationSet,
+      snsTopicArn: tenantSesSettings.snsTopicArn,
     }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
-    if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
-      return null;
+    if (expected.identity === null || expected.fromAddress === null) {
+      if (locked !== undefined) return null;
+    } else {
+      if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
+        return null;
+      }
+      if (expected.configurationSet !== undefined && locked.configurationSet !== expected.configurationSet) {
+        return null;
+      }
+      if (expected.snsTopicArn !== undefined && locked.snsTopicArn !== expected.snsTopicArn) {
+        return null;
+      }
     }
     const current = await readSesVerificationState(tx, tenantId);
     if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
       return null;
     }
     const parsed = tenantSesSettingsSchema.parse({ ...settings, tenantId });
-    const [row] = await tx.update(tenantSesSettings).set(parsed)
-      .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
+    const [row] = locked === undefined
+      ? await tx.insert(tenantSesSettings).values(parsed).returning()
+      : await tx.update(tenantSesSettings).set(parsed)
+        .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
     return row === undefined ? null : parseSesSettings(row);
   }),
 });

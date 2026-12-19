@@ -72,6 +72,11 @@ export interface EmailTransportSesCredentials {
 export const emailTransportSecret = (bundle: EmailTransportBundle, key: EmailTransportKey): Result<string, AppError> =>
   bundle.secrets[key] ?? err(notFound(`No "${key}" secret is configured for this tenant`));
 
+export const emailTransportSesRegion = (bundle: EmailTransportBundle): string | null => {
+  const region = emailTransportSecret(bundle, 'ses.region');
+  return region.ok && region.value.trim() !== '' ? region.value.trim() : null;
+};
+
 const domainOf = (identity: string): string => identity.slice(identity.lastIndexOf('@') + 1).trim().toLowerCase();
 
 const withinDomain = (domain: string, parent: string): boolean => domain === parent || domain.endsWith(`.${parent}`);

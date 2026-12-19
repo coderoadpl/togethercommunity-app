@@ -1265,22 +1265,69 @@ describe('SES onboarding wizard', () => {
       claimedSenderIdentities: [],
       sesStateFingerprint: fingerprint,
     });
+    vi.spyOn(controlPlane, 'readIdentity').mockImplementation(async () => {
+      fingerprint = 'fp-rotated';
+      source = 'workspace';
+      return ok({ verified: true, dkimVerified: true, records: [] });
+    });
     const result = await pollSesOnboarding(ctx, {
       ...deps(repository, controlPlane),
       emailTransport: {
         read: currentBundle,
         status: async () => emailTransportStatus(await currentBundle()),
       },
-      controlPlane: {
-        ...controlPlane,
-        readIdentity: async () => {
-          fingerprint = 'fp-rotated';
-          source = 'workspace';
-          return ok({ verified: true, dkimVerified: true, records: [] });
-        },
-      },
     });
     expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
     expect((await repository.findByTenant('tenant-1'))?.identityVerifiedAt).toBeNull();
+  });
+
+  it('refuses stale writes during provisionSesInfrastructure and webhook migration when SES state shifts mid-call', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings({
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
+      snsSubscriptionEndpoint: LEGACY_WEBHOOK_URL,
+      snsSubscriptionConfirmedAt: NOW,
+    })]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    let fingerprint = 'fp-before';
+    const currentBundle = async (): Promise<EmailTransportBundle> => ({
+      source: 'organization',
+      settings: await repository.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+      sesStateFingerprint: fingerprint,
+    });
+    vi.spyOn(controlPlane, 'ensureConfigurationSet').mockImplementation(async (_credentials, name) => {
+      fingerprint = 'fp-rotated';
+      return ok({ name });
+    });
+    const provisioned = await provisionSesInfrastructure(ctx, {
+      ...deps(repository, controlPlane),
+      emailTransport: {
+        read: currentBundle,
+        status: async () => emailTransportStatus(await currentBundle()),
+      },
+    });
+    expect(provisioned).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect((await repository.findByTenant('tenant-1'))?.configurationSet).toBeNull();
+
+    const migrationControlPlane = new FakeSesOnboardingControlPlane();
+    fingerprint = 'fp-before-migration';
+    vi.spyOn(migrationControlPlane, 'ensureSubscription').mockImplementation(async (_credentials, input) => {
+      fingerprint = 'fp-after-migration';
+      return ok({ confirmed: true, arn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1:sub', endpoint: input.endpoint });
+    });
+    const resubscribed = await resubscribeSesWebhookAfterDomainRemoval('tenant-1', 'together.test', {
+      ...deps(repository, migrationControlPlane),
+      emailTransport: {
+        read: currentBundle,
+        status: async () => emailTransportStatus(await currentBundle()),
+      },
+    });
+    expect(resubscribed).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect((await repository.findByTenant('tenant-1'))?.snsSubscriptionEndpoint).toBe(LEGACY_WEBHOOK_URL);
   });
 });

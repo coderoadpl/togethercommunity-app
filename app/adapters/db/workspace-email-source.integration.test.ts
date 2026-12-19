@@ -9,6 +9,8 @@ import { restoreWorkspaceEmailSource, switchOrganizationWorkspaceEmailSource, ty
 import { createEffectiveEmailTransport } from '../crypto/effective-email-transport.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
+import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
+import { createCampaignRepository } from './marketing-repositories.js';
 import {
   campaigns,
   campaignSends,
@@ -260,5 +262,64 @@ describe('workspace e-mail source repository', () => {
     await database.db.update(marketingOutbox).set({ status: 'failed' }).where(eq(marketingOutbox.id, `${h.tenantId}-outbox`));
     expect(await restoreWorkspaceEmailSource(h.ctx, { source: 'workspace' }, h.deps))
       .toMatchObject({ ok: true, value: { changed: true, transport: { source: 'workspace' } } });
+  });
+
+  it('serializes concurrent campaign start and outbox enqueue against email_transport switches on the workspace row lock', async () => {
+    const h = await fixture();
+    await database.db.insert(consentDefinitions).values({
+      id: `${h.tenantId}-consent`, tenantId: h.tenantId, key: 'newsletter', kind: 'optional_marketing',
+      channel: 'email', documentRef: { mode: 'url', url: 'https://studio.example.test/privacy' },
+      status: 'active', createdAt: at, updatedAt: at,
+    });
+    await database.db.insert(campaigns).values({
+      id: `${h.tenantId}-camp-race`, tenantId: h.tenantId, name: 'Race', subject: 'Hello', bodyHtml: '<p>Hi</p>',
+      bodySource: '<p>Hi</p>', consentDefinitionId: `${h.tenantId}-consent`, status: 'scheduled', sendAt: at, createdAt: at,
+    });
+    const campaignRepo = createCampaignRepository(database.db);
+    const scheduled = await campaignRepo.findById(h.tenantId, `${h.tenantId}-camp-race`);
+    if (scheduled === null) throw new Error('Expected scheduled campaign');
+
+    const lockAcquired = Promise.withResolvers<void>();
+    const lockReleased = Promise.withResolvers<void>();
+    const holdLock = database.db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, h.tenantId)).for('no key update');
+      lockAcquired.resolve();
+      await lockReleased.promise;
+    });
+    await lockAcquired.promise;
+
+    let campaignStarted = false;
+    const startPromise = campaignRepo.update(h.tenantId, { ...scheduled, status: 'running', startedAt: at })
+      .then((updated) => { campaignStarted = true; return updated; });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(campaignStarted).toBe(false);
+    lockReleased.resolve();
+    await Promise.all([holdLock, startPromise]);
+    expect(campaignStarted).toBe(true);
+    expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'email_delivery_in_progress' } } });
+
+    await database.db.update(campaigns).set({ status: 'finished' }).where(eq(campaigns.id, `${h.tenantId}-camp-race`));
+    const delivery = createMarketingDeliveryTransaction(database.db, crypto);
+    const deliveryLockAcquired = Promise.withResolvers<void>();
+    const deliveryLockReleased = Promise.withResolvers<void>();
+    const holdDeliveryLock = database.db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, h.tenantId)).for('no key update');
+      deliveryLockAcquired.resolve();
+      await deliveryLockReleased.promise;
+    });
+    await deliveryLockAcquired.promise;
+
+    let deliveryEntered = false;
+    const deliveryPromise = delivery.run(h.tenantId, async () => {
+      deliveryEntered = true;
+      return { ok: true as const, value: undefined };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(deliveryEntered).toBe(false);
+    deliveryLockReleased.resolve();
+    await holdDeliveryLock;
+    expect(await deliveryPromise).toEqual({ ok: true, value: undefined });
+    expect(deliveryEntered).toBe(true);
   });
 });

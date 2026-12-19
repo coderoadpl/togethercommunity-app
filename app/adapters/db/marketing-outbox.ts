@@ -4,7 +4,7 @@ import { marketingOutboxSchema } from '#core/domain/marketing-outbox.js';
 import type { MarketingOutboxRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { campaignSends, campaigns, emailEvents, marketingOutbox } from './schema.js';
+import { campaignSends, campaigns, emailEvents, marketingOutbox, tenants } from './schema.js';
 
 const parse = (row: typeof marketingOutbox.$inferSelect) => marketingOutboxSchema.parse({
   ...row, nextAttemptAt: new Date(row.nextAttemptAt).toISOString(),
@@ -15,7 +15,10 @@ const parse = (row: typeof marketingOutbox.$inferSelect) => marketingOutboxSchem
 
 export const createMarketingOutboxRepository = (db: Db): MarketingOutboxRepository => ({
   enqueue: async (tenantId, row) => {
-    await db.insert(marketingOutbox).values(marketingOutboxSchema.parse({ ...row, tenantId }));
+    await db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+      await tx.insert(marketingOutbox).values(marketingOutboxSchema.parse({ ...row, tenantId }));
+    });
   },
   claim: async (tenantId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(marketingOutbox).where(and(

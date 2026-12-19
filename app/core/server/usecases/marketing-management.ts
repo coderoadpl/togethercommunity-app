@@ -2,9 +2,10 @@ import type { ContactAudiencePreview, ContactCampaignAudience } from '#core/doma
 import type { MarketingContactAudienceDeps } from '../marketing-audience-ports.js';
 import { prepareMarketingContactAudience, previewMarketingContactAudience } from './marketing-contact-audience.js';
 import {
+  appError,
   campaignCanEditContent,
   emailLayoutSchema,
-  emailTransportSecret,
+  emailTransportSesRegion,
   err,
   emailTransportStatus,
   forbidden,
@@ -426,30 +427,31 @@ export const updateTenantSesMarketingSettings = async (
   ]);
   const current = bundle.settings;
   if (bundle.source === 'organization') {
-    const senderChanged = current === null
+    const organizationProtectedChanged = current === null
       || current.fromAddress.trim().toLowerCase() !== input.fromAddress.trim().toLowerCase()
-      || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase();
-    if (senderChanged) {
+      || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase()
+      || current.configurationSet !== input.configurationSet
+      || current.snsTopicArn !== input.snsTopicArn;
+    if (organizationProtectedChanged) {
       const access = deps.organizationSenderAccess;
       if (access === undefined || ctx.machineActor !== undefined) {
-        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
       }
       const snapshot = await access.workspaceEmailSources.read(tenantId.value);
       if (snapshot.organization === null) {
-        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
       }
       if (snapshot.organization.suspended) return err(organizationSuspendedError());
       const membership = await access.organizationMembers.find(snapshot.organization.id, ctx.identity.userId);
       if (membership?.role !== 'owner') {
-        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
       }
     }
-    const effectiveRegion = emailTransportSecret(bundle, 'ses.region');
     const currentTopic = current?.snsTopicArn === null || current?.snsTopicArn === undefined
       ? null
       : parseSnsTopicArn(current.snsTopicArn);
     if (!sesTenantResourcesOwned(tenantId.value, input, {
-      region: effectiveRegion.ok ? effectiveRegion.value : null,
+      region: emailTransportSesRegion(bundle),
       accountId: currentTopic?.accountId ?? null,
     })) {
       return err(validation('With the organization e-mail source, the SES configuration set and topic must be the ones created for this workspace'));
@@ -491,9 +493,24 @@ export const updateTenantSesMarketingSettings = async (
   };
   const hasCredentials = emailTransportStatus({ ...bundle, settings }).credentialsConfigured;
   settings.broadcastsEnabled = broadcastsEnabled(settings, hasCredentials);
+  const persisted = deps.settings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined
+    ? await deps.settings.upsertIfSesStateMatches(tenantId.value, settings, {
+      source: bundle.source,
+      sesStateFingerprint: bundle.sesStateFingerprint,
+      identity: current?.identity ?? null,
+      fromAddress: current?.fromAddress ?? null,
+      ...(current === null ? {} : {
+        configurationSet: current.configurationSet,
+        snsTopicArn: current.snsTopicArn,
+      }),
+    })
+    : await deps.settings.upsert(tenantId.value, settings);
+  if (persisted === null) {
+    return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+  }
   const stored = await checkSesIdentityAfterSave(
     tenantId.value,
-    await deps.settings.upsert(tenantId.value, settings),
+    persisted,
     hasCredentials,
     bundle,
     deps,

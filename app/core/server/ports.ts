@@ -2912,8 +2912,10 @@ export interface UnsubscribeTokenRepository {
 export interface TenantSesVerificationExpectation {
   source: EmailTransportSource;
   sesStateFingerprint: string;
-  identity: string;
-  fromAddress: string;
+  identity: string | null;
+  fromAddress: string | null;
+  configurationSet?: string | null;
+  snsTopicArn?: string | null;
 }
 
 export interface TenantSesSettingsRepository {

@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import type { AppError } from '#core/domain/index.js';
 import type { SecretCrypto, MarketingDeliveryRepos, MarketingDeliveryTransaction } from '#core/server/index.js';
@@ -10,6 +11,7 @@ import { createEmailEventRepository } from './email-events.js';
 import { createMarketingOutboxRepository } from './marketing-outbox.js';
 import { createMarketingSnsInboxRepository } from './marketing-sns-inbox.js';
 import { createCampaignRepository, createCampaignSendRepository, createSuppressionRepository, createUnsubscribeTokenRepository, createTenantSesSettingsRepository } from './marketing-repositories.js';
+import { tenants } from './schema.js';
 
 export const createMarketingDeliveryRepos = (db: Db, crypto: SecretCrypto): MarketingDeliveryRepos => ({
   emailTransport: createEffectiveEmailTransport(createEffectiveTenantConfigReader(db), crypto),
@@ -26,6 +28,7 @@ export const createMarketingDeliveryTransaction = (db: Db, crypto: SecretCrypto)
     if (tenantId.length === 0) throw new Error('Tenant context is required');
     try {
       return await db.transaction(async (tx) => {
+        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
         await lockEmailEventErasure(tx, tenantId);
         const result = await operation(createMarketingDeliveryRepos(tx, crypto));
         if (!result.ok) throw new DeliveryRollback(result.error);

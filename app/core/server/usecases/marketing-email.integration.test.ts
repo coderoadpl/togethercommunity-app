@@ -2101,6 +2101,61 @@ describe('marketing e-mail use-case integration', () => {
     expect(deps.ses.sent[0]?.html).toContain(settings.footerLegalName);
     expect(deps.ses.sent[0]?.html).toContain(settings.footerAddress);
   });
+
+  it('refuses stale quota refresh writes in sendMarketingMessages when SES state shifts mid-call', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    let fingerprint = 'fp-before';
+    let source: 'organization' | 'workspace' = 'organization';
+    const currentBundle = async () => ({
+      source,
+      settings: await deps.sesSettings.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+      sesStateFingerprint: fingerprint,
+    });
+    const result = await enqueueMessages(ctx, [{
+      to: 'member@example.test',
+      memberId: 'member-1',
+      campaignId: 'campaign-1',
+      source: 'broadcast',
+      consentDefinitionId: definition.id,
+      subject: 'Hello',
+      bodyHtml: '<p>Content</p>',
+      data: {},
+    }], {
+      ...deps,
+      emailTransport: {
+        read: currentBundle,
+        status: async () => ({
+          source,
+          inheritedSesAvailable: source === 'organization',
+          credentialsConfigured: true,
+          smtpConfigured: false,
+          resendConfigured: false,
+          emailSendingConfigured: true,
+        }),
+      },
+      quotaReader: {
+        read: async () => {
+          fingerprint = 'fp-after';
+          source = 'workspace';
+          await deps.sesSettings.upsert('tenant-1', { ...settings, identityVerifiedAt: null, broadcastsEnabled: false, quotaRefreshedAt: null });
+          return ok({ ratePerSecond: 14, daily: 50_000, sentLast24Hours: 0, inSandbox: false });
+        },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({
+      identityVerifiedAt: null,
+      broadcastsEnabled: false,
+      quotaRefreshedAt: null,
+    });
+  });
 });
 
 describe('smoke-tenant silenced marketing credentials', () => {

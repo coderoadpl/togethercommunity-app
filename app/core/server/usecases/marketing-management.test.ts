@@ -12,7 +12,7 @@ import type {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { TenantSecretRepository } from '../ports.js';
+import type { TenantSecretRepository, TenantSesSettingsRepository, TenantSesVerificationExpectation } from '../ports.js';
 import {
   InMemoryCampaignRepository,
   InMemoryConsentDefinitionRepository,
@@ -536,7 +536,7 @@ describe('marketing management use-cases', () => {
           : null,
       },
     };
-    const baseDeps = {
+    const baseDepsWithoutOrgAccess = {
       settings,
       emailTransport,
       tokens: { nextToken: () => 'webhook_token_123456789012345' },
@@ -544,8 +544,8 @@ describe('marketing management use-cases', () => {
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
-      organizationSenderAccess,
     };
+    const baseDeps = { ...baseDepsWithoutOrgAccess, organizationSenderAccess };
     const baseInput = {
       fromAddress: 'news@tenant.test',
       fromName: 'Tenant',
@@ -564,7 +564,7 @@ describe('marketing management use-cases', () => {
     };
     expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, baseInput, baseDeps))
       .toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(await updateTenantSesMarketingSettings(ctx, baseInput, { ...baseDeps, organizationSenderAccess: undefined }))
+    expect(await updateTenantSesMarketingSettings(ctx, baseInput, baseDepsWithoutOrgAccess))
       .toMatchObject({ ok: false, error: { code: 'forbidden' } });
 
     expect(await updateTenantSesMarketingSettings(ctx, {
@@ -608,9 +608,23 @@ describe('marketing management use-cases', () => {
 
     expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
       ...baseInput,
+      configurationSet: 'together-tenant-1',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
       fromName: 'Updated Display Name',
       footerLegalName: 'Updated Ltd',
     }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromName: 'Updated Display Name', footerLegalName: 'Updated Ltd' } } });
+
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
+      ...baseInput,
+      configurationSet: null,
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
+      ...baseInput,
+      configurationSet: 'together-tenant-1',
+      snsTopicArn: null,
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
 
     expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
       ...baseInput,
@@ -636,5 +650,61 @@ describe('marketing management use-cases', () => {
       fromAddress: 'ceo@holding.example.test',
       identity: 'holding.example.test',
     }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' } } });
+  });
+
+  it('returns configuration_changed when the e-mail source or SES state shifts before persisting sender settings', async () => {
+    const settings = new InMemoryTenantSesSettingsRepository();
+    const capturedExpectations: TenantSesVerificationExpectation[] = [];
+    const guardedSettings: TenantSesSettingsRepository = {
+      findByTenant: (tenantId) => settings.findByTenant(tenantId),
+      findByWebhookToken: (webhookToken) => settings.findByWebhookToken(webhookToken),
+      upsert: (tenantId, value) => settings.upsert(tenantId, value),
+      upsertIfSesStateMatches: async (_tenantId, _value, expected) => {
+        capturedExpectations.push(expected);
+        return null;
+      },
+    };
+    const pool = {
+      usage: async () => ({ sent: 0, reserved: 0 }),
+      reserve: async () => true,
+      settle: async () => undefined,
+      recordCapExemptSend: async () => undefined,
+    };
+    const bundle: EmailTransportBundle = {
+      source: 'workspace',
+      settings: null,
+      secrets: {},
+      sesStateFingerprint: 'fp-before-switch',
+    };
+    const result = await updateTenantSesMarketingSettings(ctx, {
+      fromAddress: 'news@tenant.test',
+      fromName: 'Tenant',
+      identity: 'tenant.test',
+      configurationSet: null,
+      snsTopicArn: null,
+      trackingEnabled: false,
+      autoPauseOnCritical: false,
+      footerLegalName: 'Tenant Ltd',
+      footerAddress: 'Street 1, Warsaw',
+    }, {
+      settings: guardedSettings,
+      emailTransport: {
+        read: async () => bundle,
+        status: async () => emailTransportStatus(bundle),
+      },
+      tokens: { nextToken: () => 'webhook_token_123456789012345' },
+      clock,
+      webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
+      pool,
+      snsDeliveries,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(capturedExpectations).toEqual([{
+      source: 'workspace',
+      sesStateFingerprint: 'fp-before-switch',
+      identity: null,
+      fromAddress: null,
+    }]);
+    expect(await settings.findByTenant('tenant-1')).toBeNull();
   });
 });

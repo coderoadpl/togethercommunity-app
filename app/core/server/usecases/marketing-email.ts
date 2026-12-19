@@ -30,6 +30,7 @@ import {
   ok,
   resolveEmailLanguage,
   reputationWindow,
+  sesVerificationContextMatches,
   tenantSesBroadcastsReady,
   validation,
   type AppError,
@@ -1169,14 +1170,31 @@ export const sendMarketingMessages = async (
       || Date.parse(now) - Date.parse(settings.quotaRefreshedAt) >= 15 * 60 * 1000) {
       const quota = await deps.quotaReader.read(credentials.value);
       if (!quota.ok) return quota;
-      await deps.sesSettings.upsert(tenantId.value, {
-        ...settings,
+      const latest = await deps.emailTransport.read(tenantId.value);
+      if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+      }
+      const refreshed = {
+        ...latest.settings,
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      });
+      };
+      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
+        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
+          source: bundle.source,
+          sesStateFingerprint: bundle.sesStateFingerprint,
+          identity: settings.identity,
+          fromAddress: settings.fromAddress,
+        });
+        if (saved === null) {
+          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+        }
+      } else {
+        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }
     }
   }
   return deps.delivery.run(tenantId.value, (repos) => enqueueMarketingMessagesExecution(ctx, inputs, { ...deps, ...repos }));

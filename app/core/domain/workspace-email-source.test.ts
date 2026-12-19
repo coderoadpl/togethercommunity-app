@@ -7,6 +7,7 @@ import {
   emailTransportResendKey,
   emailTransportSecret,
   emailTransportSesCredentials,
+  emailTransportSesRegion,
   emailTransportSmtpSettings,
   emailTransportStatus,
   organizationEmailTransportUsable,
@@ -190,5 +191,8 @@ describe('email transport bundle', () => {
   it('does not replace a missing selected key with any other transport', () => {
     expect(emailTransportSecret({ source: 'organization', settings: null, secrets: { 'smtp.host': ok('relay.example.test') } }, 'smtp.password'))
       .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(emailTransportSesRegion({ source: 'organization', settings: null, secrets: { 'ses.region': ok(' eu-central-1 ') } })).toBe('eu-central-1');
+    expect(emailTransportSesRegion({ source: 'organization', settings: null, secrets: { 'ses.region': ok('  ') } })).toBeNull();
+    expect(emailTransportSesRegion({ source: 'organization', settings: null, secrets: {} })).toBeNull();
   });
 });

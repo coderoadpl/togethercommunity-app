@@ -345,5 +345,47 @@ describe('effective tenant secret resolver over the database', () => {
       },
     );
     expect(freshWrite?.identityVerifiedAt).toBe('2026-11-15T11:05:00.000Z');
+
+    await database.db.insert(tenants).values({
+      id: 'first-save-guarded',
+      slug: 'first-save-guarded',
+      name: 'First Save Guarded',
+      organizationId: 'org-rotate',
+      createdAt: at,
+    });
+    const beforeFirstSave = await transport.read('first-save-guarded');
+    if (beforeFirstSave.sesStateFingerprint === undefined) throw new Error('Expected initial fingerprint');
+    const firstSaveRow = {
+      ...inheritedAfter,
+      tenantId: 'first-save-guarded',
+      fromAddress: 'news@first.example.test',
+      identity: 'first.example.test',
+      webhookToken: 'first-save-token-123456',
+      configurationSet: null,
+      snsTopicArn: null,
+      identityVerifiedAt: null,
+      broadcastsEnabled: false,
+    };
+    expect(await sesRepo.upsertIfSesStateMatches?.('first-save-guarded', firstSaveRow, {
+      source: 'organization',
+      sesStateFingerprint: beforeFirstSave.sesStateFingerprint,
+      identity: null,
+      fromAddress: null,
+    })).toBeNull();
+    const inserted = await sesRepo.upsertIfSesStateMatches?.('first-save-guarded', firstSaveRow, {
+      source: 'workspace',
+      sesStateFingerprint: beforeFirstSave.sesStateFingerprint,
+      identity: null,
+      fromAddress: null,
+    });
+    expect(inserted?.fromAddress).toBe('news@first.example.test');
+    expect(await sesRepo.upsertIfSesStateMatches?.('first-save-guarded', { ...firstSaveRow, fromName: 'Mismatch' }, {
+      source: 'workspace',
+      sesStateFingerprint: beforeFirstSave.sesStateFingerprint,
+      identity: firstSaveRow.identity,
+      fromAddress: firstSaveRow.fromAddress,
+      configurationSet: 'together-first-save-guarded',
+      snsTopicArn: null,
+    })).toBeNull();
   });
 });

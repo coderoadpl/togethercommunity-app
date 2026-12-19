@@ -124,7 +124,9 @@ const storeVerified = async (
       identity: before.settings?.identity ?? fallbackSettings.identity,
       fromAddress: before.settings?.fromAddress ?? fallbackSettings.fromAddress,
     });
-    return saved === null ? { stored: false, latest: null } : { stored: true, settings: saved };
+    return saved === null
+      ? { stored: false, latest: await deps.settings.findByTenant(tenantId) }
+      : { stored: true, settings: saved };
   }
   return { stored: true, settings: await deps.settings.upsert(tenantId, next) };
 };
@@ -179,6 +181,7 @@ const removeSupersededSubscriptions = async (
 const migrateStaleSubscription = async (
   deps: SesOnboardingDeps,
   input: {
+    bundle: EmailTransportBundle;
     credentials: SesMarketingCredentials;
     tenantId: string;
     settings: TenantSesSettings;
@@ -197,10 +200,12 @@ const migrateStaleSubscription = async (
     deps.logger.warn(`[marketing-ses] subscription migration pending tenant=${input.tenantId}`);
     return ok(input.settings);
   }
-  const current = await store(deps, input.tenantId, input.settings, {
+  const saved = await storeVerified(deps, input.tenantId, input.bundle, input.settings, {
     snsSubscriptionEndpoint: subscription.value.endpoint,
     snsSubscriptionConfirmedAt: deps.clock.nowIso(),
   });
+  if (!saved.stored) return err(configurationChangedError());
+  const current = saved.settings;
   await removeSupersededSubscriptions(
     deps,
     input.credentials,
@@ -230,6 +235,7 @@ export const resubscribeSesWebhookAfterDomainRemoval = async (
   if (!credentials.ok) return credentials;
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId)}/${settings.webhookToken}`;
   const migrated = await migrateStaleSubscription(deps, {
+    bundle,
     credentials: credentials.value,
     tenantId,
     settings,
@@ -295,14 +301,23 @@ export const provisionSesInfrastructure = async (
   const configurationSet = await deps.controlPlane.ensureConfigurationSet(context.value.credentials, current.configurationSet ?? name);
   if (!configurationSet.ok) return configurationSet;
   if (current.configurationSet !== configurationSet.value.name) {
-    current = await store(deps, context.value.tenantId, current, { configurationSet: configurationSet.value.name });
+    const saved = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
+      configurationSet: configurationSet.value.name,
+    });
+    if (!saved.stored) return err(configurationChangedError());
+    current = saved.settings;
   }
   const topic = await deps.controlPlane.ensureTopic(context.value.credentials, name);
   if (!topic.ok) return topic;
   if (current.snsTopicArn !== topic.value.arn) {
-    current = await store(deps, context.value.tenantId, current, { snsTopicArn: topic.value.arn });
+    const saved = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
+      snsTopicArn: topic.value.arn,
+    });
+    if (!saved.stored) return err(configurationChangedError());
+    current = saved.settings;
   }
   const migrated = await migrateStaleSubscription(deps, {
+    bundle: context.value.bundle,
     credentials: context.value.credentials,
     tenantId: context.value.tenantId,
     settings: current,
@@ -317,12 +332,14 @@ export const provisionSesInfrastructure = async (
   });
   if (!subscription.ok) return subscription;
   if (subscription.value.confirmed || staleSesWebhookEndpoint(current, context.value.webhookUrl) === null) {
-    current = await store(deps, context.value.tenantId, current, {
+    const saved = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
       snsSubscriptionEndpoint: subscription.value.endpoint,
       snsSubscriptionConfirmedAt: subscription.value.confirmed
         ? current.snsSubscriptionConfirmedAt ?? deps.clock.nowIso()
         : null,
     });
+    if (!saved.stored) return err(configurationChangedError());
+    current = saved.settings;
   }
   const destination = await deps.controlPlane.ensureEventDestination(context.value.credentials, {
     configurationSet: configurationSet.value.name,
@@ -331,9 +348,11 @@ export const provisionSesInfrastructure = async (
   });
   if (!destination.ok) return destination;
   const transactionalDestination = await ensureTransactionalSesConfiguration(context.value.credentials, current, deps.controlPlane);
-  current = await store(deps, context.value.tenantId, current, {
+  const savedTransactional = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
     identityCheckError: transactionalDestination.ok ? null : transactionalDestination.error.message,
   }, transactionalDestination.ok);
+  if (!savedTransactional.stored) return err(configurationChangedError());
+  current = savedTransactional.settings;
   if (!transactionalDestination.ok) return transactionalDestination;
   let feedbackForwardingDisabled = false;
   if (subscription.value.confirmed) {
@@ -346,13 +365,15 @@ export const provisionSesInfrastructure = async (
   }
   const quota = await deps.controlPlane.readQuota(context.value.credentials);
   if (!quota.ok) return quota;
-  current = await store(deps, context.value.tenantId, current, {
+  const savedQuota = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
     quotaRatePerSec: quota.value.ratePerSecond,
     quotaDaily: quota.value.daily,
     quotaSentLast24Hours: quota.value.sentLast24Hours,
     quotaRefreshedAt: deps.clock.nowIso(),
     inSandbox: quota.value.inSandbox,
   });
+  if (!savedQuota.stored) return err(configurationChangedError());
+  current = savedQuota.settings;
   return ok({
     configurationSet: current.configurationSet ?? configurationSet.value.name,
     topicArn: current.snsTopicArn ?? topic.value.arn,
@@ -386,6 +407,7 @@ export const pollSesOnboarding = async (
   if (current.snsTopicArn !== null) {
     subscriptionWasStale = staleSesWebhookEndpoint(current, context.value.webhookUrl) !== null;
     const migrated = await migrateStaleSubscription(deps, {
+      bundle: context.value.bundle,
       credentials: context.value.credentials,
       tenantId: context.value.tenantId,
       settings: current,
@@ -557,6 +579,7 @@ const checkTenantSesIdentity = async (
   }
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId)}/${settings.webhookToken}`;
   const migrated = await migrateStaleSubscription(deps, {
+    bundle,
     credentials: checkedWith,
     tenantId,
     settings,
@@ -564,6 +587,9 @@ const checkTenantSesIdentity = async (
     webhookUrl,
   });
   if (!migrated.ok) {
+    if (migrated.error.code === 'conflict') {
+      return (await deps.settings.findByTenant(tenantId)) ?? settings;
+    }
     const saved = await storeVerified(deps, tenantId, bundle, settings, {
       ...patch,
       identityCheckError: migrated.error.message,

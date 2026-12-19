@@ -28,8 +28,7 @@ import type {
 
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
-import { sesStateFingerprintOf } from './email-transport-state.js';
-import { parseSesSettings } from './marketing-repositories.js';
+import { parseSesSettings, sesStateFingerprintOf } from './marketing-repositories.js';
 import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets, tenantSesSettings } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 

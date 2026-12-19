@@ -15,6 +15,10 @@ import {
 } from '#core/domain/index.js';
 
 export {
+  invoicingSourceChangeSchema,
+  organizationWorkspaceInvoicingSourceInputSchema,
+  workspaceInvoicingSourceInputSchema,
+  workspaceInvoicingSourceSchema,
   organizationWorkspacePaymentSourceInputSchema,
   organizationWorkspaceShippingSourceInputSchema,
   shippingSourceChangeSchema,
@@ -35,6 +39,8 @@ export {
   updateOrganizationInputSchema,
 } from '#core/domain/index.js';
 export type {
+  OrganizationWorkspaceInvoicingSourceInput,
+  WorkspaceInvoicingSourceInput,
   OrganizationWorkspacePaymentSourceInput,
   OrganizationWorkspaceShippingSourceInput,
   WorkspaceShippingSourceInput,
@@ -66,9 +72,12 @@ export const ORGANIZATION_ROUTES = {
   organizationWorkspaceUnlink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/unlink' },
   organizationWorkspaceSources: { method: 'GET', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
   organizationWorkspaceSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
+  organizationWorkspaceInvoicingSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing' },
   tenantOrganizationUnlink: { method: 'POST', path: '/api/tenant/organization/unlink' },
   tenantConfigSources: { method: 'GET', path: '/api/tenant/config-sources' },
   tenantConfigSourceSet: { method: 'POST', path: '/api/tenant/config-sources' },
+  tenantInvoicingSource: { method: 'GET', path: '/api/tenant/config-sources/invoicing' },
+  tenantInvoicingSourceSet: { method: 'POST', path: '/api/tenant/config-sources/invoicing' },
   organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeStatus: { method: 'GET', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeRemove: { method: 'DELETE', path: '/api/organizations/:organizationId/stripe/:mode' },

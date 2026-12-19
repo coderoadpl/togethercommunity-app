@@ -1,29 +1,66 @@
 import { and, eq, lt, lte, sql } from 'drizzle-orm';
 
-import { ok } from '#core/domain/index.js';
+import { appError, err, ksefInvoiceNumber, ok, type AppError, type Result } from '#core/domain/index.js';
 
-import type {
-  FiscalArtifactRepository,
-  KsefNumberRepository,
-  KsefSubmissionJobRepository,
+import {
+  organizationSuspendedError,
+  type FiscalArtifactRepository,
+  type KsefNumberRepository,
+  type KsefSubmissionJobRepository,
 } from '#core/server/index.js';
 
+import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { uniqueViolation } from './pg-errors.js';
+import { organizations } from './organization-schema.js';
 import {
   fiscalArtifacts,
+  ksefInvoiceSeries,
   ksefNumberAllocations,
   ksefNumberSequences,
   ksefSubmissionJobs,
+  tenantConfigSources,
   tenants,
   orders,
 } from './app-schema.js';
+
+export const lockWorkspaceInvoicing = (tx: Db, tenantId: string, lock: 'exclusive' | 'shared'): Promise<boolean> =>
+  boundedAdvisoryLock(tx, `workspace-invoicing:${tenantId}`, { lockWaitMs: lockWaitMs(), lockWaitAfterMs: null }, lock);
+
+const invoicingChanged = (): Result<never, AppError> =>
+  err(appError('conflict', 'The invoicing configuration changed; retry the operation', { reason: 'configuration_changed' }));
+
+const currentNumbering = async (tx: Db, tenantId: string) => {
+  const [row] = await tx.select({
+    source: tenantConfigSources.source,
+    series: ksefInvoiceSeries.series,
+    organizationStatus: organizations.status,
+  }).from(tenants)
+    .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'invoicing')))
+    .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
+    .leftJoin(ksefInvoiceSeries, eq(ksefInvoiceSeries.tenantId, tenants.id))
+    .where(eq(tenants.id, tenantId));
+  return {
+    source: row?.source ?? 'workspace',
+    series: row?.series ?? null,
+    organizationStatus: row?.organizationStatus ?? null,
+  };
+};
 
 export const createKsefNumberRepository = (db: Db): KsefNumberRepository => ({
   allocate: async (tenantId, input) => {
     return db.transaction(async (tx) => {
       await tx.select({ id: orders.id }).from(orders)
         .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
+      if (!await lockWorkspaceInvoicing(tx, tenantId, 'shared')) return invoicingChanged();
+      const numbering = await currentNumbering(tx, tenantId);
+      if (numbering.source === 'organization' && numbering.organizationStatus === 'suspended') {
+        return err(organizationSuspendedError());
+      }
+      if (numbering.source !== input.source || (numbering.source === 'organization' && (numbering.series === null || numbering.organizationStatus !== 'active'))) {
+        return invoicingChanged();
+      }
+      const series = numbering.series;
       const invoiceType = input.environment === 'test' ? `${input.invoiceType}_TEST` as const : input.invoiceType;
       const existing = (
         await tx
@@ -63,7 +100,7 @@ export const createKsefNumberRepository = (db: Db): KsefNumberRepository => ({
           .returning({ allocated: sql<number>`${ksefNumberSequences.nextValue} - 1` })
       )[0];
       if (row === undefined) throw new Error('KSeF number sequence allocation failed');
-      const p2 = `FV/${String(input.year)}/${String(row.allocated).padStart(6, '0')}`;
+      const p2 = ksefInvoiceNumber({ series, year: input.year, sequence: row.allocated });
       await tx.insert(ksefNumberAllocations).values({
         id: `${sequenceId}:${String(row.allocated)}`,
         tenantId,

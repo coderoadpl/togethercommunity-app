@@ -35,7 +35,16 @@ export const dispatchAutoInvoiceJobs = async (
     try {
       const order = await deps.orderDetails.findById(job.tenantId, job.orderId);
       if (order === null) throw new Error(`Automatic invoice order ${job.orderId} was not found`);
-      await issueAutoInvoiceOnPayment(job.tenantId, order, deps);
+      const outcome = await issueAutoInvoiceOnPayment(job.tenantId, order, deps);
+      if (outcome.status === 'retry') {
+        await deps.jobs.reschedule(job.tenantId, job.id, {
+          nextAttemptAt: retryAt(now, job.attempts),
+          error: outcome.reason,
+        });
+        processedCount += 1;
+        orderId = job.orderId;
+        continue;
+      }
       await deps.jobs.complete(job.tenantId, job.id);
     } catch (cause) {
       const message = safeErrorMessage(cause);

@@ -172,7 +172,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
-import { createStripeWebhookSourceFake, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceInvoicingConfigReader, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fakes.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
@@ -296,7 +296,15 @@ const deps = (input: {
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
+    workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
     workspaceShippingSources: unlinkedWorkspaceShippingSources,
+    configSources: {
+      ...workspaceOnlyConfigSources,
+      readInvoicing: (tenantId) => workspaceInvoicingConfigReader({
+        tenants: { findSettings: (id) => appDeps.tenants.findSettings(id) },
+        tenantSecrets: { findByKey: (id, key) => appDeps.tenantSecrets.findByKey(id, key) },
+      }).readInvoicing(tenantId),
+    },
     stripeWebhookSource: createStripeWebhookSourceFake(() => appDeps),
     telemetry: { recordAppError: vi.fn() },
     auth: {
@@ -3623,6 +3631,24 @@ describe('KSeF invoice preview', () => {
     const configured = ksefDeps(vi.fn(async () => ok({ processed: false, invoiceId: null, processedCount: 0 })));
     configured.environment = 'production';
     const allocate = vi.fn(async () => ok({ p2: fiscalNumber, sequence: 1 }));
+    const secretCrypto: AppDeps['secretCrypto'] = {
+      encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }),
+      decrypt: ({ ciphertext }) => ok(ciphertext),
+    };
+    const readInvoicing = vi.fn<AppDeps['configSources']['readInvoicing']>(async () => ({
+      source: 'workspace',
+      organizationStatus: null,
+      workspaceSettings: settings,
+      organizationSettings: null,
+      secrets: options.credentialsMissing
+        ? {}
+        : {
+            'ksef.token': secretCrypto.encrypt(credentialMaterial.token),
+            'ksef.contextNip': secretCrypto.encrypt('5555555555'),
+            'ksef.test.token': secretCrypto.encrypt(credentialMaterial.token),
+            'ksef.test.contextNip': secretCrypto.encrypt('5555555555'),
+          },
+    }));
     const resolve = vi.fn<NonNullable<AppDeps['ksef']>['credentials']['resolve']>(async (tenantId, mode = 'live') => options.credentialsMissing
       ? err(integrationNotConfigured('KSeF credentials are missing'))
       : ok({ tenantId, credentialSlot: mode, contextNip: '5555555555', ...credentialMaterial }));
@@ -3660,6 +3686,8 @@ describe('KSeF invoice preview', () => {
     const app = scopedApp(scope, { overrides: {
       clock: { nowIso: () => '2026-12-31T23:30:00.000Z' }, orderDetails: { findById },
       tenants: { ...base.tenants, findSettings: async () => settings },
+      secretCrypto,
+      configSources: { ...workspaceOnlyConfigSources, readInvoicing },
       invoices: repository, auditEvents: { ...base.auditEvents, record: recordAudit },
       invoicing: { issueInvoice: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadInvoice: forbiddenCall, testConnection: forbiddenCall },
       payment: { test: forbiddenCall, createCheckoutSession: forbiddenCall, expireCheckoutSession: forbiddenCall, cancelSubscription: forbiddenCall, verifyWebhookEvent: forbiddenCall },
@@ -3680,7 +3708,7 @@ describe('KSeF invoice preview', () => {
         expect(effect).not.toHaveBeenCalled();
       }
     };
-    return { request, preview, records, create, save, allocate, findById, readRecords, resolve, noInvoiceEffects, lock };
+    return { request, preview, records, create, save, allocate, findById, readRecords, readInvoicing, resolve, noInvoiceEffects, lock };
   };
   const tag = (xml: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(xml)?.[1];
   const cents = (xml: string, name: string) => Math.round(Number(tag(xml, name)) * 100);
@@ -3697,7 +3725,7 @@ describe('KSeF invoice preview', () => {
     expect(h.lock).toHaveBeenCalledOnce();
     h.create.mockClear();
     h.lock.mockClear();
-    h.resolve.mockClear();
+    h.readInvoicing.mockClear();
     const { xml, summary, structural, xsdValid, xsdErrors } = await h.preview();
     expect(xml).toBe(before.xml);
     expect({ structural, xsdValid, xsdErrors }).toEqual({ structural: { ok: true, errors: [] }, xsdValid: true, xsdErrors: [] });
@@ -3742,8 +3770,8 @@ describe('KSeF invoice preview', () => {
     expect(source).not.toContain('ksef.mf.gov.pl');
     expect(h.records).toEqual(held);
     h.noInvoiceEffects();
-    expect(h.resolve).toHaveBeenCalledTimes(2);
-    expect(h.resolve).toHaveBeenCalledWith(acme.id, 'live');
+    expect(h.readInvoicing).toHaveBeenCalledTimes(2);
+    expect(h.readInvoicing).toHaveBeenCalledWith(acme.id);
     expect(h.readRecords).toHaveBeenCalledWith(acme.id, order.id);
 
     expect((await h.request(API_PATHS.invoiceSend, 'POST')).status).toBe(200);
@@ -3768,7 +3796,7 @@ describe('KSeF invoice preview', () => {
       expect(summary.positions).toMatchObject([{ vatRate: 'exempt', vatCents: 0 }]);
       expect(tag(xml, 'P_12')).toBe('zw');
       h.noInvoiceEffects();
-      expect(h.resolve).toHaveBeenCalledWith(acme.id, 'test');
+      expect(h.readInvoicing).toHaveBeenCalledWith(acme.id);
       expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
       expect(h.save.mock.calls[0]?.[3].content).toBe(xml.replace(`<P_2>${placeholder}</P_2>`, `<P_2>${fiscalNumber}</P_2>`));
     },
@@ -3795,7 +3823,7 @@ describe('KSeF invoice preview', () => {
       expect(body).not.toContain(`"${key}"`);
       expect(body).not.toContain(value);
     }
-    expect(h.resolve).toHaveBeenCalledOnce();
+    expect(h.readInvoicing).toHaveBeenCalledOnce();
   });
 
   it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('restricts %s to staff in the order workspace', async (route) => {
@@ -9922,6 +9950,13 @@ describe('checkout consent ordering', () => {
       },
       devEndpoints: { simulatedPayments: false, exposeMagicLinks: false },
     } satisfies AppDeps;
+    webhookDeps.configSources = {
+      ...webhookDeps.configSources,
+      readInvoicing: (tenantId) => workspaceInvoicingConfigReader({
+        tenants: { findSettings: (id) => webhookDeps.tenants.findSettings(id) },
+        tenantSecrets: { findByKey: (id, key) => webhookDeps.tenantSecrets.findByKey(id, key) },
+      }).readInvoicing(tenantId),
+    };
     webhookDeps.paymentTransaction = {
       run: async (operation) => base.paymentTransaction.run((transaction) => operation({
         ...transaction,
@@ -9978,6 +10013,7 @@ describe('checkout consent ordering', () => {
       tenants: webhookDeps.tenants,
       tenantSecrets: webhookDeps.tenantSecrets,
       secretCrypto: webhookDeps.secretCrypto,
+      configSources: webhookDeps.configSources,
       ids: webhookDeps.ids,
       clock: webhookDeps.clock,
       ...(webhookDeps.ksef === undefined ? {} : { ksef: webhookDeps.ksef }),

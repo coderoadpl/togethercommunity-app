@@ -28,7 +28,6 @@ const READER_RULES: Readonly<Record<string, ReaderRule>> = {
 };
 
 const PAYMENT_SOURCE = 'the workspace rule of a payment reader, applied only while the payment source reader answers the workspace';
-const O10 = 'O10 moves the invoicing readers to the effective seam';
 const O15 = 'O15 moves the telemetry readers to the effective seam';
 const WORKSPACE_ONLY = 'reads only per-workspace values on purpose';
 
@@ -53,15 +52,12 @@ const ALLOWED_DIRECT_READERS: Readonly<Record<string, { calls: number; reason: s
   },
   'core/server/usecases/tenant-setup-readiness.ts tenantSecrets.listByTenant': {
     calls: 1,
-    reason: `${PAYMENT_SOURCE}; O10 moves the remaining invoicing setup inputs`,
+    reason: PAYMENT_SOURCE,
   },
-  'core/server/usecases/invoices.ts tenantSecrets.findByKey': { calls: 2, reason: O10 },
   'core/server/usecases/deep-health.ts tenantSecrets.listByTenant': {
     calls: 1,
     reason: `${WORKSPACE_ONLY}: the decryption integrity probe checks every stored workspace row, not effective transport readiness`,
   },
-  'core/server/usecases/invoices.ts tenants.findSettings': { calls: 4, reason: O10 },
-  'core/server/usecases/tenant-setup-readiness.ts tenants.findSettings': { calls: 1, reason: O10 },
   'core/server/usecases/marketing-email.ts sesSettings.findByTenant': { calls: 1, reason: `${WORKSPACE_ONLY}: applyVerifiedSesEvent checks the tenant topic and tracking preference inside the inbox transaction, independently of outbound credentials` },
 };
 
@@ -106,8 +102,8 @@ const readRuntimeSources = (): Map<string, string> => new Map(runtimeRoots.flatM
 
 describe('direct readers of inheritable configuration', () => {
   it('pins the remaining workspace reader inventory', () => {
-    expect(Object.keys(ALLOWED_DIRECT_READERS)).toHaveLength(15);
-    expect(Object.values(ALLOWED_DIRECT_READERS).reduce((sum, entry) => sum + entry.calls, 0)).toBe(24);
+    expect(Object.keys(ALLOWED_DIRECT_READERS)).toHaveLength(12);
+    expect(Object.values(ALLOWED_DIRECT_READERS).reduce((sum, entry) => sum + entry.calls, 0)).toBe(17);
   });
 
   it('lists every runtime reader that bypasses the effective configuration seam', () => {

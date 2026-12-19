@@ -269,14 +269,15 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       if (key === undefined) continue;
       secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag };
     }
+    const invoiceVatRatePercent: 5 | 8 | 23 | null =
+      first.invoiceVatRatePercent === 5 || first.invoiceVatRatePercent === 8 || first.invoiceVatRatePercent === 23
+        ? first.invoiceVatRatePercent
+        : null;
     const workspaceSettings = {
       autoIssueInvoices: first.autoIssueInvoices,
       autoIssueInvoiceScope: first.autoIssueInvoiceScope,
       invoiceVatMode: first.invoiceVatMode === 'rate' || first.invoiceVatMode === 'exempt' ? first.invoiceVatMode : null,
-      invoiceVatRatePercent:
-        first.invoiceVatRatePercent === 5 || first.invoiceVatRatePercent === 8 || first.invoiceVatRatePercent === 23
-          ? first.invoiceVatRatePercent
-          : null,
+      invoiceVatRatePercent,
       invoiceExemptionBasisKind:
         first.invoiceExemptionBasisKind === 'art_113_1'
         || first.invoiceExemptionBasisKind === 'art_113_9'

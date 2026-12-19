@@ -1343,7 +1343,7 @@ export const tenantConfigSources = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
     configGroup: text('config_group', {
-      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier'],
+      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka'],
     }).notNull(),
     source: text('source', { enum: ['organization'] }).notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -1353,7 +1353,7 @@ export const tenantConfigSources = pgTable(
     primaryKey({ columns: [table.tenantId, table.configGroup] }),
     check(
       'tenant_config_sources_config_group_check',
-      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier')`,
+      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka')`,
     ),
     check('tenant_config_sources_source_check', sql`${table.source} = 'organization'`),
   ],

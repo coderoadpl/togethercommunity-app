@@ -196,5 +196,6 @@
   "0194_sign_in_clients.sql": "alone",
   "0195_order_billing_correction.sql": "additive-safe",
   "0196_dns_domain_verification.sql": "unknown-needs-review",
-  "0197_ksef_invoice_series.sql": "alone"
+  "0197_ksef_invoice_series.sql": "alone",
+  "0198_organization_furgonetka.sql": "window"
 }

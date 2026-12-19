@@ -128,7 +128,9 @@ describe('effective tenant secret resolver over the database', () => {
           ? err(notFound('Inherited SES is not available'))
           : key === 'shipx.organizationId' || key === 'shipx.token'
             ? err(notFound('Inherited single-connection ShipX secret is not available'))
-            : ok(plaintext('org-full', key));
+            : key.startsWith('furgonetka.')
+              ? err(notFound('Inherited Furgonetka secret is not available'))
+              : ok(plaintext('org-full', key));
       expect({ key, result: await effective.resolve('akademia', key) }).toEqual({ key, result: expected });
     }
     expect(await effective.resolve('akademia', 'stripe.webhookSecret')).toEqual(ok('akademia:stripe.webhookSecret'));

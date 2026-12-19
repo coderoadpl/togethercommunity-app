@@ -280,8 +280,10 @@ decides whether that failure pages.
 
 ## Post-deploy remote smoke
 
-`.github/workflows/prod-smoke.yml` runs on a `deployment_status` event with
-state `success` and environment `Production`, and on `workflow_dispatch`. A
+`.github/workflows/prod-smoke.yml` runs on manual `workflow_dispatch` — the
+supported Kubernetes path, passing the full 40-character `expected_sha` — and
+also listens to `deployment_status` with state `success` and environment
+`Production` if an external delivery step publishes a GitHub deployment status. A
 `deployment_status` run smokes the tenant smoke host
 `https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
 `base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
@@ -403,20 +405,29 @@ synthetic demo tenant instead of the deployment that matters.
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
+| `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
+| `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
 
-Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
+On Kubernetes deployments, trigger `prod-smoke.yml` via manual
+`workflow_dispatch` with the full 40-character `expected_sha`; its
+`deployment_status` trigger fires only if an external delivery step publishes a
+GitHub `Production` deployment status. Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
 the route rebuilds `tenant-acme` only, and wiping it would serve no run that
 checks something else.
 
 ## Main watchdog
 
-`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
-records without delivering its push event: no workflow starts, so `ci` never
-creates the release tag, and the hosting provider builds nothing while
-production keeps serving the previous release. It runs every ten minutes (at
-minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
-install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+`.github/workflows/main-watchdog.yml` checks whether the head of `main` has a
+`ci` push run and whether production health reports that commit. It detects a
+missing CI push event and a production SHA mismatch. It does not inspect Vercel
+builds, signed releases or cluster manifest digests directly, so an unpublished
+release or unapplied digest update shows up only as a SHA mismatch from 30
+minutes after the commit. Production delivery follows the
+[signed release workflow](promotion.md#runbook); the watchdog does not
+perform it. It runs every ten minutes (at minutes 7, 17, … 57) and on
+`workflow_dispatch`, on plain Node without an install
+(`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
 manual run from another ref that carries this workflow unchanged does nothing.
 The condition is read from the dispatched ref's own copy of the workflow, so it
 is a guard against accidents, not against a ref that edits it.
@@ -431,12 +442,12 @@ only in the reason text:
 
 The health endpoint's commit is the only deployment evidence. The `Production`
 deployment records for the head are read as one list only to say in the reason
-how many exist; a record never passes the part. Every `main` commit is built
-(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
-30 minutes cover the build's own wait of up to 20 minutes for a parallel build
-(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
-ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
-merge.
+how many exist; a record never passes the part, and an empty list never fails it
+when health reports the expected SHA. The script applies its fixed 30-minute
+grace to every head of `main`, regardless of owner release timing. It does not
+inspect hosting builds, image signatures or cluster manifests. With the
+ten-minute schedule a measured SHA mismatch is reported 30 to 40 minutes after
+the commit; this is not a guarantee that an owner-controlled release has run.
 
 Each run ends in one outcome:
 
@@ -603,10 +614,15 @@ wipes them again.
 
 ### The scheduler check on a non-production deployment
 
-Vercel cron jobs (`app/vercel.json`) fire against the production deployment only,
-so no scheduler run ever starts on staging or a preview. `scheduler-freshness`
-therefore reports `skipped` with `scheduler runs only on production` on every
-non-production deployment instead of ageing out into a failure. The check stays
+Kubernetes production scheduling follows the
+[Kubernetes scheduled-endpoint contract](kubernetes.md#scheduled-endpoints):
+the packaged Kubernetes app configuration disables in-process tickers and the
+packaged Kubernetes production manifests suspend CronJobs until operator activation.
+Vercel's `app/vercel.json` is not evidence that Kubernetes production
+scheduling is active, and non-production serverless deployments run without
+production cron invocations. `scheduler-freshness` reports `skipped`
+with `scheduler runs only on production` on every non-production deployment
+instead of ageing out into a failure. The check stays
 `ok`, measures no subject, and carries its reason in the report; only production
 compares the last run's age against the two-hour ceiling.
 

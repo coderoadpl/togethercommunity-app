@@ -212,6 +212,18 @@ describe('K3s release workflows', () => {
     expect(publish?.run).not.toContain('app/package.json');
   });
 
+  it('publishes, signs and verifies the backup runner with the release identity', () => {
+    const { jobs: { publish } } = releaseWorkflowSchema.extend({
+      jobs: z.object({ publish: workflowJobSchema.extend({ env: z.record(z.string()) }) }),
+    }).parse(manifest(repo, '.github/workflows/release-production.yml'));
+    expect(publish.env['BACKUP_IMAGE']).toBe('ghcr.io/coderoadpl/togethercommunity-app-backup');
+    const run = publish.steps.find((step) => step.name === 'Publish and sign by digest')?.run ?? '';
+    expect(run).toContain('docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push');
+    expect(run).toMatch(/--build-arg "APP_VERSION=\$APP_VERSION" --build-arg "APP_COMMIT_SHA=\$GITHUB_SHA" app\n/u);
+    expect(run.indexOf('cosign sign --yes "$BACKUP_IMAGE@$backup"')).toBeGreaterThan(run.indexOf('backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")'));
+    expect(run).toMatch(/for artifact in [^\n]*"\$BACKUP_IMAGE@\$backup"[^\n]*; do\n\s*cosign verify --certificate-identity "\$SIGNER"/u);
+  });
+
   it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
     const workflow = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
     const input = workflow.on.workflow_dispatch.inputs.edge_mode;

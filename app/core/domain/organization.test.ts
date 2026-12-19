@@ -55,11 +55,6 @@ describe('organization secret allow-list', () => {
       'analyticsMetaCapiAccessToken',
       'bunny.apiKey',
       'bunny.securityKey',
-      'furgonetka.production.clientId',
-      'furgonetka.production.clientSecret',
-      'furgonetka.sandbox.clientId',
-      'furgonetka.sandbox.clientSecret',
-
       's3.accessKeyId',
       's3.configuration',
       's3.secretAccessKey',
@@ -79,7 +74,19 @@ describe('organization secret allow-list', () => {
   });
 
   it('keeps the dedicated-flow keys out of the generic setter', () => {
-    for (const key of ['stripe.restrictedKey', 'stripe.testRestrictedKey', 'telemetry.mongodb', 'shipx.organizationId', 'shipx.token', 'stripe.webhookSecret', 's3.accessKeyId']) {
+    for (const key of [
+      'stripe.restrictedKey',
+      'stripe.testRestrictedKey',
+      'telemetry.mongodb',
+      'shipx.organizationId',
+      'shipx.token',
+      'furgonetka.sandbox.clientId',
+      'furgonetka.sandbox.clientSecret',
+      'furgonetka.production.clientId',
+      'furgonetka.production.clientSecret',
+      'stripe.webhookSecret',
+      's3.accessKeyId',
+    ]) {
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 'value-1234' }).success, key).toBe(false);
     }
     expect(setOrganizationSecretInputSchema.parse({ key: 'smtp.password', value: ' value-1234 ' })).toEqual({ key: 'smtp.password', value: 'value-1234' });
@@ -111,8 +118,8 @@ describe('organization settings input', () => {
       .toEqual({ invoicingProvider: null, shipxEnvironment: 'production' });
   });
 
-  it('knows exactly the six inheritable configuration groups', () => {
-    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier']);
+  it('knows exactly the seven inheritable configuration groups', () => {
+    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka']);
     for (const group of ['branding', 'vat', 'storage', 'analytics']) expect(configGroupSchema.safeParse(group).success, group).toBe(false);
   });
 
@@ -144,10 +151,10 @@ describe('configuration group policy', () => {
     'shipx.sandbox.token': 'shipping_carrier',
     'shipx.production.organizationId': 'shipping_carrier',
     'shipx.production.token': 'shipping_carrier',
-    'furgonetka.production.clientId': 'workspace',
-    'furgonetka.production.clientSecret': 'workspace',
-    'furgonetka.sandbox.clientId': 'workspace',
-    'furgonetka.sandbox.clientSecret': 'workspace',
+    'furgonetka.production.clientId': 'shipping_furgonetka',
+    'furgonetka.production.clientSecret': 'shipping_furgonetka',
+    'furgonetka.sandbox.clientId': 'shipping_furgonetka',
+    'furgonetka.sandbox.clientSecret': 'shipping_furgonetka',
 
     'telemetry.mongodb': 'telemetry',
     'ses.accessKeyId': 'email_transport',

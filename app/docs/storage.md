@@ -184,8 +184,10 @@ read the bucket's versioning status; check it with the provider when you
 configure the bucket.
 
 The minute sweep has a budget of 10 seconds of its own. The cron route runs it
-after e-mail and refund dispatch with an end 50 seconds after the tick
-started, 10 seconds before the 60-second function limit, and does not start it
+after e-mail and refund dispatch with a fixed server-side deadline 50 seconds
+after the tick started (`CRON_FUNCTION_LIMIT_MS` minus 10 s; Kubernetes
+`CronJob`s invoke the Node server with a 90-second HTTP timeout and
+`activeDeadlineSeconds: 150`), and does not start it
 at all when the dispatch before it already reached that end. The Node ticker
 starts it before the dispatch and awaits it beside the dispatch, and its tick
 ends when both are done. It starts no
@@ -212,8 +214,8 @@ upload record that still owns its upload object and its destination). The row's
 lock wait gets what is left minus those seconds, and each delete, the lookup of
 the storage endpoint included, gets at most 10 seconds and what is left minus 1
 second for each delete still to come in that row, so the sweep's lock waits and
-storage requests end by its end; the 10 seconds before the function limit are
-for its database statements and the answer. It serves workspaces, and inside a
+storage requests end by its end; the remaining 10 seconds of the server-side
+budget (`CRON_FUNCTION_LIMIT_MS`) are for its database statements and the answer. It serves workspaces, and inside a
 workspace one queue of upload and copy records, staged files and owed deletions
 (an owed deletion with a not-before time only once that time passed), longest
 waiting first, by the time of a row's last failed delete or else its creation;
@@ -310,9 +312,11 @@ the mixed OPF vocabulary. Use the original stored EPUB when strict conformance
 is required. Only metadata changes; there are no visible marks, DRM, limits,
 or notifications. A determined user can remove the metadata.
 
-`PERSONALISATION_MAX_BYTES` defaults to 20 MiB for the Node server. The Vercel
-entry point hard-clamps the effective ceiling to 4 MiB, even when configuration
-requests more, to stay below the [4.5 MB Function response limit](https://vercel.com/docs/functions/limitations#request-body-size).
+`PERSONALISATION_MAX_BYTES` defaults to 20 MiB for the Node server; the
+Kubernetes base manifest (`deploy/k8s/base/together/app/kustomization.yaml`)
+sets `PERSONALISATION_MAX_BYTES=4194304` (4 MiB). The legacy Vercel entry point
+(`entry.vercel.ts`) hard-clamps the effective ceiling to 4 MiB, even when
+configuration requests more, to stay below the [4.5 MB Function response limit](https://vercel.com/docs/functions/limitations#request-body-size).
 The clamp applies to recorded size, storage reads and final personalised output,
 so oversized copies use the signed-link fallback before any response is committed.
 The staff product editor shows a note on a file above the configured ceiling,
@@ -385,9 +389,10 @@ Do not put names or email addresses into the file metadata.
 
 The node-postgres pool expires idle connections after 30 seconds, enables TCP
 keepalive, limits connection attempts to 10 seconds, and allows the process to
-exit while connections are idle. Neon can close idle connections while a
-serverless function remains warm, leaving a dead connection available for reuse.
+exit while connections are idle. PostgreSQL servers, connection poolers, or
+network intermediaries can close idle connections while the process remains
+running, leaving a dead connection available for reuse.
 The pool removes and closes a failed idle client before emitting its error;
 the registered error listener logs the failure so it cannot become an unhandled
 pool error that crashes the process. The listener does not release the client
-again. These settings do not affect the neon-http driver.
+again. These settings do not affect the legacy `neon-http` driver.

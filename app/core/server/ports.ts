@@ -4,6 +4,7 @@ import type { EmailTransportBundle, EmailTransportKey, EmailTransportSource, Ema
 import type { InvoicingSecretKey, InvoicingSource } from '../domain/workspace-invoicing-source.js';
 import type { ShipxCourierSendingMethod, ShipxEnvironment, ShipxLockerSendingMethod, ShipxSender } from '../domain/shipx.js';
 import type { ShippingSourceChoice } from '../domain/workspace-shipping-source.js';
+import type { FurgonetkaSourceChoice } from '../domain/workspace-furgonetka-source.js';
 
 import type {
   OrganizationStripeEndpoint,
@@ -3635,6 +3636,26 @@ export interface WorkspaceShippingSourceChange {
 
 export interface WorkspaceShippingSourceRepository {
   change(tenantId: string, input: WorkspaceShippingSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceShippingSourceRefusal>;
+}
+
+export type WorkspaceFurgonetkaSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'organization_furgonetka_unconfigured' }
+  | OrganizationSuspended;
+
+export interface WorkspaceFurgonetkaSourceChange {
+  organizationId: string | null;
+  source: FurgonetkaSourceChoice;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+}
+
+export interface WorkspaceFurgonetkaSourceRepository {
+  change(tenantId: string, input: WorkspaceFurgonetkaSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceFurgonetkaSourceRefusal>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;

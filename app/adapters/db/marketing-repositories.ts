@@ -53,6 +53,7 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { readSesVerificationState } from './email-transport-state.js';
 import { isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
@@ -771,6 +772,23 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
     if (row === undefined) throw new Error('SES settings upsert returned no row');
     return parseSesSettings(row);
   },
+  upsertIfSesStateMatches: async (tenantId, settings, expected) => db.transaction(async (tx) => {
+    const [locked] = await tx.select({
+      fromAddress: tenantSesSettings.fromAddress,
+      identity: tenantSesSettings.identity,
+    }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
+    if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
+      return null;
+    }
+    const current = await readSesVerificationState(tx, tenantId);
+    if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
+      return null;
+    }
+    const parsed = tenantSesSettingsSchema.parse({ ...settings, tenantId });
+    const [row] = await tx.update(tenantSesSettings).set(parsed)
+      .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
+    return row === undefined ? null : parseSesSettings(row);
+  }),
 });
 
 export const createSnsWebhookDeliveryRepository = (db: Db): SnsWebhookDeliveryRepository => ({

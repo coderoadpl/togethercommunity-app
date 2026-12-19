@@ -4,14 +4,18 @@ import { appError, integrationUnavailable } from './errors.js';
 import { tenantSesSettingsSchema } from './marketing-email.js';
 import {
   EMAIL_TRANSPORT_KEYS,
+  emailTransportResendKey,
   emailTransportSecret,
   emailTransportSesCredentials,
+  emailTransportSmtpSettings,
   emailTransportStatus,
   organizationEmailTransportUsable,
+  parseSnsTopicArn,
   sesIdentitiesOverlap,
   sesSenderCoveredByIdentity,
   sesTenantResourceName,
   sesTenantResourcesOwned,
+  sesVerificationContextMatches,
   type EmailTransportBundle,
 } from './workspace-email-source.js';
 
@@ -105,13 +109,74 @@ describe('email transport bundle', () => {
     expect(organizationEmailTransportUsable({ source: 'workspace', settings, secrets: smtp })).toBe(false);
   });
 
+  it('blocks inherited SMTP and Resend when a sibling workspace claimed the sender identity', () => {
+    const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
+    const secrets = { ...smtp, 'resend.apiKey': ok('re_org_key') };
+    const base: EmailTransportBundle = {
+      source: 'organization',
+      settings: { ...settings, fromAddress: 'sender@example.test', identity: 'unrelated.example' },
+      secrets,
+      claimedSenderIdentities: [],
+    };
+    expect(emailTransportSmtpSettings(base)).not.toBeNull();
+    expect(emailTransportResendKey(base)).toBe('re_org_key');
+    for (const blocked of [
+      { ...base, claimedSenderIdentities: ['example.test'] },
+      { ...base, claimedSenderIdentities: ['sender@example.test'] },
+      { ...base, settings: { ...settings, fromAddress: 'sender@mail.example.test', identity: 'unrelated.example' }, claimedSenderIdentities: ['example.test'] },
+    ]) {
+      expect(emailTransportSmtpSettings(blocked)).toBeNull();
+      expect(emailTransportResendKey(blocked)).toBeNull();
+      expect(emailTransportStatus(blocked)).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    }
+    for (const allowed of [
+      { ...base, claimedSenderIdentities: ['other.example'] },
+      { ...base, claimedSenderIdentities: ['other@example.test'] },
+      { ...base, source: 'workspace' as const, claimedSenderIdentities: ['example.test'] },
+    ]) {
+      expect(emailTransportSmtpSettings(allowed)).not.toBeNull();
+      expect(emailTransportResendKey(allowed)).toBe('re_org_key');
+    }
+  });
+
+  it('matches SES verification context only while source, fingerprint, credentials and sender stay intact', () => {
+    const ses = { 'ses.accessKeyId': ok('access'), 'ses.secretAccessKey': ok('secret'), 'ses.region': ok('eu-central-1') };
+    const before: EmailTransportBundle = {
+      source: 'organization',
+      settings,
+      secrets: ses,
+      claimedSenderIdentities: [],
+      sesStateFingerprint: 'fp-1',
+    };
+    expect(sesVerificationContextMatches(before, { ...before })).toBe(true);
+    expect(sesVerificationContextMatches(before, { ...before, source: 'workspace' })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, sesStateFingerprint: 'fp-2' })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, secrets: { ...ses, 'ses.secretAccessKey': ok('rotated') } })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, settings: { ...settings, identity: 'other.example' } })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, settings: { ...settings, fromAddress: 'other@example.test' } })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, claimedSenderIdentities: ['example.test'] })).toBe(false);
+  });
+
   it('accepts only the SES resources named for the workspace', () => {
     const name = sesTenantResourceName('tenant-1');
     expect(name).toBe('together-tenant-1');
-    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: null })).toBe(true);
-    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: name, snsTopicArn: `arn:aws:sns:eu-central-1:123456789012:${name}` })).toBe(true);
-    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: 'together-tenant-2', snsTopicArn: null })).toBe(false);
-    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-2' })).toBe(false);
+    expect(parseSnsTopicArn(`arn:aws:sns:eu-central-1:123456789012:${name}`)).toEqual({
+      region: 'eu-central-1', accountId: '123456789012', topicName: name,
+    });
+    expect(parseSnsTopicArn(`arn:aws-evil:sns:eu-central-1:123456789012:${name}`)).toBeNull();
+    expect(parseSnsTopicArn(`arn:aws:sns:---:123456789012:${name}`)).toBeNull();
+    expect(parseSnsTopicArn(`arn:aws:sns:eu-central-1:12345678901:${name}`)).toBeNull();
+    expect(parseSnsTopicArn(`arn:aws:sns:eu-central-1:1234567890123:${name}`)).toBeNull();
+    expect(parseSnsTopicArn(`arn:aws:sns:eu-central-1:12345678901a:${name}`)).toBeNull();
+    expect(parseSnsTopicArn(`arn:aws:sns:eu-central-1:123456789012:${name}:extra`)).toBeNull();
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: null }, { region: 'eu-central-1' })).toBe(true);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: name, snsTopicArn: `arn:aws:sns:eu-central-1:123456789012:${name}` }, { region: 'eu-central-1', accountId: '123456789012' })).toBe(true);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: 'together-tenant-2', snsTopicArn: null }, { region: 'eu-central-1' })).toBe(false);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-2' }, { region: 'eu-central-1' })).toBe(false);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: `arn:aws:sns:us-east-1:123456789012:${name}` }, { region: 'eu-central-1' })).toBe(false);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: `arn:aws:sns:eu-central-1:123456789012:${name}` }, { region: null })).toBe(false);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: `arn:aws:sns:eu-central-1:999999999999:${name}` }, { region: 'eu-central-1', accountId: '123456789012' })).toBe(false);
+    expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: `arn:aws:sns:eu-central-1:12345:${name}` }, { region: 'eu-central-1' })).toBe(false);
     expect(sesTenantResourcesOwned('tenant-1', { configurationSet: null, snsTopicArn: name })).toBe(false);
   });
 

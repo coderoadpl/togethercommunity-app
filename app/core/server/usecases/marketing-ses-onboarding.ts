@@ -1,10 +1,12 @@
 import {
+  appError,
   err,
   normalizeSesWebhookEndpoint,
   notFound,
   ok,
   sesIdentitiesOverlap,
   sesTenantResourceName,
+  sesVerificationContextMatches,
   tenantSesBroadcastsReady,
   transactionalSesConfigurationSetName,
   TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
@@ -72,12 +74,15 @@ const onboardingContext = async (ctx: Ctx, deps: SesOnboardingDeps) => {
   if (!credentials.ok) return credentials;
   return ok({
     tenantId: tenantId.value,
+    bundle,
     settings,
     credentials: credentials.value,
     webhookUrl: `${await deps.webhookBaseUrl(tenantId.value)}/${settings.webhookToken}`,
   });
 };
 
+const configurationChangedError = (): AppError =>
+  appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' });
 
 const store = async (
   deps: Pick<SesOnboardingDeps, 'settings'>,
@@ -92,6 +97,36 @@ const store = async (
   }
   next.broadcastsEnabled = tenantSesBroadcastsReady(next);
   return deps.settings.upsert(tenantId, next);
+};
+
+const storeVerified = async (
+  deps: Pick<SesOnboardingDeps, 'settings'> & { emailTransport: Pick<EffectiveEmailTransport, 'read'> },
+  tenantId: string,
+  before: EmailTransportBundle,
+  fallbackSettings: TenantSesSettings,
+  patch: Partial<TenantSesSettings>,
+  transactionalConfigurationRepaired = false,
+): Promise<{ stored: true; settings: TenantSesSettings } | { stored: false; latest: TenantSesSettings | null }> => {
+  const latest = await deps.emailTransport.read(tenantId);
+  if (!sesVerificationContextMatches(before, latest) || latest.settings === null) {
+    return { stored: false, latest: latest.settings };
+  }
+  const base = latest.settings;
+  const next = { ...base, ...patch, broadcastsEnabled: false };
+  if (!transactionalConfigurationRepaired && base.identityCheckError?.startsWith(TRANSACTIONAL_SES_CONFIGURATION_FAILURE)) {
+    next.identityCheckError = base.identityCheckError;
+  }
+  next.broadcastsEnabled = tenantSesBroadcastsReady(next);
+  if (deps.settings.upsertIfSesStateMatches !== undefined && before.sesStateFingerprint !== undefined) {
+    const saved = await deps.settings.upsertIfSesStateMatches(tenantId, next, {
+      source: before.source,
+      sesStateFingerprint: before.sesStateFingerprint,
+      identity: before.settings?.identity ?? fallbackSettings.identity,
+      fromAddress: before.settings?.fromAddress ?? fallbackSettings.fromAddress,
+    });
+    return saved === null ? { stored: false, latest: null } : { stored: true, settings: saved };
+  }
+  return { stored: true, settings: await deps.settings.upsert(tenantId, next) };
 };
 
 export const staleSesWebhookEndpoint = (
@@ -339,11 +374,13 @@ export const pollSesOnboarding = async (
   if (!identity.ok) return identity;
   const wasVerified = context.value.settings.identityVerifiedAt !== null;
   const identityReady = identity.value.verified && identity.value.dkimVerified;
-  let current = await store(deps, context.value.tenantId, context.value.settings, {
+  const verified = await storeVerified(deps, context.value.tenantId, context.value.bundle, context.value.settings, {
     identityVerifiedAt: identityReady
       ? context.value.settings.identityVerifiedAt ?? deps.clock.nowIso()
       : null,
   });
+  if (!verified.stored) return err(configurationChangedError());
+  let current = verified.settings;
   let subscriptionMigrationPending = false;
   let subscriptionWasStale = false;
   if (current.snsTopicArn !== null) {
@@ -367,10 +404,12 @@ export const pollSesOnboarding = async (
     const repaired = await ensureTransactionalSesConfiguration(context.value.credentials, current, deps.controlPlane);
     if (!repaired.ok) {
       deps.logger.warn(`[marketing-ses] transactional repair failed tenant=${context.value.tenantId} error=${repaired.error.code}`);
-      await store(deps, context.value.tenantId, current, { identityCheckError: repaired.error.message });
+      await storeVerified(deps, context.value.tenantId, context.value.bundle, current, { identityCheckError: repaired.error.message });
       return repaired;
     }
-    current = await store(deps, context.value.tenantId, current, { identityCheckError: null }, true);
+    const clearedError = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, { identityCheckError: null }, true);
+    if (!clearedError.stored) return err(configurationChangedError());
+    current = clearedError.settings;
     const infrastructure = await deps.controlPlane.readInfrastructure(context.value.credentials, {
       configurationSet,
       transactionalConfigurationSet: transactionalSesConfigurationSetName(configurationSet),
@@ -394,7 +433,7 @@ export const pollSesOnboarding = async (
   }
   const quota = await deps.controlPlane.readQuota(context.value.credentials);
   if (!quota.ok) return quota;
-  current = await store(deps, context.value.tenantId, current, {
+  const finalized = await storeVerified(deps, context.value.tenantId, context.value.bundle, current, {
     webhookVerifiedAt: subscriptionMigrationPending
       ? current.webhookVerifiedAt
       : configurationSetReady && eventDestinationReady && subscriptionConfirmed
@@ -413,6 +452,8 @@ export const pollSesOnboarding = async (
     quotaRefreshedAt: deps.clock.nowIso(),
     inSandbox: quota.value.inSandbox,
   });
+  if (!finalized.stored) return err(configurationChangedError());
+  current = finalized.settings;
   if (
     !subscriptionMigrationPending
     && !subscriptionWasStale
@@ -483,10 +524,25 @@ const readIdentityStatus = async (
 export const refreshTenantSesIdentityStatus = async (
   tenantId: string,
   settings: TenantSesSettings,
-  deps: Pick<SesOnboardingDeps, 'clock' | 'credentials' | 'settings'> & { controlPlane: Pick<SesOnboardingControlPlane, 'readIdentity'> },
+  deps: Pick<SesOnboardingDeps, 'clock' | 'credentials' | 'settings'> & {
+    emailTransport?: Pick<EffectiveEmailTransport, 'read'>;
+    controlPlane: Pick<SesOnboardingControlPlane, 'readIdentity'>;
+  },
   bundle?: EmailTransportBundle,
-): Promise<TenantSesSettings> =>
-  store(deps, tenantId, settings, (await readIdentityStatus(tenantId, settings, deps, bundle)).patch);
+): Promise<TenantSesSettings> => {
+  const { patch } = await readIdentityStatus(tenantId, settings, deps, bundle);
+  if (deps.emailTransport !== undefined && bundle !== undefined) {
+    const saved = await storeVerified(
+      { settings: deps.settings, emailTransport: deps.emailTransport },
+      tenantId,
+      bundle,
+      settings,
+      patch,
+    );
+    return saved.stored ? saved.settings : saved.latest ?? settings;
+  }
+  return store(deps, tenantId, settings, patch);
+};
 
 const checkTenantSesIdentity = async (
   tenantId: string,
@@ -496,7 +552,8 @@ const checkTenantSesIdentity = async (
 ): Promise<TenantSesSettings> => {
   const { patch, checkedWith } = await readIdentityStatus(tenantId, settings, deps, bundle);
   if (checkedWith === null || settings.configurationSet === null || settings.snsTopicArn === null) {
-    return store(deps, tenantId, settings, patch);
+    const saved = await storeVerified(deps, tenantId, bundle, settings, patch);
+    return saved.stored ? saved.settings : saved.latest ?? settings;
   }
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId)}/${settings.webhookToken}`;
   const migrated = await migrateStaleSubscription(deps, {
@@ -507,18 +564,22 @@ const checkTenantSesIdentity = async (
     webhookUrl,
   });
   if (!migrated.ok) {
-    return store(deps, tenantId, settings, {
+    const saved = await storeVerified(deps, tenantId, bundle, settings, {
       ...patch,
       identityCheckError: migrated.error.message,
     });
+    return saved.stored ? saved.settings : saved.latest ?? settings;
   }
   let current = migrated.value;
   const repaired = await ensureTransactionalSesConfiguration(checkedWith, current, deps.controlPlane);
   if (!repaired.ok) {
     deps.logger.warn(`[marketing-ses] transactional repair failed tenant=${tenantId} error=${repaired.error.code}`);
-    return store(deps, tenantId, current, { ...patch, identityCheckError: repaired.error.message });
+    const saved = await storeVerified(deps, tenantId, bundle, current, { ...patch, identityCheckError: repaired.error.message });
+    return saved.stored ? saved.settings : saved.latest ?? current;
   }
-  current = await store(deps, tenantId, current, { identityCheckError: null }, true);
+  const cleared = await storeVerified(deps, tenantId, bundle, current, { identityCheckError: null }, true);
+  if (!cleared.stored) return cleared.latest ?? current;
+  current = cleared.settings;
   const subscriptionMigrationPending = staleSesWebhookEndpoint(current, webhookUrl) !== null;
   const infrastructure = await deps.controlPlane.readInfrastructure(
     checkedWith,
@@ -533,10 +594,11 @@ const checkTenantSesIdentity = async (
     },
   );
   if (!infrastructure.ok) {
-    return store(deps, tenantId, current, {
+    const saved = await storeVerified(deps, tenantId, bundle, current, {
       ...patch,
       identityCheckError: infrastructure.error.message,
     });
+    return saved.stored ? saved.settings : saved.latest ?? current;
   }
   const confirmed = {
     ...patch,
@@ -546,13 +608,14 @@ const checkTenantSesIdentity = async (
         ? current.snsSubscriptionConfirmedAt ?? deps.clock.nowIso()
         : null,
   };
-  return store(deps, tenantId, current, infrastructure.value.configurationSetReady
+  const saved = await storeVerified(deps, tenantId, bundle, current, infrastructure.value.configurationSetReady
     ? confirmed
     : {
       ...confirmed,
       configurationSet: null,
       webhookVerifiedAt: subscriptionMigrationPending ? current.webhookVerifiedAt : null,
     });
+  return saved.stored ? saved.settings : saved.latest ?? current;
 };
 
 export const listSesIdentities = async (

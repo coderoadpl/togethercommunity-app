@@ -1764,6 +1764,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       webhookBaseUrl: sesWebhookBaseUrl,
       pool: deps.marketing.platformTransactionalPool,
       snsDeliveries: deps.marketing.snsDeliveries,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
       ...(deps.marketing.sesOnboarding === undefined ? {} : {
         sesOnboarding: {
           credentials: deps.marketing.sesOnboarding.credentials,

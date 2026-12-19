@@ -2909,10 +2909,22 @@ export interface UnsubscribeTokenRepository {
   ): Promise<{ token: UnsubscribeToken; newlyUsed: boolean } | null>;
 }
 
+export interface TenantSesVerificationExpectation {
+  source: EmailTransportSource;
+  sesStateFingerprint: string;
+  identity: string;
+  fromAddress: string;
+}
+
 export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
   upsert(tenantId: string, settings: TenantSesSettings): Promise<TenantSesSettings>;
+  upsertIfSesStateMatches?(
+    tenantId: string,
+    settings: TenantSesSettings,
+    expected: TenantSesVerificationExpectation,
+  ): Promise<TenantSesSettings | null>;
 }
 
 export interface SnsWebhookDeliveryRepository {
@@ -3387,6 +3399,7 @@ export interface EmailTransportSnapshot {
   settings: TenantSesSettings | null;
   secrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
   claimedSenderIdentities: string[];
+  sesStateFingerprint?: string;
 }
 
 export interface EffectiveEmailTransport {
@@ -3472,6 +3485,7 @@ export interface WorkspaceEmailSourceSnapshot {
 
 export type WorkspaceEmailSourceRefusal =
   | { status: 'configuration_changed' }
+  | { status: 'email_delivery_in_progress' }
   | { status: 'not_in_organization' }
   | { status: 'organization_owner_required' }
   | { status: 'workspace_owner_required' }

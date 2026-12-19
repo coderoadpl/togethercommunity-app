@@ -54,6 +54,7 @@ export interface WorkspaceEmailSourceDeps {
 
 const MESSAGES: Readonly<Record<EmailSourceRefusalReason, string>> = {
   configuration_changed: 'The e-mail configuration changed; retry the operation',
+  email_delivery_in_progress: 'A marketing e-mail delivery for this workspace is still running or queued; wait for it to finish before switching the e-mail source',
   organization_email_unconfigured: 'The organization has no e-mail transport this workspace can use',
   sender_settings_required: 'Save the workspace sender name and address before taking e-mail from the organization',
 };
@@ -81,6 +82,7 @@ const organizationSourceUsable = (deps: Pick<WorkspaceEmailSourceDeps, 'secretCr
 const refusalError = (result: WorkspaceEmailSourceRefusal): AppError => {
   switch (result.status) {
     case 'configuration_changed': return refusal('configuration_changed');
+    case 'email_delivery_in_progress': return refusal('email_delivery_in_progress');
     case 'not_in_organization': return notFound('Workspace not found in this organization');
     case 'organization_owner_required': return forbidden('Organization ownership is required');
     case 'workspace_owner_required': return forbidden('Switching the e-mail source back requires a direct owner grant in the workspace');
@@ -94,7 +96,12 @@ const recheckSesIdentity = async (deps: WorkspaceEmailSourceDeps, tenantId: stri
   try {
     const bundle = await deps.emailTransport.read(tenantId);
     if (bundle.settings === null || bundle.settings.identity.trim() === '' || !emailTransportSesCredentials(bundle).ok) return;
-    await refreshTenantSesIdentityStatus(tenantId, bundle.settings, { ...sesIdentity, clock: deps.clock }, bundle);
+    await refreshTenantSesIdentityStatus(
+      tenantId,
+      bundle.settings,
+      { ...sesIdentity, emailTransport: deps.emailTransport, clock: deps.clock },
+      bundle,
+    );
   } catch {
     return;
   }

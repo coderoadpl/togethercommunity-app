@@ -205,15 +205,52 @@ describe('organization-side e-mail source switch', () => {
     expect(h.changes[0]).toMatchObject({ source: 'workspace', expectedSource: 'organization' });
   });
 
-  it.each<[string, Awaited<ReturnType<WorkspaceEmailSourceRepository['change']>>, string]>([
-    ['a changed configuration', { status: 'configuration_changed' }, 'conflict'],
-    ['a lost ownership', { status: 'organization_owner_required' }, 'forbidden'],
-    ['a suspension inside the transaction', { status: 'organization_suspended' }, 'forbidden'],
-    ['an unlinked workspace', { status: 'not_in_organization' }, 'not_found'],
-  ])('maps %s from the transaction', async (_name, outcome, code) => {
+  it.each<[string, Awaited<ReturnType<WorkspaceEmailSourceRepository['change']>>, string, string | undefined]>([
+    ['a changed configuration', { status: 'configuration_changed' }, 'conflict', 'configuration_changed'],
+    ['an in-progress marketing delivery', { status: 'email_delivery_in_progress' }, 'conflict', 'email_delivery_in_progress'],
+    ['a lost ownership', { status: 'organization_owner_required' }, 'forbidden', undefined],
+    ['a suspension inside the transaction', { status: 'organization_suspended' }, 'forbidden', undefined],
+    ['an unlinked workspace', { status: 'not_in_organization' }, 'not_found', undefined],
+  ])('maps %s from the transaction', async (_name, outcome, code, reason) => {
     const h = harness();
     h.deps.workspaceEmailSources = { ...h.deps.workspaceEmailSources, change: async () => outcome };
-    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps)).toMatchObject({ ok: false, error: { code } });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps))
+      .toMatchObject({ ok: false, error: { code, ...(reason === undefined ? {} : { details: { reason } }) } });
+  });
+
+  it('drops a stale AWS identity verification when the e-mail source switches back mid-flight', async () => {
+    const h = harness();
+    let activeSource: 'workspace' | 'organization' = 'organization';
+    let fingerprint = 'fp-initial';
+    const currentBundle = (): EmailTransportBundle => ({
+      source: activeSource,
+      settings: h.stored(),
+      secrets: activeSource === 'organization'
+        ? Object.fromEntries(Object.entries(organizationSes).map(([key, envelope]) => [key, secretCrypto.decrypt(envelope)]))
+        : {},
+      claimedSenderIdentities: [],
+      sesStateFingerprint: fingerprint,
+    });
+    h.deps.emailTransport = {
+      read: async () => currentBundle(),
+      status: async () => emailTransportStatus(currentBundle()),
+    };
+    if (h.deps.sesIdentity !== undefined) {
+      h.deps.sesIdentity = {
+        ...h.deps.sesIdentity,
+        controlPlane: {
+          readIdentity: async () => {
+            activeSource = 'workspace';
+            fingerprint = 'fp-switched-back';
+            return ok({ verified: true, dkimVerified: true, records: [] });
+          },
+        },
+      };
+    }
+    const result = await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps);
+    expect(result).toMatchObject({ ok: true, value: { changed: true, transport: { source: 'workspace' } } });
+    expect(h.stored()?.identityVerifiedAt).toBeNull();
+    expect(h.events.some((event) => event.startsWith('settings:'))).toBe(false);
   });
 });
 

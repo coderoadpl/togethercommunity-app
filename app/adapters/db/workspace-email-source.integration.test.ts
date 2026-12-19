@@ -10,6 +10,10 @@ import { createEffectiveEmailTransport } from '../crypto/effective-email-transpo
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import {
+  campaigns,
+  campaignSends,
+  consentDefinitions,
+  marketingOutbox,
   organizationAuditEvents,
   organizationMembers,
   organizationSecrets,
@@ -212,5 +216,49 @@ describe('workspace e-mail source repository', () => {
     };
     expect(await restoreWorkspaceEmailSource(ctx, { source: 'workspace' }, deps))
       .toMatchObject({ ok: true, value: { changed: false, transport: { source: 'workspace' } } });
+  });
+
+  it('refuses switching in either direction while a marketing campaign is running or outbox delivery is pending', async () => {
+    const h = await fixture();
+    await database.db.insert(consentDefinitions).values({
+      id: `${h.tenantId}-consent`, tenantId: h.tenantId, key: 'newsletter', kind: 'optional_marketing',
+      channel: 'email', documentRef: { mode: 'url', url: 'https://studio.example.test/privacy' },
+      status: 'active', createdAt: at, updatedAt: at,
+    });
+    await database.db.insert(campaigns).values({
+      id: `${h.tenantId}-camp`, tenantId: h.tenantId, name: 'Launch', subject: 'Hello', bodyHtml: '<p>Hi</p>',
+      bodySource: '<p>Hi</p>', consentDefinitionId: `${h.tenantId}-consent`, status: 'running', createdAt: at,
+    });
+    expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'email_delivery_in_progress' } } });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+
+    await database.db.update(campaigns).set({ status: 'finished' }).where(eq(campaigns.id, `${h.tenantId}-camp`));
+    await database.db.insert(campaignSends).values({
+      id: `${h.tenantId}-send`, tenantId: h.tenantId, campaignId: `${h.tenantId}-camp`, source: 'broadcast',
+      email: 'member@studio.example.test', subject: 'Hello', status: 'pending', createdAt: at,
+    });
+    await database.db.insert(marketingOutbox).values({
+      id: `${h.tenantId}-outbox`, tenantId: h.tenantId, campaignSendId: `${h.tenantId}-send`,
+      status: 'pending', nextAttemptAt: at, createdAt: at, updatedAt: at,
+    });
+    for (const status of ['pending', 'dispatching', 'retry'] as const) {
+      await database.db.update(marketingOutbox).set({ status }).where(eq(marketingOutbox.id, `${h.tenantId}-outbox`));
+      expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+        .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'email_delivery_in_progress' } } });
+    }
+
+    await database.db.update(marketingOutbox).set({ status: 'sent' }).where(eq(marketingOutbox.id, `${h.tenantId}-outbox`));
+    expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+      .toMatchObject({ ok: true, value: { changed: true, transport: { source: 'organization' } } });
+
+    await database.db.update(marketingOutbox).set({ status: 'retry' }).where(eq(marketingOutbox.id, `${h.tenantId}-outbox`));
+    expect(await restoreWorkspaceEmailSource(h.ctx, { source: 'workspace' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'email_delivery_in_progress' } } });
+    expect(await sourceOf(h.tenantId)).toBe('organization');
+
+    await database.db.update(marketingOutbox).set({ status: 'failed' }).where(eq(marketingOutbox.id, `${h.tenantId}-outbox`));
+    expect(await restoreWorkspaceEmailSource(h.ctx, { source: 'workspace' }, h.deps))
+      .toMatchObject({ ok: true, value: { changed: true, transport: { source: 'workspace' } } });
   });
 });

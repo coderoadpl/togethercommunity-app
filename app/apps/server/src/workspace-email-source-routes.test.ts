@@ -330,4 +330,47 @@ describe('workspace e-mail source routes', () => {
       expect(text).not.toContain(value);
     }
   });
+
+  it('requires organization ownership to change sender address or identity on an inherited workspace while letting workspace staff edit non-sender fields', async () => {
+    const basePayload = {
+      fromAddress: 'hello@acme.example.test',
+      fromName: 'Acme',
+      identity: 'acme.example.test',
+      configurationSet: null,
+      snsTopicArn: null,
+      trackingEnabled: false,
+      autoPauseOnCritical: false,
+      footerLegalName: 'Acme Ltd',
+      footerAddress: 'Main Street 1',
+    };
+
+    for (const actor of ['ws-admin', 'ws-owner'] as const) {
+      expect((await request(actor, 'POST', API_PATHS.marketingSesSettings, {
+        tenant: 'acme',
+        body: { ...basePayload, fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' },
+      })).status).toBe(403);
+      expect((await request(actor, 'POST', API_PATHS.marketingSesSettings, {
+        tenant: 'acme',
+        body: { ...basePayload, fromAddress: 'other@acme.example.test' },
+      })).status).toBe(403);
+    }
+
+    const footerUpdate = await answer(await request('ws-admin', 'POST', API_PATHS.marketingSesSettings, {
+      tenant: 'acme',
+      body: { ...basePayload, fromName: 'Acme News', footerLegalName: 'Acme Updated Ltd' },
+    }));
+    expect(footerUpdate).toMatchObject({
+      status: 200,
+      body: { ok: true, data: { settings: { fromAddress: 'hello@acme.example.test', identity: 'acme.example.test', fromName: 'Acme News', footerLegalName: 'Acme Updated Ltd' } } },
+    });
+
+    const orgOwnerChange = await answer(await request('org-owner', 'POST', API_PATHS.marketingSesSettings, {
+      tenant: 'acme',
+      body: { ...basePayload, fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' },
+    }));
+    expect(orgOwnerChange).toMatchObject({
+      status: 200,
+      body: { ok: true, data: { settings: { fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' } } },
+    });
+  });
 });

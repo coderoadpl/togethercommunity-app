@@ -10,7 +10,10 @@ export const EMAIL_TRANSPORT_KEYS = [
   'resend.apiKey',
 ] as const;
 
-const SES_CREDENTIAL_KEYS = ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const;
+export const SES_CREDENTIAL_KEYS = ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const;
+
+export const isSesCredentialKey = (key: string): key is typeof SES_CREDENTIAL_KEYS[number] =>
+  SES_CREDENTIAL_KEYS.some((candidate) => candidate === key);
 
 const SES_MISSING_MESSAGES: Readonly<Record<typeof SES_CREDENTIAL_KEYS[number], string>> = {
   'ses.accessKeyId': 'Tenant SES access key is not configured',
@@ -46,6 +49,7 @@ export interface EmailTransportBundle {
   readonly settings: TenantSesSettings | null;
   readonly secrets: Readonly<Partial<Record<EmailTransportKey, Result<string, AppError>>>>;
   readonly claimedSenderIdentities?: readonly string[];
+  readonly sesStateFingerprint?: string;
 }
 
 export const emailTransportStatusSchema = z.object({
@@ -89,11 +93,14 @@ export const sesIdentitiesOverlap = (left: string, right: string): boolean => {
   return withinDomain(leftDomain, rightDomain) || withinDomain(rightDomain, leftDomain);
 };
 
+const senderClaimedBySibling = (bundle: EmailTransportBundle, candidate: string): boolean =>
+  (bundle.claimedSenderIdentities ?? []).some((claimed) => sesIdentitiesOverlap(claimed, candidate));
+
 const emailTransportSesSenderAvailable = (bundle: EmailTransportBundle): boolean => {
   if (bundle.source === 'workspace') return true;
   const settings = bundle.settings;
   if (settings === null || settings.fromName.trim() === '' || !sesSenderCoveredByIdentity(settings)) return false;
-  return !(bundle.claimedSenderIdentities ?? []).some((claimed) => sesIdentitiesOverlap(claimed, settings.identity));
+  return !senderClaimedBySibling(bundle, settings.identity) && !senderClaimedBySibling(bundle, settings.fromAddress);
 };
 
 const inheritedSesCredentialsComplete = (bundle: EmailTransportBundle): boolean =>
@@ -123,9 +130,13 @@ export const emailTransportSesCredentials = (bundle: EmailTransportBundle): Resu
   return ok({ accessKeyId: accessKeyId.value, secretAccessKey: secretAccessKey.value, region: region.value });
 };
 
-const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean =>
-  bundle.settings !== null && (bundle.source === 'workspace'
-    || (bundle.settings.fromName.trim() !== '' && bundle.settings.fromAddress.trim() !== ''));
+const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean => {
+  const settings = bundle.settings;
+  if (settings === null) return false;
+  if (bundle.source === 'workspace') return true;
+  if (settings.fromName.trim() === '' || settings.fromAddress.trim() === '') return false;
+  return !senderClaimedBySibling(bundle, settings.fromAddress);
+};
 
 export const emailTransportSmtpSettings = (bundle: EmailTransportBundle): {
   host: string; port: number; user: string; password: string; secure: boolean;
@@ -181,17 +192,63 @@ export const organizationEmailTransportUsable = (bundle: EmailTransportBundle): 
   return bundle.source === 'organization' && (status.credentialsConfigured || status.smtpConfigured || status.resendConfigured);
 };
 
+const sesSecretValue = (bundle: EmailTransportBundle, key: typeof SES_CREDENTIAL_KEYS[number]): string | null => {
+  const value = bundle.secrets[key];
+  return value !== undefined && value.ok ? value.value : null;
+};
+
+export const sesVerificationContextMatches = (
+  before: EmailTransportBundle,
+  after: EmailTransportBundle,
+): boolean => {
+  if (before.source !== after.source) return false;
+  if (before.settings === null || after.settings === null) return false;
+  if (
+    before.settings.identity !== after.settings.identity
+    || before.settings.fromAddress !== after.settings.fromAddress
+  ) {
+    return false;
+  }
+  if (before.sesStateFingerprint !== undefined || after.sesStateFingerprint !== undefined) {
+    if (before.sesStateFingerprint !== after.sesStateFingerprint) return false;
+  }
+  if (!SES_CREDENTIAL_KEYS.every((key) => sesSecretValue(before, key) === sesSecretValue(after, key))) {
+    return false;
+  }
+  return after.source === 'workspace' || emailTransportSesCredentials(after).ok;
+};
+
+const SNS_TOPIC_ARN_PATTERN = /^arn:aws:sns:([a-z]{2}(?:-[a-z]+)+-[0-9]+):([0-9]{12}):([a-zA-Z0-9_-]{1,256})$/;
+
+export const parseSnsTopicArn = (arn: string): { region: string; accountId: string; topicName: string } | null => {
+  const match = SNS_TOPIC_ARN_PATTERN.exec(arn);
+  if (match === null) return null;
+  const [, region, accountId, topicName] = match;
+  if (region === undefined || accountId === undefined || topicName === undefined) return null;
+  return { region, accountId, topicName };
+};
+
 export const sesTenantResourceName = (tenantId: string): string =>
   `together-${tenantId.replaceAll(/[^a-zA-Z0-9_-]/g, '-')}`.slice(0, 64);
 
 export const sesTenantResourcesOwned = (
   tenantId: string,
   resources: { configurationSet: string | null; snsTopicArn: string | null },
+  expected: { region?: string | null; accountId?: string | null } = {},
 ): boolean => {
   const name = sesTenantResourceName(tenantId);
-  const topicName = resources.snsTopicArn === null ? null : /^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:(.+)$/.exec(resources.snsTopicArn)?.[1];
-  return (resources.configurationSet === null || resources.configurationSet === name)
-    && (resources.snsTopicArn === null || topicName === name);
+  if (resources.configurationSet !== null && resources.configurationSet !== name) return false;
+  if (resources.snsTopicArn === null) return true;
+  const parsed = parseSnsTopicArn(resources.snsTopicArn);
+  if (parsed === null || parsed.topicName !== name) return false;
+  if (expected.region !== undefined) {
+    const expectedRegion = expected.region?.trim() ?? '';
+    if (expectedRegion === '' || parsed.region !== expectedRegion) return false;
+  }
+  if (expected.accountId !== undefined && expected.accountId !== null && parsed.accountId !== expected.accountId) {
+    return false;
+  }
+  return true;
 };
 
 export const SES_ACCOUNT_STATE_RESET = {
@@ -234,7 +291,12 @@ export type WorkspaceEmailSource = z.infer<typeof workspaceEmailSourceSchema>;
 export const claimedSenderIdentitiesSchema = z.array(z.string());
 
 export const emailSourceErrorDetailsSchema = z.object({
-  reason: z.enum(['configuration_changed', 'organization_email_unconfigured', 'sender_settings_required']),
+  reason: z.enum([
+    'configuration_changed',
+    'email_delivery_in_progress',
+    'organization_email_unconfigured',
+    'sender_settings_required',
+  ]),
 });
 
 export type EmailSourceRefusalReason = z.infer<typeof emailSourceErrorDetailsSchema>['reason'];

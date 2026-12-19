@@ -12,7 +12,13 @@ export const createEffectiveEmailTransport = (
       const envelope = snapshot.secrets[key];
       if (envelope !== undefined) secrets[key] = crypto.decrypt(envelope);
     }
-    return { source: snapshot.source, settings: snapshot.settings, secrets, claimedSenderIdentities: snapshot.claimedSenderIdentities };
+    return {
+      source: snapshot.source,
+      settings: snapshot.settings,
+      secrets,
+      claimedSenderIdentities: snapshot.claimedSenderIdentities,
+      ...(snapshot.sesStateFingerprint === undefined ? {} : { sesStateFingerprint: snapshot.sesStateFingerprint }),
+    };
   };
   return { read, status: async (tenantId) => emailTransportStatus(await read(tenantId)) };
 };

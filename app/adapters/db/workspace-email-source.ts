@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, exists, inArray, or, sql } from 'drizzle-orm';
 
 import { EMAIL_TRANSPORT_KEYS, SES_ACCOUNT_STATE_RESET, type EmailTransportKey } from '#core/domain/index.js';
 import type {
@@ -12,6 +12,8 @@ import type { Db } from './client.js';
 import { parseSesSettings } from './marketing-repositories.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership, claimedSenderIdentitiesOf, siblingSenderIdentities } from './organizations.js';
 import {
+  campaigns,
+  marketingOutbox,
   organizationAuditEvents,
   organizationSecrets,
   organizations,
@@ -74,6 +76,20 @@ const readSnapshot = async (db: Db, tenantId: string): Promise<{ linked: string 
   };
 };
 
+const emailDeliveryInProgress = async (tx: Db, tenantId: string): Promise<boolean> => {
+  const one = { one: sql`1` };
+  const [row] = await tx.select({
+    active: sql<boolean>`${or(
+      exists(tx.select(one).from(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.status, 'running')))),
+      exists(tx.select(one).from(marketingOutbox).where(and(
+        eq(marketingOutbox.tenantId, tenantId),
+        inArray(marketingOutbox.status, ['pending', 'dispatching', 'retry']),
+      ))),
+    )}`,
+  }).from(tenants).where(eq(tenants.id, tenantId));
+  return row?.active ?? true;
+};
+
 const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
 export const createWorkspaceEmailSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspaceEmailSourceRepository => {
@@ -123,11 +139,13 @@ export const createWorkspaceEmailSourceRepository = (db: Db, options: { lockWait
           || sender.fromAddress !== expected.fromAddress || sender.identity !== expected.identity) {
           return { status: 'configuration_changed' } as const;
         }
+        if (await emailDeliveryInProgress(tx, tenantId)) return { status: 'email_delivery_in_progress' } as const;
         await tx.insert(tenantConfigSources).values({
           tenantId, configGroup: 'email_transport', source: 'organization',
           updatedAt: input.organizationAudit.at, updatedByUserId: input.actor.userId,
         });
       } else {
+        if (await emailDeliveryInProgress(tx, tenantId)) return { status: 'email_delivery_in_progress' } as const;
         await tx.delete(tenantConfigSources).where(emailSourceRow(tenantId));
       }
       await tx.update(tenantSesSettings).set(SES_ACCOUNT_STATE_RESET).where(eq(tenantSesSettings.tenantId, tenantId));

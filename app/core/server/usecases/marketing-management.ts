@@ -4,8 +4,11 @@ import { prepareMarketingContactAudience, previewMarketingContactAudience } from
 import {
   campaignCanEditContent,
   emailLayoutSchema,
+  emailTransportSecret,
   err,
   emailTransportStatus,
+  forbidden,
+  parseSnsTopicArn,
   sesTenantResourcesOwned,
   notFound,
   ok,
@@ -29,7 +32,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import { authorizeRequiredTenant } from '../authorize.js';
+import { authorizeRequiredTenant, organizationSuspendedError } from '../authorize.js';
 import type {
   CampaignRepository,
   Clock,
@@ -38,6 +41,7 @@ import type {
   IdGenerator,
   MarketingAudienceRepository,
   MarketingSesCredentialResolver,
+  OrganizationMemberRepository,
   PlatformTransactionalPool,
   SesOnboardingControlPlane,
   SnsWebhookDeliveryRepository,
@@ -45,6 +49,7 @@ import type {
   EffectiveEmailTransport,
   TenantSesSettingsRepository,
   TokenGenerator,
+  WorkspaceEmailSourceRepository,
 } from '../ports.js';
 import { refreshTenantSesIdentityStatus, staleSesWebhookEndpoint } from './marketing-ses-onboarding.js';
 import type { SesWebhookBaseUrlResolver } from './ses-webhook-url.js';
@@ -308,6 +313,7 @@ const checkSesIdentityAfterSave = async (
   bundle: EmailTransportBundle,
   deps: {
     settings: TenantSesSettingsRepository;
+    emailTransport: EffectiveEmailTransport;
     clock: Clock;
     webhookBaseUrl: SesWebhookBaseUrlResolver;
     sesOnboarding?: SesIdentityCheckDeps;
@@ -318,6 +324,7 @@ const checkSesIdentityAfterSave = async (
   try {
     return await refreshTenantSesIdentityStatus(tenantId, settings, {
       settings: deps.settings,
+      emailTransport: deps.emailTransport,
       credentials: sesOnboarding.credentials,
       controlPlane: sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -401,6 +408,10 @@ export const updateTenantSesMarketingSettings = async (
     pool: PlatformTransactionalPool;
     snsDeliveries: SnsWebhookDeliveryRepository;
     sesOnboarding?: SesIdentityCheckDeps;
+    organizationSenderAccess?: {
+      workspaceEmailSources: Pick<WorkspaceEmailSourceRepository, 'read'>;
+      organizationMembers: Pick<OrganizationMemberRepository, 'find'>;
+    };
   },
 ): Promise<Result<TenantSendingSettingsOutput, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:ses:write');
@@ -413,10 +424,37 @@ export const updateTenantSesMarketingSettings = async (
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
-  if (bundle.source === 'organization' && !sesTenantResourcesOwned(tenantId.value, input)) {
-    return err(validation('With the organization e-mail source, the SES configuration set and topic must be the ones created for this workspace'));
-  }
   const current = bundle.settings;
+  if (bundle.source === 'organization') {
+    const senderChanged = current === null
+      || current.fromAddress.trim().toLowerCase() !== input.fromAddress.trim().toLowerCase()
+      || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase();
+    if (senderChanged) {
+      const access = deps.organizationSenderAccess;
+      if (access === undefined || ctx.machineActor !== undefined) {
+        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+      }
+      const snapshot = await access.workspaceEmailSources.read(tenantId.value);
+      if (snapshot.organization === null) {
+        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+      }
+      if (snapshot.organization.suspended) return err(organizationSuspendedError());
+      const membership = await access.organizationMembers.find(snapshot.organization.id, ctx.identity.userId);
+      if (membership?.role !== 'owner') {
+        return err(forbidden('Changing the sender address or SES identity while using the organization e-mail source requires organization ownership'));
+      }
+    }
+    const effectiveRegion = emailTransportSecret(bundle, 'ses.region');
+    const currentTopic = current?.snsTopicArn === null || current?.snsTopicArn === undefined
+      ? null
+      : parseSnsTopicArn(current.snsTopicArn);
+    if (!sesTenantResourcesOwned(tenantId.value, input, {
+      region: effectiveRegion.ok ? effectiveRegion.value : null,
+      accountId: currentTopic?.accountId ?? null,
+    })) {
+      return err(validation('With the organization e-mail source, the SES configuration set and topic must be the ones created for this workspace'));
+    }
+  }
   const settings: TenantSesSettings = {
     tenantId: tenantId.value,
     fromAddress: input.fromAddress,

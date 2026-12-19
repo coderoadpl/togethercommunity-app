@@ -495,28 +495,46 @@ describe('marketing management use-cases', () => {
     expect(secretReads).toBe(2);
   });
 
-  it('fences organization SES resources to workspace-owned names and recomputes credentials for the saved sender', async () => {
+  it('fences organization SES resources to workspace-owned names, region and account while requiring organization ownership for sender changes', async () => {
     const settings = new InMemoryTenantSesSettingsRepository();
     const orgSecrets = {
       'ses.accessKeyId': ok('AKIAORG'),
       'ses.secretAccessKey': ok('org-secret'),
       'ses.region': ok('eu-central-1'),
     };
-    const bundle = (): EmailTransportBundle => ({
+    const bundle = async (): Promise<EmailTransportBundle> => ({
       source: 'organization',
-      settings: null,
+      settings: await settings.findByTenant('tenant-1'),
       secrets: orgSecrets,
       claimedSenderIdentities: [],
     });
     const emailTransport = {
       read: async () => bundle(),
-      status: async () => emailTransportStatus(bundle()),
+      status: async () => emailTransportStatus(await bundle()),
     };
     const pool = {
       usage: async () => ({ sent: 0, reserved: 0 }),
       reserve: async () => true,
       settle: async () => undefined,
       recordCapExemptSend: async () => undefined,
+    };
+    let orgSuspended = false;
+    let orgOwnerIds = new Set<string>(['staff-1']);
+    const organizationSenderAccess = {
+      workspaceEmailSources: {
+        read: async () => ({
+          organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: orgSuspended },
+          source: 'organization' as const,
+          settings: await settings.findByTenant('tenant-1'),
+          organizationSecrets: {},
+          claimedSenderIdentities: [],
+        }),
+      },
+      organizationMembers: {
+        find: async (_organizationId: string, userId: string) => orgOwnerIds.has(userId)
+          ? { id: 'm-1', organizationId: 'org-1', userId, role: 'owner' as const, createdAt: NOW, createdByUserId: 'op' }
+          : null,
+      },
     };
     const baseDeps = {
       settings,
@@ -526,6 +544,7 @@ describe('marketing management use-cases', () => {
       webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
       pool,
       snsDeliveries,
+      organizationSenderAccess,
     };
     const baseInput = {
       fromAddress: 'news@tenant.test',
@@ -539,15 +558,31 @@ describe('marketing management use-cases', () => {
       footerAddress: 'Street 1, Warsaw',
     };
 
+    const nonOrgAdminCtx = {
+      ...ctx,
+      identity: { ...ctx.identity, userId: 'ws-admin', staffRole: 'admin' as const },
+    };
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, baseInput, baseDeps))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await updateTenantSesMarketingSettings(ctx, baseInput, { ...baseDeps, organizationSenderAccess: undefined }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
     expect(await updateTenantSesMarketingSettings(ctx, {
       ...baseInput,
       configurationSet: 'together-other-tenant',
     }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
 
-    expect(await updateTenantSesMarketingSettings(ctx, {
-      ...baseInput,
-      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-other-tenant',
-    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    for (const badTopic of [
+      'arn:aws:sns:eu-central-1:123456789012:together-other-tenant',
+      'arn:aws:sns:us-east-1:123456789012:together-tenant-1',
+      'arn:aws:sns:eu-central-1:12345:together-tenant-1',
+      'arn:aws-evil:sns:eu-central-1:123456789012:together-tenant-1',
+    ]) {
+      expect(await updateTenantSesMarketingSettings(ctx, {
+        ...baseInput,
+        snsTopicArn: badTopic,
+      }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
 
     const owned = await updateTenantSesMarketingSettings(ctx, {
       ...baseInput,
@@ -564,5 +599,42 @@ describe('marketing management use-cases', () => {
         },
       },
     });
+
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      configurationSet: 'together-tenant-1',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:999999999999:together-tenant-1',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
+      ...baseInput,
+      fromName: 'Updated Display Name',
+      footerLegalName: 'Updated Ltd',
+    }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromName: 'Updated Display Name', footerLegalName: 'Updated Ltd' } } });
+
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
+      ...baseInput,
+      fromAddress: 'ceo@holding.example.test',
+      identity: 'holding.example.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(await updateTenantSesMarketingSettings(nonOrgAdminCtx, {
+      ...baseInput,
+      fromAddress: 'other@tenant.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    orgSuspended = true;
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      fromAddress: 'ceo@holding.example.test',
+      identity: 'holding.example.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    orgSuspended = false;
+    orgOwnerIds = new Set(['staff-1']);
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      fromAddress: 'ceo@holding.example.test',
+      identity: 'holding.example.test',
+    }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' } } });
   });
 });

@@ -339,12 +339,41 @@ describe('transactional e-mail transport resolvers', () => {
     expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
   });
 
-  it('falls through from blocked organization SES to organization SMTP without touching the platform pool', async () => {
+  it('blocks inherited SMTP and Resend when a sibling workspace claimed the sender identity', async () => {
     const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
     const bundle: EmailTransportBundle = {
       source: 'organization',
       settings,
       claimedSenderIdentities: ['example.test'],
+      secrets: {
+        'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
+        'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),
+        'resend.apiKey': ok('re_org_key'),
+      },
+    };
+    const transport = { ...workspaceEmailTransport(), read: vi.fn(async () => bundle) };
+    const email = { send: async () => ok({ messageId: 'message-1' }), healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
+    const ses = vi.fn(() => email);
+    const smtp = vi.fn(() => email);
+    const resend = vi.fn(() => email);
+    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
+    const resolver = createEmailIntegrationTransportResolver({
+      ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
+      smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
+    }, transport);
+    expect(await resolver.resolveFirst('tenant-1')).toEqual({ outcome: 'blocked' });
+    expect(ses).not.toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+    expect(resend).not.toHaveBeenCalled();
+    expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+  });
+
+  it('falls through from unverified organization SES to organization SMTP when the sender is unclaimed', async () => {
+    const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: null, webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
+    const bundle: EmailTransportBundle = {
+      source: 'organization',
+      settings,
+      claimedSenderIdentities: ['other.example'],
       secrets: {
         'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
         'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),

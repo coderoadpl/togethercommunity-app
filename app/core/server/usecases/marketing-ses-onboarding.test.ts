@@ -303,9 +303,12 @@ describe('SES onboarding wizard', () => {
         snsDeliveries: new InMemorySnsWebhookDeliveryRepository(), sesOnboarding: { credentials, controlPlane },
       })).ok).toBe(true);
     }
-    expect(read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenNthCalledWith(1, 'tenant-1');
+    expect(read).toHaveBeenNthCalledWith(2, 'tenant-1');
     expect(credentials.resolve).toHaveBeenCalledTimes(1);
     expect(readIdentity).toHaveBeenCalledWith({ accessKeyId: 'first-key', secretAccessKey: 'first-secret', region: 'eu-central-1' }, operation === 'sender-save' ? senderInput.identity : first.settings?.identity);
+    expect((await repository.findByTenant('tenant-1'))?.identityVerifiedAt).toBeNull();
   });
 
   it('starts domain verification idempotently and returns copy-paste DKIM records', async () => {
@@ -1243,5 +1246,41 @@ describe('SES onboarding wizard', () => {
       identityCheckedAt: NOW,
       identityCheckError: 'SES identity lookup failed',
     });
+  });
+
+  it('refuses to write stale verification during pollSesOnboarding when credentials or source change mid-call', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings({ identityVerifiedAt: null })]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    controlPlane.identityVerified = true;
+    let fingerprint = 'fp-before';
+    let source: 'organization' | 'workspace' = 'organization';
+    const currentBundle = async () => ({
+      source,
+      settings: await repository.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+      sesStateFingerprint: fingerprint,
+    });
+    const result = await pollSesOnboarding(ctx, {
+      ...deps(repository, controlPlane),
+      emailTransport: {
+        read: currentBundle,
+        status: async () => emailTransportStatus(await currentBundle()),
+      },
+      controlPlane: {
+        ...controlPlane,
+        readIdentity: async () => {
+          fingerprint = 'fp-rotated';
+          source = 'workspace';
+          return ok({ verified: true, dkimVerified: true, records: [] });
+        },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect((await repository.findByTenant('tenant-1'))?.identityVerifiedAt).toBeNull();
   });
 });

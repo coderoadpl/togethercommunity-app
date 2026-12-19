@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, inArray, isNull, isNotNull, sql } from 'driz
 
 import {
   claimedSenderIdentitiesSchema,
+  isSesCredentialKey,
   ORGANIZATION_SECRET_GROUP,
   EMAIL_TRANSPORT_KEYS,
   organizationAuditEventSchema,
@@ -27,6 +28,7 @@ import type {
 
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
+import { sesStateFingerprintOf } from './email-transport-state.js';
 import { parseSesSettings } from './marketing-repositories.js';
 import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets, tenantSesSettings } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
@@ -130,6 +132,19 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
 const secretRow = (organizationId: string, key: string) =>
   and(eq(organizationSecrets.organizationId, organizationId), eq(organizationSecrets.key, key));
 
+const clearInheritedSesVerification = async (tx: Db, organizationId: string): Promise<void> => {
+  const inheriting = tx.select({ tenantId: tenantConfigSources.tenantId })
+    .from(tenantConfigSources)
+    .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+    .where(and(
+      eq(tenants.organizationId, organizationId),
+      eq(tenantConfigSources.configGroup, 'email_transport'),
+    ));
+  await tx.update(tenantSesSettings)
+    .set({ identityVerifiedAt: null, broadcastsEnabled: false })
+    .where(inArray(tenantSesSettings.tenantId, inheriting));
+};
+
 export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRepository => ({
   listByOrganization: async (organizationId) => (await db.select().from(organizationSecrets)
     .where(eq(organizationSecrets.organizationId, organizationId))
@@ -150,6 +165,9 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
       })
       .returning();
     if (rows[0] === undefined) throw new Error('organization_secrets upsert returned no row');
+    if (isSesCredentialKey(secret.key)) {
+      await clearInheritedSesVerification(tx, organizationId);
+    }
     await tx.insert(organizationAuditEvents).values({
       ...audit, organizationId, data: { key: secret.key, group },
     });
@@ -173,6 +191,9 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
       .limit(1);
     if (inheriting.length > 0) return { status: 'config_inherited' } as const;
     await tx.delete(organizationSecrets).where(secretRow(organizationId, key));
+    if (isSesCredentialKey(key)) {
+      await clearInheritedSesVerification(tx, organizationId);
+    }
     await tx.insert(organizationAuditEvents).values({
       ...audit, organizationId, data: { key, group },
     });
@@ -211,6 +232,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
   readEmailTransport: async (tenantId) => {
     const rows = await db.select({
       source: tenantConfigSources.source,
+      sourceUpdatedAt: tenantConfigSources.updatedAt,
       settings: tenantSesSettings,
       workspace: tenantSecrets,
       organization: organizationSecrets,
@@ -224,9 +246,12 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
         eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, EMAIL_TRANSPORT_KEYS)))
       .where(eq(tenants.id, tenantId));
     const source = rows[0]?.source ?? 'workspace';
+    const sourceUpdatedAt = rows[0]?.sourceUpdatedAt ?? null;
     const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readEmailTransport']>>['secrets'] = {};
+    const secretRows: Array<typeof organizationSecrets.$inferSelect | typeof tenantSecrets.$inferSelect | null> = [];
     for (const row of rows) {
       const secret = source === 'organization' ? row.organization : row.workspace;
+      secretRows.push(secret);
       if (secret === null) continue;
       const key = EMAIL_TRANSPORT_KEYS.find((key) => key === secret.key);
       if (key === undefined) continue;
@@ -238,6 +263,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       secrets,
       settings: settings == null ? null : parseSesSettings(settings),
       claimedSenderIdentities: source === 'organization' ? claimedSenderIdentitiesOf(rows[0]?.claimedSenderIdentities) : [],
+      sesStateFingerprint: sesStateFingerprintOf(source, sourceUpdatedAt, secretRows),
     };
   },
   findInheritedSecret: async (tenantId, key) => {

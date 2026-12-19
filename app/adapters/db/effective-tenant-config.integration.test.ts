@@ -20,8 +20,9 @@ import { createEffectiveEmailTransport } from '../crypto/effective-email-transpo
 import { createEffectiveTenantSecretResolver } from '../crypto/effective-tenant-secret-resolver.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js';
-import { createEffectiveTenantConfigReader } from './organizations.js';
+import { createEffectiveTenantConfigReader, createOrganizationSecretRepository } from './organizations.js';
 import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
+import { createTenantSesSettingsRepository } from './marketing-repositories.js';
 import { createTenantSecretRepository } from './repositories.js';
 import { organizationSecrets, organizations, tenantConfigSources, tenantSecrets, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -161,7 +162,13 @@ describe('effective tenant secret resolver over the database', () => {
     await database.db.insert(tenantSecrets).values(tenantSecretRows('held-mail', EMAIL_TRANSPORT_KEYS));
     await database.db.insert(tenantConfigSources).values(sourceRows('held-mail', ['email_transport']));
     const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
-    expect(await transport.read('held-mail')).toEqual({ source: 'organization', settings: null, secrets: {}, claimedSenderIdentities: [] });
+    expect(await transport.read('held-mail')).toEqual({
+      source: 'organization',
+      settings: null,
+      secrets: {},
+      claimedSenderIdentities: [],
+      sesStateFingerprint: expect.any(String),
+    });
     expect(await transport.status('held-mail')).toMatchObject({ inheritedSesAvailable: false, smtpConfigured: false, emailSendingConfigured: false });
   });
 
@@ -215,7 +222,13 @@ describe('effective tenant secret resolver over the database', () => {
     expect(partial.source).toBe('organization');
     expect(emailTransportSecret(partial, 'smtp.host')).toEqual(ok('org-partial:smtp.host'));
     expect(emailTransportSecret(partial, 'smtp.password')).toMatchObject({ ok: false, error: { code: 'not_found' } });
-    expect(await transport.read('orphan-mail')).toEqual({ source: 'organization', settings: null, secrets: {}, claimedSenderIdentities: [] });
+    expect(await transport.read('orphan-mail')).toEqual({
+      source: 'organization',
+      settings: null,
+      secrets: {},
+      claimedSenderIdentities: [],
+      sesStateFingerprint: expect.any(String),
+    });
   });
 
   it('never pairs a workspace host with an organization password during concurrent source changes', async () => {
@@ -245,5 +258,92 @@ describe('effective tenant secret resolver over the database', () => {
     expect(await reader.findInheritedSettings('linked-partial', 'shipping_carrier')).toEqual({ source: 'workspace' });
     expect(await reader.findInheritedSettings('linked-idle', 'invoicing')).toEqual({ source: 'workspace' });
     expect(await reader.findInheritedSettings('acme', 'invoicing')).toEqual({ source: 'workspace' });
+  });
+
+  it('clears inherited SES verification on organization SES secret rotation and rejects stale optimistic verification writes', async () => {
+    await database.db.insert(organizations).values({ id: 'org-rotate', slug: 'holding-rotate', name: 'Holding rotate', createdAt: at, updatedAt: at });
+    await database.db.insert(tenants).values([
+      { id: 'rot-inherited', slug: 'rot-inherited', name: 'Inherited', createdAt: at, organizationId: 'org-rotate' },
+      { id: 'rot-local', slug: 'rot-local', name: 'Local', createdAt: at, organizationId: 'org-rotate' },
+    ]);
+    await database.db.insert(tenantSesSettings).values([
+      {
+        tenantId: 'rot-inherited', fromAddress: 'news@rot-a.example.test', fromName: 'Inherited', identity: 'rot-a.example.test',
+        webhookToken: 'rot-inherited-webhook-token-1', identityVerifiedAt: at, broadcastsEnabled: true,
+      },
+      {
+        tenantId: 'rot-local', fromAddress: 'news@rot-b.example.test', fromName: 'Local', identity: 'rot-b.example.test',
+        webhookToken: 'rot-local-webhook-token-1234', identityVerifiedAt: at, broadcastsEnabled: true,
+      },
+    ]);
+    await database.db.insert(organizationSecrets).values(organizationSecretRows('org-rotate', EMAIL_TRANSPORT_KEYS));
+    await database.db.insert(tenantConfigSources).values(sourceRows('rot-inherited', ['email_transport']));
+
+    const reader = createEffectiveTenantConfigReader(database.db);
+    const transport = createEffectiveEmailTransport(reader, crypto);
+    const beforeRotation = await transport.read('rot-inherited');
+    expect(beforeRotation.sesStateFingerprint).toBeDefined();
+
+    const secretRepo = createOrganizationSecretRepository(database.db);
+    const rotated = await secretRepo.set('org-rotate', {
+      secret: {
+        id: 'org-rotate-ses-rotated',
+        key: 'ses.secretAccessKey',
+        ...crypto.encrypt('rotated-org-secret'),
+        maskedPreview: '••••cret',
+        updatedAt: '2026-11-15T11:00:00.000Z',
+      },
+      group: 'email_transport',
+      audit: {
+        id: 'audit-rotate-1',
+        kind: 'secret.set',
+        actorUserId: 'user-owner',
+        actorEmail: 'owner@example.test',
+        actorKeyId: null,
+        subjectTenantId: null,
+        subjectUserId: null,
+        at: '2026-11-15T11:00:00.000Z',
+      },
+    });
+    expect(rotated.status).toBe('set');
+
+    const sesRepo = createTenantSesSettingsRepository(database.db);
+    const inheritedAfter = await sesRepo.findByTenant('rot-inherited');
+    const localAfter = await sesRepo.findByTenant('rot-local');
+    expect(inheritedAfter?.identityVerifiedAt).toBeNull();
+    expect(inheritedAfter?.broadcastsEnabled).toBe(false);
+    expect(localAfter?.identityVerifiedAt).toBe(at);
+    expect(localAfter?.broadcastsEnabled).toBe(true);
+
+    const afterRotation = await transport.read('rot-inherited');
+    expect(afterRotation.sesStateFingerprint).not.toBe(beforeRotation.sesStateFingerprint);
+
+    if (inheritedAfter === null || beforeRotation.sesStateFingerprint === undefined || afterRotation.sesStateFingerprint === undefined) {
+      throw new Error('Expected rotated settings and fingerprints');
+    }
+    const staleWrite = await sesRepo.upsertIfSesStateMatches?.(
+      'rot-inherited',
+      { ...inheritedAfter, identityVerifiedAt: '2026-11-15T11:05:00.000Z' },
+      {
+        source: 'organization',
+        sesStateFingerprint: beforeRotation.sesStateFingerprint,
+        identity: inheritedAfter.identity,
+        fromAddress: inheritedAfter.fromAddress,
+      },
+    );
+    expect(staleWrite).toBeNull();
+    expect((await sesRepo.findByTenant('rot-inherited'))?.identityVerifiedAt).toBeNull();
+
+    const freshWrite = await sesRepo.upsertIfSesStateMatches?.(
+      'rot-inherited',
+      { ...inheritedAfter, identityVerifiedAt: '2026-11-15T11:05:00.000Z' },
+      {
+        source: 'organization',
+        sesStateFingerprint: afterRotation.sesStateFingerprint,
+        identity: inheritedAfter.identity,
+        fromAddress: inheritedAfter.fromAddress,
+      },
+    );
+    expect(freshWrite?.identityVerifiedAt).toBe('2026-11-15T11:05:00.000Z');
   });
 });

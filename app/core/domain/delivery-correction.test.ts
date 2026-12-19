@@ -21,6 +21,15 @@ const correct = (input: Omit<DeliveryCorrectionInput, 'expected'> & { expected?:
 });
 
 describe('delivery correction', () => {
+  it('corrects foreign manual delivery without changing country or imposing a Polish postal code', () => {
+    const current: OrderShipping = { ...shipping, carrier: 'other', pickupPoint: null, phone: '+44 7700 900000', address: { ...shipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };
+    expect(correct({ orderId: 'order', phone: '+44 7700-900001', address: { postalCode: 'SW1A 2AA' } }, current))
+      .toMatchObject({ ok: true, value: { phone: '+447700900001', address: { country: 'GB', postalCode: 'SW1A 2AA' } } });
+    for (const phone of ['12345', '+1234567890123456', 'call me', '++447700900001']) {
+      expect(correct({ orderId: 'order', phone }, current)).toMatchObject({ ok: false });
+    }
+  });
+
   it('requires a field and rejects unknown fields, non-storable text and excessive length', () => {
     for (const value of [
       { orderId: 'order' }, { orderId: 'order', phone: '' }, { orderId: 'order', recipientName: '\u0000' },
@@ -44,12 +53,24 @@ describe('delivery correction', () => {
   });
   it('rejects a foreign locker phone but accepts it for another carrier', () => {
     expect(correct({ orderId: 'order', phone: '+44 7700 900000' })).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
-    expect(correct({ orderId: 'order', phone: '+44 7700 900000' }, { ...shipping, carrier: 'other', pickupPoint: null })).toMatchObject({ ok: true, value: { phone: '+44 7700 900000' } });
+    expect(correct({ orderId: 'order', phone: '+44 7700 900000' }, { ...shipping, carrier: 'other', pickupPoint: null })).toMatchObject({ ok: true, value: { phone: '+447700900000' } });
   });
   it('rejects foreign and zero-prefixed InPost courier phones and stores canonical numbers', () => {
     const courier = { ...shipping, pickupPoint: null };
     for (const phone of ['+44 7700 900000', '050000000']) expect(correct({ orderId: 'order', phone }, courier)).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
     expect(correct({ orderId: 'order', phone: '500 000 000' }, courier)).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
+  });
+  it('reads a Polish manual order phone as Polish first and as international second', () => {
+    const manual = { ...shipping, carrier: 'other' as const, pickupPoint: null };
+    expect(correct({ orderId: 'order', phone: '500 600 700' }, manual)).toMatchObject({ ok: true, value: { phone: '+48500600700' } });
+    expect(correct({ orderId: 'order', phone: '+44 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+    expect(correct({ orderId: 'order', phone: '0044 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+  });
+  it('accepts only prefixed international phones for a manual order outside Poland', () => {
+    const manual: OrderShipping = { ...shipping, carrier: 'other', pickupPoint: null, address: { ...shipping.address, country: 'GB' } };
+    expect(correct({ orderId: 'order', phone: '500 600 700' }, manual)).toMatchObject({ ok: false });
+    expect(correct({ orderId: 'order', phone: '0044 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+    expect(correct({ orderId: 'order', phone: '+48 500 600 700' }, manual)).toMatchObject({ ok: true, value: { phone: '+48500600700' } });
   });
   it('rejects a stale field but preserves unrelated concurrent address changes', () => {
     expect(correct({ orderId: 'order', phone: '500000000', expected: { phone: '+48600000000' } })).toMatchObject({ ok: false, error: { code: 'delivery_correction_conflict' } });

@@ -3511,7 +3511,8 @@ export interface WorkspaceInvoicingSourceRepository {
   read(tenantId: string): Promise<WorkspaceInvoicingSnapshot>;
   readInOrganization(tenantId: string, organizationId: string): Promise<WorkspaceInvoicingSnapshot | null>;
   change(tenantId: string, input: WorkspaceInvoicingSourceChange): Promise<
-    | { status: 'changed' | 'unchanged'; source: InvoicingSource; series: string | null }
+    | { status: 'changed'; source: InvoicingSource; series: string | null }
+    | { status: 'unchanged'; source: InvoicingSource; series: string | null }
     | WorkspaceInvoicingSourceRefusal
   >;
 }

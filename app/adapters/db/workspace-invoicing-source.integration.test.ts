@@ -61,7 +61,7 @@ const staffCtx = (tenantId: string): Ctx => {
     tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: tenantId, staffRole: 'owner', staffGrantSource: 'direct',
     memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
   };
-  return { identity, tenantId };
+  return { identity };
 };
 
 const unexpectedTransport = async (): Promise<never> => {

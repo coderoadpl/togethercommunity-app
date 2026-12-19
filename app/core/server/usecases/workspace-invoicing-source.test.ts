@@ -179,7 +179,7 @@ describe('organization-side invoicing source switch', () => {
 });
 
 describe('workspace-side invoicing restore', () => {
-  const ctx = (overrides: Partial<Identity> = {}): Ctx => ({ identity: identity(overrides), tenantId: 'workspace-1' });
+  const ctx = (overrides: Partial<Identity> = {}): Ctx => ({ identity: identity(overrides) });
 
   it('lets a direct owner switch back to the workspace', async () => {
     const h = harness({ source: 'organization', series: 'ACME' });
@@ -199,7 +199,7 @@ describe('workspace-side invoicing restore', () => {
 });
 
 describe('invoicing source read', () => {
-  const ctx = (): Ctx => ({ identity: identity({ staffRole: 'admin' }), tenantId: 'workspace-1' });
+  const ctx = (): Ctx => ({ identity: identity({ staffRole: 'admin' }) });
 
   it('answers the workspace configuration while the workspace source is in force', async () => {
     const h = harness({ series: 'ACME' });

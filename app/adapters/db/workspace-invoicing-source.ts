@@ -1,6 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
-import { INVOICING_SECRET_KEYS, type InvoicingSecretKey } from '#core/domain/index.js';
+import { INVOICING_SECRET_KEYS, type InvoicingSecretKey, type InvoicingSource } from '#core/domain/index.js';
 import type {
   StoredSecretEnvelope,
   WorkspaceInvoicingEvidence,
@@ -57,12 +57,12 @@ const evidenceFingerprint = (evidence: WorkspaceInvoicingEvidence): string => JS
   }),
 ]);
 
-const currentNumbering = async (db: Db, tenantId: string) => {
+const currentNumbering = async (db: Db, tenantId: string): Promise<{ source: InvoicingSource; series: string | null }> => {
   const [row] = await db.select({ source: tenantConfigSources.source, series: ksefInvoiceSeries.series }).from(tenants)
     .leftJoin(tenantConfigSources, invoicingSourceRow(tenantId))
     .leftJoin(ksefInvoiceSeries, eq(ksefInvoiceSeries.tenantId, tenants.id))
     .where(eq(tenants.id, tenantId));
-  return { source: row?.source ?? 'workspace', series: row?.series ?? null };
+  return { source: row?.source === 'organization' ? 'organization' : 'workspace', series: row?.series ?? null };
 };
 
 const snapshotOf = async (db: Db, tenantId: string): Promise<WorkspaceInvoicingSnapshot> => {

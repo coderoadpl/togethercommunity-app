@@ -49,6 +49,8 @@ describe('DEMO_TENANT_WIPE_TABLES', () => {
       schema.organizationAuditEvents,
       schema.organizationSecrets,
       schema.organizationStripeEndpoints,
+      schema.organizationFurgonetkaSlots,
+      schema.organizationFurgonetkaOAuthStates,
     ].map(getTableName).toSorted();
 
     expect(tablesWithoutTenantId).toEqual(allowedTablesWithoutTenantId);

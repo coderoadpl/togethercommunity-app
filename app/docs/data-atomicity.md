@@ -6,10 +6,12 @@ interactive Drizzle transactions in runtime adapters, including invoice,
 coupon, KSeF, purchase, enrollment, and e-mail outbox paths. The stateless Neon
 HTTP driver cannot provide the same interactive transaction guarantee.
 
-The Vercel function therefore connects with `node-postgres`. Before
-`neon-http` can be enabled, every operation below must be rewritten as a single
-SQL statement or a driver-supported atomic batch, then the environment
-regression test and this inventory must change in the same review.
+The PostgreSQL runtime used on Kubernetes and in local environments — as well
+as the legacy Vercel entry point (`entry.vercel.ts`) — therefore connects with
+`node-postgres`. Before `neon-http` could be enabled, every operation below
+would have to be rewritten as a single SQL statement or a driver-supported
+atomic batch, then the environment regression test and this inventory would
+change in the same review.
 
 ## MUST-ATOMIC operations
 
@@ -107,10 +109,13 @@ at all.
   marker transaction is a savepoint, so its shared mode lock remains until the
   outer commit and its lock-timeout reset affects the outer transaction too.
   Ordinary checkout instead commits its pending marker before resolving the
-  effective key and calling the provider, outside the mode lock. The serverless
-  function's 60-second maximum duration
-  (`vercel.json`) bounds it, before the payment client's own 80-second request
-  timeout; only the synthetic smoke workspace waits behind it. Key issue, revoke
+  effective key and calling the provider, outside the mode lock. On the legacy
+  Vercel entry point, the 60-second serverless function cap (`vercel.json`)
+  bounds it before the payment client's 80-second per-attempt request timeout;
+  on Kubernetes, the payment client's 80-second per-attempt timeout (configured
+  explicitly with `maxNetworkRetries: 2` in `stripe-checkout-billing.ts`) is
+  bounded overall by Caddy's `response_header_timeout 310s`. Only the
+  synthetic smoke workspace waits behind it. Key issue, revoke
   and purge, key event writes, and the key rate-limit claim and release take the
   same lock for that workspace only.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
@@ -510,8 +515,10 @@ control functions that a hosted database may refuse. A restore to an earlier
 state can leave cursors behind the current position that the guard cannot tell
 apart, so only `pnpm run orders:rotate-feed-epoch` changes the epoch: the
 [move and restore runbook](deployment-environments.md#order-change-feed-after-a-move-or-restore)
-runs it, and the deployment build runs it after migrating every preview and
-staging database.
+runs it explicitly. Only `app/scripts/vercel-build.ts` runs it automatically
+after migrating legacy Vercel preview and staging databases; Kubernetes
+migrations run `node adapters/db/migrate.js` only, so epoch rotation after a
+restore must be run explicitly with `pnpm run orders:rotate-feed-epoch`.
 
 The rows are kept without a retention purge for now. Deleting an order, for
 example through a product deletion, deletes its change rows.

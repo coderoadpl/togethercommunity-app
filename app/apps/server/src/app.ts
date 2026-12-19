@@ -75,7 +75,7 @@ const apiNotFoundMessage = (routes: RouterRoute[], method: string, requestPath: 
 const isFurgonetkaPath = (path: string): boolean =>
   path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
     .some((base) => path === base || path.startsWith(`${base}/`))
-  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path]
+  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path, API_ROUTES.organizationFurgonetkaSettings.path]
     .some((base) => routePathMatches(base, path) || routePathMatches(`${base}/*`, path));
 
 export const buildApp = (deps: AppDeps) => {
@@ -83,7 +83,8 @@ export const buildApp = (deps: AppDeps) => {
 
   app.use('*', async (c, next) => {
     if (isFurgonetkaPath(c.req.path)) c.header('cache-control', 'private, no-store');
-    if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path) c.set('noReferrer', true);
+    if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path
+      || routePathMatches(API_ROUTES.organizationFurgonetkaOAuthCallback.path, c.req.path)) c.set('noReferrer', true);
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
       && c.req.query('status') === 'success';
     await secureHeaders({
@@ -104,6 +105,7 @@ export const buildApp = (deps: AppDeps) => {
       },
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
+    if (isFurgonetkaPath(c.req.path)) c.res.headers.set('cache-control', 'private, no-store');
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');

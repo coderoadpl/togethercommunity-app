@@ -50,10 +50,8 @@ without blocking. Accepting an advisory requires both the `auditConfig.ignoreGhs
 entry in `app/pnpm-workspace.yaml` and its written justification under the
 accepted advisories in `app/docs/security.md`; otherwise a newly published
 advisory in an unchanged dependency is handled by a dependency bump before the
-next promotion, so production never receives an unaccepted advisory. Until the
-CI change that implements this split lands, the audit step still blocks inside
-the required `check` job on every run. Changing this policy needs a new dated
-owner decision here.
+next promotion, so production never receives an unaccepted advisory. Changing
+this policy needs a new dated owner decision here.
 
 ## Flake doctrine
 

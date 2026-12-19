@@ -35,19 +35,31 @@ behavior, and artifact evidence without treating advisory scanners as gates.
 
 ## Pinned action releases
 
-Every workflow pins immutable commits. At this roster revision, those commits
-map to these release tags:
+Every workflow and composite action pins immutable commits. At this roster
+revision, those commits map to these release tags:
 
+- [`actions/cache` v6.1.0](https://github.com/actions/cache/releases/tag/v6.1.0) — `55cc8345863c7cc4c66a329aec7e433d2d1c52a9`, providing `restore` and `save` in `.github/actions/service-container`
 - [`actions/checkout` v4.3.0](https://github.com/actions/checkout/releases/tag/v4.3.0) — `08eba0b27e820071cde6df949e0beb9ba4906955`
-- [`ossf/scorecard-action` v2.4.4](https://github.com/ossf/scorecard-action/releases/tag/v2.4.4) — `2d1146689b8cda280b9bc96326124645441f03bc`
-- [`actions/upload-artifact` v4.6.2](https://github.com/actions/upload-artifact/releases/tag/v4.6.2) — `ea165f8d65b6e75b540449e92b4886f43607fa02`
-- [`github/codeql-action` v3.37.4](https://github.com/github/codeql-action/releases/tag/v3.37.4) — `a2983b8bed1923f44751c5c43237f479442827b3`, providing `upload-sarif` in `scorecard.yml`
-- [`github/codeql-action` v4.37.4](https://github.com/github/codeql-action/releases/tag/v4.37.4) — `f205ea1c3313d32999d8d6a48b4f6530d4437b38`, providing `init` and `analyze` in `codeql.yml`. The v4 scanning workflow deliberately leaves the existing Scorecard upload on v3 pending its separate migration.
-- [`pnpm/action-setup` v6.0.9](https://github.com/pnpm/action-setup/releases/tag/v6.0.9) — `0ebf47130e4866e96fce0953f49152a61190b271`
+- [`actions/checkout` v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1) — `3d3c42e5aac5ba805825da76410c181273ba90b1`, used in `release-production.yml` and `build-staging-image.yml`
+- [`actions/configure-pages` v6.0.0](https://github.com/actions/configure-pages/releases/tag/v6.0.0) — `45bfe0192ca1faeb007ade9deae92b16b8254a0d`
+- [`actions/deploy-pages` v5.0.1](https://github.com/actions/deploy-pages/releases/tag/v5.0.1) — `368f82528645a54fb793d4d04e342629a3f51346`
+- [`actions/download-artifact` v8.0.1](https://github.com/actions/download-artifact/releases/tag/v8.0.1) — `3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c`
+- [`actions/github-script` v8.0.0](https://github.com/actions/github-script/releases/tag/v8.0.0) — `ed597411d8f924073f98dfc5c65a23a2325f34cd`
 - [`actions/setup-node` v4.4.0](https://github.com/actions/setup-node/releases/tag/v4.4.0) — `49933ea5288caeca8642d1e84afbd3f7d6820020`
+- [`actions/upload-artifact` v4.6.2](https://github.com/actions/upload-artifact/releases/tag/v4.6.2) — `ea165f8d65b6e75b540449e92b4886f43607fa02`
+- [`actions/upload-artifact` v7.0.1](https://github.com/actions/upload-artifact/releases/tag/v7.0.1) — `043fb46d1a93c77aae656e7c1c64a875d1fc6a0a`, used in `ci.yml`, `storybook-pages.yml`, and `.github/actions/alert-gate`
+- [`actions/upload-pages-artifact` v5.0.0](https://github.com/actions/upload-pages-artifact/releases/tag/v5.0.0) — `fc324d3547104276b827a68afc52ff2a11cc49c9`
+- [`anthropics/claude-code-action` v1.0.248](https://github.com/anthropics/claude-code-action/releases/tag/v1.0.248) — `1d6de8cb0c237e7c15e9e1bdf973826ebae490cc`, providing `base-action` in `ai-review.yml` and `oss-hygiene.yml`
+- [`aws-actions/configure-aws-credentials` v6.3.0](https://github.com/aws-actions/configure-aws-credentials/releases/tag/v6.3.0) — `e1253824e5c10ff9df46874f81ed3ec929e19cfd`, used in `.github/actions/registry-login`
 - [`browser-actions/setup-chrome` v2.1.2](https://github.com/browser-actions/setup-chrome/releases/tag/v2.1.2) — `2e1d749697dd1612b833dba4a722266286fbefcd`
 - [`contributor-assistant/github-action` v2.6.1](https://github.com/contributor-assistant/github-action/releases/tag/v2.6.1) — `ca4a40a7d1004f18d9960b404b97e5f30a505a08`
-- [`actions/github-script` v8.0.0](https://github.com/actions/github-script/releases/tag/v8.0.0) — `ed597411d8f924073f98dfc5c65a23a2325f34cd`
+- [`docker/setup-buildx-action` v4.4.1](https://github.com/docker/setup-buildx-action/releases/tag/v4.4.1) — `f87e5991a6d7451dcb8d9637bfbc97413f497069`, used in `release-production.yml` and `build-staging-image.yml`
+- [`github/codeql-action` v3.37.4](https://github.com/github/codeql-action/releases/tag/v3.37.4) — `a2983b8bed1923f44751c5c43237f479442827b3`, providing `upload-sarif` in `scorecard.yml`
+- [`github/codeql-action` v4.37.4](https://github.com/github/codeql-action/releases/tag/v4.37.4) — `f205ea1c3313d32999d8d6a48b4f6530d4437b38`, providing `init` and `analyze` in `codeql.yml`. The v4 scanning workflow deliberately leaves the existing Scorecard upload on v3 pending its separate migration.
+- [`ossf/scorecard-action` v2.4.4](https://github.com/ossf/scorecard-action/releases/tag/v2.4.4) — `2d1146689b8cda280b9bc96326124645441f03bc`
+- [`oven-sh/setup-bun` v2.0.2](https://github.com/oven-sh/setup-bun/releases/tag/v2.0.2) — `735343b667d3e6f658f44d0eca948eb6282f2b76`
+- [`pnpm/action-setup` v6.0.9](https://github.com/pnpm/action-setup/releases/tag/v6.0.9) — `0ebf47130e4866e96fce0953f49152a61190b271`
+- [`sigstore/cosign-installer` v4.1.4](https://github.com/sigstore/cosign-installer/releases/tag/v4.1.4) — `881c63bd87e38389154debd8331404ce7ca8a3ab`, used in `release-production.yml` and `rollback-production.yml`
 
 ## Manual checks
 

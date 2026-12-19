@@ -707,5 +707,8 @@
   },
   "0197_ksef_invoice_series.sql": {
     "class": "alone"
+  },
+  "0198_organization_furgonetka.sql": {
+    "class": "window"
   }
 }

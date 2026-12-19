@@ -22,6 +22,7 @@ export const createEffectiveTenantSecretResolver = (
     const inherited = await config.findInheritedSecret(tenantId, organizationKey.data);
     if (inherited.source === 'workspace') return workspaceSecrets.resolve(tenantId, key);
     if (key.startsWith('ses.')) return err(notFound('Inherited SES is not available'));
+    if (key.startsWith('furgonetka.')) return err(notFound('Inherited Furgonetka secret is not available'));
     if (key === 'shipx.organizationId' || key === 'shipx.token') {
       return err(notFound('Inherited single-connection ShipX secret is not available'));
     }

@@ -269,6 +269,7 @@ describe('workspace configuration sources', () => {
     expect(before.ok && before.value.sources.map(({ group, source }) => [group, source])).toEqual([
       ['payments_live', 'workspace'], ['payments_test', 'workspace'], ['invoicing', 'workspace'],
       ['email_transport', 'workspace'], ['telemetry', 'workspace'], ['shipping_carrier', 'workspace'],
+      ['shipping_furgonetka', 'workspace'],
     ]);
     h.configSourceRows.push({ tenantId: 'acme', group: 'invoicing', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' });
     const after = await getWorkspaceConfigSources(admin, { organizationId: 'org-1', tenantId: 'acme' }, h.deps);

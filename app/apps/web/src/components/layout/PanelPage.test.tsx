@@ -11,15 +11,10 @@ describe('PanelPage', () => {
     expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
   });
 
-  it.each(['studio', 'wide'] as const)('caps the %s width at the Studio work area', (width) => {
+  it.each(['studio', 'wide', 'detail'] as const)('fills the Studio work area for the %s width', (width) => {
     render(<PanelPage title="Products" width={width} data-testid="page" />);
     expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.studio);
     expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
-  });
-
-  it('gives data grids the wider detail cap', () => {
-    render(<PanelPage title="Orders" width="detail" data-testid="page" />);
-    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.detail);
   });
 
   it('renders the quiet h1 header with description, action and children', () => {

@@ -8,6 +8,6 @@ export const PAGE_WIDTH = {
   prose: '44rem',
   panel: '60rem',
   wide: '72rem',
-  studio: '80rem',
+  studio: '100%',
   detail: '100rem',
 } as const;

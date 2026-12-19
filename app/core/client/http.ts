@@ -33,6 +33,7 @@ import {
   organizationStripeStatusSchema,
   organizationStripeRemoveOutputSchema,
   paymentSourceChangeSchema,
+  shippingSourceChangeSchema,
   workspacePaymentSourcesSchema,
   invoicingSourceChangeSchema,
   workspaceInvoicingSourceSchema,
@@ -40,7 +41,9 @@ import {
   type WorkspaceInvoicingSourceInput,
   type OrganizationStripeConfigureInput,
   type OrganizationWorkspacePaymentSourceInput,
+  type OrganizationWorkspaceShippingSourceInput,
   type WorkspacePaymentSourceInput,
+  type WorkspaceShippingSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -979,6 +982,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getWorkspaceInvoicingSource: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantInvoicingSource.method, API_ROUTES.tenantInvoicingSource.path,
       workspaceInvoicingSourceSchema, undefined, signal, INVOICING_SOURCE_REQUEST),
+  switchOrganizationWorkspaceShippingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceShippingSource: (input: WorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

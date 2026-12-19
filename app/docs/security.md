@@ -2084,35 +2084,69 @@ within the existing checkout write limits. See [the shop guide](shop.md#parcel-l
 ## InPost ShipX credentials
 
 Each workspace keeps two ShipX connections, `production` for live orders and
-`sandbox` for test-mode orders. Their organization ids and API tokens are
-encrypted tenant secrets (`shipx.production.organizationId`,
-`shipx.production.token`, `shipx.sandbox.organizationId`,
-`shipx.sandbox.token`), written only through the owner-only
-session route `POST /api/integrations/shipx/configure` (or the owner-only
-generic tenant-secret route) and through the keyed
+`sandbox` for test-mode orders, unless its `shipping_carrier` configuration
+group inherits the connection from its organization (see
+[Organization connection](shop.md#organization-connection)). Workspace
+organization ids and API tokens are encrypted tenant secrets
+(`shipx.production.organizationId`, `shipx.production.token`,
+`shipx.sandbox.organizationId`, `shipx.sandbox.token`), written only through
+the owner-only session route `POST /api/integrations/shipx/configure` (or the
+owner-only generic tenant-secret route) and through the keyed
 `POST /api/m2m/shop/integrations/shipx/configure` with a
 [shop management key](#shop-management-keys) holding
 `shop:integrations:write`. A shop management key may write them only through
 the ShipX configure use-case, never through the generic tenant-secret write;
 the keyed generic secret route refuses all four names, which stay off the
 shop-key secret allow-list, and the configure route writes no other secret
-name. Saving or clearing one connection never touches the other's rows. They
-are returned only as
-masked previews. They are not part of tenant
-settings, the public offer or the public payment configuration. The server
-decrypts them only for a ShipX call, and only the connection of the order's
-mode: a test-mode order never resolves the production credentials or the
-production URL, and a live order never the sandbox ones. The readiness check on
-the order page asks the secret repository whether both secrets of that
-connection exist without decrypting them. There is no data migration: the
-legacy single-connection rows (`shipx.organizationId`, `shipx.token`) keep
-serving only the connection that the workspace's stored environment names, for
-each value that connection has no row of; a connection row that cannot be
-decrypted never falls back to them, and an order of the other mode never reads
-them. Removing the credentials of that connection deletes the legacy rows as
-well (see
-[Upgrade from the single connection](shop.md#upgrade-from-the-single-connection)). None of these ShipX secrets is inherited from an organization: an organization may store ShipX credentials, but a workspace always reads its own, so one connection never combines an organization value with a workspace value. Each
-`order_shipments` row keeps a plain copy of the organization id it was created
+name. Saving or clearing one connection never touches the other's rows.
+Organization ShipX credentials are stored per environment under the same four
+keys in `organization_secrets` (with strict numeric organization id and token
+validation); legacy single-connection keys (`shipx.organizationId`,
+`shipx.token`) are refused on organization secret writes and are ignored when a
+workspace inherits.
+
+All ShipX secrets are returned only as masked previews. They are not part of
+tenant settings, the public offer or the public payment configuration. A single
+SQL read (`readShipx`) loads the active `shipping_carrier` source, organization
+status, sender and per-environment secrets together so a workspace never mixes
+organization values with dormant workspace values. When the workspace uses its
+own connection, legacy single-connection rows (`shipx.organizationId`,
+`shipx.token`) keep serving only the connection that the workspace's stored
+environment names, for each value that connection has no row of; a connection
+row that cannot be decrypted never falls back to them, an order of the other
+mode never reads them, and removing the credentials of that connection deletes
+the legacy rows as well (see
+[Upgrade from the single connection](shop.md#upgrade-from-the-single-connection)).
+When `shipping_carrier` is switched to `organization`, the workspace reads only
+the organization's sender and the organization secret pair for the order's
+mode, failing closed without falling back to dormant workspace rows whenever
+the organization is suspended, the workspace is no longer linked, the
+organization sender is missing, or the organization has no usable credentials
+for that mode.
+
+Switching `shipping_carrier` to `organization` is restricted to organization
+owners (`POST /api/organizations/:organizationId/workspaces/:tenantId/sources`)
+and restoring `workspace` to direct workspace owners
+(`POST /api/tenant/config-sources`). Both run under the organization-then-workspace
+row lock and audit both sides; switching to `organization` decrypts the
+organization's ShipX secrets inside the switch transaction solely to verify
+that the organization's configured environment is ready before activating
+inheritance. Outside that switch check, the server decrypts ShipX credentials
+only for a ShipX call and only for the connection of the order's mode: a
+test-mode order never resolves the production credentials or the production
+URL, and a live order never resolves the sandbox ones. The readiness check on
+the order page inspects the effective `readShipx` snapshot (key presence,
+organization status and sender) without decrypting credentials. While a workspace inherits `shipping_carrier`, `configureShipx` and
+`saveShipxSender` re-check the source under the workspace row lock and refuse
+credential or sender writes and clears with `409 config_inherited`, while still
+permitting workspace-local sending-method updates. The generic workspace secret
+routes and an approved `shipx.set-sender` proposal still write or delete only
+the workspace's own retained values, which stay unused until the workspace
+switches back; deleting an organization ShipX secret or clearing the
+organization sender while any workspace inherits is refused with `409 conflict`
+under the organization row lock.
+
+Each `order_shipments` row keeps a plain copy of the organization id it was created
 with (an identifier that also appears in every ShipX URL), so later calls for
 that shipment can refuse to run against another organization or another
 connection than the order's mode; the shipment

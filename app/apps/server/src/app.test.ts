@@ -173,6 +173,7 @@ import {
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
 import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceInvoicingConfigReader, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fakes.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -296,6 +297,7 @@ const deps = (input: {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
     workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
+    workspaceShippingSources: unlinkedWorkspaceShippingSources,
     configSources: {
       ...workspaceOnlyConfigSources,
       readInvoicing: (tenantId) => workspaceInvoicingConfigReader({

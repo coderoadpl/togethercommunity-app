@@ -81,6 +81,7 @@ export * from './organization.js';
 export * from './organization-stripe.js';
 export * from './workspace-payment-source.js';
 export * from './workspace-invoicing-source.js';
+export * from './workspace-shipping-source.js';
 export * from './support.js';
 export * from './consent.js';
 export * from './tenant-secret.js';

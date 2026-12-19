@@ -21,6 +21,7 @@ import { createOrganizationStripeRepository } from '#adapters/db/organization-st
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
+import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import {
   createEffectiveKsefCredentialResolver,
   type EffectiveTenantConfigReader,
@@ -33,6 +34,7 @@ import {
   type OrganizationWorkspaceRepository,
   type WorkspacePaymentSourceRepository,
   type WorkspaceInvoicingSourceRepository,
+  type WorkspaceShippingSourceRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -300,7 +302,7 @@ import {
 } from '#adapters/email/transactional-resolvers.js';
 import { createSesMarketingSender, readSesQuota } from '#adapters/email/marketing-ses.js';
 import { createDevMarketingSender } from '#adapters/email/dev-marketing.js';
-import type { EffectiveEmailTransport } from '#core/server/index.js';
+import type { EffectiveEmailTransport, EffectiveTenantConfigReader } from '#core/server/index.js';
 import { createMarketingSesCredentialResolver } from '#adapters/email/marketing-credentials.js';
 import { createSesOnboardingControlPlane } from '#adapters/email/ses-onboarding.js';
 import { createSnsVerifier } from '#adapters/crypto/sns.js';
@@ -549,6 +551,7 @@ interface ShipxIntegrationDeps {
   shipx: ShipxClients;
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
   shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
 }
@@ -669,6 +672,7 @@ export interface AppDeps extends SignInClientDeps {
   stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
+  workspaceShippingSources: WorkspaceShippingSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
   team: TenantTeamRepository;
@@ -1871,6 +1875,7 @@ export const createDeps = (
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
+      shipxConfig: createEffectiveTenantConfigReader(db),
       shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     },
@@ -1897,6 +1902,7 @@ export const createDeps = (
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
+    workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,

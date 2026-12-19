@@ -122,7 +122,11 @@ describe('effective tenant secret resolver over the database', () => {
     for (const key of tenantSecretKeySchema.options) {
       const expected = CONFIG_GROUP_POLICY[key] === 'workspace'
         ? await legacy.resolve('akademia', key)
-        : key.startsWith('ses.') ? err(notFound('Inherited SES is not available')) : ok(plaintext('org-full', key));
+        : key.startsWith('ses.')
+          ? err(notFound('Inherited SES is not available'))
+          : key === 'shipx.organizationId' || key === 'shipx.token'
+            ? err(notFound('Inherited single-connection ShipX secret is not available'))
+            : ok(plaintext('org-full', key));
       expect({ key, result: await effective.resolve('akademia', key) }).toEqual({ key, result: expected });
     }
     expect(await effective.resolve('akademia', 'stripe.webhookSecret')).toEqual(ok('akademia:stripe.webhookSecret'));

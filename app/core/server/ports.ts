@@ -2,6 +2,8 @@ import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../dom
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
 import type { EmailTransportBundle, EmailTransportKey, EmailTransportSource, EmailTransportStatus } from '../domain/workspace-email-source.js';
 import type { InvoicingSecretKey, InvoicingSource } from '../domain/workspace-invoicing-source.js';
+import type { ShipxCourierSendingMethod, ShipxEnvironment, ShipxLockerSendingMethod, ShipxSender } from '../domain/shipx.js';
+import type { ShippingSourceChoice } from '../domain/workspace-shipping-source.js';
 
 import type {
   OrganizationStripeEndpoint,
@@ -3311,7 +3313,7 @@ export interface OrganizationRepository {
   updateSettings(
     organizationId: string,
     input: { update: OrganizationUpdate; updatedAt: string; audit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'> },
-  ): Promise<{ status: 'updated'; organization: Organization; settings: OrganizationSettings; changed: boolean } | OrganizationSuspended | null>;
+  ): Promise<{ status: 'updated'; organization: Organization; settings: OrganizationSettings; changed: boolean } | { status: 'config_inherited' } | OrganizationSuspended | null>;
 }
 
 type OrganizationSecretAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
@@ -3422,9 +3424,25 @@ export interface InvoicingConfigSnapshot {
   secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>>;
 }
 
+export interface StoredShipxSecret extends StoredSecretEnvelope {
+  maskedPreview: string;
+  updatedAt: string;
+}
+
+export interface ShipxConfigSnapshot {
+  source: ShippingSourceChoice;
+  organizationStatus: 'active' | 'suspended' | null;
+  legacyEnvironment: ShipxEnvironment | null;
+  sender: ShipxSender | null;
+  lockerSendingMethod: ShipxLockerSendingMethod;
+  courierSendingMethod: ShipxCourierSendingMethod;
+  secrets: Partial<Record<TenantSecretKey, StoredShipxSecret>>;
+}
+
 export interface EffectiveTenantConfigReader {
   readEmailTransport(tenantId: string): Promise<EmailTransportSnapshot>;
   readInvoicing(tenantId: string): Promise<InvoicingConfigSnapshot>;
+  readShipx(tenantId: string): Promise<ShipxConfigSnapshot>;
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }
@@ -3545,6 +3563,26 @@ export interface WorkspaceInvoicingSourceRepository {
     | { status: 'unchanged'; source: InvoicingSource; series: string | null }
     | WorkspaceInvoicingSourceRefusal
   >;
+}
+
+export type WorkspaceShippingSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'organization_shipping_unconfigured' }
+  | OrganizationSuspended;
+
+export interface WorkspaceShippingSourceChange {
+  organizationId: string | null;
+  source: ShippingSourceChoice;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+}
+
+export interface WorkspaceShippingSourceRepository {
+  change(tenantId: string, input: WorkspaceShippingSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceShippingSourceRefusal>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;

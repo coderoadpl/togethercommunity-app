@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema, workspaceInvoicingSourceInputSchema, workspaceShippingSourceInputSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -94,7 +94,9 @@ import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { emailSourceChangeText, withEmailSourceReason, workspaceEmailSourceText } from './email-source-output.js';
-import { inheritedConfigurationNotice, paymentSourceChangeText, withPaymentSourceReason, workspacePaymentSourcesText } from './payment-source-output.js';
+import { inheritedConfigurationNotice, withPaymentSourceReason, workspacePaymentSourcesText } from './payment-source-output.js';
+import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicingSourceText } from './invoicing-source-output.js';
+import { configSourceChangeText, withShippingSourceReason } from './shipping-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
@@ -1248,7 +1250,7 @@ tenant
     }),
   );
 
-const configSource = tenant.command('config-source').description('Where the active tenant takes its payment configuration from');
+const configSource = tenant.command('config-source').description('Where the active tenant takes its payment, invoicing and InPost ShipX configuration from');
 configSource
   .command('list')
   .description('Show the organization and the source of both payment modes (staff with secret access)')
@@ -1259,12 +1261,32 @@ configSource
   );
 configSource
   .command('set')
-  .description('Switch a payment mode back to the workspace configuration on the same Stripe account (direct owners only)')
-  .requiredOption('--group <group>', 'payments_live or payments_test')
+  .description('Switch a payment mode back to the workspace configuration on the same Stripe account, or the InPost ShipX connection back to the workspace (direct owners only)')
+  .requiredOption('--group <group>', 'payments_live, payments_test or shipping_carrier')
   .requiredOption('--source <source>', 'workspace')
   .action(
-    withInput(z.tuple([workspacePaymentSourceInputSchema]), async (ctx, [input]) => {
-      emit(withPaymentSourceReason(await ctx.api.restoreWorkspacePaymentSource(input), ctx.json), ctx.json, paymentSourceChangeText);
+    withInput(z.tuple([z.union([workspacePaymentSourceInputSchema, workspaceShippingSourceInputSchema])]), async (ctx, [input]) => {
+      const changed = input.group === 'shipping_carrier'
+        ? withShippingSourceReason(await ctx.api.restoreWorkspaceShippingSource(input), ctx.json)
+        : withPaymentSourceReason(await ctx.api.restoreWorkspacePaymentSource(input), ctx.json);
+      emit(changed, ctx.json, configSourceChangeText(input));
+    }),
+  );
+configSource
+  .command('invoicing')
+  .description('Show where the active tenant takes its invoicing configuration and invoice numbering from (staff with secret access)')
+  .action(
+    withInput(z.tuple([noOptionsSchema]), async (ctx) => {
+      emit(await ctx.api.getWorkspaceInvoicingSource(), ctx.json, workspaceInvoicingSourceText);
+    }),
+  );
+configSource
+  .command('invoicing-set')
+  .description('Switch invoicing back to the workspace configuration; a reserved KSeF series stays in force (direct owners only)')
+  .requiredOption('--source <source>', 'workspace')
+  .action(
+    withInput(z.tuple([workspaceInvoicingSourceInputSchema]), async (ctx, [input]) => {
+      emit(withInvoicingSourceReason(await ctx.api.restoreWorkspaceInvoicingSource(input), ctx.json), ctx.json, invoicingSourceChangeText);
     }),
   );
 

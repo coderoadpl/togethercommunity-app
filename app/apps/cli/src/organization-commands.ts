@@ -9,7 +9,9 @@ import {
   organizationRoleSchema,
   organizationSecretKeySchema,
   organizationWorkspaceEmailSourceInputSchema,
+  organizationWorkspaceInvoicingSourceInputSchema,
   organizationWorkspacePaymentSourceInputSchema,
+  organizationWorkspaceShippingSourceInputSchema,
   organizationStripeErrorDetailsSchema,
   stripeModeSchema,
   setOrganizationSecretInputSchema,
@@ -20,8 +22,10 @@ import {
 } from '#core/domain/index.js';
 
 import { emailSourceChangeText, withEmailSourceReason } from './email-source-output.js';
+import { invoicingSourceChangeText, withInvoicingSourceReason } from './invoicing-source-output.js';
 import { emit } from './output.js';
-import { paymentSourceChangeText, withPaymentSourceReason } from './payment-source-output.js';
+import { withPaymentSourceReason } from './payment-source-output.js';
+import { configSourceChangeText, withShippingSourceReason } from './shipping-source-output.js';
 
 type OrganizationCliContext = {
   api: Pick<
@@ -38,6 +42,8 @@ type OrganizationCliContext = {
     | 'getWorkspaceConfigSources'
     | 'switchOrganizationWorkspacePaymentSource'
     | 'switchOrganizationWorkspaceEmailSource'
+    | 'switchOrganizationWorkspaceInvoicingSource'
+    | 'switchOrganizationWorkspaceShippingSource'
     | 'listOrganizationMembers'
     | 'addOrganizationMember'
     | 'setOrganizationMemberRole'
@@ -229,7 +235,7 @@ export const registerOrganizationCommands = (
     .option(...orgOption)
     .option('--value-env <name>', 'Environment variable holding the secret value (default: read stdin)')
     .action((key: unknown, raw: unknown) => run(secretSetOptionsSchema, scoped(async (ctx, organizationId, options: z.output<typeof secretSetOptionsSchema>) => {
-      const parsedKey = setOrganizationSecretInputSchema.shape.key.safeParse(key);
+      const parsedKey = setOrganizationSecretInputSchema.innerType().shape.key.safeParse(key);
       if (!parsedKey.success) return err(validation('Invalid organization secret key', parsedKey.error.flatten()));
       const value = await readSecretValue(options.valueEnv, secretSource);
       if (!value.ok) return value;
@@ -311,20 +317,42 @@ export const registerOrganizationCommands = (
       const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
       return tenantId.ok ? ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: tenantId.value }) : tenantId;
     }), (value) => value.sources.map((entry) => `${entry.group}\t${entry.source}`).join('\n'))(raw));
-  const sourceSetOptions = orgOptionSchema.extend(organizationWorkspacePaymentSourceInputSchema.shape);
-  workspace.command('source').description('Payment source of a linked workspace')
+  const sourceSetOptions = orgOptionSchema.extend({
+    group: z.union([organizationWorkspacePaymentSourceInputSchema.shape.group, organizationWorkspaceShippingSourceInputSchema.shape.group]),
+    source: organizationWorkspaceShippingSourceInputSchema.shape.source,
+  });
+  const source = workspace.command('source').description('Payment, invoicing or shipping source of a linked workspace');
+  source
     .command('set <slug>')
-    .description('Take a payment mode from the organization or back from the workspace (organization owners only)')
+    .description('Take a payment mode or the InPost ShipX connection from the organization or back from the workspace (organization owners only)')
     .option(...orgOption)
-    .requiredOption('--group <group>', 'payments_live or payments_test')
+    .requiredOption('--group <group>', 'payments_live, payments_test or shipping_carrier')
     .requiredOption('--source <source>', 'organization or workspace')
     .action((slug: unknown, raw: unknown) => run(sourceSetOptions, scoped(async (ctx, organizationId, options: z.output<typeof sourceSetOptions>) => {
       const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
       if (!tenantId.ok) return tenantId;
+      const { group, source } = options;
+      if (group === 'shipping_carrier') {
+        return withShippingSourceReason(await ctx.api.switchOrganizationWorkspaceShippingSource({ organizationId, tenantId: tenantId.value, group, source }), ctx.json);
+      }
       return withPaymentSourceReason(await ctx.api.switchOrganizationWorkspacePaymentSource({
-        organizationId, tenantId: tenantId.value, group: options.group, source: options.source,
+        organizationId, tenantId: tenantId.value, group, source,
       }), ctx.json);
-    }), paymentSourceChangeText)(raw));
+    }), configSourceChangeText(raw))(raw));
+  const invoicingSourceOptions = orgOptionSchema.extend(organizationWorkspaceInvoicingSourceInputSchema.shape);
+  source
+    .command('invoicing <slug>')
+    .description('Take invoicing (provider, legal details, KSeF and iFirma credentials, invoice numbering) from the organization or back from the workspace (organization owners only)')
+    .option(...orgOption)
+    .requiredOption('--source <source>', 'organization or workspace')
+    .option('--series <series>', 'invoice series reserved for the workspace at its first switch to the organization (1 to 12 letters or digits; defaults to the workspace slug)')
+    .action((slug: unknown, raw: unknown) => run(invoicingSourceOptions, scoped(async (ctx, organizationId, options: z.output<typeof invoicingSourceOptions>) => {
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      if (!tenantId.ok) return tenantId;
+      return withInvoicingSourceReason(await ctx.api.switchOrganizationWorkspaceInvoicingSource({
+        organizationId, tenantId: tenantId.value, source: options.source, ...(options.series === undefined ? {} : { series: options.series }),
+      }), ctx.json);
+    }), invoicingSourceChangeText)(raw));
   const emailSourceSetOptions = orgOptionSchema.extend(organizationWorkspaceEmailSourceInputSchema.shape);
   workspace.command('email-source').description('E-mail transport source of a linked workspace')
     .command('set <slug>')

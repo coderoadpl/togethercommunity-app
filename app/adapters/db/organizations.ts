@@ -5,6 +5,9 @@ import {
   isSesCredentialKey,
   ORGANIZATION_SECRET_GROUP,
   EMAIL_TRANSPORT_KEYS,
+  INVOICING_SECRET_KEYS,
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   organizationAuditEventSchema,
   organizationMemberAccountSchema,
   organizationMemberSchema,
@@ -12,9 +15,17 @@ import {
   organizationSecretSchema,
   organizationSettingsSchema,
   organizationWorkspaceSchema,
+  SHIPPING_CONFIG_GROUP,
+  SHIPX_SLOT_KEYS,
+  SHIPX_WORKSPACE_CREDENTIAL_KEYS,
+  shipxCourierSendingMethodSchema,
+  shipxEnvironmentSchema,
+  shipxLockerSendingMethodSchema,
+  shipxSenderSchema,
   tenantConfigSourceSchema,
   verifiedWorkspaceDomainsSchema,
   type ConfigGroup,
+  type InvoicingSecretKey,
   type OrganizationWorkspace,
 } from '#core/domain/index.js';
 import type {
@@ -24,6 +35,7 @@ import type {
   OrganizationRepository,
   OrganizationSecretRepository,
   OrganizationWorkspaceRepository,
+  StoredSecretEnvelope,
   TenantConfigSourceRepository,
 } from '#core/server/index.js';
 
@@ -62,6 +74,11 @@ const lockOrganization = async (tx: Db, organizationId: string) => {
 };
 
 const organizationSuspended = { status: 'organization_suspended' } as const;
+
+const inheritsGroup = async (tx: Db, organizationId: string, group: ConfigGroup) => (await tx.select({ tenantId: tenantConfigSources.tenantId })
+  .from(tenantConfigSources).innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+  .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, group)))
+  .limit(1)).length > 0;
 
 export const createOrganizationRepository = (db: Db): OrganizationRepository => ({
   createWithOwner: async ({ organization, owner, audit }) => db.transaction(async (tx) => {
@@ -117,6 +134,7 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
       ...(differs(update.shipxEnvironment, current.shipxEnvironment) ? { shipxEnvironment: update.shipxEnvironment } : {}),
       ...(differs(update.shipxSender, current.shipxSender) ? { shipxSender: update.shipxSender } : {}),
     };
+    if (changes.shipxSender === null && await inheritsGroup(tx, organizationId, SHIPPING_CONFIG_GROUP)) return { status: 'config_inherited' } as const;
     const fields = Object.keys(changes);
     if (fields.length === 0) {
       return { status: 'updated', organization: organizationSchema.parse(current), settings: settingsOf(current), changed: false } as const;
@@ -185,11 +203,7 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
     const rows = await tx.select().from(organizationSecrets).where(secretRow(organizationId, key)).for('update');
     const current = rows[0];
     if (current === undefined) return { status: 'not_found' } as const;
-    const inheriting = await tx.select({ tenantId: tenantConfigSources.tenantId }).from(tenantConfigSources)
-      .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
-      .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, group)))
-      .limit(1);
-    if (inheriting.length > 0) return { status: 'config_inherited' } as const;
+    if (await inheritsGroup(tx, organizationId, group)) return { status: 'config_inherited' } as const;
     await tx.delete(organizationSecrets).where(secretRow(organizationId, key));
     if (isSesCredentialKey(key)) {
       await clearInheritedSesVerification(tx, organizationId);
@@ -289,14 +303,134 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       sesStateFingerprint: sesStateFingerprintOf(source, sourceUpdatedAt, secretRows),
     };
   },
+  readInvoicing: async (tenantId) => {
+    const rows = await db.select({
+      source: tenantConfigSources.source,
+      organizationStatus: organizations.status,
+      organizationLegalName: organizations.legalName,
+      organizationLegalAddress: organizations.legalAddress,
+      organizationInvoicingProvider: organizations.invoicingProvider,
+      organizationKsefSubmissionMode: organizations.ksefSubmissionMode,
+      autoIssueInvoices: tenants.autoIssueInvoices,
+      autoIssueInvoiceScope: tenants.autoIssueInvoiceScope,
+      invoiceVatMode: tenants.invoiceVatMode,
+      invoiceVatRatePercent: tenants.invoiceVatRatePercent,
+      invoiceExemptionBasisKind: tenants.invoiceExemptionBasisKind,
+      invoiceExemptionBasis: tenants.invoiceExemptionBasis,
+      invoicingProvider: tenants.invoicingProvider,
+      ksefSubmissionMode: tenants.ksefSubmissionMode,
+      invoiceSellerName: tenants.invoiceSellerName,
+      invoiceSellerAddress: tenants.invoiceSellerAddress,
+      workspace: tenantSecrets,
+      organization: organizationSecrets,
+    }).from(tenants)
+      .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'invoicing')))
+      .leftJoin(organizations, and(isNotNull(tenantConfigSources.source), eq(organizations.id, tenants.organizationId)))
+      .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, [...INVOICING_SECRET_KEYS])))
+      .leftJoin(organizationSecrets, and(
+        isNotNull(tenantConfigSources.source),
+        eq(organizations.status, 'active'),
+        eq(organizationSecrets.organizationId, organizations.id),
+        inArray(organizationSecrets.key, [...INVOICING_SECRET_KEYS]),
+      ))
+      .where(eq(tenants.id, tenantId));
+    const first = rows[0];
+    if (first === undefined) {
+      return { source: 'workspace', organizationStatus: null, workspaceSettings: null, organizationSettings: null, secrets: {} };
+    }
+    const source = first.source === 'organization' ? 'organization' : 'workspace';
+    const organizationStatus = source === 'organization' ? first.organizationStatus : null;
+    const activeOrganization = source === 'organization' && organizationStatus === 'active';
+    const secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>> = {};
+    for (const row of rows) {
+      const secret = source === 'organization' ? (activeOrganization ? row.organization : null) : row.workspace;
+      if (secret === null) continue;
+      const key = INVOICING_SECRET_KEYS.find((candidate) => candidate === secret.key);
+      if (key === undefined) continue;
+      secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag };
+    }
+    const invoiceVatRatePercent: 5 | 8 | 23 | null =
+      first.invoiceVatRatePercent === 5 || first.invoiceVatRatePercent === 8 || first.invoiceVatRatePercent === 23
+        ? first.invoiceVatRatePercent
+        : null;
+    const workspaceSettings = {
+      autoIssueInvoices: first.autoIssueInvoices,
+      autoIssueInvoiceScope: first.autoIssueInvoiceScope,
+      invoiceVatMode: first.invoiceVatMode === 'rate' || first.invoiceVatMode === 'exempt' ? first.invoiceVatMode : null,
+      invoiceVatRatePercent,
+      invoiceExemptionBasisKind:
+        first.invoiceExemptionBasisKind === 'art_113_1'
+        || first.invoiceExemptionBasisKind === 'art_113_9'
+        || first.invoiceExemptionBasisKind === 'art_43_1'
+        || first.invoiceExemptionBasisKind === 'other_statute'
+        || first.invoiceExemptionBasisKind === 'other'
+          ? first.invoiceExemptionBasisKind
+          : null,
+      invoiceExemptionBasis: first.invoiceExemptionBasis,
+      invoicingProvider: first.invoicingProvider,
+      ksefSubmissionMode: first.ksefSubmissionMode,
+      invoiceSellerName: first.invoiceSellerName,
+      invoiceSellerAddress: first.invoiceSellerAddress,
+    };
+    const organizationSettings = activeOrganization
+      ? {
+          legalName: first.organizationLegalName,
+          legalAddress: first.organizationLegalAddress,
+          invoicingProvider: first.organizationInvoicingProvider,
+          ksefSubmissionMode: first.organizationKsefSubmissionMode ?? 'automatic',
+        }
+      : null;
+    return { source, organizationStatus, workspaceSettings, organizationSettings, secrets };
+  },
+  readShipx: async (tenantId) => {
+    const rows = await db.select({
+      source: tenantConfigSources.source,
+      workspace: {
+        environment: tenants.shipxEnvironment,
+        sender: tenants.shipxSender,
+        lockerSendingMethod: tenants.shipxLockerSendingMethod,
+        courierSendingMethod: tenants.shipxCourierSendingMethod,
+      },
+      organization: { status: organizations.status, sender: organizations.shipxSender },
+      workspaceSecret: tenantSecrets,
+      organizationSecret: organizationSecrets,
+    }).from(tenants)
+      .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP)))
+      .leftJoin(organizations, and(isNotNull(tenantConfigSources.source), eq(organizations.id, tenants.organizationId)))
+      .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, SHIPX_WORKSPACE_CREDENTIAL_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)))
+      .where(eq(tenants.id, tenantId));
+    const first = rows[0];
+    const source = first?.source ?? 'workspace';
+    const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readShipx']>>['secrets'] = {};
+    for (const row of rows) {
+      const secret = source === 'organization' ? row.organizationSecret : row.workspaceSecret;
+      const key = (source === 'organization' ? SHIPX_SLOT_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
+      if (secret === null || key === undefined) continue;
+      secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag, maskedPreview: secret.maskedPreview, updatedAt: secret.updatedAt };
+    }
+    const sender = shipxSenderSchema.safeParse(source === 'organization' ? first?.organization?.sender : first?.workspace.sender);
+    return {
+      source,
+      organizationStatus: source === 'organization' ? first?.organization?.status ?? null : null,
+      legacyEnvironment: source === 'organization' || first === undefined ? null : shipxEnvironmentSchema.parse(first.workspace.environment),
+      sender: sender.success ? sender.data : null,
+      lockerSendingMethod: first === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(first.workspace.lockerSendingMethod),
+      courierSendingMethod: first === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(first.workspace.courierSendingMethod),
+      secrets,
+    };
+  },
   findInheritedSecret: async (tenantId, key) => {
-    const rows = await db.select({ secret: organizationSecrets }).from(tenantConfigSources)
+    const group = ORGANIZATION_SECRET_GROUP[key];
+    const rows = await db.select({ secret: organizationSecrets, organizationStatus: organizations.status }).from(tenantConfigSources)
       .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+      .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
       .leftJoin(organizationSecrets, and(eq(organizationSecrets.organizationId, tenants.organizationId), eq(organizationSecrets.key, key)))
-      .where(sourceRow(tenantId, ORGANIZATION_SECRET_GROUP[key]))
+      .where(sourceRow(tenantId, group))
       .limit(1);
     const row = rows[0];
     if (row === undefined) return { source: 'workspace' };
+    if (group === 'invoicing' && row.organizationStatus !== 'active') return { source: 'organization', value: null };
     return { source: 'organization', value: row.secret === null ? null : organizationSecretSchema.parse(row.secret) };
   },
   findInheritedSettings: async (tenantId, group) => {
@@ -307,7 +441,10 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       .limit(1);
     const row = rows[0];
     if (row === undefined) return { source: 'workspace' };
-    return { source: 'organization', value: row.organization === null ? null : settingsOf(row.organization) };
+    if (row.organization === null || (group === 'invoicing' && row.organization.status !== 'active')) {
+      return { source: 'organization', value: null };
+    }
+    return { source: 'organization', value: settingsOf(row.organization) };
   },
 });
 
@@ -504,3 +641,45 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     .orderBy(asc(tenants.slug)))
     .map((row) => organizationWorkspaceSchema.parse(row)),
 });
+
+const invoicingKeyOf = (key: string): InvoicingSecretKey | undefined =>
+  INVOICING_SECRET_KEYS.find((candidate) => candidate === key);
+
+export const readOrganizationInvoicingSecrets = async (
+  db: Db,
+  organizationId: string,
+): Promise<Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>>> => {
+  const rows = await db.select({
+    key: organizationSecrets.key,
+    ciphertext: organizationSecrets.ciphertext,
+    iv: organizationSecrets.iv,
+    authTag: organizationSecrets.authTag,
+  }).from(organizationSecrets)
+    .where(and(eq(organizationSecrets.organizationId, organizationId), inArray(organizationSecrets.key, [...INVOICING_SECRET_KEYS])));
+  const secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>> = {};
+  for (const { key, ...envelope } of rows) {
+    const invoicingKey = invoicingKeyOf(key);
+    if (invoicingKey !== undefined) secrets[invoicingKey] = envelope;
+  }
+  return secrets;
+};
+
+export const readWorkspaceInvoicingSecretKeys = async (
+  db: Db,
+  tenantId: string,
+): Promise<InvoicingSecretKey[]> => {
+  const rows = await db.select({ key: tenantSecrets.key }).from(tenantSecrets)
+    .where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...INVOICING_SECRET_KEYS])));
+  return rows.flatMap(({ key }) => invoicingKeyOf(key) ?? []);
+};
+
+export const readOrganizationShippingSecretRows = async (
+  db: Db,
+  organizationId: string,
+) => db.select({
+  key: organizationSecrets.key,
+  ciphertext: organizationSecrets.ciphertext,
+  iv: organizationSecrets.iv,
+  authTag: organizationSecrets.authTag,
+}).from(organizationSecrets)
+  .where(and(eq(organizationSecrets.organizationId, organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)));

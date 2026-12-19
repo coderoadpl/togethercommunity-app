@@ -1060,17 +1060,18 @@ their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
 `operator org` commands, `tenant organization unlink`, `tenant config-source
-set` and `tenant email-source set` keep working. No command changes an organization's status.
+set`, `tenant config-source invoicing-set` and `tenant email-source set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with five exceptions that need a direct owner
+workspace like a direct owner, with six exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, `tenant organization unlink`, `tenant config-source set` and
-`tenant email-source set`; each is `forbidden` otherwise.
+`team remove`, `tenant organization unlink`, `tenant config-source set`,
+`tenant config-source invoicing-set` and `tenant email-source set`; each
+is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
 workspace of an active organization, a read-only `organization` section with
@@ -1153,8 +1154,12 @@ pnpm --silent run cli org secret set smtp.password --org holding < smtp-password
 pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
-The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-It refuses the Stripe keys and the telemetry connection. Stripe keys use the
+The generic setter accepts the iFirma, KSeF, SES, SMTP and Resend keys and the
+ShipX keys of each environment (`shipx.sandbox.organizationId`,
+`shipx.sandbox.token`, `shipx.production.organizationId`,
+`shipx.production.token`). It refuses the Stripe keys, the telemetry connection
+and the single-connection `shipx.organizationId` and `shipx.token`, which can
+only be deleted. Stripe keys use the
 dedicated organization flow below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
@@ -1326,6 +1331,66 @@ force: the source, whether complete organization SES credentials exist, whether
 SES credentials are usable by this workspace, whether SMTP and Resend are
 configured, and whether any sending transport is ready. Owners and admins can
 read it.
+
+### Invoicing source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source organization --series ACME
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source workspace
+pnpm --silent run cli --json tenant config-source invoicing-set --source workspace
+pnpm --silent run cli --json tenant config-source invoicing
+```
+
+`org workspace source invoicing` switches the `invoicing` configuration group
+(provider, legal seller details, KSeF and iFirma credentials, and KSeF invoice
+numbering) of a linked workspace between `organization` and `workspace`; only
+organization owners may, and not while the organization is suspended. On the
+workspace's first switch to `organization`, `--series` optionally selects the
+fixed 1–12 character uppercase alphanumeric KSeF series (defaulting to the
+workspace slug). `tenant config-source invoicing-set` switches the active
+workspace back to `workspace` invoicing while keeping any reserved KSeF series
+(`FV/<series>/<year>/<number>`) permanently in force; only a direct owner with
+a verified e-mail address may, also while the organization is suspended, and
+`--source` accepts only `workspace`.
+`tenant config-source invoicing` shows the linked organization, active source,
+workspace and effective readiness, and active KSeF numbering format for owners
+and admins. All three commands require a session, never a key, and print
+allow-listed `conflict` reasons (`organization_invoicing_unconfigured`,
+`ksef_submission_in_progress`, `ifirma_invoices_present`,
+`invoice_series_taken`, `invoice_series_fixed`, `configuration_changed`) on
+stderr in human mode and in `error.details.reason` in JSON mode. See
+[Organization invoicing and collision-free KSeF numbering](invoicing.md#organization-invoicing-and-collision-free-ksef-numbering).
+
+### Shipping source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_carrier --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_carrier --source workspace
+pnpm --silent run cli --json tenant config-source set --group shipping_carrier --source workspace
+```
+
+The same commands switch the `shipping_carrier` group, the InPost ShipX
+connection and sender of a linked workspace (see
+[Organization connection](shop.md#organization-connection)). Only organization
+owners switch with `org workspace source set`, and not while the organization
+is suspended; a direct owner with a verified e-mail address switches the
+active workspace back with `tenant config-source set --source workspace`, also
+while the organization is suspended. With `--json`, both return
+`{ "changed": true }` after a switch and `{ "changed": false }` when the source
+was already in force; human output prints `shipping source switched` or
+`shipping source already in force`. Both require a session, never a key, and
+each switch adds `config_source.changed` to the organization audit (group,
+from, to) and to the workspace audit.
+
+Switching to the organization is refused with `conflict` and the reason
+`organization_shipping_unconfigured` unless the organization is active, has a
+sender and has both `shipx.<environment>.organizationId` and
+`shipx.<environment>.token` for its `shipxEnvironment`. `configuration_changed`
+means the workspace moved to another organization meanwhile; retry. The reason
+is printed on stderr in human mode and in `error.details.reason` in JSON mode.
+Switching back needs nothing from the workspace: without its own connection,
+label creation then answers `credentials_missing`. `org workspace sources`
+shows the group with the other five.
 
 ## Buyer timeline
 

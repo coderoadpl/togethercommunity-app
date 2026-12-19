@@ -150,6 +150,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/organizations/:organizationId/stripe/:mode') return 'organization:secret:write';
   if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources') return method === 'GET' ? 'organization:read' : 'organization:config-source:write';
   if (path === '/api/organizations/:organizationId/workspaces/:tenantId/email-source') return 'organization:config-source:write';
+  if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing') return 'organization:config-source:write';
   if (path === '/api/organizations/:organizationId/members') {
     return method === 'GET' ? 'organization:member:read' : 'organization:member:write';
   }
@@ -162,8 +163,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
     return 'organization:workspace:link';
   }
   if (path === '/api/tenant/organization/unlink') return 'tenant:organization:unlink';
-  if (path === '/api/tenant/config-sources') return method === 'GET' ? 'tenant:secret:read' : 'tenant:config-source:write';
-  if (path === '/api/tenant/email-source') return method === 'GET' ? 'tenant:secret:read' : 'tenant:config-source:write';
+  if (path === '/api/tenant/config-sources' || path === '/api/tenant/config-sources/invoicing' || path === '/api/tenant/email-source') return method === 'GET' ? 'tenant:secret:read' : 'tenant:config-source:write';
   if (path === '*' || path === '/*') return 'offer:read';
   if (path === '/manifest.webmanifest') return 'offer:read';
   if (path === '/robots.txt' || path === '/sitemap.xml') return 'offer:read';
@@ -452,8 +452,7 @@ const beforeForRoute = (
   if (path === '/api/tenant/settings' && method === 'GET') return staff;
   if (path.startsWith('/api/tenant/team')) return owner;
   if (path === '/api/tenant/organization/unlink') return owner;
-  if (path === '/api/tenant/config-sources') return method === 'GET' ? staff : owner;
-  if (path === '/api/tenant/email-source') return method === 'GET' ? staff : owner;
+  if (path === '/api/tenant/config-sources' || path === '/api/tenant/config-sources/invoicing' || path === '/api/tenant/email-source') return method === 'GET' ? staff : owner;
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
@@ -1074,6 +1073,8 @@ const beforeForUseCase = (
   if (file === 'organization-workspaces.ts' && name === 'unlinkWorkspaceFromOrganization') return owner;
   if (file === 'workspace-payment-source.ts') return name === 'getWorkspacePaymentSources' ? staff : owner;
   if (file === 'workspace-email-source.ts') return name === 'getWorkspaceEmailSource' ? staff : owner;
+  if (file === 'workspace-invoicing-source.ts') return name === 'getWorkspaceInvoicingSource' ? staff : owner;
+  if (file === 'workspace-shipping-source.ts') return owner;
   if (file === 'tenant-settings.ts' && name === 'getMemberSettings') return tenantActors;
   if (file === 'tenant-settings.ts') return name === 'getTenantSettings' ? staff : owner;
   if (file === 'shop-settings.ts') return name === 'getShopSettings' ? staff : owner;
@@ -1287,7 +1288,7 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     '`member:commerce:read` is the union capability for the member commerce card: member profile, order, and subscription data. Any future role split must grant it only when that role may read every included slice.',
     '',
-    'The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller\'s own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin`, `tenant-team.ts#removeTenantAdmin`, `workspace-payment-source.ts#restoreWorkspacePaymentSource` (`POST /api/tenant/config-sources`) and `workspace-email-source.ts#restoreWorkspaceEmailSource` (`POST /api/tenant/email-source`). Shop management keys stay open to a derived owner because the key issuer\'s grant is re-read on every request. When a workspace inherits `email_transport` from its organization, `marketing-management.ts#updateTenantSesMarketingSettings` (`POST /api/marketing/ses-settings`, on changes to `fromAddress`, `identity`, `configurationSet`, or `snsTopicArn`) and the AWS control-plane use-cases `marketing-ses-onboarding.ts#startSesIdentityVerification` (`POST /api/marketing/ses-onboarding/identity`), `marketing-ses-onboarding.ts#provisionSesInfrastructure` (`POST /api/marketing/ses-onboarding/provision`), `marketing-ses-onboarding.ts#pollSesOnboarding` (`POST /api/marketing/ses-onboarding`), and `marketing-ses-onboarding.ts#sendSesSimulatorTest` (`POST /api/marketing/ses-onboarding/simulator`) additionally require `organization:config-source:write` through `authorizeOrganization` (active organization, organization owner with a verified e-mail address, no impersonation, no machine key) and re-check organization ownership inside the CAS transaction.',
+    'The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller\'s own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin`, `tenant-team.ts#removeTenantAdmin`, `workspace-payment-source.ts#restoreWorkspacePaymentSource`, `workspace-shipping-source.ts#restoreWorkspaceShippingSource` (`POST /api/tenant/config-sources`), `workspace-invoicing-source.ts#restoreWorkspaceInvoicingSource` (`POST /api/tenant/config-sources/invoicing`) and `workspace-email-source.ts#restoreWorkspaceEmailSource` (`POST /api/tenant/email-source`). Shop management keys stay open to a derived owner because the key issuer\'s grant is re-read on every request. When a workspace inherits `email_transport` from its organization, `marketing-management.ts#updateTenantSesMarketingSettings` (`POST /api/marketing/ses-settings`, on changes to `fromAddress`, `identity`, `configurationSet`, or `snsTopicArn`) and the AWS control-plane use-cases `marketing-ses-onboarding.ts#startSesIdentityVerification` (`POST /api/marketing/ses-onboarding/identity`), `marketing-ses-onboarding.ts#provisionSesInfrastructure` (`POST /api/marketing/ses-onboarding/provision`), `marketing-ses-onboarding.ts#pollSesOnboarding` (`POST /api/marketing/ses-onboarding`), and `marketing-ses-onboarding.ts#sendSesSimulatorTest` (`POST /api/marketing/ses-onboarding/simulator`) additionally require `organization:config-source:write` through `authorizeOrganization` (active organization, organization owner with a verified e-mail address, no impersonation, no machine key), with protected-field updates in `POST /api/marketing/ses-settings` also re-checking active organization status and organization ownership inside the CAS transaction.',
     '',
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
     '',

@@ -28,6 +28,7 @@ import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from '
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
 import { registerWorkspaceEmailSourceRoutes } from './workspace-email-source-routes.js';
 import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
+import { registerWorkspaceInvoicingSourceRoutes } from './workspace-invoicing-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
 import { listStripeSubscriptionsInputSchema, simulatedShippingDetails } from '#core/domain/index.js';
@@ -1295,6 +1296,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             tenants: deps.tenants,
             tenantSecrets: deps.tenantSecrets,
             secretCrypto: deps.secretCrypto,
+            configSources: deps.configSources,
             ids: deps.ids,
             clock: deps.clock,
           });
@@ -1511,6 +1513,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       },
     }),
   });
+  registerWorkspaceInvoicingSourceRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
@@ -2809,6 +2812,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       paymentSource: deps.paymentSource,
       spaces: deps.spaces,
       emailTransport: deps.emailTransport,
+      configSources: deps.configSources,
     });
     return respond(result.ok ? ok({ setup: result.value }) : result);
   });
@@ -3163,6 +3167,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3186,6 +3191,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3239,6 +3245,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3259,6 +3266,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3307,6 +3315,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),

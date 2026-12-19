@@ -97,6 +97,7 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
+  source: 'workspace',
   lockerSendingMethod: 'parcel_locker',
   courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },

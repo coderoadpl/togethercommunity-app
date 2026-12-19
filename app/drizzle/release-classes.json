@@ -704,5 +704,8 @@
   "0196_dns_domain_verification.sql": {
     "class": "unknown-needs-review",
     "historical": true
+  },
+  "0197_ksef_invoice_series.sql": {
+    "class": "alone"
   }
 }

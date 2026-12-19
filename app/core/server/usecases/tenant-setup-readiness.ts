@@ -11,9 +11,11 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
+import { effectiveInvoicingConfigured } from '../invoicing-settings.js';
 import { tenantLegalUrls } from './terms-consent.js';
 import { organizationPaymentsReady } from './payment-source.js';
 import type {
+  EffectiveTenantConfigReader,
   PaymentSourceReader,
   SpaceRepository,
   TenantRepository,
@@ -27,6 +29,7 @@ export interface TenantSetupReadinessDeps {
   paymentSource: PaymentSourceReader;
   spaces: Pick<SpaceRepository, 'list'>;
   emailTransport: EffectiveEmailTransport;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'>;
 }
 
 export const getTenantSetupReadiness = async (
@@ -37,18 +40,17 @@ export const getTenantSetupReadiness = async (
   if (!tenant.ok) return tenant;
   const tenantId = tenant.value;
 
-  const [settings, secrets, livePaymentSource, spaces, emailStatus] = await Promise.all([
+  const [settings, secrets, livePaymentSource, spaces, emailStatus, invoicingConfigured] = await Promise.all([
     deps.tenants.findSettings(tenantId),
     deps.tenantSecrets.listByTenant(tenantId),
     deps.paymentSource.read(tenantId, 'live'),
     deps.spaces.list(tenantId),
     deps.emailTransport.status(tenantId),
+    effectiveInvoicingConfigured(deps, tenantId),
   ]);
 
   const stored = new Set(secrets.map((secret: TenantSecret) => secret.key));
   const has = (key: TenantSecretKey): boolean => stored.has(key);
-
-  const invoicingProvider = settings?.invoicingProvider ?? null;
 
   return ok(
     computeTenantSetupReadiness({
@@ -64,12 +66,7 @@ export const getTenantSetupReadiness = async (
       brandingConfigured:
         (settings === null ? null : resolveTenantLogo(settings, 'light')) !== null
         && (settings?.accentColor ?? null) !== null,
-      invoicingConfigured:
-        invoicingProvider === 'ksef'
-          ? has('ksef.token') && has('ksef.contextNip')
-          : invoicingProvider === 'ifirma'
-            && has('ifirma.invoiceApiKey')
-            && has('ifirma.username'),
+      invoicingConfigured,
     }),
   );
 };

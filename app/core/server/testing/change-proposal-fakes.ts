@@ -687,6 +687,10 @@ const catalogRepositoriesOver = (
       save: async (tenantId, sender) => {
         state.shipxSenders = [...state.shipxSenders.filter((entry) => entry.tenantId !== tenantId), { tenantId, stored: structuredClone(sender) }];
       },
+      saveIfNotInherited: async (tenantId, sender) => {
+        state.shipxSenders = [...state.shipxSenders.filter((entry) => entry.tenantId !== tenantId), { tenantId, stored: structuredClone(sender) }];
+        return { status: 'saved' };
+      },
     },
     quarantinedImages: {
       inLiveUse: async (tenantId, path) => imageInLiveUse(state, tenantId, path),

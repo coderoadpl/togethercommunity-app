@@ -16,7 +16,7 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { PaymentProvider, StorageProvider } from '../ports.js';
-import { createShipxSettingsRepositoryFake } from '../testing/shipx-fakes.js';
+import { createShipxSettingsRepositoryFake, workspaceShipxConfig } from '../testing/shipx-fakes.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
 import { configureStripe, removeStripeTestMode } from './configure-stripe.js';
@@ -61,7 +61,7 @@ const unused = async (): Promise<never> => { throw new Error('unused'); };
 
 const harness = (initial: readonly TenantSecret[] = []) => {
   const secrets = createTenantSecretRepositoryFake(initial);
-  const shipxSettings = createShipxSettingsRepositoryFake();
+  const shipxSettings = createShipxSettingsRepositoryFake({}, { tenantSecrets: secrets.repository });
   let id = 0;
   const payment: PaymentProvider = {
     configureWebhook: async () => ok({ webhookEndpointId: 'we_live', webhookSecret: 'whsec_live' }),
@@ -96,6 +96,7 @@ const harness = (initial: readonly TenantSecret[] = []) => {
     payment,
     storage,
     shipxSettings: shipxSettings.repository,
+    shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings.repository),
     tenantSecrets: secrets.repository,
     tenantDomains: createInMemoryTenantDomainRepository([]),
     tenants: { findSettings: async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null }) },

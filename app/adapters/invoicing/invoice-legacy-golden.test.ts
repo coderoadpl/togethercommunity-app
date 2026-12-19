@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ok, tenantSettingsSchema, type Invoice, type InvoiceEvent, type OrderListItem } from '#core/domain/index.js';
 import { requestInvoice, type InvoiceDeps } from '#core/server/index.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
+import { workspaceInvoicingConfigReader } from '#core/server/testing/payment-source-fake.js';
 
 import { createIfirmaInvoicing } from './ifirma.js';
 
@@ -95,14 +96,47 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
     tenantSecrets: {
       listByTenant: async () => [],
       findByKey: async (_tenantId, key) => ({
-        id: key, tenantId: 'tenant-a', key, ciphertext: key === 'ifirma.invoiceApiKey' ? 'EAB0D8ACF3308F3B' : 'owner@example.com',
-        iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now,
+        id: key,
+        tenantId: 'tenant-a',
+        key,
+        ciphertext: key === 'ifirma.invoiceApiKey'
+          ? 'EAB0D8ACF3308F3B'
+          : key === 'ksef.token' || key === 'ksef.test.token'
+            ? 'ksef-token'
+            : key === 'ksef.contextNip' || key === 'ksef.test.contextNip'
+              ? '5555555555'
+              : 'owner@example.com',
+        iv: 'iv',
+        authTag: 'tag',
+        maskedPreview: '••••',
+        updatedAt: now,
       }),
       upsert: async (_tenantId, value) => value,
       upsertMany: async (_tenantId, values) => [...values],
       delete: async () => false,
     },
     secretCrypto: { encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }), decrypt: (stored) => ok(stored.ciphertext) },
+    configSources: workspaceInvoicingConfigReader({
+      tenants: { findSettings: async () => settings },
+      tenantSecrets: {
+        findByKey: async (_tenantId, key) => ({
+          id: key,
+          tenantId: 'tenant-a',
+          key,
+          ciphertext: key === 'ifirma.invoiceApiKey'
+            ? 'EAB0D8ACF3308F3B'
+            : key === 'ksef.token' || key === 'ksef.test.token'
+              ? 'ksef-token'
+              : key === 'ksef.contextNip' || key === 'ksef.test.contextNip'
+                ? '5555555555'
+                : 'owner@example.com',
+          iv: 'iv',
+          authTag: 'tag',
+          maskedPreview: '••••',
+          updatedAt: now,
+        }),
+      },
+    }),
     ids: { nextId: () => `invoice-id-${String(++ids)}` },
     clock: { nowIso: () => now },
     ksef: {

@@ -124,7 +124,11 @@ describe('effective tenant secret resolver over the database', () => {
     for (const key of tenantSecretKeySchema.options) {
       const expected = CONFIG_GROUP_POLICY[key] === 'workspace'
         ? await legacy.resolve('akademia', key)
-        : key.startsWith('ses.') ? err(notFound('Inherited SES is not available')) : ok(plaintext('org-full', key));
+        : key.startsWith('ses.')
+          ? err(notFound('Inherited SES is not available'))
+          : key === 'shipx.organizationId' || key === 'shipx.token'
+            ? err(notFound('Inherited single-connection ShipX secret is not available'))
+            : ok(plaintext('org-full', key));
       expect({ key, result: await effective.resolve('akademia', key) }).toEqual({ key, result: expected });
     }
     expect(await effective.resolve('akademia', 'stripe.webhookSecret')).toEqual(ok('akademia:stripe.webhookSecret'));
@@ -425,5 +429,31 @@ describe('effective tenant secret resolver over the database', () => {
       configurationSet: 'together-first-save-guarded',
       snsTopicArn: null,
     })).toBeNull();
+  });
+
+  it('reads invoicing config in one statement and fails closed when the organization is suspended', async () => {
+    const reader = createEffectiveTenantConfigReader(database.db);
+    const select = vi.spyOn(database.db, 'select');
+    try {
+      const active = await reader.readInvoicing('akademia');
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(active.source).toBe('organization');
+      expect(active.organizationStatus).toBe('active');
+      expect(active.secrets['ksef.token']).toBeDefined();
+    } finally {
+      select.mockRestore();
+    }
+    await database.db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-full'));
+    try {
+      const suspended = await reader.readInvoicing('akademia');
+      expect(suspended.source).toBe('organization');
+      expect(suspended.organizationStatus).toBe('suspended');
+      expect(suspended.organizationSettings).toBeNull();
+      expect(suspended.secrets).toEqual({});
+      expect(await reader.findInheritedSettings('akademia', 'invoicing')).toEqual({ source: 'organization', value: null });
+      expect(await reader.findInheritedSecret('akademia', 'ksef.token')).toEqual({ source: 'organization', value: null });
+    } finally {
+      await database.db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-full'));
+    }
   });
 });

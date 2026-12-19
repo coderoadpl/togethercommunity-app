@@ -1,11 +1,50 @@
+import { INVOICING_SECRET_KEYS, type InvoicingSecretKey } from '#core/domain/index.js';
+
 import type {
-  EffectiveTenantConfigReader, PaymentSourceReader, TenantSecretResolver, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
+  EffectiveTenantConfigReader, InvoicingConfigSnapshot, PaymentSourceReader, TenantRepository, TenantSecretRepository,
+  TenantSecretResolver, WorkspaceInvoicingSourceRepository, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
   WorkspaceTenantSecretResolver, StoredSecretEnvelope, StripeWebhookSourcePort, StripeWebhookSourceTransaction,
 } from '../ports.js';
 
 export const workspaceOnlyPaymentSource: PaymentSourceReader = { read: async () => ({ source: 'workspace' }) };
 
-export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'> = { findInheritedSecret: async () => ({ source: 'workspace' }) };
+const emptyInvoicingSnapshot: InvoicingConfigSnapshot = {
+  source: 'workspace',
+  organizationStatus: null,
+  workspaceSettings: null,
+  organizationSettings: null,
+  secrets: {},
+};
+
+export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings'> = {
+  readInvoicing: async () => emptyInvoicingSnapshot,
+  findInheritedSecret: async () => ({ source: 'workspace' }),
+  findInheritedSettings: async () => ({ source: 'workspace' }),
+};
+
+export const workspaceInvoicingConfigReader = (deps: {
+  tenants: Pick<TenantRepository, 'findSettings'>;
+  tenantSecrets: Pick<TenantSecretRepository, 'findByKey'>;
+}): Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings'> => ({
+  ...workspaceOnlyConfigSources,
+  readInvoicing: async (tenantId) => {
+    const settings = await deps.tenants.findSettings(tenantId);
+    const entries = await Promise.all(
+      INVOICING_SECRET_KEYS.map(async (key) => [key, await deps.tenantSecrets.findByKey(tenantId, key)] as const),
+    );
+    const secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>> = {};
+    for (const [key, row] of entries) {
+      if (row !== null) secrets[key] = { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag };
+    }
+    return {
+      source: 'workspace',
+      organizationStatus: null,
+      workspaceSettings: settings,
+      organizationSettings: null,
+      secrets,
+    };
+  },
+});
 
 const unlinkedMode: WorkspacePaymentModeSnapshot = {
   source: 'workspace',
@@ -18,6 +57,18 @@ export const unlinkedWorkspacePaymentSources: WorkspacePaymentSourceRepository =
   read: async () => ({ workspaceSlug: null, organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
   readInOrganization: async () => null,
   change: async (_tenantId, input) => ({ status: input.source === 'workspace' ? 'unchanged' : 'not_in_organization' }),
+};
+
+export const unlinkedWorkspaceInvoicingSources: WorkspaceInvoicingSourceRepository = {
+  read: async () => ({
+    workspaceSlug: null, organization: null, source: 'workspace', series: null,
+    workspace: { invoicingProvider: null, secretKeys: [] },
+    evidence: { organizationSettings: null, organizationSecrets: {} },
+  }),
+  readInOrganization: async () => null,
+  change: async (_tenantId, input) => input.source === 'workspace'
+    ? { status: 'unchanged', source: 'workspace', series: null }
+    : { status: 'not_in_organization' },
 };
 
 const workspaceOnlySecretResolver = (resolver: TenantSecretResolver): WorkspaceTenantSecretResolver => ({

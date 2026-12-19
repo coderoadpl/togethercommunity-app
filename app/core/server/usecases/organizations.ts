@@ -1,4 +1,5 @@
 import {
+  appError,
   err,
   notFound,
   ok,
@@ -82,6 +83,9 @@ export const updateOrganization = async (
   });
   if (result === null) return err(notFound('Organization not found'));
   if (result.status === 'organization_suspended') return err(organizationSuspendedError());
+  if (result.status === 'config_inherited') {
+    return err(appError('conflict', 'A workspace takes shipping_carrier from the organization; switch it back to its own values before clearing the InPost sender'));
+  }
   const { organization, settings, changed } = result;
   return ok({ organization, settings, changed });
 };

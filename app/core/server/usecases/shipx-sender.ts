@@ -15,10 +15,9 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { TenantSecretRepository } from '../ports.js';
-import type { ShipxSettingsRepository } from '../shipx-ports.js';
+import type { EffectiveTenantConfigReader } from '../ports.js';
 import type { ShipxSenderStore } from '../shipx-sender-ports.js';
-import { shipxConnectionsConfigured } from './shipx.js';
+import { shipxConnectionInherited, shipxConnectionsConfigured } from './shipx.js';
 
 export const SHIPX_SENDER_INVALID_MESSAGE = 'Invalid InPost sender';
 
@@ -26,8 +25,7 @@ export const SHIPX_SENDER_UNCHANGED_MESSAGE = `${SHIPX_SENDER_INVALID_MESSAGE}: 
 
 export interface ShipxSenderReadDeps {
   shipxSender: Pick<ShipxSenderStore, 'read'>;
-  tenantSecrets: Pick<TenantSecretRepository, 'findByKey'>;
-  shipxSettings: ShipxSettingsRepository;
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
 }
 
 export interface ShipxSenderOperationScope {
@@ -43,9 +41,11 @@ export const getShipxSenderSettings = async (
 ): Promise<Result<ShipxSenderSettingsView, AppError>> => {
   const tenant = authorizeTenant(ctx, 'integration:settings:read');
   if (!tenant.ok) return tenant;
-  const [stored, configured] = await Promise.all([deps.shipxSender.read(tenant.value), shipxConnectionsConfigured(tenant.value, deps)]);
+  const config = await deps.shipxConfig.readShipx(tenant.value);
+  const sender = config.source === 'organization' ? config.sender : readableShipxSender(await deps.shipxSender.read(tenant.value));
+  const configured = shipxConnectionsConfigured(config);
   return ok({
-    sender: readableShipxSender(stored),
+    sender,
     connections: { sandbox: { configured: configured.sandbox }, production: { configured: configured.production } },
   });
 };
@@ -74,12 +74,13 @@ export const applyShipxSender = async (
 export const saveShipxSender = async (
   ctx: Ctx,
   input: unknown,
-  deps: ShipxSenderOperationScope,
+  deps: Pick<ShipxSenderOperationScope, 'shipxSender'>,
 ): Promise<Result<ShipxSenderSaved, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:secret:write', { shopManagementKeyGrant: { operation: 'shipx:configure' } });
   if (!tenant.ok) return tenant;
   const parsed = parseShipxSetSenderInput(input);
   if (!parsed.ok) return parsed;
-  await deps.shipxSender.save(tenant.value, parsed.value.sender);
+  const saved = await deps.shipxSender.saveIfNotInherited(tenant.value, parsed.value.sender);
+  if (saved.status === 'config_inherited') return err(shipxConnectionInherited());
   return ok({ sender: parsed.value.sender });
 };

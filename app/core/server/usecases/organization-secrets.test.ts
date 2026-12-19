@@ -101,7 +101,7 @@ describe('organization secrets', () => {
   it('rejects keys outside the allow-list and the dedicated-flow keys through the generic setter', async () => {
     const h = harness();
     const owner = await h.octx('owner-1');
-    for (const key of ['stripe.restrictedKey', 'stripe.testRestrictedKey', 'telemetry.mongodb'] as const) {
+    for (const key of ['stripe.restrictedKey', 'stripe.testRestrictedKey', 'telemetry.mongodb', 'shipx.organizationId', 'shipx.token'] as const) {
       const result = await setOrganizationSecret(owner, { organizationId: 'org-1', key, value: 'rk_live_secret-1234' }, h.deps);
       expect(result, key).toMatchObject({ ok: false, error: { code: 'validation' } });
     }
@@ -124,16 +124,16 @@ describe('organization secrets', () => {
   it('refuses to delete a secret while a workspace of the organization takes its group from the organization', async () => {
     const h = harness();
     const owner = await h.octx('owner-1');
-    await setOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.token', value: 'shipx-token-9876' }, h.deps);
+    await setOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.production.token', value: 'shipx-token-9876' }, h.deps);
     await setOrganizationSecret(owner, { organizationId: 'org-1', key: 'resend.apiKey', value: 're_secret_4321' }, h.deps);
     h.configSourceRows.push(
       { tenantId: 'acme', group: 'shipping_carrier', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' },
       { tenantId: 'studio', group: 'email_transport', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' },
     );
 
-    expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.token' }, h.deps))
+    expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.production.token' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
-    expect(h.secretRows.map((row) => row.key)).toEqual(['shipx.token', 'resend.apiKey']);
+    expect(h.secretRows.map((row) => row.key)).toEqual(['shipx.production.token', 'resend.apiKey']);
 
     expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'resend.apiKey' }, h.deps))
       .toEqual({ ok: true, value: { key: 'resend.apiKey' } });
@@ -141,12 +141,12 @@ describe('organization secrets', () => {
       .toMatchObject({ ok: false, error: { code: 'not_found' } });
 
     h.configSourceRows.splice(0, 1);
-    expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.token' }, h.deps))
-      .toEqual({ ok: true, value: { key: 'shipx.token' } });
+    expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.production.token' }, h.deps))
+      .toEqual({ ok: true, value: { key: 'shipx.production.token' } });
     expect(h.secretRows).toEqual([]);
     expect(h.auditRows.filter((event) => event.kind === 'secret.deleted').map((event) => event.data)).toEqual([
       { key: 'resend.apiKey', group: 'email_transport' },
-      { key: 'shipx.token', group: 'shipping_carrier' },
+      { key: 'shipx.production.token', group: 'shipping_carrier' },
     ]);
   });
 

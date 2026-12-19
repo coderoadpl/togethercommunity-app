@@ -797,8 +797,9 @@ unavailable), and protected-field updates in
 organization ownership under the organization-then-workspace row lock. Inherited
 SES resources are fenced to
 workspace-derived names, the configured region and the bound account, and stored
-`identityCheckError` and repair messages are sanitized so raw AWS account IDs,
-ARNs and SDK error bodies are never persisted. See
+`identityCheckError` and repair messages are sanitized to keep only allow-listed
+AWS error codes so raw AWS account IDs, ARNs and SDK error bodies are never
+persisted. See
 [Organization e-mail source](deliverability.md#organization-e-mail-source).
 
 ## Tenant API keys

@@ -62,10 +62,30 @@ const errorName = (cause: unknown): string | null => {
   return typeof name === 'string' ? name : null;
 };
 
-const failed = (action: string): Result<never, AppError> => ({
-  ok: false,
-  error: integrationUnavailable(`${action}. Check the AWS key permissions and Region, then retry.`),
-});
+const SAFE_AWS_ERROR_NAMES = new Set([
+  'InvalidClientTokenId',
+  'AccessDenied',
+  'AccessDeniedException',
+  'SignatureDoesNotMatch',
+  'Throttling',
+  'ThrottlingException',
+]);
+
+const safeErrorCode = (cause: unknown): string | null => {
+  const name = errorName(cause);
+  return name !== null && SAFE_AWS_ERROR_NAMES.has(name) ? name : null;
+};
+
+const failed = (action: string, cause?: unknown): Result<never, AppError> => {
+  const code = safeErrorCode(cause);
+  const message = code === null
+    ? `${action}. Check the AWS key permissions and Region, then retry.`
+    : `${action} (${code}: check the AWS key permissions and Region, then retry).`;
+  return {
+    ok: false,
+    error: integrationUnavailable(message),
+  };
+};
 
 const dkimRecords = (identity: string, tokens: readonly string[] | undefined): SesDkimRecord[] =>
   (tokens ?? []).map((token) => ({
@@ -87,6 +107,7 @@ const SES_IDENTITY_LIMIT = 500;
 
 interface SesCallFailure {
   deniedAction: string | null;
+  cause: unknown;
 }
 
 const attempt = async <T>(
@@ -96,7 +117,7 @@ const attempt = async <T>(
   try {
     return ok(await run());
   } catch (cause) {
-    return err({ deniedAction: isAccessDenied(cause) ? action : null });
+    return err({ deniedAction: isAccessDenied(cause) ? action : null, cause });
   }
 };
 
@@ -144,7 +165,7 @@ const describeIdentities = async (
 
 const identityListFailure = (failure: SesCallFailure): Result<SesAccountIdentities, AppError> =>
   failure.deniedAction === null
-    ? failed('Could not list the SES identities of this AWS account')
+    ? failed('Could not list the SES identities of this AWS account', failure.cause)
     : ok({ identities: [], accessDeniedAction: failure.deniedAction });
 
 const subscriptionArnState = (arn: string | undefined): { confirmed: boolean; arn: string | null } => {
@@ -261,16 +282,16 @@ export const createSesOnboardingControlPlane = (
       return described.ok
         ? ok({ identities: described.value, accessDeniedAction: null })
         : identityListFailure(described.error);
-    } catch {
-      return failed('Could not list the SES identities of this AWS account');
+    } catch (cause) {
+      return failed('Could not list the SES identities of this AWS account', cause);
     }
   },
   startDomainIdentity: async (credentials, identity) => {
     try {
       const output = await factory(credentials).ses.send(new VerifyDomainDkimCommand({ Domain: identity }));
       return ok({ records: dkimRecords(identity, output.DkimTokens) });
-    } catch {
-      return failed('Could not start SES domain and DKIM verification');
+    } catch (cause) {
+      return failed('Could not start SES domain and DKIM verification', cause);
     }
   },
   startEmailIdentity: async (credentials, identity) => {
@@ -281,8 +302,8 @@ export const createSesOnboardingControlPlane = (
         await ses.send(new VerifyEmailIdentityCommand({ EmailAddress: identity }));
       }
       return ok({ records: [] });
-    } catch {
-      return failed('Could not send the SES e-mail identity verification message');
+    } catch (cause) {
+      return failed('Could not send the SES e-mail identity verification message', cause);
     }
   },
   readIdentity: async (credentials, identity) => {
@@ -300,8 +321,8 @@ export const createSesOnboardingControlPlane = (
         dkimVerified: isEmail || dkimAttributes?.DkimVerificationStatus === 'Success',
         records: isEmail ? [] : dkimRecords(identity, dkimAttributes?.DkimTokens),
       });
-    } catch {
-      return failed('Could not poll the SES identity status');
+    } catch (cause) {
+      return failed('Could not poll the SES identity status', cause);
     }
   },
   ensureConfigurationSet: async (credentials, name) => {
@@ -315,8 +336,8 @@ export const createSesOnboardingControlPlane = (
         }
       }
       return ok({ name });
-    } catch {
-      return failed('Could not create the SES configuration set');
+    } catch (cause) {
+      return failed('Could not create the SES configuration set', cause);
     }
   },
   ensureTopic: async (credentials, name) => {
@@ -332,8 +353,8 @@ export const createSesOnboardingControlPlane = (
         AttributeValue: topicPolicy(output.TopicArn),
       }));
       return ok({ arn: output.TopicArn });
-    } catch {
-      return failed('Could not create the SNS topic');
+    } catch (cause) {
+      return failed('Could not create the SNS topic', cause);
     }
   },
   ensureSubscription: async (credentials, input) => {
@@ -355,8 +376,8 @@ export const createSesOnboardingControlPlane = (
         Endpoint: input.endpoint,
       });
       return ok({ ...subscriptionArnState(created.SubscriptionArn), endpoint: input.endpoint });
-    } catch {
-      return failed('Could not subscribe the Together webhook to SNS');
+    } catch (cause) {
+      return failed('Could not subscribe the Together webhook to SNS', cause);
     }
   },
   listSubscriptions: async (credentials, topicArn) => {
@@ -367,16 +388,16 @@ export const createSesOnboardingControlPlane = (
           ? [{ arn: subscriptionArnState(subscription.SubscriptionArn).arn, endpoint: subscription.Endpoint }]
           : []
       ));
-    } catch {
-      return failed('Could not list the SNS topic subscriptions');
+    } catch (cause) {
+      return failed('Could not list the SNS topic subscriptions', cause);
     }
   },
   unsubscribe: async (credentials, subscriptionArn) => {
     try {
       await subscriptions.unsubscribe(factory(credentials).sns, subscriptionArn);
       return ok(undefined);
-    } catch {
-      return failed('Could not unsubscribe the previous Together webhook from SNS');
+    } catch (cause) {
+      return failed('Could not unsubscribe the previous Together webhook from SNS', cause);
     }
   },
   readInfrastructure: async (credentials, input) => {
@@ -423,8 +444,8 @@ export const createSesOnboardingControlPlane = (
         eventDestinationReady,
         subscriptionConfirmed: subscriptionArnState(subscription?.SubscriptionArn).confirmed,
       });
-    } catch {
-      return failed('Could not inspect the SES and SNS onboarding state');
+    } catch (cause) {
+      return failed('Could not inspect the SES and SNS onboarding state', cause);
     }
   },
   ensureEventDestination: async (credentials, input) => {
@@ -474,8 +495,8 @@ export const createSesOnboardingControlPlane = (
         }
       }
       return ok({ ready: true });
-    } catch {
-      return failed('Could not wire SES events to the SNS topic');
+    } catch (cause) {
+      return failed('Could not wire SES events to the SNS topic', cause);
     }
   },
   disableFeedbackForwarding: async (credentials, identity) => {
@@ -485,8 +506,8 @@ export const createSesOnboardingControlPlane = (
         ForwardingEnabled: false,
       }));
       return ok({ disabled: true });
-    } catch {
-      return failed('Could not disable SES identity feedback forwarding after SNS confirmation');
+    } catch (cause) {
+      return failed('Could not disable SES identity feedback forwarding after SNS confirmation', cause);
     }
   },
   readQuota: async (credentials) => {
@@ -499,8 +520,8 @@ export const createSesOnboardingControlPlane = (
         sentLast24Hours: Math.floor(quota.SentLast24Hours ?? 0),
         inSandbox: daily <= 200,
       });
-    } catch {
-      return failed('Could not read the SES sending quota');
+    } catch (cause) {
+      return failed('Could not read the SES sending quota', cause);
     }
   },
   sendSimulator: async (credentials, input) => {
@@ -520,8 +541,8 @@ export const createSesOnboardingControlPlane = (
       return output.MessageId === undefined
         ? failed('SES accepted the simulator test without returning a message id')
         : ok({ messageId: output.MessageId });
-    } catch {
-      return failed('Could not send the SES mailbox simulator bounce');
+    } catch (cause) {
+      return failed('Could not send the SES mailbox simulator bounce', cause);
     }
   },
 });

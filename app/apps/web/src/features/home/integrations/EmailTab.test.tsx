@@ -245,8 +245,8 @@ describe('email transport wizard', () => {
   }, 15_000);
 
   it('blocks a stale verified identity, localizes the AWS error and offers a re-check', async () => {
-    const rawError = 'Could not poll the SES identity status. Check the tenant AWS key permissions and Region, then retry. AWS: InvalidClientTokenId: The security token included in the request is invalid';
-    const recheckError = 'Could not poll the SES identity status. Check the tenant AWS key permissions and Region, then retry. AWS: AccessDeniedException: User is not authorized to perform this action';
+    const rawError = 'Could not poll the SES identity status (InvalidClientTokenId: check the AWS key permissions and Region, then retry).';
+    const recheckError = 'Could not poll the SES identity status (AccessDeniedException: check the AWS key permissions and Region, then retry).';
     let rechecks = 0;
     languagePreference.save('pl');
     server.use(
@@ -304,7 +304,7 @@ describe('email transport wizard', () => {
           ...sesSettings.data,
           settings: {
             ...sesSettings.data.settings,
-            identityCheckError: `Could not poll the SES identity status. Check the tenant AWS key permissions and Region, then retry. AWS: ${code}: Request failed`,
+            identityCheckError: `Could not poll the SES identity status (${code}: check the AWS key permissions and Region, then retry).`,
           },
         },
       })),
@@ -390,8 +390,8 @@ describe('email transport wizard', () => {
     expect(await screen.findByText(/The webhook address changed/)).toBeInTheDocument();
   }, 15_000);
 
-  it('shows the AWS message verbatim when provisioning fails as integration_unavailable', async () => {
-    const awsMessage = 'Could not create the SNS topic. AWS: InvalidParameterException: Invalid parameter: Policy statement action out of service scope!';
+  it('shows the sanitized AWS message when provisioning fails as integration_unavailable', async () => {
+    const awsMessage = 'Could not create the SNS topic (AccessDeniedException: check the AWS key permissions and Region, then retry).';
     server.use(
       http.get('/api/marketing/ses-settings', () => HttpResponse.json(sesSettings)),
       http.get('/api/marketing/reputation', () => HttpResponse.json(reputation)),

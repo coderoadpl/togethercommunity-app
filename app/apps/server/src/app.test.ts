@@ -12569,6 +12569,29 @@ describe('coupon-unlocked delivery over HTTP', () => {
     expect(h.orders).toEqual([]);
   });
 
+  it('uses the neutral foreign address on the simulated coupon route for a manual option excluding Poland', async () => {
+    const h = await gatedApp('accepted');
+    const stored = await h.base.tenants.findSettings(acme.id);
+    if (stored === null) throw new Error('Expected settings');
+    h.base.tenants.findSettings = async () => ({
+      ...stored,
+      shippingRates: (stored.shippingRates ?? []).map((rate) => ({ ...rate, shipsTo: ['GB'] })),
+    });
+    const response = await purchase(h.app, { host: 'acme.localhost' }, {
+      productId: 'print', salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'BUNDLE', termsAccepted: true, shipping: { rateId: 'courier' },
+    });
+    expect(response.status).toBe(200);
+    expect(h.orders).toMatchObject([{
+      couponId: 'coupon',
+      shipping: {
+        rateId: 'courier',
+        carrier: 'other',
+        phone: '+442079460000',
+        address: { country: 'GB', line1: 'Sample Road 1', city: 'Sample City', postalCode: '10000' },
+      },
+    }]);
+  });
+
   it.each(['unchanged', 'gated', 'inactive', 'repriced'] as const)('rechecks simulated delivery without a code after reservation: %s', async (scenario) => {
     const h = simulatedShippedBundle(10, 1499);
     const reserve = h.stock.repository.reserve;

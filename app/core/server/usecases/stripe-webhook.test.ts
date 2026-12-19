@@ -4462,6 +4462,34 @@ describe('external refund fulfilment', () => {
 });
 
 describe('shipped checkout fulfilment', () => {
+  it.each([true, false])('accepts a foreign paid address only when the snapshot allows it: %s', async (allowed) => {
+    const h = shippedPayment(undefined, { ...lockerShipping, carrier: 'other', pickupPoint: null, allowedCountries: allowed ? ['GB'] : ['PL'] });
+    h.session.shipping = { ...collectedShipping, phone: '+44 7700 900000', address: { ...collectedShipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };
+    const result = await fulfillStripeWebhook(tenantA, h.event, h.deps);
+    expect(result.ok).toBe(allowed);
+    if (allowed) {
+      expect(h.orders[0]?.shipping).toMatchObject({ phone: '+44 7700 900000', address: { country: 'GB', postalCode: 'SW1A 1AA' } });
+      expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: { delivery: { address: { country: 'GB', postalCode: 'SW1A 1AA' }, pickupPoint: null } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(h.orders).toHaveLength(0);
+      expect(h.grants.size).toBe(0);
+    }
+  });
+
+  it('preserves a foreign state in the stored city and refuses foreign addresses for integrated carriers', async () => {
+    const foreign = shippedPayment(undefined, { ...lockerShipping, carrier: 'other', pickupPoint: null, allowedCountries: ['US'] });
+    foreign.session.shipping = { ...collectedShipping, phone: '+12025550143', address: { ...collectedShipping.address, city: 'Springfield', state: 'IL', country: 'US', postalCode: '62704' } };
+    expect(await fulfillStripeWebhook(tenantA, foreign.event, foreign.deps)).toEqual(ok({ processed: true }));
+    expect(foreign.orders[0]?.shipping?.address).toMatchObject({ city: 'Springfield, IL', country: 'US', postalCode: '62704' });
+
+    const malformedIntegrated = shippedPayment(undefined, { ...lockerShipping, carrier: 'inpost', pickupPoint: null, allowedCountries: ['GB'] });
+    malformedIntegrated.session.shipping = { ...collectedShipping, phone: '+44 7700 900000', address: { ...collectedShipping.address, country: 'GB', postalCode: 'SW1A 1AA' } };
+    expect(await fulfillStripeWebhook(tenantA, malformedIntegrated.event, malformedIntegrated.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(malformedIntegrated.orders).toHaveLength(0);
+    expect(malformedIntegrated.grants.size).toBe(0);
+  });
+
   it('stores the delivery address, marks the order to pack and grants only purchased products', async () => {
     const h = shippedPayment();
     expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));

@@ -187,15 +187,21 @@ settings are `invoiceVatMode`, `invoiceExemptionBasisKind` and
 `invoiceExemptionBasis`. Do not switch an existing seller to the numeric example
 merely to make an integration run.
 
-Shipping supports Poland and at most five uniquely identified rates. A rate uses
+Shipping supports Poland and, for manual address delivery, the supported Stripe
+country set. There are at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other`, `inpost` or `furgonetka`),
 `pickupPoint` (`none`, `inpost_locker` or `furgonetka_point`) and `active`. `freeFromCents` is an optional positive
 integer in the checkout currency. It waives `amountCents` once the product
 subtotal qualifies, as long as some amount remains payable for products. Omit
 it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
 or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
-is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
-without ShipX credentials. Every InPost rate (parcel locker or courier) also
+is optional. `shipsTo` may be `"all"` or an explicit supported-country list;
+omitting it means Poland only. `carrier: other` with `pickupPoint: none`
+supports manual shipping without ShipX credentials. The buyer enters the
+address and phone on the payment page; one rate has one price in every country.
+Public rate objects include `deliveryCountries` only when the effective list is
+not Poland-only, so a storefront can show or filter the option without changing
+older Poland-only fixtures. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
 product needs no shipping selection: publish practical pickup instructions in
@@ -1358,8 +1364,10 @@ or certify a live provider/KSeF submission.
 - **Cover and gallery.** The product exposes one `coverUrl` and an ordered
   `images` gallery of at most 12 images with alternative text; there are no
   per-variant galleries beyond each variant product's own fields.
-- **Delivery in Poland.** Shipping is limited to `PL`, with at most five rates.
-  Pickup instructions remain seller/storefront content.
+- **Delivery countries.** A rate without `shipsTo` and every integrated carrier
+  ships only to `PL`. A manual address rate may use `shipsTo: "all"` or a list
+  of supported country codes. The maximum is five rates, enforced by the
+  shipping-rate schema. Manual rates have no carrier tracking link.
 - **Hosted confirmation.** Payment success returns to the workspace confirmation
   document, not an arbitrary storefront URL. Only the cancel address may point at
   the shop, and only on an origin in `checkoutReturnOrigins` (at most five).

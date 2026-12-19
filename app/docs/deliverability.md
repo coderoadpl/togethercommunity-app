@@ -134,7 +134,11 @@ When a check fails or the organization is suspended, the organization SES
 credentials are reported as unusable for that workspace (`ses_not_configured`),
 organization SMTP and Resend stay disabled, and transactional mail fails closed
 without falling back to dormant workspace credentials or the platform pool.
-Workspace sources keep the earlier behaviour.
+Workspace sources keep the earlier transport-selection behaviour; in every
+workspace, marketing outbox dispatch compares each queued row's enqueued sender
+address (`payload.from.address`) against the workspace's current SES
+`fromAddress` (ignoring case and surrounding whitespace) and marks drifted rows
+`failed` (`Sender address changed after enqueue`) rather than sending them.
 
 SES state that belongs to an AWS account (identity verification, configuration set,
 notification topic and subscription, webhook verification, sending quota, sandbox
@@ -147,8 +151,12 @@ the transport, changing protected sender or resource fields (`fromAddress`,
 `identity`, `configurationSet`, `snsTopicArn`) and running AWS control-plane
 mutating or simulator operations require `organization:config-source:write`
 through `authorizeOrganization` (active organization, verified organization
-owner, no impersonation, no machine key) and re-check organization ownership and
-the CAS SES state fingerprint in the transaction. Sender settings accept only
+owner, no impersonation, no machine key). Every production write that persists
+inherited sender or verification state guards the update in the transaction with
+the CAS SES state fingerprint (`upsertIfSesStateMatches`), and protected-field
+updates in `POST /api/marketing/ses-settings` also re-check active organization
+status and organization ownership under the organization-then-workspace row lock.
+Sender settings accept only
 workspace-owned resource names, the SES identity list shows only identities
 overlapping the workspace's own, stored provider check and repair errors are
 sanitized before persistence, deleting any organization `ses.*` secret is refused

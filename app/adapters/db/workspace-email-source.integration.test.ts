@@ -223,14 +223,15 @@ describe('workspace e-mail source repository', () => {
 
     const smtpOnly = await fixture();
     await database.db.delete(organizationSecrets).where(eq(organizationSecrets.organizationId, smtpOnly.organizationId));
-    await database.db.insert(organizationSecrets).values([
+    const nonSesOrgSecrets = [
       ['smtp.host', 'relay.example.test'],
       ['smtp.port', '465'],
       ['smtp.user', 'mailer'],
       ['smtp.password', 'secret-pass'],
       ['smtp.secure', 'true'],
       ['resend.apiKey', 're_org_key'],
-    ].map(([key, value]) => ({
+    ] as const;
+    await database.db.insert(organizationSecrets).values(nonSesOrgSecrets.map(([key, value]) => ({
       id: `${smtpOnly.organizationId}-${key}`, organizationId: smtpOnly.organizationId, key,
       ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at,
     })));

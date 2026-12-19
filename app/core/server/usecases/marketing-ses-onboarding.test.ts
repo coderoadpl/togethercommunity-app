@@ -1430,13 +1430,13 @@ describe('SES onboarding wizard', () => {
       ['impersonated organization owner', {
         ...ctx,
         impersonation: {
-          sessionId: 'imp-1',
+          id: 'imp-1',
           actorUserId: ctx.identity.userId,
           actorEmail: 'owner@tenant.test',
-          actorStaffRole: 'owner',
+          actorName: 'Owner',
+          actorStaffRole: 'owner' as const,
           subjectMemberId: 'member-1',
-          tenantId: 'tenant-1',
-          startedAt: NOW,
+          subjectName: 'Member',
           expiresAt: NOW,
         },
       }, 'impersonation_read_only'],

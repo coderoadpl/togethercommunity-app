@@ -662,13 +662,13 @@ describe('marketing management use-cases', () => {
     const impersonatedOwnerCtx = {
       ...ctx,
       impersonation: {
-        sessionId: 'imp-1',
+        id: 'imp-1',
         actorUserId: 'staff-1',
         actorEmail: 'owner@tenant.test',
+        actorName: 'Owner',
         actorStaffRole: 'owner' as const,
         subjectMemberId: 'member-1',
-        tenantId: 'tenant-1',
-        startedAt: NOW,
+        subjectName: 'Member',
         expiresAt: NOW,
       },
     };

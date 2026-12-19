@@ -36,7 +36,7 @@ export const PanelPage = ({
   const statusOnly = state !== undefined && state.kind !== 'ready';
 
   return (
-    <Box data-testid={testId} sx={{ width: '100%', maxWidth: width === 'panel' ? PAGE_WIDTH.panel : PAGE_WIDTH.studio, mx: 'auto' }}>
+    <Box data-testid={testId} sx={{ width: '100%', maxWidth: width === 'panel' || width === 'detail' ? PAGE_WIDTH[width] : PAGE_WIDTH.studio, mx: 'auto' }}>
       <LedgerHeader component="header" sx={{ pb: '1rem', mb: '1.5rem' }}>
         {backTo !== undefined && <Box sx={{ mb: '0.75rem' }}>{backTo}</Box>}
         <Stack
@@ -53,7 +53,7 @@ export const PanelPage = ({
             )}
           </Box>
           {action !== undefined && (
-            <Box sx={{ flexShrink: 0, '& .MuiButtonBase-root': { minHeight: '44px' } }}>{action}</Box>
+            <Box sx={{ flexShrink: 0, maxWidth: '100%', '& .MuiButtonBase-root': { minHeight: '44px' } }}>{action}</Box>
           )}
         </Stack>
       </LedgerHeader>

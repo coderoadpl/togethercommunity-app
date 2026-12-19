@@ -539,7 +539,7 @@ export const SalesPanel = () => {
   const fulfilment = filters.fulfilmentStatus === 'to_pack' ? 'to_pack' : null;
 
   return (
-    <PanelPage title={t.sections.sales} width="wide" action={<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+    <PanelPage title={t.sections.sales} width="detail" action={<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
       <Button href="/panel/orders/verify" variant="outlined">{t.orderVerification.title}</Button>
       <Button variant="outlined" aria-haspopup="menu" aria-expanded={exportAnchor !== null} onClick={(event) => setExportAnchor(event.currentTarget)}>{t.sales.exportMenu}</Button>
     </Stack>}>

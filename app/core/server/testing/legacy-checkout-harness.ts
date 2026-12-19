@@ -220,6 +220,7 @@ export const createLegacyCheckoutHarness = (options: {
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,
     markOrderPartiallyRefunded: async () => null,
+    attachPaymentReferences: async () => undefined,
   };
   const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();
   const emailOutbox: EnrollmentEmailOutboxRepository = {

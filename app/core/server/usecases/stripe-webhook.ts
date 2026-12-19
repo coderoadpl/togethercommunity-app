@@ -73,6 +73,7 @@ import {
   failSubscriptionPayment,
   renewSubscriptionPeriod,
   startSubscription,
+  paidPeriodEnd,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
   type SubscriptionLifecycleDeps,
@@ -352,6 +353,7 @@ const providerObjectIdsForCheckout = (
   ...(event.checkoutSession?.paymentIntentId == null
     ? {}
     : { paymentIntent: event.checkoutSession.paymentIntentId }),
+  ...(event.checkoutSession?.chargeId == null ? {} : { charge: event.checkoutSession.chargeId }),
   ...(event.checkoutSession?.subscriptionId == null
     ? {}
     : { subscription: event.checkoutSession.subscriptionId }),
@@ -813,6 +815,20 @@ const applyCheckoutCompleted = async (
   return ok({ processed: true, paidOrder, emailsQueued });
 };
 
+const attachMissingPaymentReferences = async (
+  tenantId: string,
+  order: Order,
+  payment: { chargeId?: string | null; paymentIntentId?: string | null },
+  deps: StripeWebhookDeps,
+): Promise<void> => {
+  const stored = order.providerObjectIds;
+  const missing = {
+    ...(payment.paymentIntentId == null || stored['paymentIntent'] !== undefined ? {} : { paymentIntent: payment.paymentIntentId }),
+    ...(payment.chargeId == null || stored['charge'] !== undefined ? {} : { charge: payment.chargeId }),
+  };
+  if (Object.keys(missing).length > 0) await deps.paymentRefunds.attachPaymentReferences(tenantId, order.id, missing);
+};
+
 const applyInvoiceEvent = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
@@ -850,6 +866,7 @@ const applyInvoiceEvent = async (
       providerSubscriptionId,
     );
     if (previousOrder !== null && previousOrder.mode !== subscription.mode) return ignorePaymentMode(tenant, event, deps, 'invoice order mode mismatch');
+    if (existingOrder !== null && event.invoice != null) await attachMissingPaymentReferences(tenant.id, existingOrder, event.invoice, deps);
     const renewed = await renewSubscriptionPeriod(
       tenant.id,
       {
@@ -1138,7 +1155,7 @@ const applySubscriptionEvent = async (
   }
 
   const canceled = deleted || event.subscription?.status === 'canceled';
-  const periodEnd = event.subscription?.currentPeriodEnd ?? subscription.currentPeriodEnd;
+  const periodEnd = paidPeriodEnd(subscription, event.subscription?.currentPeriodEnd ?? null);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;
   const grantBefore = deleted
@@ -1382,7 +1399,7 @@ export const validateStoredStripeWebhookTenant = async (
   const invoice = event.checkoutSession?.invoiceId ?? event.adjustment?.invoiceId ??
     (event.type.startsWith('invoice.') ? event.objectId : null);
   const paymentIntent = event.checkoutSession?.paymentIntentId ?? event.invoice?.paymentIntentId ?? event.adjustment?.paymentIntentId;
-  const charge = event.invoice?.chargeId ?? event.adjustment?.chargeId;
+  const charge = event.checkoutSession?.chargeId ?? event.invoice?.chargeId ?? event.adjustment?.chargeId;
   const foreign = await deps.stripeWebhookOwnership.hasForeignOwner(tenantId, {
     ...(event.customerId == null ? {} : { customer: event.customerId }),
     ...(subscription == null ? {} : { subscription }),

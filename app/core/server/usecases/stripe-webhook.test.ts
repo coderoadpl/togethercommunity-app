@@ -96,7 +96,8 @@ const completedEvent = (overrides?: {
   priceId?: string;
   subscriptionId?: string;
   email?: string;
-  paymentIntentId?: string;
+  paymentIntentId?: string | null;
+  chargeId?: string;
   invoiceId?: string;
   amountTotalCents?: number;
   discountTotalCents?: number;
@@ -110,7 +111,8 @@ const completedEvent = (overrides?: {
     email: overrides?.email ?? 'buyer@example.com',
     paymentStatus: overrides?.paymentStatus ?? 'paid',
     subscriptionId: overrides?.subscriptionId ?? null,
-    paymentIntentId: overrides?.paymentIntentId ?? 'pi-1',
+    paymentIntentId: overrides?.paymentIntentId === undefined ? 'pi-1' : overrides.paymentIntentId,
+    ...(overrides?.chargeId === undefined ? {} : { chargeId: overrides.chargeId }),
     invoiceId: overrides?.invoiceId ?? null,
     amountTotalCents: overrides?.amountTotalCents ?? null,
     discountTotalCents: overrides?.discountTotalCents ?? null,
@@ -364,6 +366,12 @@ const harness = (
         const partiallyRefunded: Order = { ...current, status: 'partially_refunded' };
         orders[index] = partiallyRefunded;
         return partiallyRefunded;
+      },
+      attachPaymentReferences: async (tenantId, orderId, references) => {
+        const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+        const current = orders[index];
+        if (!current) return;
+        orders[index] = { ...current, providerObjectIds: { ...references, ...current.providerObjectIds } };
       },
     },
     payment: {
@@ -2223,6 +2231,99 @@ describe('fulfillStripeWebhook', () => {
     ]);
   });
 
+  it.each(['past_due', 'unpaid', 'active'])(
+    'keeps the paid period and access when an unpaid renewal is reported as %s',
+    async (status) => {
+      const h = await subscribedHarness();
+      const rolled = await fulfillStripeWebhook(
+        tenantA,
+        subscriptionEvent({
+          id: 'evt-unpaid-roll',
+          type: 'customer.subscription.updated',
+          subscriptionId: 'sub-1',
+          status,
+          currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+        }),
+        h.deps,
+      );
+      const failed = await fulfillStripeWebhook(
+        tenantA,
+        invoiceEvent({ id: 'evt-unpaid-renewal', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+        h.deps,
+      );
+
+      expect(rolled).toEqual(ok({ processed: true }));
+      expect(failed).toEqual(ok({ processed: true }));
+      expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+        status: 'past_due',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
+      });
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-17T10:00:00.000Z');
+      expect(h.queued.map((message) => message.payload)).toEqual([
+        expect.objectContaining({ kind: 'subscription-payment-failed', accessEndsAt: '1998-08-17T10:00:00.000Z' }),
+      ]);
+
+      const ended = await fulfillStripeWebhook(
+        tenantA,
+        subscriptionEvent({
+          id: 'evt-unpaid-deleted',
+          type: 'customer.subscription.deleted',
+          subscriptionId: 'sub-1',
+          status: 'canceled',
+          currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+        }),
+        h.deps,
+      );
+
+      expect(ended).toEqual(ok({ processed: true }));
+      expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+        status: 'canceled',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
+      });
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
+      expect(h.queued.at(-1)?.payload).toMatchObject({ kind: 'subscription-ended', accessEndsAt: '1998-08-14T10:00:00.000Z' });
+    },
+  );
+
+  it('extends the period and access once the renewal of a past_due subscription is paid', async () => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({ id: 'evt-renewal-failed', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+      h.deps,
+    );
+    await fulfillStripeWebhook(
+      tenantA,
+      subscriptionEvent({
+        id: 'evt-renewal-past-due',
+        type: 'customer.subscription.updated',
+        subscriptionId: 'sub-1',
+        status: 'past_due',
+        currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+      }),
+      h.deps,
+    );
+
+    const paid = await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({
+        id: 'evt-renewal-paid',
+        type: 'invoice.paid',
+        invoiceId: 'in-2',
+        subscriptionId: 'sub-1',
+        periodEnd: '1998-09-14T10:00:00.000Z',
+      }),
+      h.deps,
+    );
+
+    expect(paid).toEqual(ok({ processed: true }));
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
+      status: 'active',
+      currentPeriodEnd: '1998-09-14T10:00:00.000Z',
+    });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
+  });
+
   it('does not inherit an invoice request from a subscription order in another mode', async () => {
     const h = await subscribedHarness();
     const [initial] = h.orders;
@@ -2321,16 +2422,16 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'active',
       cancelAtPeriodEnd: true,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-20T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2338,15 +2439,15 @@ describe('fulfillStripeWebhook', () => {
         id: 'evt-5',
         type: 'customer.subscription.deleted',
         subscriptionId: 'sub-1',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'canceled',
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-20T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-14T10:00:00.000Z');
     expect(h.orders).toHaveLength(1);
     expect(h.queued).toEqual([
       {
@@ -2354,7 +2455,7 @@ describe('fulfillStripeWebhook', () => {
         payload: expect.objectContaining({
           kind: 'subscription-ended',
           offerUrl: 'https://courses.example.org/',
-          accessEndsAt: '1998-08-20T10:00:00.000Z',
+          accessEndsAt: '1998-08-14T10:00:00.000Z',
         }),
       },
     ]);
@@ -2371,7 +2472,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
@@ -2383,7 +2484,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: false,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
       }),
       h.deps,
     );
@@ -2393,9 +2494,9 @@ describe('fulfillStripeWebhook', () => {
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       status: 'active',
       cancelAtPeriodEnd: false,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
-    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-23T10:00:00.000Z');
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-08-17T10:00:00.000Z');
   });
 
   it('ignores a subscription update created before the last applied one', async () => {
@@ -2409,7 +2510,7 @@ describe('fulfillStripeWebhook', () => {
         subscriptionId: 'sub-1',
         cancelAtPeriodEnd: true,
         status: 'active',
-        currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+        currentPeriodEnd: '1998-08-14T10:00:00.000Z',
         createdAt: '1998-07-14T10:05:00.000Z',
       }),
       h.deps,
@@ -2431,7 +2532,7 @@ describe('fulfillStripeWebhook', () => {
     expect(stale).toEqual({ ok: true, value: { processed: false } });
     expect(h.subscriptions.get(h.subscription.id)).toMatchObject({
       cancelAtPeriodEnd: true,
-      currentPeriodEnd: '1998-08-20T10:00:00.000Z',
+      currentPeriodEnd: '1998-08-14T10:00:00.000Z',
     });
   });
 
@@ -2755,6 +2856,120 @@ describe('fulfillStripeWebhook', () => {
       }]);
     },
   );
+
+  const firstInvoiceHarness = async (checkout: { paymentIntentId?: string | null; chargeId?: string } = {}) => {
+    const h = harness({ prices: [monthlyPrice('tenant-a')] });
+    const completed = await fulfillStripeWebhook(
+      tenantA,
+      completedEvent({
+        priceId: 'price-monthly',
+        subscriptionId: 'sub-1',
+        invoiceId: 'in-first',
+        paymentIntentId: checkout.paymentIntentId ?? null,
+        ...(checkout.chargeId === undefined ? {} : { chargeId: checkout.chargeId }),
+      }),
+      h.deps,
+    );
+    expect(completed).toEqual(ok({ processed: true }));
+    return h;
+  };
+  const firstInvoicePaid = (id: string) => invoiceEvent({
+    id,
+    type: 'invoice.paid',
+    invoiceId: 'in-first',
+    subscriptionId: 'sub-1',
+    periodEnd: '1998-08-14T10:00:00.000Z',
+  });
+
+  it.each([
+    ['charge.refunded', 'paymentIntent'],
+    ['charge.refunded', 'charge'],
+    ['charge.dispute.created', 'paymentIntent'],
+    ['charge.dispute.created', 'charge'],
+  ] as const)(
+    'handles %s for the first subscription payment correlated only by %s after invoice.paid stores it',
+    async (type, correlation) => {
+      const h = await firstInvoiceHarness();
+      expect(h.orders[0]?.providerObjectIds).not.toHaveProperty('paymentIntent');
+      expect(h.orders[0]?.providerObjectIds).not.toHaveProperty('charge');
+
+      expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid'), h.deps)).toEqual(ok({ processed: true }));
+      expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid-again'), h.deps)).toEqual(ok({ processed: false }));
+
+      expect(h.orders).toHaveLength(1);
+      expect(h.orders[0]?.providerObjectIds).toMatchObject({
+        checkoutSession: 'cs-1',
+        invoice: 'in-first',
+        subscription: 'sub-1',
+        paymentIntent: 'pi-in-first',
+        charge: 'ch-in-first',
+      });
+      expect(h.grants.size).toBe(1);
+      expect(new Set(h.autoInvoiceJobs.map((job) => job.orderId))).toEqual(new Set([h.orders[0]?.id]));
+
+      const chargeId = correlation === 'charge' ? 'ch-in-first' : null;
+      const paymentIntentId = correlation === 'paymentIntent' ? 'pi-in-first' : null;
+      const adjustment: PaymentWebhookEvent = {
+        id: 'evt-first-adjustment',
+        type,
+        objectId: type === 'charge.refunded' ? 'ch-in-first' : 'dp-first',
+        checkoutSession: null,
+        adjustment: {
+          chargeId,
+          paymentIntentId,
+          invoiceId: null,
+          ...(type === 'charge.refunded'
+            ? { refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } }
+            : {}),
+        },
+      };
+
+      expect(await fulfillStripeWebhook(tenantA, adjustment, h.deps)).toEqual(ok({ processed: true }));
+      expect(h.orders.map((order) => order.status)).toEqual(['refunded']);
+      expect(h.subscriptions.get(Array.from(h.subscriptions.keys())[0] ?? '')?.status).toBe('canceled');
+      expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
+      expect(h.refundTransitions()).toBe(1);
+      expect(h.providerCancellations).toHaveLength(1);
+    },
+  );
+
+  it('keeps payment references the first order already holds when invoice.paid reports others', async () => {
+    const h = await firstInvoiceHarness({ paymentIntentId: 'pi-checkout' });
+
+    expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-first-paid'), h.deps)).toEqual(ok({ processed: true }));
+
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]?.providerObjectIds).toMatchObject({ paymentIntent: 'pi-checkout', charge: 'ch-in-first' });
+  });
+
+  it('matches a dispute of the first payment when invoice.paid arrived before the checkout', async () => {
+    const h = harness({ prices: [monthlyPrice('tenant-a')] });
+    expect(await fulfillStripeWebhook(tenantA, firstInvoicePaid('evt-early-paid'), h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(
+      tenantA,
+      completedEvent({
+        priceId: 'price-monthly',
+        subscriptionId: 'sub-1',
+        invoiceId: 'in-first',
+        paymentIntentId: 'pi-in-first',
+        chargeId: 'ch-in-first',
+      }),
+      h.deps,
+    )).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.providerObjectIds).toMatchObject({ paymentIntent: 'pi-in-first', charge: 'ch-in-first' });
+
+    const dispute: PaymentWebhookEvent = {
+      id: 'evt-early-dispute',
+      type: 'charge.dispute.created',
+      objectId: 'dp-early',
+      checkoutSession: null,
+      adjustment: { chargeId: 'ch-in-first', paymentIntentId: null, invoiceId: null },
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, dispute, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders.map((order) => order.status)).toEqual(['refunded']);
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
+  });
 
   it('applies a subscription deletion that lands after a refund-driven cancellation', async () => {
     const h = await subscribedHarness();

@@ -611,6 +611,14 @@ describe('organization Furgonetka inheritance integration', () => {
     if (!bought.ok) throw new Error('expected bought package');
     expect(bought.value.state).toBe('bought');
 
+    await h.db.insert(tenantConfigSources).values({
+      tenantId: 'ws-org2',
+      configGroup: FURGONETKA_CONFIG_GROUP,
+      source: 'organization',
+      updatedAt: nowIso,
+      updatedByUserId: 'org-owner',
+    });
+
     await h.db.insert(orderShipments).values([
       {
         id: 'isolated-non-inheriting',
@@ -652,6 +660,20 @@ describe('organization Furgonetka inheritance integration', () => {
     expect(isolatedRowsAfterTargeted.find((r) => r.id === 'isolated-org2')?.dueAt).toBeNull();
     expect(await dispatchFurgonetkaTracking(h.webhookDeps)).toBe(0);
     expect(await h.trackingRepo.listDue(nowIso)).toEqual([]);
+
+    await h.db.update(orderShipments)
+      .set({ trackingRefreshDueAt: nowIso })
+      .where(eq(orderShipments.id, 'isolated-non-inheriting'));
+    await h.db.update(orderShipments)
+      .set({ trackingRefreshDueAt: nowIso })
+      .where(eq(orderShipments.id, 'isolated-org2'));
+    expect(await h.trackingRepo.listDue(nowIso)).toEqual([]);
+    await h.db.update(orderShipments)
+      .set({ trackingRefreshDueAt: null })
+      .where(eq(orderShipments.id, 'isolated-non-inheriting'));
+    await h.db.update(orderShipments)
+      .set({ trackingRefreshDueAt: null })
+      .where(eq(orderShipments.id, 'isolated-org2'));
 
     await h.db.insert(orderShipments).values({
       id: 'dup-pkg-ws2',

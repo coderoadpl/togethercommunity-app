@@ -1,11 +1,11 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
-import { organizationShippingReady, SHIPPING_CONFIG_GROUP, SHIPX_SLOT_KEYS } from '#core/domain/index.js';
+import { organizationShippingReady, SHIPPING_CONFIG_GROUP } from '#core/domain/index.js';
 import type { SecretCrypto, WorkspaceShippingSourceRepository } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
-import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
-import { organizationAuditEvents, organizationSecrets, organizations, tenantAuditEvents, tenantConfigSources, tenants } from './schema.js';
+import { holdsDirectOwnerGrant, holdsOrganizationOwnership, readOrganizationShippingSecretRows } from './organizations.js';
+import { organizationAuditEvents, organizations, tenantAuditEvents, tenantConfigSources, tenants } from './schema.js';
 
 const shippingSourceRow = (tenantId: string) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP));
@@ -37,13 +37,7 @@ export const createWorkspaceShippingSourceRepository = (
     const from = current?.source ?? 'workspace';
     if (from === input.source) return { status: 'unchanged' } as const;
     if (input.source === 'organization') {
-      const secretRows = await tx.select({
-        key: organizationSecrets.key,
-        ciphertext: organizationSecrets.ciphertext,
-        iv: organizationSecrets.iv,
-        authTag: organizationSecrets.authTag,
-      }).from(organizationSecrets)
-        .where(and(eq(organizationSecrets.organizationId, linked), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)));
+      const secretRows = await readOrganizationShippingSecretRows(tx, linked);
       const secrets: Partial<Record<string, string>> = {};
       for (const row of secretRows) {
         const decrypted = secretCrypto.decrypt(row);

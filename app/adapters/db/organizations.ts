@@ -484,3 +484,14 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     .orderBy(asc(tenants.slug)))
     .map((row) => organizationWorkspaceSchema.parse(row)),
 });
+
+export const readOrganizationShippingSecretRows = async (
+  db: Db,
+  organizationId: string,
+) => db.select({
+  key: organizationSecrets.key,
+  ciphertext: organizationSecrets.ciphertext,
+  iv: organizationSecrets.iv,
+  authTag: organizationSecrets.authTag,
+}).from(organizationSecrets)
+  .where(and(eq(organizationSecrets.organizationId, organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)));

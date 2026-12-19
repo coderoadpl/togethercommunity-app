@@ -53,7 +53,7 @@ export const PanelPage = ({
             )}
           </Box>
           {action !== undefined && (
-            <Box sx={{ flexShrink: 0, '& .MuiButtonBase-root': { minHeight: '44px' } }}>{action}</Box>
+            <Box sx={{ flexShrink: 0, maxWidth: '100%', '& .MuiButtonBase-root': { minHeight: '44px' } }}>{action}</Box>
           )}
         </Stack>
       </LedgerHeader>

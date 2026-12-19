@@ -2806,6 +2806,7 @@ export interface Messages {
     heading: string;
     loading: string;
     empty: string;
+    emptyArchived: string;
     searchPlaceholder: string;
     noMatches: string;
     manage: string;

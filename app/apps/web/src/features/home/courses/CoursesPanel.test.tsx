@@ -265,8 +265,10 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: current.name })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: current.name })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.restore }));
     await waitFor(() => expect(screen.queryByText(current.name)).not.toBeInTheDocument());
+    expect(await screen.findByText(en.courses.emptyArchived)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.courses.archived })).toHaveAttribute('aria-pressed', 'false');

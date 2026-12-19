@@ -189,7 +189,7 @@ export const CoursesListPanel = () => {
         }}
         pagination={courses.isSuccess && visibleCourses.length > 0 ? <ListPagination paged={paged} testId="courses-pagination" /> : undefined}
         isEmpty={courses.isSuccess && courses.data.courses.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.courses.empty, action: <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', justifyContent: 'center' }}>{archivedToggle}<Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button></Stack> }} />}
+        empty={<StatusView state={{ kind: 'empty', title: archived ? t.courses.emptyArchived : t.courses.empty, action: <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', justifyContent: 'center' }}>{archivedToggle}<Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button></Stack> }} />}
         noMatches={courses.isSuccess && courses.data.courses.length > 0 && visibleCourses.length === 0 ? <Typography variant="body1">{t.courses.noMatches}</Typography> : undefined}
       >
         {courses.isPending ? (
@@ -204,7 +204,7 @@ export const CoursesListPanel = () => {
                   <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}>
                     <Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{course.name.slice(0, 1)}</Avatar>
                     <Stack sx={{ minWidth: 0, flex: 1 }}>
-                      {archived ? <Typography variant="subtitle2">{course.name}</Typography> : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} variant="subtitle2">{course.name}</PanelTextLink>}
+                      <Typography component="h2" variant="subtitle2" noWrap>{archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} variant="subtitle2">{course.name}</PanelTextLink>}</Typography>
                       <Typography variant="caption" color="text.secondary">
                         {moduleCount(course)} {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'} ·{' '}
                         <time dateTime={course.createdAt}>{formatDate(course.createdAt, language)}</time>

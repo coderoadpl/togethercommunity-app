@@ -76,6 +76,12 @@
         "reports": []
       }
     },
+    "listErasureRequests:[{}]": {
+      "ok": true,
+      "value": {
+        "requests": []
+      }
+    },
     "listMembers:[]": {
       "ok": true,
       "value": {

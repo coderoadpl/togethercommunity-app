@@ -229,7 +229,7 @@ export const registerOrganizationCommands = (
     .option(...orgOption)
     .option('--value-env <name>', 'Environment variable holding the secret value (default: read stdin)')
     .action((key: unknown, raw: unknown) => run(secretSetOptionsSchema, scoped(async (ctx, organizationId, options: z.output<typeof secretSetOptionsSchema>) => {
-      const parsedKey = setOrganizationSecretInputSchema.shape.key.safeParse(key);
+      const parsedKey = setOrganizationSecretInputSchema.innerType().shape.key.safeParse(key);
       if (!parsedKey.success) return err(validation('Invalid organization secret key', parsedKey.error.flatten()));
       const value = await readSecretValue(options.valueEnv, secretSource);
       if (!value.ok) return value;

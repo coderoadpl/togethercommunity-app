@@ -898,14 +898,77 @@ a direct-mode key with `shop:integrations:write` saves it live, and a
 propose-mode key with that scope proposes it as `shipx.set-sender`, which only
 the owner's approval stores. That route's input is stricter (single-line
 values, the phone stored as its nine digits). Label creation reads the
-workspace settings, the sender with both sending methods, once, after it has
-loaded the order and before it resolves the credentials, so an approved or
-saved sender is used by every label creation that reads the workspace settings
-afterwards, and a request that has already read them keeps its sender. An
+ShipX configuration in force, the sender with both sending methods and the
+credentials, once, in one database read after it has loaded the order, so an
+approved or saved sender is used by every label creation that reads the
+configuration afterwards, and a request that has already read it keeps its
+sender. An
 unconfirmed attempt that is adopted later and a shipment already created at the
 carrier are not rewritten. If the carrier refuses the sender, that label
 creation fails; the sender has to be corrected for label creation to succeed
 ([Integration data](change-proposals.md#integration-data)).
+
+### Organization connection
+
+Workspaces of one [organization](cli.md#organizations) that ship through one
+InPost contract can take the ShipX connection from the organization instead of
+saving it in each workspace. The organization keeps the connection:
+
+- the credentials per environment, as organization secrets
+  `shipx.sandbox.organizationId`, `shipx.sandbox.token`,
+  `shipx.production.organizationId` and `shipx.production.token`
+  (`org secret set`);
+- the sender (`org update --shipx-sender`), which an inheriting workspace
+  needs, because the organization's ShipX account would otherwise put its own
+  address on every label;
+- `shipxEnvironment` (`org update --shipx-environment`), the environment whose
+  connection must be complete before a workspace may take it.
+
+The organization accepts no single-connection `shipx.organizationId` or
+`shipx.token`: the generic setter refuses both with `validation`, and a row
+stored earlier is ignored by every reader and can only be deleted.
+
+The `shipping_carrier` configuration source decides, per workspace, where all
+of it comes from: with `workspace` (the default) the workspace's own
+connections, sender and single-connection rows apply as described above; with
+`organization` the organization's credentials and sender apply and no
+workspace credential, workspace sender or workspace single-connection row is
+read, field by field or otherwise. The order's payment mode still picks the
+sandbox or production connection, now the organization's. The two sending
+methods stay workspace settings in both cases. Furgonetka is not part of the
+group and always stays per workspace.
+
+The source and everything it selects are read together in one database read,
+so a switch never makes one shipment mix an organization value with a
+workspace value. While a workspace inherits, a missing piece fails closed and
+never falls back to the workspace's retained values: the order view reports
+`organization_suspended`, `organization_sender_missing` or
+`organization_credentials_missing` instead of `credentials_missing`, and label
+creation answers `integration_not_configured` with the same reason in
+`details.reason`. A shipment created through one source and continued through
+the other still answers the existing `organization_mismatch` conflict unless
+both use the same ShipX organization id.
+
+An organization owner switches a linked workspace, and a direct owner of the
+workspace can switch it back (see
+[Shipping source of a linked workspace](cli.md#shipping-source-of-a-linked-workspace)).
+Switching to the organization is refused while the organization is suspended,
+has no sender, or lacks the organization id or token of its `shipxEnvironment`;
+the check runs in the switch transaction, under the organization row lock that
+also serializes deleting those secrets and clearing the sender. While any
+workspace inherits, deleting an organization ShipX secret and clearing the
+organization sender are refused with `conflict`.
+
+While a workspace inherits, the ShipX settings view (`GET
+/api/integrations/shipx`, and the shop management route) shows the connection
+in force with `source: "organization"`: the organization's masked credentials
+and sender with the workspace's sending methods. Saving a sender or
+credentials through the ShipX configuration, or saving the sender alone on its
+direct route, is refused with `conflict` and
+`details.reason: "config_inherited"`; changing only the sending methods still
+works. The generic workspace secret routes and an approved `shipx.set-sender`
+proposal still store the workspace's own values. The workspace's own values are
+kept, are not in force while it inherits, and apply again after switching back.
 
 ### Parcel size
 

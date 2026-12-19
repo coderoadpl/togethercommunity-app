@@ -7,7 +7,7 @@ import { ok, orderListItemSchema, shipxOrderViewSchema, shipxSettingsViewSchema,
 import type { OrderFulfilmentRepository } from '#core/server/index.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
-import { createShipxSettingsRepositoryFake, createShipxShipmentRepositoryFake, shipmentRecord } from '#core/server/testing/shipx-fakes.js';
+import { createShipxSettingsRepositoryFake, createShipxShipmentRepositoryFake, shipmentRecord, workspaceShipxConfig } from '#core/server/testing/shipx-fakes.js';
 
 import type { AppVars } from './app-vars.js';
 import { requestOriginGuard } from './request-origin.js';
@@ -75,6 +75,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   const fake = spiedClient();
   const carrier = fake.spies;
   const shipments = createShipxShipmentRepositoryFake();
+  const shipxSettings = createShipxSettingsRepositoryFake().repository;
   const writes = {
     refreshUnclaimed: vi.spyOn(shipments.repository, 'refreshUnclaimed'),
     markLabelFetched: vi.spyOn(shipments.repository, 'markLabelFetched'),
@@ -89,16 +90,11 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
     products: { findByIds: async () => [] },
     tenantSecrets: secrets.repository,
     secretCrypto,
-    secretResolver: {
-      resolve: async (tenantId, key) => {
-        const secret = await secrets.repository.findByKey(tenantId, key);
-        return secret === null ? { ok: false, error: { code: 'not_found', message: 'missing' } } : ok(secret.ciphertext);
-      },
-    },
     shipxIntegration: {
       shipx: { real: options.deployment === 'real' ? real.client : null, fake: fake.client },
       shipxShipments: shipments.repository,
-      shipxSettings: createShipxSettingsRepositoryFake().repository,
+      shipxSettings,
+      shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
       shipxSender: { read: async () => ({ state: 'absent' }), save: async () => undefined },
       wait: async () => undefined,
     },
@@ -161,6 +157,7 @@ describe('InPost ShipX HTTP routes', () => {
     expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
     const view = await h.app.request('/api/integrations/shipx');
     expect(envelope(shipxSettingsViewSchema).parse(await view.json()).data).toEqual({
+      source: 'workspace',
       sender: null,
       lockerSendingMethod: 'parcel_locker',
       courierSendingMethod: 'pop',

@@ -182,6 +182,10 @@ export const organizationSecretKeySchema = tenantSecretKeySchema.extract([
   'resend.apiKey',
   'shipx.organizationId',
   'shipx.token',
+  'shipx.sandbox.organizationId',
+  'shipx.sandbox.token',
+  'shipx.production.organizationId',
+  'shipx.production.token',
   'telemetry.mongodb',
 ]);
 
@@ -207,14 +211,15 @@ export const ORGANIZATION_SECRET_GROUP: Readonly<Record<OrganizationSecretKey, C
   'resend.apiKey': 'email_transport',
   'shipx.organizationId': 'shipping_carrier',
   'shipx.token': 'shipping_carrier',
+  'shipx.sandbox.organizationId': 'shipping_carrier',
+  'shipx.sandbox.token': 'shipping_carrier',
+  'shipx.production.organizationId': 'shipping_carrier',
+  'shipx.production.token': 'shipping_carrier',
   'telemetry.mongodb': 'telemetry',
 };
 
 export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup | 'workspace'>> = {
   ...ORGANIZATION_SECRET_GROUP,
-  // ShipX credentials are per environment and fall back field by field to the single-connection rows, so an inherited value could share a connection with a workspace value.
-  'shipx.organizationId': 'workspace',
-  'shipx.token': 'workspace',
   analyticsMetaCapiAccessToken: 'workspace',
   'stripe.webhookSecret': 'workspace',
   'stripe.webhookEndpointId': 'workspace',
@@ -226,10 +231,6 @@ export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup |
   's3.accessKeyId': 'workspace',
   's3.secretAccessKey': 'workspace',
   's3.configuration': 'workspace',
-  'shipx.sandbox.organizationId': 'workspace',
-  'shipx.sandbox.token': 'workspace',
-  'shipx.production.organizationId': 'workspace',
-  'shipx.production.token': 'workspace',
   'furgonetka.sandbox.clientId': 'workspace',
   'furgonetka.sandbox.clientSecret': 'workspace',
   'furgonetka.production.clientId': 'workspace',
@@ -243,6 +244,8 @@ const DEDICATED_FLOW_SECRET_KEYS: Readonly<Partial<Record<OrganizationSecretKey,
   'stripe.restrictedKey': 'The organization Stripe live key is stored only by the organization Stripe configuration flow',
   'stripe.testRestrictedKey': 'The organization Stripe test key is stored only by the organization Stripe configuration flow',
   'telemetry.mongodb': 'The organization telemetry connection is stored only by the organization telemetry connect flow',
+  'shipx.organizationId': 'Store the organization ShipX organization id per environment as shipx.sandbox.organizationId or shipx.production.organizationId',
+  'shipx.token': 'Store the organization ShipX token per environment as shipx.sandbox.token or shipx.production.token',
 };
 
 export const setOrganizationSecretInputSchema = z.object({
@@ -297,7 +300,9 @@ export type UpdateOrganizationInput = z.input<typeof updateOrganizationInputSche
 
 export type OrganizationUpdate = z.output<typeof updateOrganizationInputSchema>;
 
-const configSourceSchema = z.enum(['workspace', 'organization']);
+export const configSourceSchema = z.enum(['workspace', 'organization']);
+
+export type ConfigSource = z.infer<typeof configSourceSchema>;
 
 export const tenantConfigSourceSchema = z.object({
   tenantId: z.string().min(1),

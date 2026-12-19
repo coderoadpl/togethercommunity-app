@@ -110,7 +110,7 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
     ...SHOP_INTEGRATION_ROUTES.shipxSettings,
     handler: async (_c, { ctx }) => deps.shipxIntegration === undefined
       ? shipxUnavailable()
-      : respond(await getShipxSettings(ctx, { shipxSettings: deps.shipxIntegration.shipxSettings, tenantSecrets: deps.tenantSecrets })),
+      : respond(await getShipxSettings(ctx, deps.shipxIntegration)),
   },
   {
     ...SHOP_INTEGRATION_ROUTES.shipxConfigure,
@@ -122,6 +122,7 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
       if (!parsed.success) return respond(err(validation('Invalid InPost ShipX settings', parsed.error.flatten())));
       return respond(await configureShipx(ctx, parsed.data, {
         shipxSettings: deps.shipxIntegration.shipxSettings,
+        shipxConfig: deps.shipxIntegration.shipxConfig,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
         ids: deps.ids,
@@ -135,8 +136,7 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
       ? shipxUnavailable()
       : respond(await getShipxSenderSettings(ctx, {
         shipxSender: deps.shipxIntegration.shipxSender,
-        shipxSettings: deps.shipxIntegration.shipxSettings,
-        tenantSecrets: deps.tenantSecrets,
+        shipxConfig: deps.shipxIntegration.shipxConfig,
       })),
   },
   {
@@ -145,7 +145,7 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
     recordsResourceId: false,
     handler: async (c, { ctx }) => {
       if (deps.shipxIntegration === undefined) return shipxUnavailable();
-      return respond(await saveShipxSender(ctx, await readJson(c.req.raw), { shipxSender: deps.shipxIntegration.shipxSender }));
+      return respond(await saveShipxSender(ctx, await readJson(c.req.raw), deps.shipxIntegration));
     },
   },
   ...furgonetkaMachineRoutes(deps.furgonetka),

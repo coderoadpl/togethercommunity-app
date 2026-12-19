@@ -21,6 +21,7 @@ import {
   createShipxSettingsRepositoryFake,
   createShipxShipmentRepositoryFake,
   remoteShipment,
+  workspaceShipxConfig,
 } from '../testing/shipx-fakes.js';
 import { applyShipxSender } from './shipx-sender.js';
 import { createInpostShipment, type CreateInpostShipmentDeps } from './shipx.js';
@@ -60,8 +61,8 @@ const order = (id: string): OrderListItem => ({
 
 const secrets: Partial<Record<TenantSecretKey, string>> = { 'shipx.production.organizationId': '1234', 'shipx.production.token': 'token' };
 
-const secretRow = (key: TenantSecretKey): TenantSecret => ({
-  id: key, tenantId: TENANT, key, ciphertext: 'c', iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: NOW,
+const secretRow = (key: TenantSecretKey, value: string): TenantSecret => ({
+  id: key, tenantId: TENANT, key, ciphertext: value, iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: NOW,
 });
 
 describe('the cutover of an approved sender', () => {
@@ -93,9 +94,14 @@ describe('the cutover of an approved sender', () => {
         currency: 'PLN', published: true, deliveryMethod: 'shipping', parcelTemplate: 'small', accessItems: [], legacyId: null, createdAt: NOW,
       })] },
       shipxShipments: createShipxShipmentRepositoryFake().repository,
-      shipxSettings: settings.repository,
-      tenantSecrets: { findByKey: async (_tenantId, key) => (secrets[key] === undefined ? null : secretRow(key)) },
-      secrets: { resolve: async (_tenantId, key) => { const value = secrets[key]; return value === undefined ? err(notFound(`No "${key}" secret`)) : ok(value); } },
+      shipxConfig: workspaceShipxConfig({
+        listByTenant: async () => (['shipx.production.organizationId', 'shipx.production.token'] as const)
+          .flatMap((key) => {
+            const value = secrets[key];
+            return value === undefined ? [] : [secretRow(key, value)];
+          }),
+      }, settings.repository),
+      secretCrypto: { decrypt: (input) => ok(input.ciphertext) },
       shipx: { real: client.client, fake: createScriptedShipxClient().client },
       ids: { nextId: () => `id-${String(++id)}` },
       clock: { nowIso: () => NOW },

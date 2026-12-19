@@ -3,6 +3,8 @@ import { and, asc, count, desc, eq, inArray, isNull, isNotNull } from 'drizzle-o
 import {
   ORGANIZATION_SECRET_GROUP,
   EMAIL_TRANSPORT_KEYS,
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   organizationAuditEventSchema,
   organizationMemberAccountSchema,
   organizationMemberSchema,
@@ -10,6 +12,13 @@ import {
   organizationSecretSchema,
   organizationSettingsSchema,
   organizationWorkspaceSchema,
+  SHIPPING_CONFIG_GROUP,
+  SHIPX_SLOT_KEYS,
+  SHIPX_WORKSPACE_CREDENTIAL_KEYS,
+  shipxCourierSendingMethodSchema,
+  shipxEnvironmentSchema,
+  shipxLockerSendingMethodSchema,
+  shipxSenderSchema,
   tenantConfigSourceSchema,
   type ConfigGroup,
   type OrganizationWorkspace,
@@ -59,6 +68,11 @@ const lockOrganization = async (tx: Db, organizationId: string) => {
 };
 
 const organizationSuspended = { status: 'organization_suspended' } as const;
+
+const inheritsGroup = async (tx: Db, organizationId: string, group: ConfigGroup) => (await tx.select({ tenantId: tenantConfigSources.tenantId })
+  .from(tenantConfigSources).innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+  .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, group)))
+  .limit(1)).length > 0;
 
 export const createOrganizationRepository = (db: Db): OrganizationRepository => ({
   createWithOwner: async ({ organization, owner, audit }) => db.transaction(async (tx) => {
@@ -114,6 +128,7 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
       ...(differs(update.shipxEnvironment, current.shipxEnvironment) ? { shipxEnvironment: update.shipxEnvironment } : {}),
       ...(differs(update.shipxSender, current.shipxSender) ? { shipxSender: update.shipxSender } : {}),
     };
+    if (changes.shipxSender === null && await inheritsGroup(tx, organizationId, SHIPPING_CONFIG_GROUP)) return { status: 'config_inherited' } as const;
     const fields = Object.keys(changes);
     if (fields.length === 0) {
       return { status: 'updated', organization: organizationSchema.parse(current), settings: settingsOf(current), changed: false } as const;
@@ -166,11 +181,7 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
     const rows = await tx.select().from(organizationSecrets).where(secretRow(organizationId, key)).for('update');
     const current = rows[0];
     if (current === undefined) return { status: 'not_found' } as const;
-    const inheriting = await tx.select({ tenantId: tenantConfigSources.tenantId }).from(tenantConfigSources)
-      .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
-      .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, group)))
-      .limit(1);
-    if (inheriting.length > 0) return { status: 'config_inherited' } as const;
+    if (await inheritsGroup(tx, organizationId, group)) return { status: 'config_inherited' } as const;
     await tx.delete(organizationSecrets).where(secretRow(organizationId, key));
     await tx.insert(organizationAuditEvents).values({
       ...audit, organizationId, data: { key, group },
@@ -219,6 +230,44 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
     }
     const settings = rows[0]?.settings;
     return { source, secrets, settings: settings == null ? null : parseSesSettings(settings) };
+  },
+  readShipx: async (tenantId) => {
+    const rows = await db.select({
+      source: tenantConfigSources.source,
+      workspace: {
+        environment: tenants.shipxEnvironment,
+        sender: tenants.shipxSender,
+        lockerSendingMethod: tenants.shipxLockerSendingMethod,
+        courierSendingMethod: tenants.shipxCourierSendingMethod,
+      },
+      organization: { status: organizations.status, sender: organizations.shipxSender },
+      workspaceSecret: tenantSecrets,
+      organizationSecret: organizationSecrets,
+    }).from(tenants)
+      .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP)))
+      .leftJoin(organizations, and(isNotNull(tenantConfigSources.source), eq(organizations.id, tenants.organizationId)))
+      .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, SHIPX_WORKSPACE_CREDENTIAL_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)))
+      .where(eq(tenants.id, tenantId));
+    const first = rows[0];
+    const source = first?.source ?? 'workspace';
+    const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readShipx']>>['secrets'] = {};
+    for (const row of rows) {
+      const secret = source === 'organization' ? row.organizationSecret : row.workspaceSecret;
+      const key = (source === 'organization' ? SHIPX_SLOT_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
+      if (secret === null || key === undefined) continue;
+      secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag, maskedPreview: secret.maskedPreview, updatedAt: secret.updatedAt };
+    }
+    const sender = shipxSenderSchema.safeParse(source === 'organization' ? first?.organization?.sender : first?.workspace.sender);
+    return {
+      source,
+      organizationStatus: source === 'organization' ? first?.organization?.status ?? null : null,
+      legacyEnvironment: source === 'organization' || first === undefined ? null : shipxEnvironmentSchema.parse(first.workspace.environment),
+      sender: sender.success ? sender.data : null,
+      lockerSendingMethod: first === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(first.workspace.lockerSendingMethod),
+      courierSendingMethod: first === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(first.workspace.courierSendingMethod),
+      secrets,
+    };
   },
   findInheritedSecret: async (tenantId, key) => {
     const rows = await db.select({ secret: organizationSecrets }).from(tenantConfigSources)

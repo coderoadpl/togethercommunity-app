@@ -1983,7 +1983,7 @@ describe('SettingsPanel shipping', () => {
   it('saves independent sending methods and restores point drop-off without touching either connection', async () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
-    let view: ShipxSettingsView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -2040,7 +2040,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
     const sender = { name: 'Anna Sender', company: null, email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' };
-    let view: ShipxSettingsView = { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -2064,6 +2064,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const stored = { maskedPreview: '••••9999', updatedAt: '2026-11-08T10:00:00.000Z' };
     const view: ShipxSettingsView = {
+      source: 'workspace',
       sender: null,
       lockerSendingMethod: 'parcel_locker',
       courierSendingMethod: 'pop',

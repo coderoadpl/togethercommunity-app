@@ -20,6 +20,7 @@ import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
+import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import type {
   OrganizationAuditRepository,
   OrganizationMemberRepository,
@@ -29,6 +30,7 @@ import type {
   OrganizationStripeWebhookReader,
   OrganizationWorkspaceRepository,
   WorkspacePaymentSourceRepository,
+  WorkspaceShippingSourceRepository,
   PaymentSourceReader,
   TenantConfigSourceRepository,
   WorkspaceTenantSecretResolver,
@@ -297,7 +299,7 @@ import {
 } from '#adapters/email/transactional-resolvers.js';
 import { createSesMarketingSender, readSesQuota } from '#adapters/email/marketing-ses.js';
 import { createDevMarketingSender } from '#adapters/email/dev-marketing.js';
-import type { EffectiveEmailTransport } from '#core/server/index.js';
+import type { EffectiveEmailTransport, EffectiveTenantConfigReader } from '#core/server/index.js';
 import { createMarketingSesCredentialResolver } from '#adapters/email/marketing-credentials.js';
 import { createSesOnboardingControlPlane } from '#adapters/email/ses-onboarding.js';
 import { createSnsVerifier } from '#adapters/crypto/sns.js';
@@ -546,6 +548,7 @@ interface ShipxIntegrationDeps {
   shipx: ShipxClients;
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
   shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
 }
@@ -665,6 +668,7 @@ export interface AppDeps extends SignInClientDeps {
   organizationStripeWebhook: OrganizationStripeWebhookReader;
   stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
+  workspaceShippingSources: WorkspaceShippingSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
@@ -1864,6 +1868,7 @@ export const createDeps = (
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
+      shipxConfig: createEffectiveTenantConfigReader(db),
       shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     },
@@ -1889,6 +1894,7 @@ export const createDeps = (
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
+    workspaceShippingSources: createWorkspaceShippingSourceRepository(db),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),

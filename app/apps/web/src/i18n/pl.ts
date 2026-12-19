@@ -1901,6 +1901,18 @@ export const pl: Messages = {
         sandbox: 'To zamówienie testowe: połącz sandbox InPost w sekcji Integracje → Przewoźnicy, aby utworzyć tu przesyłkę.',
         production: 'Połącz produkcyjne konto InPost w sekcji Integracje → Przewoźnicy, aby utworzyć tu przesyłkę.',
       },
+      organization_credentials_missing: {
+        sandbox: 'To zamówienie testowe, a ten obszar roboczy wysyła przesyłki przez organizację, do której należy: najpierw zapisz w niej połączenie z sandboksem InPost.',
+        production: 'Ten obszar roboczy wysyła przesyłki przez organizację, do której należy: najpierw zapisz w niej produkcyjne połączenie z InPost.',
+      },
+      organization_sender_missing: {
+        sandbox: 'Ten obszar roboczy wysyła przesyłki przez organizację, do której należy: najpierw zapisz w niej nadawcę InPost.',
+        production: 'Ten obszar roboczy wysyła przesyłki przez organizację, do której należy: najpierw zapisz w niej nadawcę InPost.',
+      },
+      organization_suspended: {
+        sandbox: 'Ten obszar roboczy wysyła przesyłki przez organizację, do której należy, a ta organizacja jest zawieszona, więc nie można tu utworzyć przesyłki InPost.',
+        production: 'Ten obszar roboczy wysyła przesyłki przez organizację, do której należy, a ta organizacja jest zawieszona, więc nie można tu utworzyć przesyłki InPost.',
+      },
     },
     errorDetail: ({ detail }) => `InPost: ${detail}`,
     failures: {

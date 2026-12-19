@@ -1,5 +1,17 @@
-import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxWorkspaceSettings, type ShipxShipmentRequest } from '#core/domain/index.js';
+import {
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  ok,
+  SHIPX_WORKSPACE_CREDENTIAL_KEYS,
+  type AppError,
+  type Result,
+  type ShipxEnvironment,
+  type ShipxRemoteShipment,
+  type ShipxWorkspaceSettings,
+  type ShipxShipmentRequest,
+} from '#core/domain/index.js';
 
+import type { EffectiveTenantConfigReader, ShipxConfigSnapshot, TenantSecretRepository, WorkspaceShippingSourceRepository } from '../ports.js';
 import type {
   ShipxClient,
   ShipxCredentials,
@@ -196,6 +208,29 @@ export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxS
     },
   };
   return { repository, rows, legacyReads };
+};
+
+export const workspaceShipxConfig = (
+  tenantSecrets: Pick<TenantSecretRepository, 'listByTenant'>,
+  settings: ShipxSettingsRepository,
+): Pick<EffectiveTenantConfigReader, 'readShipx'> => ({
+  readShipx: async (tenantId): Promise<ShipxConfigSnapshot> => {
+    const [rows, workspace, legacyEnvironment] = await Promise.all([
+      tenantSecrets.listByTenant(tenantId), settings.findSettings(tenantId), settings.legacyEnvironment(tenantId),
+    ]);
+    const keys: readonly string[] = SHIPX_WORKSPACE_CREDENTIAL_KEYS;
+    return {
+      source: 'workspace',
+      organizationStatus: null,
+      legacyEnvironment,
+      ...workspace,
+      secrets: Object.fromEntries(rows.filter((row) => keys.includes(row.key)).map((row) => [row.key, row])),
+    };
+  },
+});
+
+export const unlinkedWorkspaceShippingSources: WorkspaceShippingSourceRepository = {
+  change: async (_tenantId, input) => ({ status: input.actor.side === 'workspace' ? 'unchanged' : 'not_in_organization' }),
 };
 
 type Step = (shipmentId: string) => Result<ShipxRemoteShipment, AppError>;

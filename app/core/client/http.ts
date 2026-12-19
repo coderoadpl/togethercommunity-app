@@ -33,10 +33,13 @@ import {
   organizationStripeStatusSchema,
   organizationStripeRemoveOutputSchema,
   paymentSourceChangeSchema,
+  shippingSourceChangeSchema,
   workspacePaymentSourcesSchema,
   type OrganizationStripeConfigureInput,
   type OrganizationWorkspacePaymentSourceInput,
+  type OrganizationWorkspaceShippingSourceInput,
   type WorkspacePaymentSourceInput,
+  type WorkspaceShippingSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -961,6 +964,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getWorkspacePaymentSources: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
       workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
+  switchOrganizationWorkspaceShippingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceShippingSource: (input: WorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

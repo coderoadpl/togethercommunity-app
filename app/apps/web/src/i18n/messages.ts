@@ -1519,7 +1519,10 @@ export interface Messages {
     discardClaimConfirmTitle: string;
     discardClaimConfirmBody: string;
     discardConfirm: string;
-    unavailableReasons: { credentials_missing: { sandbox: string; production: string } };
+    unavailableReasons: Record<
+      'credentials_missing' | 'organization_credentials_missing' | 'organization_sender_missing' | 'organization_suspended',
+      { sandbox: string; production: string }
+    >;
     errorDetail: (params: { detail: string }) => string;
     failures: {
       slow: string;

@@ -56,7 +56,7 @@ const harness = () => {
     return built.value;
   };
   let next = 0;
-  return { ...fakes.repositories, ids: { nextId: () => `id-${++next}` }, clock: { nowIso: () => later }, auditRows: fakes.auditRows, octx };
+  return { ...fakes.repositories, ids: { nextId: () => `id-${++next}` }, clock: { nowIso: () => later }, auditRows: fakes.auditRows, workspaceRows: fakes.workspaceRows, configSourceRows: fakes.configSourceRows, octx };
 };
 
 describe('organization reads', () => {
@@ -169,5 +169,21 @@ describe('organization settings', () => {
     expect(await updateOrganization(octx, { organizationId: 'org-1', update: {} }, h))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.auditRows.map((event) => event.kind)).toEqual(['organization.created']);
+  });
+
+  it('refuses clearing shipxSender while a linked workspace inherits shipping_carrier, and allows replacing it', async () => {
+    const h = harness();
+    h.workspaceRows.push({ id: 'acme', slug: 'acme', name: 'Acme', status: 'active', organizationId: 'org-1', grants: [] });
+    const octx = await h.octx('owner-1');
+    expect(await updateOrganization(octx, { organizationId: 'org-1', update: { shipxSender: sender } }, h)).toMatchObject({ ok: true, value: { changed: true } });
+    h.configSourceRows.push({ tenantId: 'acme', group: 'shipping_carrier', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' });
+    expect(await updateOrganization(octx, { organizationId: 'org-1', update: { shipxSender: null } }, h))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    const updatedSender = { ...sender, city: 'Gdansk' };
+    expect(await updateOrganization(octx, { organizationId: 'org-1', update: { shipxSender: updatedSender } }, h))
+      .toMatchObject({ ok: true, value: { settings: { shipxSender: updatedSender }, changed: true } });
+    h.configSourceRows.length = 0;
+    expect(await updateOrganization(octx, { organizationId: 'org-1', update: { shipxSender: null } }, h))
+      .toMatchObject({ ok: true, value: { settings: { shipxSender: null }, changed: true } });
   });
 });

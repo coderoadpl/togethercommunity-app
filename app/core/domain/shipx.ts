@@ -42,6 +42,32 @@ export const SHIPX_SLOT_SECRET_KEYS: Readonly<Record<ShipxEnvironment, ShipxSlot
 
 export const SHIPX_LEGACY_SECRET_KEYS: ShipxSlotSecretKeys = { organizationId: 'shipx.organizationId', token: 'shipx.token' };
 
+export const SHIPX_SLOT_KEYS = [
+  'shipx.sandbox.organizationId',
+  'shipx.sandbox.token',
+  'shipx.production.organizationId',
+  'shipx.production.token',
+] as const satisfies readonly TenantSecretKey[];
+
+export const SHIPX_WORKSPACE_CREDENTIAL_KEYS = [...SHIPX_SLOT_KEYS, 'shipx.organizationId', 'shipx.token'] as const satisfies readonly TenantSecretKey[];
+
+export type ShipxSlot<T> = Record<keyof ShipxSlotSecretKeys, T | null>;
+
+export const shipxSlotOf = <T>(
+  rows: Partial<Record<TenantSecretKey, T>>,
+  environment: ShipxEnvironment,
+  legacyEnvironment: ShipxEnvironment | null,
+): ShipxSlot<T> => {
+  const keys = SHIPX_SLOT_SECRET_KEYS[environment];
+  const organizationId = rows[keys.organizationId] ?? null;
+  const token = rows[keys.token] ?? null;
+  if ((organizationId !== null && token !== null) || legacyEnvironment !== environment) return { organizationId, token };
+  return {
+    organizationId: organizationId ?? rows[SHIPX_LEGACY_SECRET_KEYS.organizationId] ?? null,
+    token: token ?? rows[SHIPX_LEGACY_SECRET_KEYS.token] ?? null,
+  };
+};
+
 const SHIPX_SERVICES = ['inpost_locker_standard', 'inpost_courier_standard'] as const;
 
 const shipxServiceSchema = z.enum(SHIPX_SERVICES);
@@ -164,7 +190,12 @@ const shipxWorkspaceSettingsSchema = z.object({
 
 export type ShipxWorkspaceSettings = z.infer<typeof shipxWorkspaceSettingsSchema>;
 
+export const shipxConfigSourceSchema = z.enum(['workspace', 'organization']);
+
+export type ShipxConfigSource = z.infer<typeof shipxConfigSourceSchema>;
+
 export const shipxSettingsViewSchema = shipxWorkspaceSettingsSchema.extend({
+  source: shipxConfigSourceSchema,
   sandbox: shipxSlotViewSchema,
   production: shipxSlotViewSchema,
 });
@@ -212,7 +243,14 @@ export type ShipxShipment = z.infer<typeof shipxShipmentSchema>;
 export const shipxAttemptUnconfirmed = (shipment: Pick<ShipxShipment, 'shipxShipmentId' | 'createAttemptedAt'>): boolean =>
   shipment.shipxShipmentId === null && shipment.createAttemptedAt !== null;
 
-export const SHIPX_SETUP_GAPS = ['credentials_missing'] as const;
+export const SHIPX_SETUP_GAPS = [
+  'credentials_missing',
+  'organization_credentials_missing',
+  'organization_sender_missing',
+  'organization_suspended',
+] as const;
+
+export type ShipxSetupGap = (typeof SHIPX_SETUP_GAPS)[number];
 
 const SHIPX_UNAVAILABLE_REASONS = ['not_inpost', 'not_to_pack', ...SHIPX_SETUP_GAPS] as const;
 

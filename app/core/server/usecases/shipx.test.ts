@@ -13,6 +13,7 @@ import {
   SHIPX_OPERATION_LEASE_MS,
   SHIPX_RECONCILE_MAX_PAGES,
   SHIPX_REQUEST_TIMEOUT_MS,
+  SHIPX_WORKSPACE_CREDENTIAL_KEYS,
   shipxRejected,
   shipxUnavailable,
   type Capability,
@@ -30,7 +31,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
-import type { TenantSecretRepository, TenantSecretResolver } from '../ports.js';
+import type { SecretCrypto, ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipxShipmentRecord } from '../shipx-ports.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
@@ -40,6 +41,7 @@ import {
   createShipxShipmentRepositoryFake,
   remoteShipment,
   shipmentRecord,
+  workspaceShipxConfig,
 } from '../testing/shipx-fakes.js';
 import { shipOrder } from './order-fulfilment.js';
 import {
@@ -121,6 +123,8 @@ const harness = (options: {
   lockerSendingMethod?: ShipxLockerSendingMethod;
   courierSendingMethod?: ShipxCourierSendingMethod;
   legacyEnvironment?: ShipxEnvironment;
+  source?: 'workspace' | 'organization';
+  organizationStatus?: 'active' | 'suspended' | null;
   ship?: OrderFulfilmentRepository['ship'];
 } = {}) => {
   const order = options.order === undefined ? baseOrder : options.order;
@@ -139,11 +143,35 @@ const harness = (options: {
   const findById = vi.fn(async (tenantId: string, id: string) => (tenantId === order?.tenantId && id === order.id ? order : null));
   const wait = vi.fn(async () => undefined);
   const values: Partial<Record<TenantSecretKey, string>> = options.secrets ?? credentials;
-  const resolve = vi.fn<TenantSecretResolver['resolve']>(async (_tenantId, key) => {
-    const value = values[key];
-    return value === undefined ? err(notFound(`No "${key}" secret`)) : ok(value);
+  const decryptedKeys: string[] = [];
+  const decrypt = vi.fn<SecretCrypto['decrypt']>((input) => {
+    const separator = input.ciphertext.indexOf(':');
+    const key = separator === -1 ? input.ciphertext : input.ciphertext.slice(0, separator);
+    const value = separator === -1 ? input.ciphertext : input.ciphertext.slice(separator + 1);
+    decryptedKeys.push(key);
+    return ok(value);
   });
-  const findByKey = vi.fn<TenantSecretRepository['findByKey']>(async (_tenantId, key) => (values[key] === undefined ? null : secretRow(key)));
+  const source = options.source ?? 'workspace';
+  const organizationStatus = options.organizationStatus === undefined ? (source === 'organization' ? 'active' : null) : options.organizationStatus;
+  const readShipx = vi.fn(async (tenantId: string): Promise<ShipxConfigSnapshot> => {
+    const [workspace, legacyEnvironment] = await Promise.all([
+      settings.repository.findSettings(tenantId),
+      settings.repository.legacyEnvironment(tenantId),
+    ]);
+    const storedSecrets: Partial<Record<TenantSecretKey, StoredShipxSecret>> = {};
+    for (const key of SHIPX_WORKSPACE_CREDENTIAL_KEYS) {
+      const value = values[key];
+      if (value === undefined) continue;
+      storedSecrets[key] = { ...secretRow(key), ciphertext: `${key}:${value}` };
+    }
+    return {
+      source,
+      organizationStatus,
+      legacyEnvironment: source === 'organization' ? null : legacyEnvironment,
+      ...workspace,
+      secrets: storedSecrets,
+    };
+  });
   let id = 0;
   const ids = { nextId: () => `id-${String(++id)}` };
   let now = NOW;
@@ -152,9 +180,8 @@ const harness = (options: {
     orderDetails: { findById },
     products: { findByIds: async (_tenantId, productIds) => [product('stand', 'small'), product('lamp', 'large')].filter((row) => productIds.includes(row.id)) },
     shipxShipments: shipments.repository,
-    shipxSettings: settings.repository,
-    tenantSecrets: { findByKey },
-    secrets: { resolve },
+    shipxConfig: { readShipx },
+    secretCrypto: { decrypt },
     shipx: { real: options.realAvailable === false ? null : real.client, fake: fake.client },
     ids,
     clock,
@@ -184,7 +211,7 @@ const harness = (options: {
   const advance = (milliseconds: number) => {
     now = new Date(Date.parse(now) + milliseconds).toISOString();
   };
-  return { deps, real, fake, shipments, settings, ship, wait, resolve, findByKey, row, eventTypes, seed, advance };
+  return { deps, real, fake, shipments, settings, ship, wait, decrypt, decryptedKeys, readShipx, row, eventTypes, seed, advance };
 };
 
 const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
@@ -866,10 +893,9 @@ describe('ShipX slot selection', () => {
     expect(h.real.calls.credentials.length).toBeGreaterThan(3);
     expect(new Set(h.real.calls.credentials.map((used) => JSON.stringify(used)))).toEqual(new Set([JSON.stringify(slotCredentials[slot])]));
     expect(h.fake.calls).toEqual(noCalls);
-    const resolved = h.resolve.mock.calls.map(([, key]) => key);
-    expect(resolved.length).toBeGreaterThan(0);
-    expect(resolved.every((key) => key.startsWith(`shipx.${slot}.`))).toBe(true);
-    expect(resolved.some((key) => key.startsWith(`shipx.${other}.`) || key === 'shipx.organizationId' || key === 'shipx.token')).toBe(false);
+    expect(h.decryptedKeys.length).toBeGreaterThan(0);
+    expect(h.decryptedKeys.every((key) => key.startsWith(`shipx.${slot}.`))).toBe(true);
+    expect(h.decryptedKeys.some((key) => key.startsWith(`shipx.${other}.`) || key === 'shipx.organizationId' || key === 'shipx.token')).toBe(false);
   });
 
   it('ships a test-mode order through the real client against the sandbox slot and sends no e-mail', async () => {
@@ -987,11 +1013,7 @@ describe('ShipX slot selection', () => {
 describe('stored single ShipX connection', () => {
   const legacy = { 'shipx.organizationId': '4321', 'shipx.token': 'legacy-token' } as const;
   const orderOf = { production: baseOrder, sandbox: testOrder } as const;
-  const isLegacy = (key: TenantSecretKey) => key === 'shipx.organizationId' || key === 'shipx.token';
-  const readKeys = (h: ReturnType<typeof harness>) => [
-    ...h.findByKey.mock.calls.map(([, key]) => key),
-    ...h.resolve.mock.calls.map(([, key]) => key),
-  ];
+  const isLegacy = (key: string) => key === 'shipx.organizationId' || key === 'shipx.token';
 
   it.each(['production', 'sandbox'] as const)('serves the %s slot named by the stored environment and never the other slot', async (stored) => {
     const other = stored === 'production' ? 'sandbox' : 'production';
@@ -1003,8 +1025,7 @@ describe('stored single ShipX connection', () => {
     expect(named.real.calls.credentials.length).toBeGreaterThan(0);
     expect(named.real.calls.credentials.every((used) => used.organizationId === '4321' && used.token === 'legacy-token' && used.environment === stored)).toBe(true);
     expect(named.row()).toMatchObject({ environment: stored, organizationId: '4321' });
-    expect(new Set(named.resolve.mock.calls.map(([, key]) => key)))
-      .toEqual(new Set([`shipx.${stored}.organizationId`, `shipx.${stored}.token`, 'shipx.organizationId', 'shipx.token']));
+    expect(new Set(named.decryptedKeys)).toEqual(new Set(['shipx.organizationId', 'shipx.token']));
 
     const unnamed = harness({ order: orderOf[other], secrets: legacy, legacyEnvironment: stored });
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, unnamed.deps)).toMatchObject({
@@ -1013,8 +1034,7 @@ describe('stored single ShipX connection', () => {
     expect(await createInpostShipment(write, { orderId: 'order-1' }, unnamed.deps)).toMatchObject({
       ok: false, error: { code: 'integration_not_configured', details: { state: 'setup_missing', reason: 'credentials_missing', environment: other } },
     });
-    expect(readKeys(unnamed).length).toBeGreaterThan(0);
-    expect(readKeys(unnamed).every((key) => key.startsWith(`shipx.${other}.`))).toBe(true);
+    expect(unnamed.decryptedKeys).toEqual([]);
     expect(unnamed.real.calls).toEqual(noCalls);
     expect(unnamed.fake.calls).toEqual(noCalls);
   });
@@ -1024,7 +1044,7 @@ describe('stored single ShipX connection', () => {
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: false, error: { code: 'integration_not_configured', details: { environment: 'production' } },
     });
-    expect(readKeys(h).some(isLegacy)).toBe(false);
+    expect(h.decryptedKeys.some(isLegacy)).toBe(false);
     expect(h.real.calls).toEqual(noCalls);
   });
 
@@ -1033,19 +1053,23 @@ describe('stored single ShipX connection', () => {
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true, value: { available: true } });
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.credentials[0]).toEqual({ organizationId: '4321', token: 'new-token', environment: 'production' });
-    expect(readKeys(h)).not.toContain('shipx.token');
+    expect(h.decryptedKeys).not.toContain('shipx.token');
   });
 
   it('never falls back to the stored connection for a slot row that cannot be decrypted', async () => {
     const h = harness({ secrets: { ...legacy, 'shipx.production.organizationId': '1234', 'shipx.production.token': 'damaged' }, legacyEnvironment: 'production' });
-    h.resolve.mockImplementation(async (_tenantId, key) => {
+    h.decrypt.mockImplementation((input) => {
+      const separator = input.ciphertext.indexOf(':');
+      const key = separator === -1 ? input.ciphertext : input.ciphertext.slice(0, separator);
+      const value = separator === -1 ? input.ciphertext : input.ciphertext.slice(separator + 1);
+      h.decryptedKeys.push(key);
       if (key === 'shipx.production.token') return err(internal('Stored secret failed integrity verification'));
-      return key === 'shipx.production.organizationId' ? ok('1234') : ok('legacy-token');
+      return ok(value);
     });
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: false, error: { code: 'integration_not_configured', details: { environment: 'production' } },
     });
-    expect(h.resolve.mock.calls.map(([, key]) => key).some(isLegacy)).toBe(false);
+    expect(h.decryptedKeys.some(isLegacy)).toBe(false);
     expect(h.real.calls).toEqual(noCalls);
   });
 
@@ -1059,15 +1083,11 @@ describe('stored single ShipX connection', () => {
       encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
       decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
     };
-    h.deps.tenantSecrets = rows.repository;
-    h.deps.secrets = {
-      resolve: async (tenantId, key) => {
-        const row = await rows.repository.findByKey(tenantId, key);
-        return row === null ? err(notFound(`No "${key}" secret`)) : crypto.decrypt(row);
-      },
-    };
+    const shipxConfig = workspaceShipxConfig(rows.repository, h.settings.repository);
+    h.deps.shipxConfig = shipxConfig;
+    h.deps.secretCrypto = crypto;
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true, value: { available: true } });
-    const settingsDeps = { shipxSettings: h.deps.shipxSettings, tenantSecrets: rows.repository, secretCrypto: crypto, ids: h.deps.ids, clock: h.deps.clock };
+    const settingsDeps = { shipxSettings: h.settings.repository, shipxConfig, tenantSecrets: rows.repository, secretCrypto: crypto, ids: h.deps.ids, clock: h.deps.clock };
     expect(await configureShipx(ctx(['tenant:secret:write']), { production: { clearCredentials: true } }, settingsDeps)).toMatchObject({
       ok: true, value: { production: { organizationId: null, token: null, configured: false } },
     });
@@ -1144,7 +1164,7 @@ describe('InPost shipment view and label', () => {
       ok: true,
       value: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'large', shipment: null },
     });
-    expect(h.resolve).not.toHaveBeenCalled();
+    expect(h.decrypt).not.toHaveBeenCalled();
     const missing = harness({ secrets: { ...sandboxOnly, 'shipx.production.token': 'only-token' } });
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, missing.deps)).toMatchObject({ ok: true, value: { available: false, reason: 'credentials_missing', environment: 'production' } });
     const noSender = harness({ sender: null });
@@ -1232,7 +1252,7 @@ describe('InPost shipment view and label', () => {
     });
     expect(h.real.calls).toEqual(noCalls);
     expect(h.fake.calls).toEqual(noCalls);
-    expect(h.resolve).not.toHaveBeenCalled();
+    expect(h.decrypt).not.toHaveBeenCalled();
     for (const write of writes) expect(write).not.toHaveBeenCalled();
     expect(await h.eventTypes()).toEqual([]);
   });
@@ -1396,6 +1416,7 @@ describe('ShipX settings', () => {
     let id = 0;
     const deps = {
       shipxSettings: settings.repository,
+      shipxConfig: workspaceShipxConfig(secrets.repository, settings.repository),
       tenantSecrets: secrets.repository,
       secretCrypto: {
         encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
@@ -1421,6 +1442,7 @@ describe('ShipX settings', () => {
     expect(saved).toEqual({
       ok: true,
       value: {
+        source: 'workspace',
         sender,
         lockerSendingMethod: 'parcel_locker',
         courierSendingMethod: 'pop',
@@ -1445,7 +1467,6 @@ describe('ShipX settings', () => {
     const shown = JSON.stringify(await getShipxSettings(ctx(['tenant:secret:read']), h.deps));
     expect(shown).not.toContain('secret-token-9876');
     expect(shown).not.toContain('sandbox-token-4321');
-    expect(h.settings.legacyReads).toEqual([]);
   });
 
   it('changes the courier method without replacing the locker method or other settings', async () => {
@@ -1482,6 +1503,7 @@ describe('ShipX settings', () => {
     expect(await getShipxSettings(ctx(['tenant:secret:read']), h.deps)).toEqual({
       ok: true,
       value: {
+        source: 'workspace',
         sender: null,
         lockerSendingMethod: 'parcel_locker',
         courierSendingMethod: 'pop',
@@ -1506,7 +1528,7 @@ describe('ShipX settings', () => {
     });
     const unnamed = settingsHarness({ secrets: [previewed('shipx.organizationId', '••••4321'), previewed('shipx.token', '••••oken')] });
     expect(await getShipxSettings(ctx(['tenant:secret:read']), unnamed.deps)).toEqual({
-      ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unset, production: unset },
+      ok: true, value: { source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unset, production: unset },
     });
   });
 
@@ -1831,5 +1853,117 @@ describe('corrected delivery shipment handling', () => {
     h.seed({ shipxShipmentId: 'draft', status: 'created', createAttemptedAt: NOW });
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.create).toHaveLength(0);
+  });
+});
+
+describe('organization-inherited ShipX configuration', () => {
+  const orgSender: ShipxSender = { ...sender, name: 'Holding Dispatch', city: 'Gdansk' };
+  const inheritedSnapshot = (overrides: Partial<ShipxConfigSnapshot> = {}): ShipxConfigSnapshot => ({
+    source: 'organization',
+    organizationStatus: 'active',
+    legacyEnvironment: null,
+    sender: orgSender,
+    lockerSendingMethod: 'parcel_locker',
+    courierSendingMethod: 'pop',
+    secrets: {
+      'shipx.production.organizationId': { ...secretRow('shipx.production.organizationId'), ciphertext: 'enc:9001', maskedPreview: '••••9001' },
+      'shipx.production.token': { ...secretRow('shipx.production.token'), ciphertext: 'enc:org-prod-token', maskedPreview: '••••oken' },
+    },
+    ...overrides,
+  });
+
+  it('shows the organization connection with workspace sending methods and refuses saving sender or credentials while allowing sending methods', async () => {
+    const secrets = createTenantSecretRepositoryFake();
+    const settings = createShipxSettingsRepositoryFake({ workspace: { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } });
+    const shipxConfig = {
+      readShipx: async (tenantId: string) => ({
+        ...inheritedSnapshot(),
+        ...(await settings.repository.findSettings(tenantId)),
+        sender: orgSender,
+      }),
+    };
+    const deps = {
+      shipxSettings: settings.repository,
+      shipxConfig,
+      tenantSecrets: secrets.repository,
+      secretCrypto: {
+        encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
+        decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
+      },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => NOW },
+    };
+
+    expect(await getShipxSettings(ctx(['tenant:secret:read']), deps)).toEqual({
+      ok: true,
+      value: {
+        source: 'organization',
+        sender: orgSender,
+        lockerSendingMethod: 'parcel_locker',
+        courierSendingMethod: 'pop',
+        sandbox: { organizationId: null, token: null, configured: false },
+        production: {
+          organizationId: { maskedPreview: '••••9001', updatedAt: '2026-11-01T00:00:00.000Z' },
+          token: { maskedPreview: '••••oken', updatedAt: '2026-11-01T00:00:00.000Z' },
+          configured: true,
+        },
+      },
+    });
+
+    for (const refused of [
+      { sender },
+      { sender: null },
+      { sandbox: { organizationId: '5678', token: 'ws-token' } },
+      { production: { clearCredentials: true as const } },
+      { lockerSendingMethod: 'pop' as const, sender },
+    ]) {
+      expect(await configureShipx(ctx(['tenant:secret:write']), refused, deps)).toMatchObject({
+        ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } },
+      });
+    }
+    expect(secrets.rows).toEqual([]);
+
+    expect(await configureShipx(ctx(['tenant:secret:write']), { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'dispatch_order' }, deps)).toEqual({
+      ok: true,
+      value: {
+        source: 'organization',
+        sender: orgSender,
+        lockerSendingMethod: 'dispatch_order',
+        courierSendingMethod: 'dispatch_order',
+        sandbox: { organizationId: null, token: null, configured: false },
+        production: {
+          organizationId: { maskedPreview: '••••9001', updatedAt: '2026-11-01T00:00:00.000Z' },
+          token: { maskedPreview: '••••oken', updatedAt: '2026-11-01T00:00:00.000Z' },
+          configured: true,
+        },
+      },
+    });
+  });
+
+  it('creates a shipment with the organization credentials and sender in one read and fails closed on every organization setup gap', async () => {
+    const h = harness({ source: 'organization', organizationStatus: 'active', sender: orgSender, secrets: productionOnly });
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.readShipx).toHaveBeenCalledTimes(1);
+    expect(h.real.calls.create[0]?.sender).toEqual(orgSender);
+    expect(h.real.calls.credentials[0]).toEqual({ environment: 'production', organizationId: '1234', token: 'shipx-token' });
+
+    const gaps: Array<[string, Parameters<typeof harness>[0], string, ShipxEnvironment]> = [
+      ['suspended organization', { source: 'organization', organizationStatus: 'suspended', sender: orgSender, secrets: productionOnly }, 'organization_suspended', 'production'],
+      ['missing organization row', { source: 'organization', organizationStatus: null, sender: orgSender, secrets: productionOnly }, 'organization_suspended', 'production'],
+      ['missing organization sender', { source: 'organization', organizationStatus: 'active', sender: null, secrets: productionOnly }, 'organization_sender_missing', 'production'],
+      ['missing sandbox credentials on test order', { order: testOrder, source: 'organization', organizationStatus: 'active', sender: orgSender, secrets: productionOnly }, 'organization_credentials_missing', 'sandbox'],
+      ['legacy single-connection secrets ignored when inherited', { source: 'organization', organizationStatus: 'active', sender: orgSender, legacyEnvironment: 'production', secrets: { 'shipx.organizationId': '4321', 'shipx.token': 'legacy-token' } }, 'organization_credentials_missing', 'production'],
+    ];
+    for (const [label, opts, reason, environment] of gaps) {
+      const gap = harness(opts);
+      expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, gap.deps), label).toMatchObject({
+        ok: true, value: { available: false, reason, environment },
+      });
+      expect(await createInpostShipment(write, { orderId: 'order-1' }, gap.deps), label).toMatchObject({
+        ok: false, error: { code: 'integration_not_configured', details: { state: 'setup_missing', reason, environment } },
+      });
+      expect(gap.real.calls).toEqual(noCalls);
+      expect(gap.fake.calls).toEqual(noCalls);
+    }
   });
 });

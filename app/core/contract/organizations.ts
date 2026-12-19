@@ -16,6 +16,9 @@ import {
 
 export {
   organizationWorkspacePaymentSourceInputSchema,
+  organizationWorkspaceShippingSourceInputSchema,
+  shippingSourceChangeSchema,
+  workspaceShippingSourceInputSchema,
   paymentSourceChangeSchema,
   workspacePaymentSourceInputSchema,
   workspacePaymentSourcesSchema,
@@ -33,6 +36,8 @@ export {
 } from '#core/domain/index.js';
 export type {
   OrganizationWorkspacePaymentSourceInput,
+  OrganizationWorkspaceShippingSourceInput,
+  WorkspaceShippingSourceInput,
   WorkspacePaymentSourceInput,
   OrganizationStripeConfigureInput,
   CreateOrganizationInput,

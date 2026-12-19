@@ -33,6 +33,7 @@ import {
   shipxSendingMethodsFor,
   shipxServiceFor,
   shipxShipmentBought,
+  shipxSlotOf,
   shipxStateError,
   validation,
   type AppError,
@@ -46,13 +47,13 @@ import {
   type ShipxOrderView,
   type ShipxRemoteShipment,
   type ShipxSendingMethod,
+  type ShipxSetupGap,
   type ShipxWorkspaceSettings,
   type ShipxService,
   type ShipxSettingsView,
   type ShipxShipment,
   type ShipxSlotSecretKeys,
   type ShipxSlotView,
-  type TenantSecret,
   type TenantSecretKey,
 } from '#core/domain/index.js';
 
@@ -60,12 +61,14 @@ import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type {
   Clock,
+  EffectiveTenantConfigReader,
   IdGenerator,
   OrderDetailRepository,
   ProductBatchReader,
   SecretCrypto,
+  ShipxConfigSnapshot,
+  StoredShipxSecret,
   TenantSecretRepository,
-  TenantSecretResolver,
 } from '../ports.js';
 import type {
   ShipxClient,
@@ -80,8 +83,14 @@ import type {
 import { shipOrder, type ShipOrderDeps } from './order-fulfilment.js';
 import { buildTenantSecret } from './tenant-secrets.js';
 
+export interface ShipxConfigDeps {
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
+  secretCrypto: Pick<SecretCrypto, 'decrypt'>;
+}
+
 export interface ShipxSettingsDeps {
   shipxSettings: ShipxSettingsRepository;
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
   tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
   ids: IdGenerator;
@@ -90,62 +99,39 @@ export interface ShipxSettingsDeps {
 
 const slotKeys = (keys: ShipxSlotSecretKeys): readonly TenantSecretKey[] => [keys.organizationId, keys.token];
 
-type SlotFields<T> = Record<keyof ShipxSlotSecretKeys, T | null>;
+const slotRows = (config: ShipxConfigSnapshot, environment: ShipxEnvironment) =>
+  shipxSlotOf(config.secrets, environment, config.legacyEnvironment);
 
-const once = <T>(load: () => Promise<T>): (() => Promise<T>) => {
-  let loaded: Promise<T> | null = null;
-  return () => (loaded ??= load());
+const maskedRow = (row: StoredShipxSecret | null) => (row === null ? null : { maskedPreview: row.maskedPreview, updatedAt: row.updatedAt });
+
+const slotView = (config: ShipxConfigSnapshot, environment: ShipxEnvironment): ShipxSlotView => {
+  const { organizationId, token } = slotRows(config, environment);
+  return { organizationId: maskedRow(organizationId), token: maskedRow(token), configured: organizationId !== null && token !== null };
 };
 
-const legacyEnvironmentOf = (tenantId: string, deps: Pick<ShipxSettingsDeps, 'shipxSettings'>) =>
-  once(() => deps.shipxSettings.legacyEnvironment(tenantId));
-
-const slotFields = async <T>(
-  environment: ShipxEnvironment,
-  read: (key: TenantSecretKey) => Promise<T | null>,
-  legacyEnvironment: () => Promise<ShipxEnvironment | null>,
-): Promise<SlotFields<T>> => {
-  const keys = SHIPX_SLOT_SECRET_KEYS[environment];
-  const [organizationId, token] = await Promise.all([read(keys.organizationId), read(keys.token)]);
-  if ((organizationId !== null && token !== null) || await legacyEnvironment() !== environment) return { organizationId, token };
-  const [legacyOrganizationId, legacyToken] = await Promise.all([
-    organizationId ?? read(SHIPX_LEGACY_SECRET_KEYS.organizationId),
-    token ?? read(SHIPX_LEGACY_SECRET_KEYS.token),
-  ]);
-  return { organizationId: legacyOrganizationId, token: legacyToken };
-};
-
-const slotView = async (
-  environment: ShipxEnvironment,
-  secrets: readonly TenantSecret[],
-  legacyEnvironment: () => Promise<ShipxEnvironment | null>,
-): Promise<ShipxSlotView> => {
-  const masked = async (key: TenantSecretKey) => {
-    const secret = secrets.find((row) => row.key === key);
-    return secret === undefined ? null : { maskedPreview: secret.maskedPreview, updatedAt: secret.updatedAt };
-  };
-  const { organizationId, token } = await slotFields(environment, masked, legacyEnvironment);
-  return { organizationId, token, configured: organizationId !== null && token !== null };
-};
-
-const settingsView = async (tenantId: string, deps: Pick<ShipxSettingsDeps, 'shipxSettings' | 'tenantSecrets'>): Promise<ShipxSettingsView> => {
-  const [workspace, secrets] = await Promise.all([deps.shipxSettings.findSettings(tenantId), deps.tenantSecrets.listByTenant(tenantId)]);
-  const legacyEnvironment = legacyEnvironmentOf(tenantId, deps);
-  const [sandbox, production] = await Promise.all([
-    slotView('sandbox', secrets, legacyEnvironment),
-    slotView('production', secrets, legacyEnvironment),
-  ]);
-  return { ...workspace, sandbox, production };
-};
+const settingsView = (config: ShipxConfigSnapshot): ShipxSettingsView => ({
+  source: config.source,
+  sender: config.sender,
+  lockerSendingMethod: config.lockerSendingMethod,
+  courierSendingMethod: config.courierSendingMethod,
+  sandbox: slotView(config, 'sandbox'),
+  production: slotView(config, 'production'),
+});
 
 export const getShipxSettings = async (
   ctx: Ctx,
-  deps: Pick<ShipxSettingsDeps, 'shipxSettings' | 'tenantSecrets'>,
+  deps: Pick<ShipxSettingsDeps, 'shipxConfig'>,
 ): Promise<Result<ShipxSettingsView, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:secret:read');
   if (!tenant.ok) return tenant;
-  return ok(await settingsView(tenant.value, deps));
+  return ok(settingsView(await deps.shipxConfig.readShipx(tenant.value)));
 };
+
+export const shipxConnectionInherited = (): AppError => appError(
+  'conflict',
+  'This workspace takes its InPost ShipX connection and sender from the organization; switch shipping_carrier back to the workspace before changing them',
+  { reason: 'config_inherited' },
+);
 
 const clearSlot = async (tenantId: string, environment: ShipxEnvironment, deps: ShipxSettingsDeps): Promise<void> => {
   const legacy = await deps.shipxSettings.legacyEnvironment(tenantId);
@@ -173,11 +159,14 @@ export const configureShipx = async (
   if (mixed !== undefined) {
     return err(validation(`Clearing the ${mixed.environment} credentials cannot be combined with new ${mixed.environment} credentials`));
   }
+  const { sender, lockerSendingMethod, courierSendingMethod } = parsed.data;
+  if ((sender !== undefined || slots.length > 0) && (await deps.shipxConfig.readShipx(tenant.value)).source === 'organization') {
+    return err(shipxConnectionInherited());
+  }
   const written = slots.flatMap((slot) => [
     ...(slot.organizationId === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.organizationId, slot.organizationId, deps)]),
     ...(slot.token === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.token, slot.token, deps)]),
   ]);
-  const { sender, lockerSendingMethod, courierSendingMethod } = parsed.data;
   const workspace = {
     ...(sender === undefined ? {} : { sender }),
     ...(lockerSendingMethod === undefined ? {} : { lockerSendingMethod }),
@@ -188,16 +177,13 @@ export const configureShipx = async (
     if (slot.clearCredentials === true) await clearSlot(tenant.value, slot.environment, deps);
   }
   if (written.length > 0) await deps.tenantSecrets.upsertMany(tenant.value, written);
-  return ok(await settingsView(tenant.value, deps));
+  return ok(settingsView(await deps.shipxConfig.readShipx(tenant.value)));
 };
 
-export interface ShipxOrderDeps {
+export interface ShipxOrderDeps extends ShipxConfigDeps {
   orderDetails: OrderDetailRepository;
   products: ProductBatchReader;
   shipxShipments: ShipxShipmentRepository;
-  shipxSettings: ShipxSettingsRepository;
-  tenantSecrets: Pick<TenantSecretRepository, 'findByKey'>;
-  secrets: TenantSecretResolver;
   shipx: ShipxClients;
   clock: Clock;
 }
@@ -210,34 +196,46 @@ export interface CreateInpostShipmentDeps extends ShipxOrderDeps {
 
 const orderEnvironment = (order: OrderListItem): ShipxEnvironment => shipxEnvironmentForMode(order.mode === 'test' ? 'test' : 'live');
 
-const credentialsMissing = (environment: ShipxEnvironment): AppError => shipxStateError(
-  'integration_not_configured',
-  `Save the InPost ShipX ${environment} organization id and token in Integrations → Carriers`,
-  { state: 'setup_missing', reason: 'credentials_missing', environment },
-);
+const SETUP_GAP_MESSAGES: Readonly<Record<ShipxSetupGap, (environment: ShipxEnvironment) => string>> = {
+  credentials_missing: (environment) => `Save the InPost ShipX ${environment} organization id and token in Integrations → Carriers`,
+  organization_credentials_missing: (environment) =>
+    `This workspace takes its InPost ShipX connection from the organization; save the organization's ShipX ${environment} organization id and token`,
+  organization_sender_missing: () => "This workspace takes its InPost ShipX connection from the organization; save the organization's InPost sender",
+  organization_suspended: () => 'The organization this workspace takes its InPost ShipX connection from is suspended',
+};
+
+const setupMissing = (gap: ShipxSetupGap, environment: ShipxEnvironment): AppError =>
+  shipxStateError('integration_not_configured', SETUP_GAP_MESSAGES[gap](environment), { state: 'setup_missing', reason: gap, environment });
+
+const credentialsGap = (config: ShipxConfigSnapshot): ShipxSetupGap =>
+  config.source === 'organization' ? 'organization_credentials_missing' : 'credentials_missing';
+
+const setupGapOf = (config: ShipxConfigSnapshot, environment: ShipxEnvironment): ShipxSetupGap | null => {
+  if (config.source === 'organization' && config.organizationStatus !== 'active') return 'organization_suspended';
+  if (config.source === 'organization' && config.sender === null) return 'organization_sender_missing';
+  const { organizationId, token } = slotRows(config, environment);
+  return organizationId === null || token === null ? credentialsGap(config) : null;
+};
+
+const credentialsOf = (
+  config: ShipxConfigSnapshot,
+  environment: ShipxEnvironment,
+  deps: Pick<ShipxConfigDeps, 'secretCrypto'>,
+): Result<ShipxCredentials, AppError> => {
+  const gap = setupGapOf(config, environment);
+  if (gap !== null) return err(setupMissing(gap, environment));
+  const { organizationId, token } = slotRows(config, environment);
+  const decryptedOrganizationId = organizationId === null ? null : deps.secretCrypto.decrypt(organizationId);
+  const decryptedToken = token === null ? null : deps.secretCrypto.decrypt(token);
+  if (decryptedOrganizationId?.ok !== true || decryptedToken?.ok !== true) return err(setupMissing(credentialsGap(config), environment));
+  return ok({ organizationId: decryptedOrganizationId.value, token: decryptedToken.value, environment });
+};
 
 const resolveCredentials = async (
   tenantId: string,
   environment: ShipxEnvironment,
-  deps: Pick<ShipxOrderDeps, 'secrets' | 'shipxSettings'>,
-): Promise<Result<ShipxCredentials, AppError>> => {
-  const resolved = async (key: TenantSecretKey): Promise<Result<string, AppError> | null> => {
-    const value = await deps.secrets.resolve(tenantId, key);
-    return !value.ok && value.error.code === 'not_found' ? null : value;
-  };
-  const { organizationId, token } = await slotFields(environment, resolved, legacyEnvironmentOf(tenantId, deps));
-  if (organizationId?.ok !== true || token?.ok !== true) return err(credentialsMissing(environment));
-  return ok({ organizationId: organizationId.value, token: token.value, environment });
-};
-
-const credentialsPresent = async (
-  tenantId: string,
-  environment: ShipxEnvironment,
-  deps: Pick<ShipxOrderDeps, 'tenantSecrets' | 'shipxSettings'>,
-): Promise<boolean> => {
-  const rows = await slotFields(environment, (key) => deps.tenantSecrets.findByKey(tenantId, key), legacyEnvironmentOf(tenantId, deps));
-  return rows.organizationId !== null && rows.token !== null;
-};
+  deps: ShipxConfigDeps,
+): Promise<Result<ShipxCredentials, AppError>> => credentialsOf(await deps.shipxConfig.readShipx(tenantId), environment, deps);
 
 const clientOf = (clients: ShipxClients): ShipxClient => clients.real ?? clients.fake;
 
@@ -312,7 +310,7 @@ const refreshedShipment = async (
   return await deps.shipxShipments.refreshUnclaimed(tenantId, order.id, leaseExpiredBefore(now), shipment, remotePatch(remote.value, now), actorUserId) ?? shipment;
 };
 
-type ShipxViewDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'products' | 'shipxShipments' | 'tenantSecrets' | 'shipxSettings'>;
+type ShipxViewDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'products' | 'shipxShipments' | 'shipxConfig'>;
 
 interface OrderShipmentState {
   order: OrderListItem;
@@ -329,21 +327,19 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
   if (!order.ok) return order;
   const service = order.value.shipping == null ? null : shipxServiceFor(order.value.shipping);
   const environment = orderEnvironment(order.value);
-  const [stored, parcelTemplate, credentials, workspace] = await Promise.all([
+  const [stored, parcelTemplate, config] = await Promise.all([
     deps.shipxShipments.findByOrder(tenantId, order.value.id),
     orderParcelTemplate(tenantId, order.value, deps),
-    credentialsPresent(tenantId, environment, deps),
-    deps.shipxSettings.findSettings(tenantId),
+    deps.shipxConfig.readShipx(tenantId),
   ]);
-  const defaultSendingMethod = service === null ? null : shipxSendingMethodsFor(service, workspace).defaultMethod;
+  const defaultSendingMethod = service === null ? null : shipxSendingMethodsFor(service, config).defaultMethod;
+  const gap = setupGapOf(config, environment);
   const reason = service === null
     ? 'not_inpost'
     : order.value.fulfilmentStatus !== 'to_pack'
       ? 'not_to_pack'
-      : !credentials
-        ? 'credentials_missing'
-        : null;
-  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, parcelTemplate }, defaultSendingMethod, stored, credentials });
+      : gap;
+  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, parcelTemplate }, defaultSendingMethod, stored, credentials: gap === null });
 };
 
 const orderShipmentView = (state: OrderShipmentState, shipment: ShipxShipmentRecord | null): ShipxOrderView => {
@@ -656,10 +652,15 @@ export const createInpostShipment = async (
     if (stored !== null && (stored.shipxShipmentId !== null || stored.createAttemptedAt !== null)) return err(sendingMethodConflict(stored));
   }
   const environment = orderEnvironment(order.value);
-  const workspace = await deps.shipxSettings.findSettings(tenant.value);
+  const config = await deps.shipxConfig.readShipx(tenant.value);
+  const workspace: ShipxWorkspaceSettings = {
+    sender: config.sender,
+    lockerSendingMethod: config.lockerSendingMethod,
+    courierSendingMethod: config.courierSendingMethod,
+  };
   const sendingMethod = resolveShipxSendingMethod(service, workspace, override);
   if (!sendingMethod.ok) return sendingMethod;
-  const credentials = await resolveCredentials(tenant.value, environment, deps);
+  const credentials = credentialsOf(config, environment, deps);
   if (!credentials.ok) return credentials;
 
   const startedAt = deps.clock.nowIso();
@@ -764,10 +765,7 @@ export const inpostShipmentLabel = async (
   return ok({ filename: `inpost-${name}.pdf`, contentType: label.value.contentType, bytes: label.value.bytes });
 };
 
-export const shipxConnectionsConfigured = async (
-  tenantId: string,
-  deps: Pick<ShipxOrderDeps, 'tenantSecrets' | 'shipxSettings'>,
-): Promise<Record<ShipxEnvironment, boolean>> => {
-  const [sandbox, production] = await Promise.all([credentialsPresent(tenantId, 'sandbox', deps), credentialsPresent(tenantId, 'production', deps)]);
-  return { sandbox, production };
-};
+export const shipxConnectionsConfigured = (config: ShipxConfigSnapshot): Record<ShipxEnvironment, boolean> => ({
+  sandbox: setupGapOf(config, 'sandbox') === null,
+  production: setupGapOf(config, 'production') === null,
+});

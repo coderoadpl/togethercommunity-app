@@ -1860,6 +1860,18 @@ export const en: Messages = {
         sandbox: 'This is a test-mode order: connect the InPost sandbox in Integrations → Carriers to create the shipment here.',
         production: 'Connect the InPost production account in Integrations → Carriers to create the shipment here.',
       },
+      organization_credentials_missing: {
+        sandbox: 'This is a test-mode order and this workspace ships through the organization it belongs to: save the InPost sandbox connection in that organization first.',
+        production: 'This workspace ships through the organization it belongs to: save the InPost production connection in that organization first.',
+      },
+      organization_sender_missing: {
+        sandbox: 'This workspace ships through the organization it belongs to: save the InPost sender in that organization first.',
+        production: 'This workspace ships through the organization it belongs to: save the InPost sender in that organization first.',
+      },
+      organization_suspended: {
+        sandbox: 'This workspace ships through the organization it belongs to, which is suspended, so no InPost shipment can be created here.',
+        production: 'This workspace ships through the organization it belongs to, which is suspended, so no InPost shipment can be created here.',
+      },
     },
     errorDetail: ({ detail }) => `InPost: ${detail}`,
     failures: {

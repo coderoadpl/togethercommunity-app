@@ -25,7 +25,7 @@ const bodySchema = z.object({}).passthrough();
 const attachmentName = (filename: string): string => filename.replace(/[^A-Za-z0-9._-]/g, '_');
 
 type ShipxRouteDeps = Omit<ShipOrderDeps, 'fulfilment' | 'orderDetails'>
-  & Pick<AppDeps, 'orderFulfilment' | 'orderDetails' | 'tenantSecrets' | 'secretCrypto' | 'secretResolver' | 'shipxIntegration'>
+  & Pick<AppDeps, 'orderFulfilment' | 'orderDetails' | 'tenantSecrets' | 'secretCrypto' | 'shipxIntegration'>
   & { products: ProductBatchReader };
 
 export const shipxOrderDeps = (deps: ShipxRouteDeps) => {
@@ -34,9 +34,8 @@ export const shipxOrderDeps = (deps: ShipxRouteDeps) => {
     orderDetails: deps.orderDetails,
     products: deps.products,
     shipxShipments: deps.shipxIntegration.shipxShipments,
-    shipxSettings: deps.shipxIntegration.shipxSettings,
-    tenantSecrets: deps.tenantSecrets,
-    secrets: deps.secretResolver,
+    shipxConfig: deps.shipxIntegration.shipxConfig,
+    secretCrypto: deps.secretCrypto,
     shipx: deps.shipxIntegration.shipx,
     clock: deps.clock,
   };
@@ -58,13 +57,14 @@ export const registerShipxRoutes = (app: Hono<AppVars>, deps: ShipxRouteDeps): v
 
   app.get(API_PATHS.shipxSettings, async (c) => {
     if (deps.shipxIntegration === undefined) return unavailable();
-    return respond(await getShipxSettings(ctxOf(c), { shipxSettings: deps.shipxIntegration.shipxSettings, tenantSecrets: deps.tenantSecrets }));
+    return respond(await getShipxSettings(ctxOf(c), deps.shipxIntegration));
   });
   app.post(API_PATHS.shipxConfigure, async (c) => {
     if (deps.shipxIntegration === undefined) return unavailable();
     const body = bodySchema.safeParse(await readJson(c.req.raw));
     return respond(await configureShipx(ctxOf(c), body.success ? body.data : {}, {
       shipxSettings: deps.shipxIntegration.shipxSettings,
+      shipxConfig: deps.shipxIntegration.shipxConfig,
       tenantSecrets: deps.tenantSecrets,
       secretCrypto: deps.secretCrypto,
       ids: deps.ids,

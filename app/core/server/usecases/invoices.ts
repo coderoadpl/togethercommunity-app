@@ -844,32 +844,34 @@ export const sendInvoice = async (
   });
 };
 
+type AutoInvoiceOutcome = { status: 'done' } | { status: 'retry'; reason: string };
+
 export const issueAutoInvoiceOnPayment = async (
   tenantId: string,
   order: Order,
   deps: InvoiceDeps,
-): Promise<void> => {
+): Promise<AutoInvoiceOutcome> => {
   const effective = await readEffectiveInvoicing(deps, tenantId);
   const { settings } = effective;
-  if (settings?.autoIssueInvoices !== true) return;
+  if (settings?.autoIssueInvoices !== true) return { status: 'done' };
   const skip = async (reason: string) => {
     const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
     await deps.invoices.appendEvent(tenantId, skipped);
   };
   if (effective.organizationSuspended) {
     await skip('organization_suspended');
-    return;
+    return { status: 'done' };
   }
   if ((settings.autoIssueInvoiceScope ?? 'b2b_only') === 'b2b_only' && effectiveInvoiceBilling(order)?.nip == null) {
     await skip('b2b_only');
-    return;
+    return { status: 'done' };
   }
   if (settings.invoicingProvider == null) {
     await skip('provider_unset');
-    return;
+    return { status: 'done' };
   }
   const detail = await deps.orderDetails.findById(tenantId, order.id);
-  if (detail === null) return;
+  if (detail === null) return { status: 'done' };
   const issued = await issue(tenantId, detail, deps, effective);
   if (
     !issued.ok
@@ -878,8 +880,9 @@ export const issueAutoInvoiceOnPayment = async (
     && issued.error.details !== null
     && Reflect.get(issued.error.details, 'reason') === 'configuration_changed'
   ) {
-    throw new Error(issued.error.message);
+    return { status: 'retry', reason: issued.error.message };
   }
+  return { status: 'done' };
 };
 
 export const autoIssueOnPayment = async (

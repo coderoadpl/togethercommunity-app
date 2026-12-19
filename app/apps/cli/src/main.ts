@@ -1281,7 +1281,7 @@ configSource
   );
 configSource
   .command('invoicing-set')
-  .description('Switch invoicing back to the workspace configuration and FV/<year>/<number> numbering (direct owners only)')
+  .description('Switch invoicing back to the workspace configuration; a reserved KSeF series stays in force (direct owners only)')
   .requiredOption('--source <source>', 'workspace')
   .action(
     withInput(z.tuple([workspaceInvoicingSourceInputSchema]), async (ctx, [input]) => {

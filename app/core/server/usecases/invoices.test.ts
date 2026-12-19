@@ -1194,7 +1194,7 @@ describe('dispatchAutoInvoiceJobs', () => {
       },
     });
 
-    expect(result).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(result).toEqual(ok({ processed: true, processedCount: 1, orderId: 'order-1' }));
     expect(completed).toEqual([]);
     expect(h.invoices).toEqual([]);
     expect(h.calls()).toBe(0);

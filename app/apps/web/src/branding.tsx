@@ -37,9 +37,6 @@ const useTenantOffer = (enabled = !isConfiguredBaseDomainHost(window.location.ho
   };
 };
 
-export const useTenantBranding = (): TenantBranding | null =>
-  useTenantOffer()?.branding ?? null;
-
 /**
  * The active MUI palette mode already carries the resolved colour scheme, so the
  * variant follows a live theme toggle without reading the preference again.

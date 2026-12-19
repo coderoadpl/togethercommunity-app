@@ -8,6 +8,7 @@ import { createKsefCredentialResolver } from '../crypto/ksef-credential-resolver
 import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js';
 import { createFakeInvoicing } from '../invoicing/fake.js';
 import { createInvoiceRepository } from './invoice-repositories.js';
+import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import { fiscalArtifacts, invoiceEvents, ksefNumberAllocations, ksefNumberSequences } from './schema.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -93,6 +94,7 @@ describe('KSeF invoice numbering', () => {
           environment: 'production',
           year: 2026,
           allocatedAt: now,
+          source: 'workspace',
         })),
     );
 
@@ -108,6 +110,7 @@ describe('KSeF invoice numbering', () => {
       environment: 'production',
       year: 2026,
       allocatedAt: now,
+      source: 'workspace',
     })).toEqual(allocated[0]);
   });
 
@@ -115,7 +118,7 @@ describe('KSeF invoice numbering', () => {
     const repository = createKsefNumberRepository(db);
     const liveBefore = await db.select().from(ksefNumberSequences).where(eq(ksefNumberSequences.invoiceType, 'VAT'));
     const input = {
-      orderId: 'order-26', invoiceType: 'VAT', environment: 'test', year: 2026, allocatedAt: now,
+      orderId: 'order-26', invoiceType: 'VAT', environment: 'test', year: 2026, allocatedAt: now, source: 'workspace',
     } as const;
     const results = await Promise.all([
       repository.allocate('tenant-ksef', input),
@@ -165,7 +168,7 @@ describe('KSeF invoice numbering', () => {
       { ...paidOrder, id: 'order-ksef-isolation', tenantId: 'tenant-ksef', memberId: 'member-ksef', productId: 'product-ksef' },
     ]);
     const repository = createKsefNumberRepository(db);
-    const input = { invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now } as const;
+    const input = { invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now, source: 'workspace' } as const;
     const vatSequenceOf = async (tenantId: string) => db
       .select()
       .from(ksefNumberSequences)
@@ -256,6 +259,7 @@ const invoiceDeps = (database: Db = db): InvoiceDeps => ({
     encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }),
     decrypt: (secret) => ok(secret.ciphertext),
   },
+  configSources: createEffectiveTenantConfigReader(database),
   ids: { nextId: () => crypto.randomUUID() },
   clock: { nowIso: () => now },
   ksef: {

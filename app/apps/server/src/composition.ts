@@ -20,7 +20,9 @@ import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
+import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import type {
+  EffectiveTenantConfigReader,
   OrganizationAuditRepository,
   OrganizationMemberRepository,
   OrganizationRepository,
@@ -29,6 +31,7 @@ import type {
   OrganizationStripeWebhookReader,
   OrganizationWorkspaceRepository,
   WorkspacePaymentSourceRepository,
+  WorkspaceInvoicingSourceRepository,
   PaymentSourceReader,
   TenantConfigSourceRepository,
   WorkspaceTenantSecretResolver,
@@ -665,7 +668,9 @@ export interface AppDeps extends SignInClientDeps {
   organizationStripeWebhook: OrganizationStripeWebhookReader;
   stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
+  workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSettings' | 'findInheritedSecret'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -1185,6 +1190,7 @@ export const createDeps = (
     hidesStatistics: env.TELEMETRY_FREE_PLAN_HIDES_STATS,
   };
   const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
+  const configSources = createEffectiveTenantConfigReader(db);
   const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
@@ -1364,6 +1370,7 @@ export const createDeps = (
     tenants,
     tenantSecrets,
     secretCrypto,
+    configSources,
     ids,
     clock,
     ksef: {
@@ -1889,7 +1896,9 @@ export const createDeps = (
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
+    workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     tenantConfigSources: createTenantConfigSourceRepository(db),
+    configSources,
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),
     secureCookies: env.SECURE_COOKIES,

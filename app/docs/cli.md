@@ -1048,17 +1048,18 @@ grant counts. The role is read on every request, so removing a member, changing
 their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
-`operator org` commands, `tenant organization unlink` and `tenant config-source
-set` keep working. No command changes an organization's status.
+`operator org` commands, `tenant organization unlink`, `tenant config-source
+set` and `tenant config-source invoicing-set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with four exceptions that need a direct owner
+workspace like a direct owner, with five exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, `tenant organization unlink` and `tenant config-source set`; each
+`team remove`, `tenant organization unlink`, `tenant config-source set` and
+`tenant config-source invoicing-set`; each
 is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
@@ -1267,6 +1268,34 @@ whether the configuration in force is usable; owners and admins can read it. In
 human output, `stripe configure` and `stripe test-mode configure` add the line
 `saved; the organization's configuration stays in force` when the configured
 mode is inherited; their JSON output is unchanged.
+
+### Invoicing source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source organization --series ACME
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source workspace
+pnpm --silent run cli --json tenant config-source invoicing-set --source workspace
+pnpm --silent run cli --json tenant config-source invoicing
+```
+
+`org workspace source invoicing` switches the `invoicing` configuration group
+(provider, legal seller details, KSeF and iFirma credentials, and KSeF invoice
+numbering) of a linked workspace between `organization` and `workspace`; only
+organization owners may, and not while the organization is suspended. On the
+workspace's first switch to `organization`, `--series` optionally selects the
+fixed 1–12 character uppercase alphanumeric KSeF series (defaulting to the
+workspace slug). `tenant config-source invoicing-set` switches the active
+workspace back to `workspace` invoicing and `FV/<year>/<number>` numbering;
+only a direct owner with a verified e-mail address may, also while the
+organization is suspended, and `--source` accepts only `workspace`.
+`tenant config-source invoicing` shows the linked organization, active source,
+workspace and effective readiness, and active KSeF numbering format for owners
+and admins. All three commands require a session, never a key, and print
+allow-listed `conflict` reasons (`organization_invoicing_unconfigured`,
+`ksef_submission_in_progress`, `invoice_series_taken`, `invoice_series_fixed`,
+`configuration_changed`) on stderr in human mode and in `error.details.reason`
+in JSON mode. See
+[Organization invoicing and collision-free KSeF numbering](invoicing.md#organization-invoicing-and-collision-free-ksef-numbering).
 
 ## Buyer timeline
 

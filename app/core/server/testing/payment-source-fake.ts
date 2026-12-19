@@ -1,11 +1,14 @@
 import type {
-  EffectiveTenantConfigReader, PaymentSourceReader, TenantSecretResolver, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
+  EffectiveTenantConfigReader, PaymentSourceReader, TenantSecretResolver, WorkspaceInvoicingSourceRepository, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
   WorkspaceTenantSecretResolver, StoredSecretEnvelope, StripeWebhookSourcePort, StripeWebhookSourceTransaction,
 } from '../ports.js';
 
 export const workspaceOnlyPaymentSource: PaymentSourceReader = { read: async () => ({ source: 'workspace' }) };
 
-export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'> = { findInheritedSecret: async () => ({ source: 'workspace' }) };
+export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret' | 'findInheritedSettings'> = {
+  findInheritedSecret: async () => ({ source: 'workspace' }),
+  findInheritedSettings: async () => ({ source: 'workspace' }),
+};
 
 const unlinkedMode: WorkspacePaymentModeSnapshot = {
   source: 'workspace',
@@ -18,6 +21,18 @@ export const unlinkedWorkspacePaymentSources: WorkspacePaymentSourceRepository =
   read: async () => ({ workspaceSlug: null, organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
   readInOrganization: async () => null,
   change: async (_tenantId, input) => ({ status: input.source === 'workspace' ? 'unchanged' : 'not_in_organization' }),
+};
+
+export const unlinkedWorkspaceInvoicingSources: WorkspaceInvoicingSourceRepository = {
+  read: async () => ({
+    workspaceSlug: null, organization: null, source: 'workspace', series: null,
+    workspace: { invoicingProvider: null, secretKeys: [] },
+    evidence: { organizationSettings: null, organizationSecrets: {} },
+  }),
+  readInOrganization: async () => null,
+  change: async (_tenantId, input) => input.source === 'workspace'
+    ? { status: 'unchanged', source: 'workspace', series: null }
+    : { status: 'not_in_organization' },
 };
 
 const workspaceOnlySecretResolver = (resolver: TenantSecretResolver): WorkspaceTenantSecretResolver => ({

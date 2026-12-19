@@ -246,3 +246,25 @@ The direct KSeF path supports VAT-exempt (`zw`) positions both alone and alongsi
 The iFirma payload sends `TypStawkiVat: ZW`, a null rate, and `PodstawaPrawna`. It also mirrors the basis in `Uwagi`, which can produce cosmetic duplication. Real-account acceptance is still required before enabling this path for production: confirm that the owner's account preserves the basis on the PDF and in the document forwarded to KSeF, record the outcome here, and remove the `Uwagi` mirror if the structured field proves reliable without it.
 
 The setting supplies the default treatment for products without an explicit rate. Explicit product rates allow one invoice to mix 5%, 8%, 23%, and `zw` positions. Together does not monitor the art. 113 ust. 1 turnover threshold because it sees only its own orders. The tenant is the seller of record, remains responsible for the cited provision and total turnover, and must change the setting when the exemption ends.
+
+## Organization invoicing and collision-free KSeF numbering
+
+A workspace linked to an organization can take its `invoicing` configuration group from the organization instead of using its own workspace settings and secrets. While the `invoicing` source is `organization`, invoice issuance, KSeF previews, connection tests, and setup readiness resolve:
+
+- `invoicingProvider`, `ksefSubmissionMode`, `legalName` (as the invoice seller name), and `legalAddress` (as the invoice seller address) from the organization settings;
+- KSeF and iFirma credentials (`ksef.token`, `ksef.contextNip`, `ksef.test.token`, `ksef.test.contextNip`, `ifirma.invoiceApiKey`, and `ifirma.username`) from the organization's secrets.
+
+Workspace VAT defaults (`invoiceVatMode`, `invoiceVatRatePercent`, `invoiceExemptionBasisKind`, and `invoiceExemptionBasis`) and automatic issuance flags remain workspace-level. Resolution never falls back to workspace settings or workspace secrets while the `invoicing` source is `organization`: a missing organization provider, legal field, or credential fails closed.
+
+### Collision-free KSeF numbering across workspaces
+
+Standalone workspaces continue allocating `P_2` numbers as `FV/<year>/<number>` (for example `FV/2026/000001`). When multiple workspaces share one organization NIP in KSeF, standalone numbers would collide in KSeF's ten-year duplicate key `(seller NIP, invoice type, P_2)`.
+
+At a workspace's first switch to `organization` invoicing, Together reserves a globally unique series identifier (`1` to `12` uppercase ASCII letters or digits, defaulting to the sanitized workspace slug) in `ksef_invoice_series`. While the workspace uses organization invoicing, KSeF allocations use `FV/<series>/<year>/<number>` (for example `FV/ACME/2026/000001`) from that workspace's own monotonic yearly sequence in `ksef_number_sequences`. A reserved series is fixed to its workspace and is never reused, including if the workspace switches back to `workspace` numbering or is deleted (`ON DELETE SET NULL`). Switching back to `workspace` restores `FV/<year>/<number>` without resetting the counter; switching to `organization` again reuses the same fixed series.
+
+### Switching the invoicing source
+
+An organization owner switches a linked workspace's `invoicing` source with `POST /api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing` (capability `organization:config-source:write`, session only, active organization only) with the strict body `{ "source": "organization" | "workspace", "series"?: string }`. A direct workspace owner with a verified e-mail address switches back to the workspace with `POST /api/tenant/config-sources/invoicing` (capability `tenant:config-source:write`, session only, strict body `{ "source": "workspace" }`); this route stays open while the organization is suspended, and refuses organization-derived owners and admins. Workspace staff with `tenant:secret:read` inspect the active source, series, and readiness with `GET /api/tenant/config-sources/invoicing`, which never returns secrets.
+
+Switching to `organization` requires a usable organization invoicing configuration: `invoicingProvider` set, its required credentials stored and decryptable, and for KSeF a non-empty `legalName`, `legalAddress`, and checksum-valid `ksef.contextNip`. Every switch acquires an exclusive per-workspace advisory lock serialized with KSeF number allocation and refuses while any KSeF submission job of the workspace is `queued` or `running`. Refusals return `conflict` with one of the allow-listed reasons: `organization_invoicing_unconfigured`, `ksef_submission_in_progress`, `invoice_series_taken`, `invoice_series_fixed`, or `configuration_changed`. Each completed switch writes `config_source.changed` (`{ group: "invoicing", from, to }`) and `invoicing.series_cutover` (`{ series, numbering }`) to the organization audit log, plus `config_source.changed` to the workspace audit log.
+

@@ -11,9 +11,11 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
+import { effectiveInvoicingConfigured } from '../invoicing-settings.js';
 import { tenantLegalUrls } from './terms-consent.js';
 import { organizationPaymentsReady } from './payment-source.js';
 import type {
+  EffectiveTenantConfigReader,
   PaymentSourceReader,
   SpaceRepository,
   TenantRepository,
@@ -27,6 +29,7 @@ export interface TenantSetupReadinessDeps {
   paymentSource: PaymentSourceReader;
   spaces: Pick<SpaceRepository, 'list'>;
   emailTransport: EffectiveEmailTransport;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSettings' | 'findInheritedSecret'>;
 }
 
 export const getTenantSetupReadiness = async (
@@ -48,7 +51,10 @@ export const getTenantSetupReadiness = async (
   const stored = new Set(secrets.map((secret: TenantSecret) => secret.key));
   const has = (key: TenantSecretKey): boolean => stored.has(key);
 
-  const invoicingProvider = settings?.invoicingProvider ?? null;
+  const invoicingConfigured = await effectiveInvoicingConfigured(deps, tenantId, {
+    provider: settings?.invoicingProvider ?? null,
+    hasSecret: has,
+  });
 
   return ok(
     computeTenantSetupReadiness({
@@ -64,12 +70,7 @@ export const getTenantSetupReadiness = async (
       brandingConfigured:
         (settings === null ? null : resolveTenantLogo(settings, 'light')) !== null
         && (settings?.accentColor ?? null) !== null,
-      invoicingConfigured:
-        invoicingProvider === 'ksef'
-          ? has('ksef.token') && has('ksef.contextNip')
-          : invoicingProvider === 'ifirma'
-            && has('ifirma.invoiceApiKey')
-            && has('ifirma.username'),
+      invoicingConfigured,
     }),
   );
 };

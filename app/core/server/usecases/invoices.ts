@@ -32,15 +32,18 @@ import {
   type KsefEnvironment,
   type Order,
   type OrderListItem,
+  type InvoicingSource,
   type Result,
   type TenantSettings,
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
+import { readEffectiveInvoicingSettings, resolveInvoicingSecret } from '../invoicing-settings.js';
 import type {
   Clock,
   ContentHash,
+  EffectiveTenantConfigReader,
   Fa3Validator,
   FiscalArtifactRepository,
   IdGenerator,
@@ -78,6 +81,7 @@ export interface InvoiceDeps {
   tenants: TenantRepository;
   tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSettings' | 'findInheritedSecret'>;
   ids: IdGenerator;
   clock: Clock;
   ksef?: {
@@ -160,18 +164,16 @@ const assembleFa3Invoice = (
 
 const invoicingConfig = async (
   tenantId: string,
-  deps: Pick<InvoiceDeps, 'tenantSecrets' | 'secretCrypto'>,
+  deps: Pick<InvoiceDeps, 'tenantSecrets' | 'secretCrypto' | 'configSources'>,
 ): Promise<Result<{ invoiceApiKey: string; username: string }, AppError>> => {
-  const [invoiceApiKeySecret, usernameSecret] = await Promise.all([
-    deps.tenantSecrets.findByKey(tenantId, 'ifirma.invoiceApiKey'),
-    deps.tenantSecrets.findByKey(tenantId, 'ifirma.username'),
+  const [invoiceApiKey, username] = await Promise.all([
+    resolveInvoicingSecret(deps, tenantId, 'ifirma.invoiceApiKey'),
+    resolveInvoicingSecret(deps, tenantId, 'ifirma.username'),
   ]);
-  if (invoiceApiKeySecret === null || usernameSecret === null) {
+  if (invoiceApiKey === null || username === null) {
     return err(integrationNotConfigured('Connect iFirma in Integrations → Invoices before issuing invoices'));
   }
-  const invoiceApiKey = deps.secretCrypto.decrypt(invoiceApiKeySecret);
   if (!invoiceApiKey.ok) return invoiceApiKey;
-  const username = deps.secretCrypto.decrypt(usernameSecret);
   return username.ok
     ? ok({ invoiceApiKey: invoiceApiKey.value, username: username.value })
     : username;
@@ -327,6 +329,7 @@ const issueIfirma = async (
 };
 
 interface KsefInvoiceConfiguration {
+  source: InvoicingSource;
   settings: TenantSettings | null;
   credentials: Result<KsefCredentials, AppError>;
 }
@@ -342,7 +345,7 @@ const ksefCheckFailure = (error: AppError, reason: 'incomplete_billing' | 'other
 const checkKsefInvoice = (
   order: OrderListItem,
   billing: BillingData | null,
-  { settings, credentials }: KsefInvoiceConfiguration,
+  { settings, credentials }: Pick<KsefInvoiceConfiguration, 'settings' | 'credentials'>,
 ) => {
   if (order.currency !== 'PLN') return ksefCheckFailure(validation('KSeF invoices require an order ledger amount in PLN'));
   if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
@@ -372,8 +375,9 @@ const prepareKsefInvoice = async (
   tenantId: string,
   order: OrderListItem,
   deps: InvoiceDeps,
-  settings: TenantSettings | null,
+  { source, settings }: { source: InvoicingSource; settings: TenantSettings | null },
 ): Promise<KsefInvoiceConfiguration> => ({
+  source,
   settings,
   credentials: deps.ksef === undefined
     ? err(integrationNotConfigured('KSeF submission is unavailable in this deployment'))
@@ -434,6 +438,7 @@ const issueKsef = async (
     invoiceType: 'VAT',
     year: Number(issueDate.slice(0, 4)),
     allocatedAt: createdAt,
+    source: configuration.source,
   });
   if (!allocation.ok) return allocation;
   const allocated = allocation.value;
@@ -539,14 +544,14 @@ const issue = async (
   order: OrderListItem,
   deps: InvoiceDeps,
 ): Promise<Result<Invoice, AppError>> => {
-  const settings = await readInvoiceSettings(deps.tenants, tenantId);
-  const provider = settings?.invoicingProvider ?? null;
+  const effective = await readEffectiveInvoicingSettings(deps, tenantId);
+  const provider = effective.settings?.invoicingProvider ?? null;
   if (provider === null) {
     return err(missingInvoiceProvider());
   }
   if (order.mode === 'test' && provider !== 'ksef') return err(validation('Test orders cannot be invoiced'));
   if (provider !== 'ksef') return issueIfirma(tenantId, order, deps);
-  const configuration = await prepareKsefInvoice(tenantId, order, deps, settings);
+  const configuration = await prepareKsefInvoice(tenantId, order, deps, effective);
   if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
     return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
@@ -669,19 +674,17 @@ const cancelledOutOfStockRefusal = (): AppError => appError(
   { invoiceRefusal: 'order_cancelled_out_of_stock' },
 );
 
-type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'tenants' | 'clock'> & {
+type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'tenants' | 'configSources' | 'clock'> & {
   invoices: Pick<InvoiceRepository, 'listInvoiceRecordsByOrder'>;
   ksef?: { credentials: KsefCredentialResolver; validator?: Fa3Validator; pdf?: KsefInvoicePdf };
 };
-
-const readInvoiceSettings = (tenants: InvoiceDeps['tenants'], tenantId: string) => tenants.findSettings(tenantId);
 
 const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPreviewDeps) => {
   const order = await deps.orderDetails.findById(tenantId, orderId);
   if (order === null) return err(notFound('Order was not found'));
   if (order.cancelReason != null) return err(cancelledOutOfStockRefusal());
   if (order.status !== 'paid') return err(validation('Only paid orders can be issued'));
-  const settings = await readInvoiceSettings(deps.tenants, tenantId);
+  const { settings } = await readEffectiveInvoicingSettings(deps, tenantId);
   if (settings?.invoicingProvider == null) return err(missingInvoiceProvider());
   if (settings.invoicingProvider !== 'ksef') {
     return err(order.mode === 'test'
@@ -816,8 +819,7 @@ export const sendInvoice = async (
     return err(integrationNotConfigured('KSeF submission is unavailable in this deployment'));
   }
   const ksef = deps.ksef;
-  const settings = await deps.tenants.findSettings(tenant.value);
-  const configuration = await prepareKsefInvoice(tenant.value, order, deps, settings);
+  const configuration = await prepareKsefInvoice(tenant.value, order, deps, await readEffectiveInvoicingSettings(deps, tenant.value));
   return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
     if (locked.order === null) return err(notFound('Order was not found'));
     const invoice = await locked.invoices.findCurrentByOrder(tenant.value, orderId);
@@ -834,7 +836,7 @@ export const issueAutoInvoiceOnPayment = async (
   order: Order,
   deps: InvoiceDeps,
 ): Promise<void> => {
-  const settings = await deps.tenants.findSettings(tenantId);
+  const { settings } = await readEffectiveInvoicingSettings(deps, tenantId);
   if (settings?.autoIssueInvoices !== true) return;
   const skip = async (reason: string) => {
     const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
@@ -903,7 +905,7 @@ export const refreshInvoiceStatus = async (
 
 export const testIfirmaConnection = async (
   ctx: Ctx,
-  deps: Pick<InvoiceDeps, 'invoicing' | 'tenantSecrets' | 'secretCrypto'>,
+  deps: Pick<InvoiceDeps, 'invoicing' | 'tenantSecrets' | 'secretCrypto' | 'configSources'>,
 ): Promise<Result<{ ok: true; diagnostic: string }, AppError>> => {
   const tenant = authorizeTenant(ctx, 'integration:test');
   if (!tenant.ok) return tenant;

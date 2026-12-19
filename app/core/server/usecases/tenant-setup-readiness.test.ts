@@ -17,7 +17,7 @@ import {
   type TenantSetupReadinessDeps,
 } from './tenant-setup-readiness.js';
 import { workspaceEmailTransport } from '../testing/email-transport-fake.js';
-import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 import { emailTransportStatus, err, integrationUnavailable, tenantSesSettingsSchema, type EmailTransportBundle } from '#core/domain/index.js';
 
@@ -127,8 +127,10 @@ const deps = (input: {
   secretKeys?: TenantSecretKey[];
   spaces?: Space[];
   sender?: TenantSesSettings | null;
+  configSources?: TenantSetupReadinessDeps['configSources'];
 }): TenantSetupReadinessDeps => ({
   paymentSource: workspaceOnlyPaymentSource,
+  configSources: input.configSources ?? workspaceOnlyConfigSources,
   tenants: { findSettings: async () => (input.settings === undefined ? settings() : input.settings) },
   tenantSecrets: { listByTenant: async () => (input.secretKeys ?? []).map(secret) },
   spaces: { list: async () => input.spaces ?? [] },
@@ -284,6 +286,52 @@ describe('getTenantSetupReadiness', () => {
       (await configuredById({ secretKeys: ksefKeys, settings: settings({ invoicingProvider: 'ksef' }) }))
         .invoicing,
     ).toBe(true);
+  });
+
+  it('uses inherited organization invoicing settings and secrets without falling back to workspace rows', async () => {
+    const orgSecret = (key: 'ksef.token' | 'ksef.contextNip' | 'ifirma.invoiceApiKey' | 'ifirma.username') => ({
+      id: `org-${key}`, organizationId: 'org-1', key, ciphertext: 'cipher', iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: NOW,
+    });
+    const inherited = (
+      provider: 'ksef' | 'ifirma' | null,
+      present: ReadonlySet<string>,
+    ): TenantSetupReadinessDeps['configSources'] => ({
+      findInheritedSettings: async () => ({
+        source: 'organization',
+        value: {
+          legalName: 'Holding', legalAddress: 'Main 1, 00-001 Warsaw',
+          invoicingProvider: provider, ksefSubmissionMode: 'automatic',
+          shipxEnvironment: 'sandbox', shipxSender: null,
+        },
+      }),
+      findInheritedSecret: async (_tenantId, key) => ({
+        source: 'organization',
+        value: present.has(key) && (key === 'ksef.token' || key === 'ksef.contextNip' || key === 'ifirma.invoiceApiKey' || key === 'ifirma.username')
+          ? orgSecret(key)
+          : null,
+      }),
+    });
+
+    expect((await configuredById({
+      settings: settings({ invoicingProvider: null }),
+      secretKeys: [],
+      configSources: inherited('ksef', new Set(['ksef.token', 'ksef.contextNip'])),
+    })).invoicing).toBe(true);
+    expect((await configuredById({
+      settings: settings({ invoicingProvider: 'ksef' }),
+      secretKeys: ['ksef.token', 'ksef.contextNip'],
+      configSources: inherited('ksef', new Set(['ksef.token'])),
+    })).invoicing).toBe(false);
+    expect((await configuredById({
+      settings: settings({ invoicingProvider: 'ifirma' }),
+      secretKeys: ['ifirma.invoiceApiKey', 'ifirma.username'],
+      configSources: inherited(null, new Set(['ifirma.invoiceApiKey', 'ifirma.username'])),
+    })).invoicing).toBe(false);
+    expect((await configuredById({
+      settings: settings({ invoicingProvider: null }),
+      secretKeys: [],
+      configSources: inherited('ifirma', new Set(['ifirma.invoiceApiKey', 'ifirma.username'])),
+    })).invoicing).toBe(true);
   });
 
   it('accepts either legal document link, like the consent gate', async () => {

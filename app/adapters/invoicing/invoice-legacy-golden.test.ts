@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ok, tenantSettingsSchema, type Invoice, type InvoiceEvent, type OrderListItem } from '#core/domain/index.js';
 import { requestInvoice, type InvoiceDeps } from '#core/server/index.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
+import { workspaceOnlyConfigSources } from '#core/server/testing/payment-source-fake.js';
 
 import { createIfirmaInvoicing } from './ifirma.js';
 
@@ -103,6 +104,7 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
       delete: async () => false,
     },
     secretCrypto: { encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }), decrypt: (stored) => ok(stored.ciphertext) },
+    configSources: workspaceOnlyConfigSources,
     ids: { nextId: () => `invoice-id-${String(++ids)}` },
     clock: { nowIso: () => now },
     ksef: {

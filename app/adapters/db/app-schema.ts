@@ -742,6 +742,21 @@ export const ksefNumberSequences = pgTable(
   ],
 );
 
+export const ksefInvoiceSeries = pgTable(
+  'ksef_invoice_series',
+  {
+    series: text('series').primaryKey(),
+    tenantId: text('tenant_id')
+      .unique('ksef_invoice_series_tenant_id_key')
+      .references(() => tenants.id, { onDelete: 'set null' }),
+    reservedAt: text('reserved_at').notNull(),
+    reservedByUserId: text('reserved_by_user_id').notNull(),
+  },
+  (table) => [
+    check('ksef_invoice_series_series_check', sql`${table.series} ~ '^[A-Z0-9]{1,12}$'`),
+  ],
+);
+
 export const ksefNumberAllocations = pgTable(
   'ksef_number_allocations',
   {

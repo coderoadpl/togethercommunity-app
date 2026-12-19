@@ -28,6 +28,7 @@ import {
   testKsefConnection,
 } from './invoices.js';
 import { dispatchAutoInvoiceJobs } from './dispatch-auto-invoice-jobs.js';
+import { workspaceOnlyConfigSources } from '../testing/payment-source-fake.js';
 
 const now = '2026-07-27T10:00:00.000Z';
 const billing = {
@@ -224,6 +225,7 @@ const harness = (options: {
       encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }),
       decrypt: (secret) => ok(secret.ciphertext),
     },
+    configSources: workspaceOnlyConfigSources,
     ids: { nextId: () => `id-${++ids}` },
     clock: { nowIso: () => options.nowIso ?? now },
     ksef: {

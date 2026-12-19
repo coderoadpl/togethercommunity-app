@@ -8,6 +8,7 @@ import {
   ok,
   organizationRoleSchema,
   organizationSecretKeySchema,
+  organizationWorkspaceInvoicingSourceInputSchema,
   organizationWorkspacePaymentSourceInputSchema,
   organizationStripeErrorDetailsSchema,
   stripeModeSchema,
@@ -18,6 +19,7 @@ import {
   type Result,
 } from '#core/domain/index.js';
 
+import { invoicingSourceChangeText, withInvoicingSourceReason } from './invoicing-source-output.js';
 import { emit } from './output.js';
 import { paymentSourceChangeText, withPaymentSourceReason } from './payment-source-output.js';
 
@@ -35,6 +37,7 @@ type OrganizationCliContext = {
     | 'deleteOrganizationSecret'
     | 'getWorkspaceConfigSources'
     | 'switchOrganizationWorkspacePaymentSource'
+    | 'switchOrganizationWorkspaceInvoicingSource'
     | 'listOrganizationMembers'
     | 'addOrganizationMember'
     | 'setOrganizationMemberRole'
@@ -309,7 +312,8 @@ export const registerOrganizationCommands = (
       return tenantId.ok ? ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: tenantId.value }) : tenantId;
     }), (value) => value.sources.map((entry) => `${entry.group}\t${entry.source}`).join('\n'))(raw));
   const sourceSetOptions = orgOptionSchema.extend(organizationWorkspacePaymentSourceInputSchema.shape);
-  workspace.command('source').description('Payment source of a linked workspace')
+  const source = workspace.command('source').description('Payment and invoicing source of a linked workspace');
+  source
     .command('set <slug>')
     .description('Take a payment mode from the organization or back from the workspace (organization owners only)')
     .option(...orgOption)
@@ -322,4 +326,18 @@ export const registerOrganizationCommands = (
         organizationId, tenantId: tenantId.value, group: options.group, source: options.source,
       }), ctx.json);
     }), paymentSourceChangeText)(raw));
+  const invoicingSourceOptions = orgOptionSchema.extend(organizationWorkspaceInvoicingSourceInputSchema.shape);
+  source
+    .command('invoicing <slug>')
+    .description('Take invoicing (provider, legal details, KSeF and iFirma credentials, invoice numbering) from the organization or back from the workspace (organization owners only)')
+    .option(...orgOption)
+    .requiredOption('--source <source>', 'organization or workspace')
+    .option('--series <series>', 'invoice series reserved for the workspace at its first switch to the organization (1 to 12 letters or digits; defaults to the workspace slug)')
+    .action((slug: unknown, raw: unknown) => run(invoicingSourceOptions, scoped(async (ctx, organizationId, options: z.output<typeof invoicingSourceOptions>) => {
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      if (!tenantId.ok) return tenantId;
+      return withInvoicingSourceReason(await ctx.api.switchOrganizationWorkspaceInvoicingSource({
+        organizationId, tenantId: tenantId.value, source: options.source, ...(options.series === undefined ? {} : { series: options.series }),
+      }), ctx.json);
+    }), invoicingSourceChangeText)(raw));
 };

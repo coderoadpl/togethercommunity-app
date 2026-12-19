@@ -172,7 +172,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
-import { createStripeWebhookSourceFake, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -295,6 +295,8 @@ const deps = (input: {
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
+    workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
+    configSources: workspaceOnlyConfigSources,
     stripeWebhookSource: createStripeWebhookSourceFake(() => appDeps),
     telemetry: { recordAppError: vi.fn() },
     auth: {
@@ -9976,6 +9978,7 @@ describe('checkout consent ordering', () => {
       tenants: webhookDeps.tenants,
       tenantSecrets: webhookDeps.tenantSecrets,
       secretCrypto: webhookDeps.secretCrypto,
+      configSources: webhookDeps.configSources,
       ids: webhookDeps.ids,
       clock: webhookDeps.clock,
       ...(webhookDeps.ksef === undefined ? {} : { ksef: webhookDeps.ksef }),

@@ -20,7 +20,7 @@ import {
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import { organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
+import { invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -34,6 +34,10 @@ import {
   organizationStripeRemoveOutputSchema,
   paymentSourceChangeSchema,
   workspacePaymentSourcesSchema,
+  invoicingSourceChangeSchema,
+  workspaceInvoicingSourceSchema,
+  type OrganizationWorkspaceInvoicingSourceInput,
+  type WorkspaceInvoicingSourceInput,
   type OrganizationStripeConfigureInput,
   type OrganizationWorkspacePaymentSourceInput,
   type WorkspacePaymentSourceInput,
@@ -613,8 +617,10 @@ type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> 
 
 const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
 const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
+const INVOICING_SOURCE_RESPONSE: RedactedResponse = { label: 'invoicing source request', details: invoicingSourceErrorDetailsSchema };
 
 const PAYMENT_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: PAYMENT_SOURCE_RESPONSE };
+const INVOICING_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: INVOICING_SOURCE_RESPONSE };
 
 const redactResponseError = ({ code, details }: AppError, redacted: RedactedResponse): AppError => {
   const parsed = redacted.details.safeParse(details);
@@ -961,6 +967,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getWorkspacePaymentSources: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
       workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
+  switchOrganizationWorkspaceInvoicingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceInvoicingSourceSet.method,
+      API_ROUTES.organizationWorkspaceInvoicingSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      invoicingSourceChangeSchema, { source: input.source, ...(input.series === undefined ? {} : { series: input.series }) }, signal, INVOICING_SOURCE_REQUEST),
+  restoreWorkspaceInvoicingSource: (input: WorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSourceSet.method, API_ROUTES.tenantInvoicingSourceSet.path,
+      invoicingSourceChangeSchema, { source: input.source }, signal, INVOICING_SOURCE_REQUEST),
+  getWorkspaceInvoicingSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSource.method, API_ROUTES.tenantInvoicingSource.path,
+      workspaceInvoicingSourceSchema, undefined, signal, INVOICING_SOURCE_REQUEST),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

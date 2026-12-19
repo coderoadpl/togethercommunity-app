@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, orderSchema, type Identity } from '#core/domain/index.js';
 import { correctInvoiceBilling, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
+import { workspaceOnlyConfigSources } from '#core/server/testing/payment-source-fake.js';
 
 import { createFakeInvoicing } from '../invoicing/fake.js';
 
@@ -174,6 +175,7 @@ const issueDeps = () => {
         encrypt: (ciphertext) => ({ ciphertext, iv: 'test-iv', authTag: 'test-tag' }),
         decrypt: ({ ciphertext }) => ok(ciphertext),
       },
+      configSources: workspaceOnlyConfigSources,
       ids: { nextId: () => crypto.randomUUID() },
       clock: { nowIso: () => now },
     } satisfies Omit<InvoiceDeps, 'invoices'>,

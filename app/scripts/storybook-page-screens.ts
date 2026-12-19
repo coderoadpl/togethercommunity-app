@@ -62,6 +62,8 @@ const pageScreenNames = new Set([
   'panel-marketing-layouts',
   'panel-marketing-forms',
   'panel-integrations-email',
+  'panel-courses',
+  'panel-members',
   'panel-course',
   'member-detail',
   'member-email-timeline',

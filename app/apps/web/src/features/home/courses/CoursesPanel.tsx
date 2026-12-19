@@ -3,9 +3,11 @@ import {
   Avatar,
   Button,
   Chip,
+  Divider,
   FormControl,
   FormLabel,
   OutlinedInput,
+  Paper,
   Stack,
   Typography,
 } from '@mui/material';
@@ -17,11 +19,9 @@ import type { Course } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
-import { PanelListRow } from '../../../components/ui/PanelListRow.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
-import { DataValue, EntryDate } from '../../../theme.js';
 import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { MutationError } from './feedback.js';
@@ -135,6 +135,17 @@ export const CoursesListPanel = () => {
     'with-modules': t.courses.filterWithModules,
     'without-modules': t.courses.filterWithoutModules,
   } as const;
+  const archivedToggle = (
+    <Chip
+      size="small"
+      clickable
+      variant={archived ? 'filled' : 'outlined'}
+      color={archived ? 'primary' : 'default'}
+      label={t.courses.archived}
+      aria-pressed={archived}
+      onClick={() => setArchived(!archived)}
+    />
+  );
 
   return (
     <PanelPage
@@ -144,16 +155,6 @@ export const CoursesListPanel = () => {
     >
       {modules.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(modules.error, t), retry: { label: t.common.retry, onRetry: () => void modules.refetch() } }} /> : null}
       {restoreCourse.isError ? <MutationError error={restoreCourse.error} /> : null}
-      <Chip
-        sx={{ width: 'fit-content' }}
-        size="small"
-        clickable
-        variant={archived ? 'filled' : 'outlined'}
-        color={archived ? 'primary' : 'default'}
-        label={t.courses.archived}
-        aria-pressed={archived}
-        onClick={() => setArchived(!archived)}
-      />
       <ListSection
         toolbar={{
           search: (
@@ -166,25 +167,29 @@ export const CoursesListPanel = () => {
           />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.courses.structureFilterAria}>
-              {(['all', 'with-modules', 'without-modules'] as const).map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={structureFilter === value ? 'filled' : 'outlined'}
-                  color={structureFilter === value ? 'primary' : 'default'}
-                  label={filterLabels[value]}
-                  aria-pressed={structureFilter === value}
-                  onClick={() => setStructureFilter(value)}
-                />
-              ))}
+            <Stack direction="row" useFlexGap spacing="0.4rem" sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+              <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.courses.structureFilterAria}>
+                {(['all', 'with-modules', 'without-modules'] as const).map((value) => (
+                  <Chip
+                    key={value}
+                    size="small"
+                    clickable
+                    variant={structureFilter === value ? 'filled' : 'outlined'}
+                    color={structureFilter === value ? 'primary' : 'default'}
+                    label={filterLabels[value]}
+                    aria-pressed={structureFilter === value}
+                    onClick={() => setStructureFilter(value)}
+                  />
+                ))}
+              </Stack>
+              <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', sm: 'block' } }} />
+              {archivedToggle}
             </Stack>
           ),
         }}
         pagination={courses.isSuccess && visibleCourses.length > 0 ? <ListPagination paged={paged} testId="courses-pagination" /> : undefined}
         isEmpty={courses.isSuccess && courses.data.courses.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.courses.empty, action: <Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView state={{ kind: 'empty', title: t.courses.empty, action: <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', justifyContent: 'center' }}>{archivedToggle}<Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button></Stack> }} />}
         noMatches={courses.isSuccess && courses.data.courses.length > 0 && visibleCourses.length === 0 ? <Typography variant="body1">{t.courses.noMatches}</Typography> : undefined}
       >
         {courses.isPending ? (
@@ -194,34 +199,32 @@ export const CoursesListPanel = () => {
         ) : (
           <Stack useFlexGap spacing="1rem">
             {paged.pageItems.map((course) => (
-              <PanelListRow
-                key={course.id}
-                data-testid="course-row"
-                title={<Stack component="span" direction="row" spacing={1} sx={{ alignItems: 'center' }}><Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="">{course.name.slice(0, 1)}</Avatar>{archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</PanelTextLink>}</Stack>}
-                badges={<Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />}
-                actions={
-                  archived ? (
-                    <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
-                      {t.courses.restore}
-                    </Button>
-                  ) : (
-                    <Button size="small" variant="text" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
-                      {t.courses.manage}
-                    </Button>
-                  )
-                }
-                meta={
-                  <>
-                    <span>
-                      <DataValue>{moduleCount(course)}</DataValue>{' '}
-                      {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? lessonCount(course) : '—'} {t.sections.lessons}
-                    </span>
-                    <EntryDate component="time" dateTime={course.createdAt}>
-                      {formatDate(course.createdAt, language)}
-                    </EntryDate>
-                  </>
-                }
-              />
+              <Paper key={course.id} variant="outlined" data-testid="course-row" sx={{ px: 1, py: 0.75 }}>
+                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, minHeight: 48 }}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}>
+                    <Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{course.name.slice(0, 1)}</Avatar>
+                    <Stack sx={{ minWidth: 0, flex: 1 }}>
+                      {archived ? <Typography variant="subtitle2">{course.name}</Typography> : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} variant="subtitle2">{course.name}</PanelTextLink>}
+                      <Typography variant="caption" color="text.secondary">
+                        {moduleCount(course)} {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'} ·{' '}
+                        <time dateTime={course.createdAt}>{formatDate(course.createdAt, language)}</time>
+                      </Typography>
+                    </Stack>
+                  </Stack>
+                  <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, pl: { xs: 6, md: 0 } }}>
+                    <Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />
+                    {archived ? (
+                      <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
+                        {t.courses.restore}
+                      </Button>
+                    ) : (
+                      <Button size="small" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
+                        {t.courses.manage}
+                      </Button>
+                    )}
+                  </Stack>
+                </Stack>
+              </Paper>
             ))}
           </Stack>
         )}

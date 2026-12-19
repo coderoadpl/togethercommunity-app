@@ -1,8 +1,8 @@
 import type { ElementType } from 'react';
-import { Box, Button, ButtonBase } from '@mui/material';
+import { Box, Button, ButtonBase, ListItemButton } from '@mui/material';
 import { styled } from '@mui/material/styles';
 
-import { MEMBER_BOTTOM_BAR_HEIGHT, PanelNavItem } from '../../../theme.js';
+import { MEMBER_BOTTOM_BAR_HEIGHT } from '../../../theme.js';
 
 export type ShellLinkProps = {
   component?: ElementType;
@@ -13,7 +13,21 @@ export type ShellLinkProps = {
 
 export type ShellVariant = 'drawer' | 'sheet';
 
-export const NavRow = styled(PanelNavItem)<ShellLinkProps>({});
+export const NavRow = styled(ListItemButton)<ShellLinkProps>(({ theme }) => ({
+  borderRadius: theme.shape.borderRadius,
+  marginBottom: 2,
+  paddingTop: 8,
+  paddingBottom: 8,
+  color: theme.palette.text.secondary,
+  '& .MuiListItemIcon-root': { color: 'inherit', minWidth: 34 },
+  '&:hover': { backgroundColor: theme.palette.action.hover },
+  '&.Mui-selected': {
+    color: theme.palette.text.primary,
+    backgroundColor: theme.palette.action.selected,
+    '& .MuiListItemIcon-root': { color: theme.palette.text.primary },
+    '&:hover': { backgroundColor: theme.palette.action.hover },
+  },
+}));
 
 export const SubNavRow = styled(NavRow)({
   paddingLeft: 34,

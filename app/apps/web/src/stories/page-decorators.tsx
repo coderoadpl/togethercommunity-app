@@ -29,7 +29,7 @@ import { PanelLayout } from '../features/home/PanelLayout.js';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
 import { StudioChecklistPanel } from '../features/onboarding/index.js';
-import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelProposalsRoute, PanelRedirectsRoute, PanelSalesRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
+import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelCoursesRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelMembersRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelProposalsRoute, PanelRedirectsRoute, PanelSalesRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
 import { CampaignsPanel, CampaignCreatePage, CampaignDetailPage } from '../features/home/marketing/CampaignsPanel.js';
 import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
 import { DocumentsPanel } from '../features/home/marketing/DocumentsPanel.js';
@@ -95,12 +95,14 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
     ];
     const panel = createRoute({ getParentRoute: () => root, path: '/panel', component: PanelLayout });
     const panelRoutes = [
+      createRoute({ getParentRoute: () => panel, path: 'members', component: PanelMembersRoute }),
       createRoute({ getParentRoute: () => panel, path: 'members/$memberId', component: PanelMemberDetailRoute }),
       createRoute({ getParentRoute: () => panel, path: '/', component: PanelDashboard }),
       createRoute({ getParentRoute: () => panel, path: 'spaces', component: PanelSpacesRoute }),
       createRoute({ getParentRoute: () => panel, path: 'products', component: PanelProductsRoute }),
       createRoute({ getParentRoute: () => panel, path: 'products/$productId', component: PanelProductDetailRoute }),
       createRoute({ getParentRoute: () => panel, path: 'proposals', component: PanelProposalsRoute }),
+      createRoute({ getParentRoute: () => panel, path: 'courses', component: PanelCoursesRoute }),
       createRoute({ getParentRoute: () => panel, path: 'courses/$courseId', component: PanelCourseDetailRoute }),
       createRoute({ getParentRoute: () => panel, path: 'lessons/$lessonId', component: PanelLessonEditRoute }),
       createRoute({ getParentRoute: () => panel, path: 'sales', component: PanelSalesRoute }),

@@ -26,7 +26,7 @@ import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { ApiError } from '#core/client/index.js';
 
 import { DocumentTitleProvider } from '../../components/layout/document-title.js';
-import { useTenantBranding } from '../../branding.js';
+import { PAGE_WIDTH } from '../../components/layout/widths.js';
 import { BuildStamp } from '../../components/ui/BuildStamp.js';
 import { ColorSchemeSwitcher } from '../../components/ui/ColorSchemeSwitcher.js';
 import { ManageAccountIcon } from '../../components/ui/ManageAccountIcon.js';
@@ -43,7 +43,7 @@ import { loginPathWithReturnTo, pathWithSearch } from '../../lib/auth-return.js'
 import { forgetLoginIdentifier } from '../../lib/login-identifier.js';
 import { publicAssetUrl } from '../../theme-public-asset.js';
 import { deterministicHue } from '../../lib/hue.js';
-import { applyBranding } from '../../theme-branding.js';
+import { withAccentTokens } from '../../theme-branding.js';
 import { clearListLayoutCopies, useColorScheme } from '../../theme-mode.js';
 import {
   AppBarTitle,
@@ -145,7 +145,7 @@ const SectionNavigation = () => {
   })) : destinations;
   const primaryValue = section === 'marketingCampaigns' ? activeMarketingGroup[0]?.to ?? false : activeSubsection(pathname, destinations);
   const pending = summary.data?.pending ?? 0;
-  return <>
+  return <Box sx={{ maxWidth: PAGE_WIDTH.studio, mx: 'auto' }}>
     {destinations.length === 0 ? null : <Tabs aria-label={t.panel.sectionNavigation} value={primaryValue} variant="scrollable" scrollButtons="auto">
       {primaryDestinations.map(({ id, label, to }) => <Tab key={id} component={Link} to={to} value={to} label={label} />)}
     </Tabs>}
@@ -158,7 +158,7 @@ const SectionNavigation = () => {
         {section === 'dashboard' && pending > 0 ? <NavCountBadge data-testid="proposals-pending-count">{pending}</NavCountBadge> : null}
         {section === 'dashboard' && pending > 0 ? <VisuallyHidden>{t.changeProposals.navBadge({ count: pending })}</VisuallyHidden> : null}
       </Button> : null}
-  </>;
+  </Box>;
 };
 
 const UserMenu = ({
@@ -509,13 +509,9 @@ export const PanelLayout = () => {
     else if (memberOnly) void navigate({ to: '/my' });
   }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
 
-  const branding = useTenantBranding();
   const theme = useMemo(
-    () => applyBranding(
-      createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio'),
-      branding,
-    ),
-    [tenant, branding, resolvedScheme],
+    () => withAccentTokens(createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio')),
+    [tenant, resolvedScheme],
   );
 
   if (me.isPending || unauthorized || noTenant || memberOnly) {

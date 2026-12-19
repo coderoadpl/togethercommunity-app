@@ -22,7 +22,6 @@ import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/rea
 import {
   isRedactedAuthEmailKind,
   type EmailDeliveryStatus,
-  type EmailSendPersonContext,
   type EmailSendProjection,
   type EmailSendStatus,
   type TransactionalEmailTransport,
@@ -36,28 +35,10 @@ import { PanelBackLink } from '../PanelBackLink.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { EllipsisTableCell, ResponsiveTableContainer } from '../../../theme.js';
 import { EmailEventTimeline } from '../email/index.js';
+import { isSendStatus } from './marketing-search.js';
 import { deliveryStatusColor, deliveryStatusLabel, reasonLabel, sendKindLabel, sendStatusColor, sendStatusLabel, sendSubjectLabel, sourceKindLabel } from './EmailSendSummary.js';
 
 const PAGE_SIZES = [10, 25, 50, 100];
-
-const isSendStatus = (value: string): value is EmailSendStatus =>
-  ['queued', 'pending', 'sending', 'sent', 'failed', 'skipped'].includes(value);
-
-export const validateSendsSearch = (search: Record<string, unknown>): { runId?: string; contactId?: string; status?: EmailSendStatus } => {
-  const runId = search['runId'];
-  const contactId = search['contactId'];
-  const status = search['status'];
-  return {
-    ...(typeof runId === 'string' && runId.trim() ? { runId: runId.trim() } : {}),
-    ...(typeof contactId === 'string' && contactId.trim() ? { contactId: contactId.trim() } : {}),
-    ...(typeof status === 'string' && isSendStatus(status) ? { status } : {}),
-  };
-};
-
-export const validateSendDetailSearch = ({ contactId, memberId }: Record<string, unknown>): EmailSendPersonContext => ({
-  ...(contactId === undefined ? {} : { contactId: typeof contactId === 'string' ? contactId : '' }),
-  ...(memberId === undefined ? {} : { memberId: typeof memberId === 'string' ? memberId : '' }),
-});
 
 const isDeliveryStatus = (value: string): value is EmailDeliveryStatus =>
   value === 'delivered' || value === 'bounced' || value === 'complained';

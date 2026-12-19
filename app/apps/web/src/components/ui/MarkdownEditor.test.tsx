@@ -1,12 +1,13 @@
 import { Editor } from '@tiptap/react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createRef, useImperativeHandle, useState } from 'react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/index.js';
-import { MarkdownEditor } from './MarkdownEditor.js';
+import { ErrorBoundary } from './ErrorBoundary.js';
+import { MarkdownEditor, type MarkdownEditorHandle, type MarkdownEditorProps } from './MarkdownEditor.js';
 
 const ControlledEditor = ({
   initialValue = '',
@@ -452,5 +453,133 @@ describe('MarkdownEditor', () => {
     expect(latest).not.toContain('javascript:');
     expect(latest).not.toContain('http://example.com/unsafe.png');
     expect(latest).not.toContain('<script');
+  });
+});
+
+describe('MarkdownEditor ref', () => {
+  it('forwards the editor handle through the lazy boundary', () => {
+    const ref = createRef<MarkdownEditorHandle>();
+    render(
+      <LanguageProvider>
+        <MarkdownEditor
+          ref={ref}
+          value={'| Plan | Price |\n| --- | --- |\n| Studio | 49 |'}
+          onChange={vi.fn()}
+          testId="markdown-editor"
+          aria-label="Article body"
+        />
+      </LanguageProvider>,
+    );
+
+    act(() => ref.current?.focus());
+
+    expect(screen.getByTestId('markdown-editor-markdown')).toHaveFocus();
+  });
+});
+
+describe('MarkdownEditor loading', () => {
+  const CORE_MODULE = './MarkdownEditorCore.js';
+  const focusEditor = vi.fn();
+
+  const StubEditor = ({ ref, value }: MarkdownEditorProps) => {
+    useImperativeHandle(ref, () => ({ clear: () => undefined, focus: focusEditor }), []);
+    return <div data-testid="stub-editor">{value}</div>;
+  };
+
+  const importFreshEditor = async () => {
+    vi.resetModules();
+    const [{ MarkdownEditor: FreshEditor, preloadMarkdownEditor }, { LanguageProvider: FreshLanguageProvider }] = await Promise.all([
+      import('./MarkdownEditor.js'),
+      import('../../i18n/index.js'),
+    ]);
+    const editor = (ref?: MarkdownEditorProps['ref']) => (
+      <FreshLanguageProvider>
+        <FreshEditor value="Draft" onChange={vi.fn()} minRows={4} aria-label="Article body" {...(ref === undefined ? {} : { ref })} />
+      </FreshLanguageProvider>
+    );
+    return { preloadMarkdownEditor, editor };
+  };
+
+  afterEach(() => {
+    vi.doUnmock(CORE_MODULE);
+    vi.resetModules();
+    vi.restoreAllMocks();
+    focusEditor.mockClear();
+  });
+
+  it('renders without a loading state once the editor is preloaded', () => {
+    render(<ControlledEditor initialValue="Ready" />);
+
+    expect(screen.getByTestId('markdown-editor')).toBeInTheDocument();
+    expect(screen.queryByTestId('markdown-editor-loading')).not.toBeInTheDocument();
+  });
+
+  it('shows a placeholder until the editor chunk arrives, then the editor with its handle', async () => {
+    let deliverChunk: (module: { MarkdownEditor: typeof StubEditor }) => void = () => undefined;
+    const chunk = new Promise<{ MarkdownEditor: typeof StubEditor }>((resolve) => {
+      deliverChunk = resolve;
+    });
+    vi.doMock(CORE_MODULE, () => chunk);
+    const { editor } = await importFreshEditor();
+    const ref = createRef<MarkdownEditorHandle>();
+
+    render(editor(ref));
+
+    expect(screen.getByRole('status', { name: en.common.loading })).toHaveAttribute('data-testid', 'markdown-editor-loading');
+    expect(screen.queryByTestId('stub-editor')).not.toBeInTheDocument();
+
+    deliverChunk({ MarkdownEditor: StubEditor });
+
+    expect(await screen.findByTestId('stub-editor')).toHaveTextContent('Draft');
+    expect(screen.queryByTestId('markdown-editor-loading')).not.toBeInTheDocument();
+    ref.current?.focus();
+    expect(focusEditor).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders at once after an explicit preload', async () => {
+    vi.doMock(CORE_MODULE, () => ({ MarkdownEditor: StubEditor }));
+    const { preloadMarkdownEditor, editor } = await importFreshEditor();
+
+    await preloadMarkdownEditor();
+    render(editor());
+
+    expect(screen.getByTestId('stub-editor')).toBeInTheDocument();
+  });
+
+  it('offers a retry when the editor chunk fails to load and recovers on the next attempt', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    vi.doMock(CORE_MODULE, () => Promise.reject(new Error('Failed to fetch dynamically imported module')));
+    const { editor } = await importFreshEditor();
+
+    render(editor());
+
+    const failure = await screen.findByTestId('markdown-editor-load-error');
+    expect(failure).toHaveTextContent(en.markdownEditor.loadFailed);
+
+    vi.doMock(CORE_MODULE, () => ({ MarkdownEditor: StubEditor }));
+    await user.click(screen.getByRole('button', { name: en.common.retry }));
+
+    expect(await screen.findByTestId('stub-editor')).toBeInTheDocument();
+    expect(screen.queryByTestId('markdown-editor-load-error')).not.toBeInTheDocument();
+  });
+
+  it('leaves a failure inside the loaded editor to the surrounding error boundary', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const BrokenEditor = (): never => {
+      throw new Error('Editor crashed');
+    };
+    vi.doMock(CORE_MODULE, () => ({ MarkdownEditor: BrokenEditor }));
+    const { preloadMarkdownEditor, editor } = await importFreshEditor();
+    await preloadMarkdownEditor();
+
+    render(
+      <ErrorBoundary fallback={(error) => <p role="alert">{error instanceof Error ? error.message : ''}</p>}>
+        {editor()}
+      </ErrorBoundary>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Editor crashed');
+    expect(screen.queryByTestId('markdown-editor-load-error')).not.toBeInTheDocument();
   });
 });

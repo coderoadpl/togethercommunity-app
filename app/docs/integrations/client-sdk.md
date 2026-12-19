@@ -126,6 +126,10 @@ const { post } = await createPostMutation(api).mutationFn({
 await reactToPostMutation(api).mutationFn({ postId: post.id, emoji: '👍' });
 ```
 
+`spaceFeedPagesQuery(api, spaceId)` describes the same feed as cursor pages for
+`fetchInfiniteQuery` or `useInfiniteQuery`; each page carries the cursor of the
+next one in `feed.nextCursor`.
+
 ## Notifications
 
 Direct calls support unread polling, listing, and read acknowledgements:

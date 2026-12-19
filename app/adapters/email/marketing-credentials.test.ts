@@ -91,13 +91,23 @@ describe('marketing SES credentials', () => {
       'ses.secretAccessKey': ok('org-secret'),
       'ses.region': ok('eu-central-1'),
     };
-    const openBundle: EmailTransportBundle = { source: 'organization', settings, secrets, claimedSenderIdentities: [] };
+    const openBundle: EmailTransportBundle = {
+      source: 'organization',
+      settings,
+      secrets,
+      claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['studio.example.test'],
+    };
     const claimedBundle: EmailTransportBundle = { ...openBundle, claimedSenderIdentities: ['studio.example.test'] };
+    const unownedBundle: EmailTransportBundle = { ...openBundle, verifiedWorkspaceDomains: [] };
 
     const openResolver = createMarketingSesCredentialResolver({ read: async () => openBundle, status: async () => emailTransportStatus(openBundle) });
     expect(await openResolver.resolve('tenant-1')).toEqual(ok({ accessKeyId: 'AKIAORG', secretAccessKey: 'org-secret', region: 'eu-central-1' }));
 
     const claimedResolver = createMarketingSesCredentialResolver({ read: async () => claimedBundle, status: async () => emailTransportStatus(claimedBundle) });
     expect(await claimedResolver.resolve('tenant-1')).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
+
+    const unownedResolver = createMarketingSesCredentialResolver({ read: async () => unownedBundle, status: async () => emailTransportStatus(unownedBundle) });
+    expect(await unownedResolver.resolve('tenant-1')).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
   });
 });

@@ -302,6 +302,7 @@ const deps = (input: {
         settings: null,
         organizationSecrets: {},
         claimedSenderIdentities: [],
+        verifiedWorkspaceDomains: [],
       }),
       readInOrganization: async () => null,
       change: async () => ({ status: 'unchanged' }),

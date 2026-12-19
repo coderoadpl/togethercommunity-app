@@ -2116,6 +2116,7 @@ describe('marketing e-mail use-case integration', () => {
         'ses.region': ok('eu-central-1'),
       },
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['example.test'],
       sesStateFingerprint: fingerprint,
     });
     const result = await enqueueMessages(ctx, [{

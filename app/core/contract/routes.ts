@@ -30,7 +30,7 @@ export const adoptStripeSubscriptionRequestSchema = adoptStripeSubscriptionInput
 import { MARKETING_SIGNUP_ROUTES } from './marketing-signup-forms.js';
 import { contactCampaignAudienceInputSchema, contactAudiencePreviewSchema } from '#core/domain/marketing-audience.js';
 import { marketingSnsReceiptSchema } from '#core/domain/marketing-sns-inbox.js';
-import { marketingBodyTextSchema, marketingReplyToSchema } from '#core/domain/index.js';
+import { isValidSenderFromName, marketingBodyTextSchema, marketingReplyToSchema } from '#core/domain/index.js';
 import { MARKETING_CONTACT_ROUTES } from './marketing-contacts.js';
 import { z } from 'zod';
 import { instanceDescriptionSchema } from '#core/domain/index.js';
@@ -1953,7 +1953,7 @@ export const marketingReputationOutputSchema = emailReputationSchema;
 export const marketingSesSettingsUpdateInputSchema = z.object({
   replyTo: marketingReplyToSchema.nullable().optional(),
   fromAddress: z.string().email(),
-  fromName: z.string().trim().min(1),
+  fromName: z.string().refine(isValidSenderFromName, 'Invalid sender display name').transform((value) => value.trim()),
   identity: z.string().trim().min(1),
   configurationSet: z.string().trim().min(1).nullable(),
   snsTopicArn: z.string().trim().min(1).nullable(),

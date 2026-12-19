@@ -14,6 +14,7 @@ import {
   type TenantSesSettings,
 } from '#core/domain/index.js';
 
+import type { Ctx } from '../context.js';
 import type { SecretCrypto, SesAccountIdentity, TenantSecretRepository } from '../ports.js';
 import { updateTenantSesMarketingSettings } from './marketing-management.js';
 import { setTenantSecret } from './tenant-secrets.js';
@@ -1042,6 +1043,7 @@ describe('SES onboarding wizard', () => {
         'ses.region': ok('eu-central-1'),
       },
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['tenant.test'],
     };
     const result = await listSesIdentities(ctx, {
       ...base,
@@ -1263,6 +1265,7 @@ describe('SES onboarding wizard', () => {
         'ses.region': ok('eu-central-1'),
       },
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['tenant.test'],
       sesStateFingerprint: fingerprint,
     });
     vi.spyOn(controlPlane, 'readIdentity').mockImplementation(async () => {
@@ -1270,8 +1273,24 @@ describe('SES onboarding wizard', () => {
       source = 'workspace';
       return ok({ verified: true, dkimVerified: true, records: [] });
     });
+    const orgAccess = {
+      workspaceEmailSources: {
+        read: async () => ({
+          organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: false },
+          source,
+          settings: await repository.findByTenant('tenant-1'),
+          organizationSecrets: {},
+          claimedSenderIdentities: [],
+          verifiedWorkspaceDomains: ['tenant.test'],
+        }),
+      },
+      organizationMembers: {
+        find: async () => ({ id: 'm-1', organizationId: 'org-1', userId: ctx.identity.userId, role: 'owner' as const, createdAt: NOW, createdByUserId: 'op' }),
+      },
+    };
     const result = await pollSesOnboarding(ctx, {
       ...deps(repository, controlPlane),
+      organizationSenderAccess: orgAccess,
       emailTransport: {
         read: currentBundle,
         status: async () => emailTransportStatus(await currentBundle()),
@@ -1298,14 +1317,31 @@ describe('SES onboarding wizard', () => {
         'ses.region': ok('eu-central-1'),
       },
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['tenant.test'],
       sesStateFingerprint: fingerprint,
     });
     vi.spyOn(controlPlane, 'ensureConfigurationSet').mockImplementation(async (_credentials, name) => {
       fingerprint = 'fp-rotated';
       return ok({ name });
     });
+    const orgAccess = {
+      workspaceEmailSources: {
+        read: async () => ({
+          organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: false },
+          source: 'organization' as const,
+          settings: await repository.findByTenant('tenant-1'),
+          organizationSecrets: {},
+          claimedSenderIdentities: [],
+          verifiedWorkspaceDomains: ['tenant.test'],
+        }),
+      },
+      organizationMembers: {
+        find: async () => ({ id: 'm-1', organizationId: 'org-1', userId: ctx.identity.userId, role: 'owner' as const, createdAt: NOW, createdByUserId: 'op' }),
+      },
+    };
     const provisioned = await provisionSesInfrastructure(ctx, {
       ...deps(repository, controlPlane),
+      organizationSenderAccess: orgAccess,
       emailTransport: {
         read: currentBundle,
         status: async () => emailTransportStatus(await currentBundle()),
@@ -1329,5 +1365,118 @@ describe('SES onboarding wizard', () => {
     });
     expect(resubscribed).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
     expect((await repository.findByTenant('tenant-1'))?.snsSubscriptionEndpoint).toBe(LEGACY_WEBHOOK_URL);
+  });
+
+  it('requires verified organization ownership via authorizeOrganization for inherited AWS control-plane operations', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings({
+      configurationSet: 'together-tenant-1',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
+    })]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    controlPlane.identityVerified = true;
+    const startDomain = vi.spyOn(controlPlane, 'startDomainIdentity');
+    const ensureConfig = vi.spyOn(controlPlane, 'ensureConfigurationSet');
+    const readIdentity = vi.spyOn(controlPlane, 'readIdentity');
+    const sendSimulator = vi.spyOn(controlPlane, 'sendSimulator');
+    let orgSuspended = false;
+    let roleByUser: Record<string, 'owner' | 'admin'> = { [ctx.identity.userId]: 'owner', 'org-admin': 'admin' };
+    const currentBundle = async (): Promise<EmailTransportBundle> => ({
+      source: 'organization',
+      settings: await repository.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['tenant.test'],
+    });
+    const orgDeps = {
+      ...deps(repository, controlPlane),
+      emailTransport: {
+        read: currentBundle,
+        status: async () => emailTransportStatus(await currentBundle()),
+      },
+      organizationSenderAccess: {
+        workspaceEmailSources: {
+          read: async () => ({
+            organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: orgSuspended },
+            source: 'organization' as const,
+            settings: await repository.findByTenant('tenant-1'),
+            organizationSecrets: {},
+            claimedSenderIdentities: [],
+            verifiedWorkspaceDomains: ['tenant.test'],
+          }),
+        },
+        organizationMembers: {
+          find: async (_organizationId: string, userId: string) => {
+            const role = roleByUser[userId];
+            return role === undefined ? null : { id: `m-${userId}`, organizationId: 'org-1', userId, role, createdAt: NOW, createdByUserId: 'op' };
+          },
+        },
+      },
+    };
+    const operations = [
+      (actor: Ctx) => startSesIdentityVerification(actor, { kind: 'domain' }, orgDeps),
+      (actor: Ctx) => provisionSesInfrastructure(actor, orgDeps),
+      (actor: Ctx) => pollSesOnboarding(actor, orgDeps),
+      (actor: Ctx) => sendSesSimulatorTest(actor, orgDeps),
+    ];
+    const refusedActors: ReadonlyArray<readonly [string, Ctx, string]> = [
+      ['workspace owner outside organization', { ...ctx, identity: { ...ctx.identity, userId: 'ws-owner-only', staffRole: 'owner' } }, 'forbidden'],
+      ['workspace admin outside organization', { ...ctx, identity: { ...ctx.identity, userId: 'ws-admin-only', staffRole: 'admin' } }, 'forbidden'],
+      ['organization admin', { ...ctx, identity: { ...ctx.identity, userId: 'org-admin', staffRole: 'admin' } }, 'forbidden'],
+      ['unverified organization owner', { ...ctx, identity: { ...ctx.identity, emailVerified: false } }, 'forbidden'],
+      ['impersonated organization owner', {
+        ...ctx,
+        impersonation: {
+          sessionId: 'imp-1',
+          actorUserId: ctx.identity.userId,
+          actorEmail: 'owner@tenant.test',
+          actorStaffRole: 'owner',
+          subjectMemberId: 'member-1',
+          tenantId: 'tenant-1',
+          startedAt: NOW,
+          expiresAt: NOW,
+        },
+      }, 'impersonation_read_only'],
+      ['machine key actor', { ...ctx, machineActor: { kind: 'shop_management_key', apiKeyId: 'key-1', mode: 'direct' } }, 'forbidden'],
+    ];
+    for (const [label, actor, code] of refusedActors) {
+      for (const run of operations) {
+        expect(await run(actor), label).toMatchObject({ ok: false, error: { code } });
+      }
+    }
+    orgSuspended = true;
+    for (const run of operations) {
+      expect(await run(ctx), 'suspended organization').toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    }
+    expect(startDomain).not.toHaveBeenCalled();
+    expect(ensureConfig).not.toHaveBeenCalled();
+    expect(readIdentity).not.toHaveBeenCalled();
+    expect(sendSimulator).not.toHaveBeenCalled();
+
+    orgSuspended = false;
+    roleByUser = { [ctx.identity.userId]: 'owner' };
+    for (const run of operations) {
+      expect((await run(ctx)).ok).toBe(true);
+    }
+  });
+
+  it('sanitizes raw AWS account IDs and ARNs before persisting identityCheckError', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings()]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    vi.spyOn(controlPlane, 'readIdentity').mockResolvedValue(
+      err(integrationUnavailable('Could not read identity. AWS: User arn:aws:iam::123456789012:user/org-mailer denied')),
+    );
+    const updated = await refreshTenantSesIdentityStatus('tenant-1', settings(), {
+      settings: repository,
+      credentials: deps(repository, controlPlane).credentials,
+      controlPlane,
+      clock: { nowIso: () => NOW },
+    });
+    expect(updated.identityCheckError).toBe('SES provider request failed');
+    expect(updated.identityCheckError).not.toContain('123456789012');
+    expect(updated.identityCheckError).not.toContain('arn:aws:');
   });
 });

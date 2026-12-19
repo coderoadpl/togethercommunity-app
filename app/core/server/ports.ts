@@ -3402,6 +3402,7 @@ export interface EmailTransportSnapshot {
   settings: TenantSesSettings | null;
   secrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
   claimedSenderIdentities: string[];
+  verifiedWorkspaceDomains: string[];
   sesStateFingerprint?: string;
 }
 
@@ -3484,6 +3485,7 @@ export interface WorkspaceEmailSourceSnapshot {
   settings: TenantSesSettings | null;
   organizationSecrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
   claimedSenderIdentities: string[];
+  verifiedWorkspaceDomains: string[];
 }
 
 export type WorkspaceEmailSourceRefusal =

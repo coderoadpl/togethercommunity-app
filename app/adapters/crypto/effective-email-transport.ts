@@ -17,6 +17,7 @@ export const createEffectiveEmailTransport = (
       settings: snapshot.settings,
       secrets,
       claimedSenderIdentities: snapshot.claimedSenderIdentities,
+      verifiedWorkspaceDomains: snapshot.verifiedWorkspaceDomains,
       ...(snapshot.sesStateFingerprint === undefined ? {} : { sesStateFingerprint: snapshot.sesStateFingerprint }),
     };
   };

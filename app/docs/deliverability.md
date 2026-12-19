@@ -96,32 +96,45 @@ inventory, not shared credentials.
 
 ### Organization e-mail source
 
-Several workspaces of one organization can send through the organization's SES, SMTP
-or Resend credentials. An organization owner switches a linked workspace with
-`org workspace email-source set` and a direct workspace owner takes it back with
-`tenant email-source set` (see [CLI](cli.md#e-mail-source-of-a-linked-workspace)).
-Each switch writes a `config_source.changed` audit event, with group
-`email_transport`, to both the organization and the workspace log.
+`email_transport` inheritance currently activates organization AWS SES only;
+shared organization SMTP and Resend activation remains disabled pending its own
+rollout and is withheld whenever a workspace inherits `email_transport`. An
+organization owner with a verified e-mail address switches a linked workspace
+with `org workspace email-source set`, and a direct workspace owner takes it
+back with `tenant email-source set` (see
+[CLI](cli.md#e-mail-source-of-a-linked-workspace)). Each switch writes a
+`config_source.changed` audit event, with group `email_transport`, to both the
+organization and the workspace log, and is refused with
+`email_delivery_in_progress` while a marketing campaign is running or a
+marketing outbox row is pending, dispatching or retrying.
 
-The sender stays per workspace. Each workspace keeps its own `fromName`,
-`fromAddress`, reply-to address and SES identity in its sender settings, and a switch to
-the organization is refused until the sender name and address are saved and the
-organization has a transport this workspace can use. Inherited SES adds three checks
-on every read, so a workspace cannot send as a sender it does not own through the
-shared AWS account:
+The sender stays per workspace. Each workspace keeps its own `fromName`
+(trimmed, 1 to 120 characters, no CR/LF, control characters, `<`, `>` or `@`),
+`fromAddress`, reply-to address and SES identity in its sender settings, and a
+switch to the organization is refused until the sender settings are valid and
+the organization has complete AWS SES credentials (`ses.accessKeyId`,
+`ses.secretAccessKey`, `ses.region`) this workspace can use. Inherited SES
+enforces four checks on every switch, sender write and runtime read, so a
+workspace cannot send as a sender it does not own through the shared AWS
+account:
 
 - the sender address must be the SES identity itself (an e-mail identity) or lie in
   the identity domain or one of its subdomains;
-- the identity must not overlap an identity already verified by another workspace of
-  the same organization that also inherits the transport (two e-mail identities
-  overlap only when equal; a domain overlaps its subdomains and addresses);
+- both the SES identity domain and the sender address domain must match or be a
+  subdomain of a verified custom domain owned by this workspace in
+  `tenant_domains`;
+- neither the SES identity nor the sender address domain may overlap the claimed
+  SES identity or sender address domain of any sibling workspace in the same
+  organization that inherits `email_transport` (whether already verified or
+  still pending);
 - the SES path sends only after the identity is verified, with DKIM, through the
   credentials in force.
 
-When a check fails, the organization SES credentials are reported as unusable for
-that workspace (`ses_not_configured`) and transactional mail continues with
-organization SMTP or Resend if configured, otherwise it fails closed. Workspace sources
-keep the earlier behaviour.
+When a check fails or the organization is suspended, the organization SES
+credentials are reported as unusable for that workspace (`ses_not_configured`),
+organization SMTP and Resend stay disabled, and transactional mail fails closed
+without falling back to dormant workspace credentials or the platform pool.
+Workspace sources keep the earlier behaviour.
 
 SES state that belongs to an AWS account (identity verification, configuration set,
 notification topic and subscription, webhook verification, sending quota, sandbox
@@ -130,9 +143,18 @@ changes the source. The platform then re-checks the identity with the new creden
 so a sender already verified in the organization account keeps transactional sending,
 and SES onboarding recreates the per-workspace configuration set and topic, whose
 names are derived from the workspace id and never shared. While a workspace inherits
-the transport, sender settings accept only those workspace-owned resource names, and
-the SES identity list shows only identities overlapping the workspace's own.
-Organization credential rotation is picked up by the scheduled identity check.
+the transport, changing protected sender or resource fields (`fromAddress`,
+`identity`, `configurationSet`, `snsTopicArn`) and running AWS control-plane
+mutating or simulator operations require `organization:config-source:write`
+through `authorizeOrganization` (active organization, verified organization
+owner, no impersonation, no machine key) and re-check organization ownership and
+the CAS SES state fingerprint in the transaction. Sender settings accept only
+workspace-owned resource names, the SES identity list shows only identities
+overlapping the workspace's own, stored provider check and repair errors are
+sanitized before persistence, deleting any organization `ses.*` secret is refused
+while a linked workspace inherits `email_transport`, and rotating an organization
+SES secret clears inherited verification until the scheduled or manual re-check
+completes.
 
 ## Marketing message bodies and replies
 

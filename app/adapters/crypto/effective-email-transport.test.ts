@@ -8,11 +8,16 @@ const crypto = createSecretCrypto(Buffer.alloc(32, 7).toString('base64'));
 const snapshot = (source: EmailTransportSnapshot['source']): EmailTransportSnapshot => ({
   source, settings: null, secrets: Object.fromEntries(EMAIL_TRANSPORT_KEYS.map((key) => [key, crypto.encrypt(`selected:${key}`)])),
   claimedSenderIdentities: [],
+  verifiedWorkspaceDomains: [],
 });
 
 describe('effective email transport', () => {
   it('reads one snapshot and decrypts every selected organization envelope, including SES', async () => {
-    const readEmailTransport = vi.fn(async () => ({ ...snapshot('organization'), claimedSenderIdentities: ['example.test'] }));
+    const readEmailTransport = vi.fn(async () => ({
+      ...snapshot('organization'),
+      claimedSenderIdentities: ['example.test'],
+      verifiedWorkspaceDomains: ['studio.example.test'],
+    }));
     const decrypt = vi.fn(crypto.decrypt);
     const transport = createEffectiveEmailTransport({ readEmailTransport }, { ...crypto, decrypt });
     const bundle = await transport.read('workspace-1');
@@ -22,6 +27,7 @@ describe('effective email transport', () => {
     expect(emailTransportSecret(bundle, 'smtp.password')).toEqual(ok('selected:smtp.password'));
     expect(emailTransportSecret(bundle, 'resend.apiKey')).toEqual(ok('selected:resend.apiKey'));
     expect(bundle.claimedSenderIdentities).toEqual(['example.test']);
+    expect(bundle.verifiedWorkspaceDomains).toEqual(['studio.example.test']);
     expect(await transport.status('workspace-1')).toMatchObject({ inheritedSesAvailable: true, credentialsConfigured: false });
   });
 

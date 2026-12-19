@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { emailTransportSesCredentials, emailTransportStatus, ok, tenantSesSettingsSchema, type EmailTransportBundle, type Identity, type TenantSesSettings } from '#core/domain/index.js';
+import { emailTransportSesCredentials, emailTransportStatus, err, integrationUnavailable, ok, tenantSesSettingsSchema, type EmailTransportBundle, type Identity, type TenantSesSettings } from '#core/domain/index.js';
 
 import type { Ctx, OrganizationCtx } from '../context.js';
 import type {
@@ -49,6 +49,7 @@ const harness = (snapshot: Partial<WorkspaceEmailSourceSnapshot> = {}, identityV
     settings: sender,
     organizationSecrets: organizationSes,
     claimedSenderIdentities: [],
+    verifiedWorkspaceDomains: ['studio.example.test'],
     ...snapshot,
   };
   let stored: TenantSesSettings | null = state.settings;
@@ -72,7 +73,13 @@ const harness = (snapshot: Partial<WorkspaceEmailSourceSnapshot> = {}, identityV
     const secrets: EmailTransportBundle['secrets'] = source === 'organization'
       ? Object.fromEntries(Object.entries(state.organizationSecrets).map(([key, envelope]) => [key, secretCrypto.decrypt(envelope)]))
       : {};
-    return { source, settings: stored, secrets, claimedSenderIdentities: state.claimedSenderIdentities };
+    return {
+      source,
+      settings: stored,
+      secrets,
+      claimedSenderIdentities: state.claimedSenderIdentities,
+      verifiedWorkspaceDomains: state.verifiedWorkspaceDomains,
+    };
   };
   const settings: TenantSesSettingsRepository = {
     findByTenant: async () => stored,
@@ -119,6 +126,7 @@ const switchInput = (source: 'organization' | 'workspace' = 'organization') => (
 describe('organization-side e-mail source switch', () => {
   it.each<[string, OrganizationCtx, string]>([
     ['an admin', octx('admin'), 'forbidden'],
+    ['an owner with an unverified e-mail', { ...octx('owner'), identity: { ...octx('owner').identity, emailVerified: false } }, 'forbidden'],
     ['an owner of another organization', octx('owner', 'active', 'org-2'), 'not_found'],
     ['an owner while the organization is suspended', octx('owner', 'suspended'), 'forbidden'],
     ['a non-member', { ...octx(), membership: null }, 'not_found'],
@@ -169,6 +177,8 @@ describe('organization-side e-mail source switch', () => {
     ['a suspended organization', { organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: true } }, 'forbidden', undefined],
     ['missing sender settings', { settings: null }, 'conflict', 'sender_settings_required'],
     ['a blank sender name', { settings: { ...sender, fromName: ' ' } }, 'conflict', 'sender_settings_required'],
+    ['an invalid sender display name with angle brackets', { settings: { ...sender, fromName: 'Studio <ceo@holding.example.test>' } }, 'conflict', 'sender_settings_required'],
+    ['an unowned sender domain', { verifiedWorkspaceDomains: [] }, 'conflict', 'organization_email_unconfigured'],
     ['incomplete organization SES keys', { organizationSecrets: { 'ses.accessKeyId': sealed('AKIAORGANIZATION'), 'ses.region': sealed('eu-central-1') } }, 'conflict', 'organization_email_unconfigured'],
     ['unreadable organization SES keys', { organizationSecrets: { ...organizationSes, 'ses.secretAccessKey': { ciphertext: 'broken', iv: 'iv', authTag: 'tag' } } }, 'conflict', 'organization_email_unconfigured'],
     ['a sender outside the verified identity', { settings: { ...sender, fromAddress: 'hello@other.example.test' } }, 'conflict', 'organization_email_unconfigured'],
@@ -180,16 +190,48 @@ describe('organization-side e-mail source switch', () => {
     expect(h.changes).toEqual([]);
   });
 
-  it('accepts organization SMTP for a workspace whose sender is not an SES identity', async () => {
-    const h = harness({
-      settings: { ...sender, fromAddress: 'hello@other.example.test' },
-      organizationSecrets: {
+  it('refuses switching with organization SMTP or Resend when organization SES is absent', async () => {
+    for (const organizationSecrets of [
+      {
         'smtp.host': sealed('relay.example.test'), 'smtp.port': sealed('587'), 'smtp.user': sealed('relay'),
         'smtp.password': sealed('relay-password'), 'smtp.secure': sealed('false'),
       },
-    });
-    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps))
-      .toMatchObject({ ok: true, value: { changed: true, transport: { smtpConfigured: true, credentialsConfigured: false, emailSendingConfigured: true } } });
+      { 'resend.apiKey': sealed('re_org_key') },
+    ]) {
+      const h = harness({ organizationSecrets });
+      expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps))
+        .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_email_unconfigured' } } });
+      expect(h.changes).toEqual([]);
+    }
+  });
+
+  it('propagates infrastructure rejections from recheckSesIdentity while recording provider Result errors cleanly', async () => {
+    const failing = harness();
+    if (failing.deps.sesIdentity !== undefined) {
+      failing.deps.sesIdentity = {
+        ...failing.deps.sesIdentity,
+        controlPlane: {
+          readIdentity: async () => {
+            throw new Error('database connection lost');
+          },
+        },
+      };
+    }
+    await expect(switchOrganizationWorkspaceEmailSource(octx(), switchInput(), failing.deps))
+      .rejects.toThrow('database connection lost');
+
+    const providerErr = harness();
+    if (providerErr.deps.sesIdentity !== undefined) {
+      providerErr.deps.sesIdentity = {
+        ...providerErr.deps.sesIdentity,
+        controlPlane: {
+          readIdentity: async () => err(integrationUnavailable('Could not read identity. AWS: AccessDenied arn:aws:iam::123456789012:user/org')),
+        },
+      };
+    }
+    const result = await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), providerErr.deps);
+    expect(result).toMatchObject({ ok: true, value: { changed: true, transport: { credentialsConfigured: true, emailSendingConfigured: false } } });
+    expect(providerErr.stored()?.identityCheckError).toBe('SES provider request failed');
   });
 
   it('confirms a source already in force without validating the organization again', async () => {
@@ -229,6 +271,7 @@ describe('organization-side e-mail source switch', () => {
         ? Object.fromEntries(Object.entries(organizationSes).map(([key, envelope]) => [key, secretCrypto.decrypt(envelope)]))
         : {},
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['studio.example.test'],
       sesStateFingerprint: fingerprint,
     });
     h.deps.emailTransport = {

@@ -10,10 +10,13 @@ import {
   emailTransportSesRegion,
   emailTransportSmtpSettings,
   emailTransportStatus,
+  isValidSenderFromName,
   organizationEmailTransportUsable,
   parseSnsTopicArn,
+  sanitizeSesProviderError,
   sesIdentitiesOverlap,
   sesSenderCoveredByIdentity,
+  sesSenderOwnedByWorkspace,
   sesTenantResourceName,
   sesTenantResourcesOwned,
   sesVerificationContextMatches,
@@ -27,7 +30,7 @@ const bundle = (source: EmailTransportBundle['source']): EmailTransportBundle =>
 const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', webhookToken: 'example-webhook-token-123456', identityVerifiedAt: null, identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
 
 describe('email transport bundle', () => {
-  it.each(['workspace', 'organization'] as const)('reports only usable inherited keys while preserving %s presence flags', (source) => {
+  it('withholds organization SMTP and Resend while preserving workspace presence flags', () => {
     const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
     for (const invalid of [
       { 'smtp.password': err(integrationUnavailable('Unreadable')) },
@@ -36,20 +39,20 @@ describe('email transport bundle', () => {
       ...['0', '65536', '1.5', 'invalid'].map((value) => ({ 'smtp.port': ok(value) })),
       { 'smtp.secure': ok('TRUE') }, { 'smtp.password': ok(' ') },
     ]) {
-      expect(emailTransportStatus({ source, settings, secrets: { ...smtp, ...invalid } }))
-        .toMatchObject({ smtpConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
+      expect(emailTransportStatus({ source: 'workspace', settings, secrets: { ...smtp, ...invalid } }))
+        .toMatchObject({ smtpConfigured: true, emailSendingConfigured: true });
+      expect(emailTransportStatus({ source: 'organization', settings, secrets: { ...smtp, ...invalid }, verifiedWorkspaceDomains: ['example.test'] }))
+        .toMatchObject({ smtpConfigured: false, emailSendingConfigured: false });
     }
-    expect(emailTransportStatus({ source, settings, secrets: smtp })).toMatchObject({ smtpConfigured: true, emailSendingConfigured: true });
-    for (const value of ['0x1d1', '5e2']) {
-      expect(emailTransportStatus({ source, settings, secrets: { ...smtp, 'smtp.port': ok(value) } }))
-        .toMatchObject({ smtpConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
-    }
-    for (const value of [err(integrationUnavailable('Unreadable')), ok(' ')]) {
-      expect(emailTransportStatus({ source, settings, secrets: { 'resend.apiKey': value } }))
-        .toMatchObject({ resendConfigured: source === 'workspace', emailSendingConfigured: source === 'workspace' });
-    }
-    expect(emailTransportStatus({ source, settings, secrets: {} })).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
-    expect(emailTransportStatus({ source, settings, secrets: { 'resend.apiKey': ok('example-key') } })).toMatchObject({ resendConfigured: true, emailSendingConfigured: true });
+    expect(emailTransportStatus({ source: 'workspace', settings, secrets: smtp })).toMatchObject({ smtpConfigured: true, emailSendingConfigured: true });
+    expect(emailTransportStatus({ source: 'organization', settings, secrets: smtp, verifiedWorkspaceDomains: ['example.test'] }))
+      .toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    expect(emailTransportSmtpSettings({ source: 'organization', settings, secrets: smtp, verifiedWorkspaceDomains: ['example.test'] })).toBeNull();
+    expect(emailTransportResendKey({ source: 'organization', settings, secrets: { 'resend.apiKey': ok('example-key') }, verifiedWorkspaceDomains: ['example.test'] })).toBeNull();
+    expect(emailTransportStatus({ source: 'organization', settings, secrets: { 'resend.apiKey': ok('example-key') }, verifiedWorkspaceDomains: ['example.test'] }))
+      .toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    expect(emailTransportStatus({ source: 'workspace', settings, secrets: {} })).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    expect(emailTransportStatus({ source: 'workspace', settings, secrets: { 'resend.apiKey': ok('example-key') } })).toMatchObject({ resendConfigured: true, emailSendingConfigured: true });
   });
 
   it('keeps every local credential result without normalizing values', () => {
@@ -64,17 +67,28 @@ describe('email transport bundle', () => {
     expect(emailTransportStatus(inherited)).toMatchObject({ source: 'organization', inheritedSesAvailable: true, credentialsConfigured: false, emailSendingConfigured: false });
   });
 
-  it('lets inherited SES send only for a verified, covered and unclaimed workspace sender', () => {
+  it('lets inherited SES send only for a verified, owned, covered and unclaimed workspace sender', () => {
     const ses = { 'ses.accessKeyId': ok('access'), 'ses.secretAccessKey': ok('secret'), 'ses.region': ok('eu-central-1') };
     const verified = { ...settings, identityVerifiedAt: '2026-12-01T10:00:00.000Z' };
-    const inherited: EmailTransportBundle = { source: 'organization', settings: verified, secrets: ses, claimedSenderIdentities: [] };
+    const inherited: EmailTransportBundle = {
+      source: 'organization',
+      settings: verified,
+      secrets: ses,
+      claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['example.test'],
+    };
     expect(emailTransportSesCredentials(inherited)).toEqual(ok({ accessKeyId: 'access', secretAccessKey: 'secret', region: 'eu-central-1' }));
     expect(emailTransportStatus(inherited)).toMatchObject({ inheritedSesAvailable: true, credentialsConfigured: true, emailSendingConfigured: true });
     expect(emailTransportStatus({ ...inherited, settings })).toMatchObject({ credentialsConfigured: true, emailSendingConfigured: false });
     for (const blocked of [
+      { ...inherited, verifiedWorkspaceDomains: [] },
+      { ...inherited, verifiedWorkspaceDomains: ['other.example.test'] },
+      { ...inherited, verifiedWorkspaceDomains: ['sub.example.test'] },
       { ...inherited, claimedSenderIdentities: ['example.test'] },
       { ...inherited, claimedSenderIdentities: ['news@example.test'] },
       { ...inherited, claimedSenderIdentities: ['mail.example.test'] },
+      { ...inherited, settings: { ...verified, fromName: 'Example <ceo@holding.example.test>' } },
+      { ...inherited, settings: { ...verified, fromName: 'Example\r\nBcc: evil@example.test' } },
       { ...inherited, settings: { ...verified, fromAddress: 'sender@other.example' } },
       { ...inherited, settings: { ...verified, identity: 'news@example.test' } },
       { ...inherited, secrets: { ...ses, 'ses.region': ok(' ') } },
@@ -85,8 +99,41 @@ describe('email transport bundle', () => {
     }
     expect(emailTransportSesCredentials({ ...inherited, claimedSenderIdentities: ['other.example', 'news@elsewhere.example'] }).ok).toBe(true);
     expect(emailTransportSesCredentials({ ...inherited, settings: { ...verified, fromAddress: 'sender@mail.example.test' } }).ok).toBe(true);
-    expect(emailTransportSesCredentials({ ...inherited, source: 'workspace', claimedSenderIdentities: ['example.test'] }).ok).toBe(true);
+    expect(emailTransportSesCredentials({ ...inherited, settings: { ...verified, identity: 'mail.example.test', fromAddress: 'sender@mail.example.test' } }).ok).toBe(true);
+    expect(emailTransportSesCredentials({ ...inherited, source: 'workspace', claimedSenderIdentities: ['example.test'], verifiedWorkspaceDomains: [] }).ok).toBe(true);
     expect(emailTransportSesCredentials({ ...inherited, secrets: {} })).toEqual(err(appError('ses_not_configured', 'Tenant SES access key is not configured')));
+  });
+
+  it('validates sender display names, workspace domain ownership and sanitized provider errors', () => {
+    expect(isValidSenderFromName('Acme Studio')).toBe(true);
+    expect(isValidSenderFromName('  Acme Studio  ')).toBe(true);
+    expect(isValidSenderFromName('A'.repeat(120))).toBe(true);
+    for (const invalid of [
+      '',
+      '   ',
+      'A'.repeat(121),
+      'Acme\r\nBcc: other@example.test',
+      'Acme\nStudio',
+      'Acme\tStudio',
+      'Acme\u0000Studio',
+      'Acme\u007FStudio',
+      'Acme <sender@example.test>',
+      'Acme > Studio',
+      'ceo@holding.example.test',
+    ]) {
+      expect(isValidSenderFromName(invalid), invalid).toBe(false);
+    }
+    expect(sesSenderOwnedByWorkspace({ identity: 'studio.example.test', fromAddress: 'news@studio.example.test' }, ['studio.example.test'])).toBe(true);
+    expect(sesSenderOwnedByWorkspace({ identity: 'mail.studio.example.test', fromAddress: 'news@mail.studio.example.test' }, ['studio.example.test'])).toBe(true);
+    expect(sesSenderOwnedByWorkspace({ identity: 'example.test', fromAddress: 'news@studio.example.test' }, ['studio.example.test'])).toBe(false);
+    expect(sesSenderOwnedByWorkspace({ identity: 'studio.example.test', fromAddress: 'news@studio.example.test' }, [])).toBe(false);
+    expect(sanitizeSesProviderError('SES identity lookup failed')).toBe('SES identity lookup failed');
+    expect(sanitizeSesProviderError('Could not read identity. AWS: AccessDenied: arn:aws:iam::123456789012:user/org-ses')).toBe('SES provider request failed');
+    expect(sanitizeSesProviderError('Account 123456789012 failed')).toBe('SES provider request failed');
+    expect(sanitizeSesProviderError('Transactional SES configuration requires repair: AccessDenied for arn:aws:sns:eu-central-1:123456789012:together-t1'))
+      .toBe('Transactional SES configuration requires repair: Provider request failed');
+    expect(sanitizeSesProviderError('Transactional SES configuration requires repair: SES event destination could not be created'))
+      .toBe('Transactional SES configuration requires repair: SES event destination could not be created');
   });
 
   it('separates email identities while overlapping domain identities', () => {
@@ -101,52 +148,49 @@ describe('email transport bundle', () => {
     expect(sesSenderCoveredByIdentity({ fromAddress: 'example.test', identity: 'example.test' })).toBe(false);
   });
 
-  it('requires an organization source with a transport this workspace can use', () => {
+  it('requires an organization source with usable organization AWS SES and refuses SMTP or Resend alone', () => {
+    const ses = { 'ses.accessKeyId': ok('AKIAORG'), 'ses.secretAccessKey': ok('org-secret'), 'ses.region': ok('eu-central-1') };
     const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
-    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: smtp })).toBe(true);
-    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: { 'resend.apiKey': ok('example-key') } })).toBe(true);
-    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: {} })).toBe(false);
-    expect(organizationEmailTransportUsable({ source: 'organization', settings: null, secrets: smtp })).toBe(false);
-    expect(organizationEmailTransportUsable({ source: 'workspace', settings, secrets: smtp })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: ses, verifiedWorkspaceDomains: ['example.test'] })).toBe(true);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: ses, verifiedWorkspaceDomains: [] })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: smtp, verifiedWorkspaceDomains: ['example.test'] })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: { 'resend.apiKey': ok('example-key') }, verifiedWorkspaceDomains: ['example.test'] })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings, secrets: {}, verifiedWorkspaceDomains: ['example.test'] })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'organization', settings: null, secrets: ses, verifiedWorkspaceDomains: ['example.test'] })).toBe(false);
+    expect(organizationEmailTransportUsable({ source: 'workspace', settings, secrets: ses, verifiedWorkspaceDomains: ['example.test'] })).toBe(false);
   });
 
-  it('blocks inherited SMTP and Resend when a sibling workspace claimed the sender identity', () => {
+  it('always withholds inherited SMTP and Resend under an organization source while keeping workspace SMTP and Resend working', () => {
     const smtp = { 'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true') };
     const secrets = { ...smtp, 'resend.apiKey': ok('re_org_key') };
-    const base: EmailTransportBundle = {
+    const orgBundle: EmailTransportBundle = {
       source: 'organization',
-      settings: { ...settings, fromAddress: 'sender@example.test', identity: 'unrelated.example' },
+      settings,
       secrets,
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['example.test'],
     };
-    expect(emailTransportSmtpSettings(base)).not.toBeNull();
-    expect(emailTransportResendKey(base)).toBe('re_org_key');
-    for (const blocked of [
-      { ...base, claimedSenderIdentities: ['example.test'] },
-      { ...base, claimedSenderIdentities: ['sender@example.test'] },
-      { ...base, settings: { ...settings, fromAddress: 'sender@mail.example.test', identity: 'unrelated.example' }, claimedSenderIdentities: ['example.test'] },
-    ]) {
-      expect(emailTransportSmtpSettings(blocked)).toBeNull();
-      expect(emailTransportResendKey(blocked)).toBeNull();
-      expect(emailTransportStatus(blocked)).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
-    }
-    for (const allowed of [
-      { ...base, claimedSenderIdentities: ['other.example'] },
-      { ...base, claimedSenderIdentities: ['other@example.test'] },
-      { ...base, source: 'workspace' as const, claimedSenderIdentities: ['example.test'] },
-    ]) {
-      expect(emailTransportSmtpSettings(allowed)).not.toBeNull();
-      expect(emailTransportResendKey(allowed)).toBe('re_org_key');
-    }
+    expect(emailTransportSmtpSettings(orgBundle)).toBeNull();
+    expect(emailTransportResendKey(orgBundle)).toBeNull();
+    expect(emailTransportStatus(orgBundle)).toMatchObject({ smtpConfigured: false, resendConfigured: false, emailSendingConfigured: false });
+    const workspaceBundle: EmailTransportBundle = {
+      ...orgBundle,
+      source: 'workspace',
+      claimedSenderIdentities: ['example.test'],
+      verifiedWorkspaceDomains: [],
+    };
+    expect(emailTransportSmtpSettings(workspaceBundle)).not.toBeNull();
+    expect(emailTransportResendKey(workspaceBundle)).toBe('re_org_key');
   });
 
-  it('matches SES verification context only while source, fingerprint, credentials and sender stay intact', () => {
+  it('matches SES verification context only while source, fingerprint, credentials, domain ownership and sender stay intact', () => {
     const ses = { 'ses.accessKeyId': ok('access'), 'ses.secretAccessKey': ok('secret'), 'ses.region': ok('eu-central-1') };
     const before: EmailTransportBundle = {
       source: 'organization',
       settings,
       secrets: ses,
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['example.test'],
       sesStateFingerprint: 'fp-1',
     };
     expect(sesVerificationContextMatches(before, { ...before })).toBe(true);
@@ -156,6 +200,7 @@ describe('email transport bundle', () => {
     expect(sesVerificationContextMatches(before, { ...before, settings: { ...settings, identity: 'other.example' } })).toBe(false);
     expect(sesVerificationContextMatches(before, { ...before, settings: { ...settings, fromAddress: 'other@example.test' } })).toBe(false);
     expect(sesVerificationContextMatches(before, { ...before, claimedSenderIdentities: ['example.test'] })).toBe(false);
+    expect(sesVerificationContextMatches(before, { ...before, verifiedWorkspaceDomains: [] })).toBe(false);
   });
 
   it('accepts only the SES resources named for the workspace', () => {

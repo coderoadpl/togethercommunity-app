@@ -1,4 +1,11 @@
-import { selectTenantEmailTransport, emailTransportSmtpSettings, emailTransportResendKey, transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
+import {
+  emailTransportResendKey,
+  emailTransportSmtpSettings,
+  sanitizeSesProviderError,
+  selectTenantEmailTransport,
+  transactionalSesConfigurationSetName,
+  TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
+} from '#core/domain/index.js';
 import type {
   EmailIntegrationTransportResolver,
   EmailPort,
@@ -60,7 +67,12 @@ export const createTenantSesTransactionalResolver = (
           infrastructure.logger.warn(`[transactional-ses] missing configuration tenant=${tenantId} repair=${repaired.ok ? 'ready' : repaired.error.code} retry=outbox`);
           if (!repaired.ok) {
             const current = await transport.read(tenantId);
-            if (current.settings !== null) await settings.upsert(tenantId, { ...current.settings, identityCheckError: repaired.error.message });
+            if (current.settings !== null) {
+              await settings.upsert(tenantId, {
+                ...current.settings,
+                identityCheckError: sanitizeSesProviderError(repaired.error.message),
+              });
+            }
           }
         },
       },

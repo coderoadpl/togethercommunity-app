@@ -318,10 +318,15 @@ describe('transactional e-mail transport resolvers', () => {
 
   it.each(['workspace', 'organization'] as const)('chooses the first real transport with multiple usable %s transports', async (source) => {
     const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
-    const bundle: EmailTransportBundle = { source, settings, secrets: {
-      'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
-      'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'), 'resend.apiKey': ok('example-resend-key'),
-    } };
+    const bundle: EmailTransportBundle = {
+      source,
+      settings,
+      verifiedWorkspaceDomains: ['example.test'],
+      secrets: {
+        'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
+        'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'), 'resend.apiKey': ok('example-resend-key'),
+      },
+    };
     const transport = { ...workspaceEmailTransport(), read: vi.fn(async () => bundle) };
     const email = { send: async () => ok({ messageId: 'message-1' }), healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
     const ses = vi.fn(() => email);
@@ -345,6 +350,7 @@ describe('transactional e-mail transport resolvers', () => {
       source: 'organization',
       settings,
       claimedSenderIdentities: ['example.test'],
+      verifiedWorkspaceDomains: ['example.test'],
       secrets: {
         'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
         'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),
@@ -368,32 +374,97 @@ describe('transactional e-mail transport resolvers', () => {
     expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
   });
 
-  it('falls through from unverified organization SES to organization SMTP when the sender is unclaimed', async () => {
+  it('withholds organization SMTP and Resend when organization SES is unverified or sender domain is unowned', async () => {
     const settings = tenantSesSettingsSchema.parse({ tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'sender@example.test', identity: 'example.test', identityVerifiedAt: null, webhookToken: 'example-webhook-token-123456', identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null });
-    const bundle: EmailTransportBundle = {
-      source: 'organization',
-      settings,
-      claimedSenderIdentities: ['other.example'],
-      secrets: {
-        'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
-        'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),
+    for (const bundle of [
+      {
+        source: 'organization' as const,
+        settings,
+        claimedSenderIdentities: ['other.example'],
+        verifiedWorkspaceDomains: ['example.test'],
+        secrets: {
+          'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
+          'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),
+          'resend.apiKey': ok('re_org_key'),
+        },
       },
+      {
+        source: 'organization' as const,
+        settings: { ...settings, identityVerifiedAt: '2026-07-22T00:00:00.000Z' },
+        claimedSenderIdentities: [],
+        verifiedWorkspaceDomains: [],
+        secrets: {
+          'ses.accessKeyId': ok('example-key'), 'ses.secretAccessKey': ok('example-secret'), 'ses.region': ok('eu-central-1'),
+          'smtp.host': ok('relay.example.test'), 'smtp.port': ok('465'), 'smtp.user': ok('example'), 'smtp.password': ok('example-password'), 'smtp.secure': ok('true'),
+          'resend.apiKey': ok('re_org_key'),
+        },
+      },
+    ]) {
+      const transport = { ...workspaceEmailTransport(), read: vi.fn(async () => bundle) };
+      const email = { send: async () => ok({ messageId: 'message-1' }), healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
+      const ses = vi.fn(() => email);
+      const smtp = vi.fn(() => email);
+      const resend = vi.fn(() => email);
+      const repository = { findByTenant: async () => bundle.settings, findByWebhookToken: async () => bundle.settings, upsert: async () => bundle.settings };
+      const resolver = createEmailIntegrationTransportResolver({
+        ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
+        smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
+      }, transport);
+      expect(await resolver.resolveFirst('tenant-1')).toEqual({ outcome: 'blocked' });
+      expect(ses).not.toHaveBeenCalled();
+      expect(smtp).not.toHaveBeenCalled();
+      expect(resend).not.toHaveBeenCalled();
+      expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    }
+  });
+
+  it('sanitizes raw AWS account IDs and ARNs when recording transactional SES repair errors', async () => {
+    const tenantSettings = tenantSesSettingsSchema.parse({
+      tenantId: 'tenant-1', fromName: 'Example', fromAddress: 'mail@example.test', identity: 'example.test',
+      identityVerifiedAt: '2026-07-22T00:00:00.000Z', webhookToken: 'token-token-token-token-token',
+      identityCheckedAt: null, identityCheckError: null, configurationSet: 'together-tenant-1',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1', snsSubscriptionEndpoint: null,
+      snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 10,
+      quotaDaily: 1000, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: false, webhookVerifiedAt: null,
+      footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
+    });
+    let persisted: TenantSesSettings = tenantSettings;
+    let capturedRecovery: ((tenantId: string) => Promise<void>) | undefined;
+    const repository = {
+      findByTenant: async () => persisted,
+      findByWebhookToken: async () => persisted,
+      upsert: async (_tenantId: string, next: TenantSesSettings) => { persisted = next; return next; },
     };
-    const transport = { ...workspaceEmailTransport(), read: vi.fn(async () => bundle) };
-    const email = { send: async () => ok({ messageId: 'message-1' }), healthcheck: async () => ok({ healthy: true as const }), test: async () => ok({ code: 'email.available' as const, message: 'Available' }) };
-    const ses = vi.fn(() => email);
-    const smtp = vi.fn(() => email);
-    const resend = vi.fn(() => email);
-    const repository = { findByTenant: async () => settings, findByWebhookToken: async () => settings, upsert: async () => settings };
-    const resolver = createEmailIntegrationTransportResolver({
-      ses: createTenantSesTransactionalResolver(repository, transport, infrastructure, ses),
-      smtp: createSmtpTransactionalResolver(transport, smtp), resend: createResendTransactionalResolver(transport, resend),
-    }, transport);
-    expect(await resolver.resolveFirst('tenant-1')).toEqual({ outcome: 'selected', transport: 'smtp', email });
-    expect(ses).not.toHaveBeenCalled();
-    expect(smtp).toHaveBeenCalledTimes(1);
-    expect(resend).not.toHaveBeenCalled();
-    expect(transport.read).toHaveBeenCalledExactlyOnceWith('tenant-1');
+    const transport = workspaceEmailTransport({
+      settings: repository,
+      credentials: { resolve: async () => ok({ accessKeyId: 'access-key', secretAccessKey: 'secret-key', region: 'eu-central-1' }) },
+    });
+    const resolver = createTenantSesTransactionalResolver(
+      repository,
+      transport,
+      {
+        readiness: {
+          ensure: async () => err({
+            code: 'integration_unavailable',
+            message: `${TRANSACTIONAL_SES_CONFIGURATION_FAILURE}AccessDenied on arn:aws:ses:eu-central-1:123456789012:configuration-set/x`,
+          }),
+        },
+        logger: { warn: vi.fn() },
+      },
+      (input) => {
+        capturedRecovery = input.configurationRecovery.repair;
+        return {
+          healthcheck: async () => ok({ healthy: true as const }),
+          test: async () => ok({ code: 'email.available' as const, message: 'Available' }),
+          send: async () => ok({ messageId: 'message-1' }),
+        };
+      },
+    );
+    await resolver.resolve('tenant-1');
+    await capturedRecovery?.('tenant-1');
+    expect(persisted.identityCheckError).toBe(`${TRANSACTIONAL_SES_CONFIGURATION_FAILURE}Provider request failed`);
+    expect(persisted.identityCheckError).not.toContain('123456789012');
+    expect(persisted.identityCheckError).not.toContain('arn:aws:');
   });
 
   it('selects the first transport using one coherent bundle across the priority order', async () => {

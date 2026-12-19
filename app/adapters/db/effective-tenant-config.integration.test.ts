@@ -24,7 +24,7 @@ import { createEffectiveTenantConfigReader, createOrganizationSecretRepository }
 import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createTenantSesSettingsRepository } from './marketing-repositories.js';
 import { createTenantSecretRepository } from './repositories.js';
-import { organizationSecrets, organizations, tenantConfigSources, tenantSecrets, tenantSesSettings, tenants } from './schema.js';
+import { organizationSecrets, organizations, tenantConfigSources, tenantDomains, tenantSecrets, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -167,32 +167,53 @@ describe('effective tenant secret resolver over the database', () => {
       settings: null,
       secrets: {},
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: [],
       sesStateFingerprint: expect.any(String),
     });
     expect(await transport.status('held-mail')).toMatchObject({ inheritedSesAvailable: false, smtpConfigured: false, emailSendingConfigured: false });
   });
 
-  it('reports sender identities verified by other inheriting workspaces of the organization', async () => {
+  it('reports sender domains claimed by inheriting siblings even before verification and enforces verified custom domain ownership', async () => {
     await database.db.insert(organizations).values({ id: 'org-shared', slug: 'holding-shared', name: 'Holding shared', createdAt: at, updatedAt: at });
     await database.db.insert(tenants).values([
       { id: 'shared-first', slug: 'shared-first', name: 'Shared first', createdAt: at, organizationId: 'org-shared' },
       { id: 'shared-second', slug: 'shared-second', name: 'Shared second', createdAt: at, organizationId: 'org-shared' },
+      { id: 'shared-pending', slug: 'shared-pending', name: 'Shared pending', createdAt: at, organizationId: 'org-shared' },
+      { id: 'shared-unowned', slug: 'shared-unowned', name: 'Shared unowned', createdAt: at, organizationId: 'org-shared' },
       { id: 'shared-own', slug: 'shared-own', name: 'Shared own', createdAt: at, organizationId: 'org-shared' },
+    ]);
+    await database.db.insert(tenantDomains).values([
+      { id: 'td-shared-first', tenantId: 'shared-first', domain: 'studio.example.test', kind: 'custom', verified: true, verifiedAt: at, createdAt: at },
+      { id: 'td-shared-pending', tenantId: 'shared-pending', domain: 'pending.example.test', kind: 'custom', verified: true, verifiedAt: at, createdAt: at },
+      { id: 'td-shared-unowned-sub', tenantId: 'shared-unowned', domain: 'unowned.example.test', kind: 'custom', verified: false, createdAt: at },
     ]);
     await database.db.insert(tenantSesSettings).values([
       { tenantId: 'shared-first', fromAddress: 'news@studio.example.test', fromName: 'First', identity: 'studio.example.test', webhookToken: 'shared-first-webhook-token-1', identityVerifiedAt: at },
       { tenantId: 'shared-second', fromAddress: 'news@studio.example.test', fromName: 'Second', identity: 'studio.example.test', webhookToken: 'shared-second-webhook-token' },
+      { tenantId: 'shared-pending', fromAddress: 'news@mail.pending.example.test', fromName: 'Pending', identity: 'pending.example.test', webhookToken: 'shared-pending-webhook-token' },
+      { tenantId: 'shared-unowned', fromAddress: 'news@unowned.example.test', fromName: 'Unowned', identity: 'unowned.example.test', webhookToken: 'shared-unowned-webhook-token', identityVerifiedAt: at },
       { tenantId: 'shared-own', fromAddress: 'news@acme.example.test', fromName: 'Own', identity: 'acme.example.test', webhookToken: 'shared-own-webhook-token-12', identityVerifiedAt: at },
     ]);
     await database.db.insert(organizationSecrets).values(organizationSecretRows('org-shared', EMAIL_TRANSPORT_KEYS));
-    await database.db.insert(tenantConfigSources).values([...sourceRows('shared-first', ['email_transport']), ...sourceRows('shared-second', ['email_transport'])]);
+    await database.db.insert(tenantConfigSources).values([
+      ...sourceRows('shared-first', ['email_transport']),
+      ...sourceRows('shared-second', ['email_transport']),
+      ...sourceRows('shared-pending', ['email_transport']),
+      ...sourceRows('shared-unowned', ['email_transport']),
+    ]);
     const reader = createEffectiveTenantConfigReader(database.db);
-    expect((await reader.readEmailTransport('shared-second')).claimedSenderIdentities).toEqual(['studio.example.test']);
-    expect((await reader.readEmailTransport('shared-first')).claimedSenderIdentities).toEqual([]);
+    expect((await reader.readEmailTransport('shared-second')).claimedSenderIdentities)
+      .toEqual(['mail.pending.example.test', 'pending.example.test', 'studio.example.test', 'unowned.example.test']);
+    expect((await reader.readEmailTransport('shared-first')).claimedSenderIdentities)
+      .toEqual(['mail.pending.example.test', 'pending.example.test', 'studio.example.test', 'unowned.example.test']);
+    expect((await reader.readEmailTransport('shared-first')).verifiedWorkspaceDomains).toEqual(['studio.example.test']);
+    expect((await reader.readEmailTransport('shared-unowned')).verifiedWorkspaceDomains).toEqual([]);
     expect((await reader.readEmailTransport('shared-own')).claimedSenderIdentities).toEqual([]);
-    const second = await createEffectiveEmailTransport(reader, crypto).read('shared-second');
-    expect(emailTransportSesCredentials(second)).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
-    expect(emailTransportSesCredentials(await createEffectiveEmailTransport(reader, crypto).read('shared-first')).ok).toBe(true);
+
+    const transport = createEffectiveEmailTransport(reader, crypto);
+    expect(emailTransportSesCredentials(await transport.read('shared-second'))).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
+    expect(emailTransportSesCredentials(await transport.read('shared-unowned'))).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
+    expect(emailTransportSesCredentials(await transport.read('shared-pending')).ok).toBe(true);
   });
 
   it('executes one statement for source, selected keys and local sender settings', async () => {
@@ -227,6 +248,7 @@ describe('effective tenant secret resolver over the database', () => {
       settings: null,
       secrets: {},
       claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: [],
       sesStateFingerprint: expect.any(String),
     });
   });
@@ -285,6 +307,22 @@ describe('effective tenant secret resolver over the database', () => {
     expect(beforeRotation.sesStateFingerprint).toBeDefined();
 
     const secretRepo = createOrganizationSecretRepository(database.db);
+    for (const key of ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const) {
+      expect(await secretRepo.delete('org-rotate', {
+        key,
+        group: 'email_transport',
+        audit: {
+          id: `audit-del-${key}`,
+          kind: 'secret.deleted',
+          actorUserId: 'user-owner',
+          actorEmail: 'owner@example.test',
+          actorKeyId: null,
+          subjectTenantId: null,
+          subjectUserId: null,
+          at: '2026-11-15T10:30:00.000Z',
+        },
+      })).toEqual({ status: 'config_inherited' });
+    }
     const rotated = await secretRepo.set('org-rotate', {
       secret: {
         id: 'org-rotate-ses-rotated',

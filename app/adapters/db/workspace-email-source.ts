@@ -1,6 +1,14 @@
 import { and, eq, exists, inArray, or, sql } from 'drizzle-orm';
 
-import { EMAIL_TRANSPORT_KEYS, SES_ACCOUNT_STATE_RESET, type EmailTransportKey } from '#core/domain/index.js';
+import {
+  EMAIL_TRANSPORT_KEYS,
+  isValidSenderFromName,
+  SES_ACCOUNT_STATE_RESET,
+  sesSenderClaimedBySibling,
+  sesSenderCoveredByIdentity,
+  sesSenderOwnedByWorkspace,
+  type EmailTransportKey,
+} from '#core/domain/index.js';
 import type {
   StoredSecretEnvelope,
   WorkspaceEmailSourceRepository,
@@ -10,7 +18,14 @@ import type {
 import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { parseSesSettings } from './marketing-repositories.js';
-import { holdsDirectOwnerGrant, holdsOrganizationOwnership, claimedSenderIdentitiesOf, siblingSenderIdentities } from './organizations.js';
+import {
+  claimedSenderIdentitiesOf,
+  holdsDirectOwnerGrant,
+  holdsOrganizationOwnership,
+  siblingSenderIdentities,
+  verifiedWorkspaceDomainsOf,
+  workspaceVerifiedDomains,
+} from './organizations.js';
 import {
   campaigns,
   marketingOutbox,
@@ -55,6 +70,7 @@ const readSnapshot = async (db: Db, tenantId: string): Promise<{ linked: string 
     settings: tenantSesSettings,
     secret: organizationSecrets,
     claimedSenderIdentities: siblingSenderIdentities,
+    verifiedWorkspaceDomains: workspaceVerifiedDomains,
   }).from(tenants)
     .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
     .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'email_transport')))
@@ -72,6 +88,7 @@ const readSnapshot = async (db: Db, tenantId: string): Promise<{ linked: string 
       settings: first?.settings == null ? null : parseSesSettings(first.settings),
       organizationSecrets: emailSecretsOf(rows.map((row) => row.secret)),
       claimedSenderIdentities: claimedSenderIdentitiesOf(first?.claimedSenderIdentities),
+      verifiedWorkspaceDomains: verifiedWorkspaceDomainsOf(first?.verifiedWorkspaceDomains),
     },
   };
 };
@@ -137,6 +154,20 @@ export const createWorkspaceEmailSourceRepository = (db: Db, options: { lockWait
         const expected = input.expectedSender;
         if (sender === undefined || expected === null || sender.fromName !== expected.fromName
           || sender.fromAddress !== expected.fromAddress || sender.identity !== expected.identity) {
+          return { status: 'configuration_changed' } as const;
+        }
+        const [domainState] = await tx.select({
+          claimedSenderIdentities: siblingSenderIdentities,
+          verifiedWorkspaceDomains: workspaceVerifiedDomains,
+        }).from(tenants).where(eq(tenants.id, tenantId));
+        const verifiedDomains = verifiedWorkspaceDomainsOf(domainState?.verifiedWorkspaceDomains);
+        const siblingClaims = claimedSenderIdentitiesOf(domainState?.claimedSenderIdentities);
+        if (
+          !isValidSenderFromName(sender.fromName)
+          || !sesSenderCoveredByIdentity(sender)
+          || !sesSenderOwnedByWorkspace(sender, verifiedDomains)
+          || sesSenderClaimedBySibling(sender, siblingClaims)
+        ) {
           return { status: 'configuration_changed' } as const;
         }
         if (await emailDeliveryInProgress(tx, tenantId)) return { status: 'email_delivery_in_progress' } as const;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { appError, notFound, type AppError } from './errors.js';
 import { err, ok, type Result } from './result.js';
-import type { TenantSesSettings } from './marketing-email.js';
+import { TRANSACTIONAL_SES_CONFIGURATION_FAILURE, type TenantSesSettings } from './marketing-email.js';
 
 export const EMAIL_TRANSPORT_KEYS = [
   'ses.accessKeyId', 'ses.secretAccessKey', 'ses.region',
@@ -49,6 +49,7 @@ export interface EmailTransportBundle {
   readonly settings: TenantSesSettings | null;
   readonly secrets: Readonly<Partial<Record<EmailTransportKey, Result<string, AppError>>>>;
   readonly claimedSenderIdentities?: readonly string[];
+  readonly verifiedWorkspaceDomains?: readonly string[];
   readonly sesStateFingerprint?: string;
 }
 
@@ -77,7 +78,32 @@ export const emailTransportSesRegion = (bundle: EmailTransportBundle): string | 
   return region.ok && region.value.trim() !== '' ? region.value.trim() : null;
 };
 
-const domainOf = (identity: string): string => identity.slice(identity.lastIndexOf('@') + 1).trim().toLowerCase();
+const MAX_SENDER_FROM_NAME_LENGTH = 120;
+const INVALID_FROM_NAME_PATTERN = /[\u0000-\u001F\u007F-\u009F<>@]/u;
+const UNSAFE_SES_PROVIDER_DETAIL = /\barn:aws|\b[0-9]{12}\b|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAWS:|[\r\n{}]/u;
+
+export const isValidSenderFromName = (value: string): boolean => {
+  const trimmed = value.trim();
+  return trimmed.length > 0
+    && trimmed.length <= MAX_SENDER_FROM_NAME_LENGTH
+    && !INVALID_FROM_NAME_PATTERN.test(value);
+};
+
+export const sanitizeSesProviderError = (message: string): string => {
+  const hasPrefix = message.startsWith(TRANSACTIONAL_SES_CONFIGURATION_FAILURE);
+  const body = (hasPrefix ? message.slice(TRANSACTIONAL_SES_CONFIGURATION_FAILURE.length) : message).trim();
+  const safe = body === '' || body.length > 200 || UNSAFE_SES_PROVIDER_DETAIL.test(body)
+    ? (hasPrefix ? 'Provider request failed' : 'SES provider request failed')
+    : body;
+  return hasPrefix ? `${TRANSACTIONAL_SES_CONFIGURATION_FAILURE}${safe}` : safe;
+};
+
+const domainOf = (identity: string): string => {
+  const trimmed = identity.trim().toLowerCase();
+  const firstAt = trimmed.indexOf('@');
+  if (firstAt !== -1 && firstAt !== trimmed.lastIndexOf('@')) return '';
+  return trimmed.slice(trimmed.lastIndexOf('@') + 1).trim();
+};
 
 const withinDomain = (domain: string, parent: string): boolean => domain === parent || domain.endsWith(`.${parent}`);
 
@@ -95,17 +121,45 @@ export const sesIdentitiesOverlap = (left: string, right: string): boolean => {
   if (normalizedLeft.includes('@') && normalizedRight.includes('@')) return normalizedLeft === normalizedRight;
   const leftDomain = domainOf(normalizedLeft);
   const rightDomain = domainOf(normalizedRight);
+  if (leftDomain === '' || rightDomain === '') return false;
   return withinDomain(leftDomain, rightDomain) || withinDomain(rightDomain, leftDomain);
 };
 
-const senderClaimedBySibling = (bundle: EmailTransportBundle, candidate: string): boolean =>
-  (bundle.claimedSenderIdentities ?? []).some((claimed) => sesIdentitiesOverlap(claimed, candidate));
+const domainOwnedByWorkspace = (candidate: string, verifiedWorkspaceDomains: readonly string[]): boolean => {
+  const candidateDomain = domainOf(candidate);
+  if (candidateDomain === '') return false;
+  return verifiedWorkspaceDomains.some((raw) => {
+    const verified = raw.trim().toLowerCase().replace(/\.$/, '');
+    return verified !== '' && withinDomain(candidateDomain, verified);
+  });
+};
+
+export const sesSenderOwnedByWorkspace = (
+  settings: Pick<TenantSesSettings, 'fromAddress' | 'identity'>,
+  verifiedWorkspaceDomains: readonly string[],
+): boolean =>
+  domainOwnedByWorkspace(settings.identity, verifiedWorkspaceDomains)
+  && domainOwnedByWorkspace(settings.fromAddress, verifiedWorkspaceDomains);
+
+export const sesSenderClaimedBySibling = (
+  settings: Pick<TenantSesSettings, 'fromAddress' | 'identity'>,
+  claimedSenderIdentities: readonly string[],
+): boolean =>
+  claimedSenderIdentities.some((claimed) =>
+    sesIdentitiesOverlap(claimed, settings.identity) || sesIdentitiesOverlap(claimed, settings.fromAddress));
 
 const emailTransportSesSenderAvailable = (bundle: EmailTransportBundle): boolean => {
   if (bundle.source === 'workspace') return true;
   const settings = bundle.settings;
-  if (settings === null || settings.fromName.trim() === '' || !sesSenderCoveredByIdentity(settings)) return false;
-  return !senderClaimedBySibling(bundle, settings.identity) && !senderClaimedBySibling(bundle, settings.fromAddress);
+  if (
+    settings === null
+    || !isValidSenderFromName(settings.fromName)
+    || !sesSenderCoveredByIdentity(settings)
+    || !sesSenderOwnedByWorkspace(settings, bundle.verifiedWorkspaceDomains ?? [])
+  ) {
+    return false;
+  }
+  return !sesSenderClaimedBySibling(settings, bundle.claimedSenderIdentities ?? []);
 };
 
 const inheritedSesCredentialsComplete = (bundle: EmailTransportBundle): boolean =>
@@ -135,26 +189,16 @@ export const emailTransportSesCredentials = (bundle: EmailTransportBundle): Resu
   return ok({ accessKeyId: accessKeyId.value, secretAccessKey: secretAccessKey.value, region: region.value });
 };
 
-const emailTransportSenderAvailable = (bundle: EmailTransportBundle): boolean => {
-  const settings = bundle.settings;
-  if (settings === null) return false;
-  if (bundle.source === 'workspace') return true;
-  if (settings.fromName.trim() === '' || settings.fromAddress.trim() === '') return false;
-  return !senderClaimedBySibling(bundle, settings.fromAddress);
-};
-
 export const emailTransportSmtpSettings = (bundle: EmailTransportBundle): {
   host: string; port: number; user: string; password: string; secure: boolean;
 } | null => {
-  if (!emailTransportSenderAvailable(bundle)) return null;
+  if (bundle.source === 'organization' || bundle.settings === null) return null;
   const host = emailTransportSecret(bundle, 'smtp.host');
   const port = emailTransportSecret(bundle, 'smtp.port');
   const user = emailTransportSecret(bundle, 'smtp.user');
   const password = emailTransportSecret(bundle, 'smtp.password');
   const secure = emailTransportSecret(bundle, 'smtp.secure');
   if (!host.ok || !port.ok || !user.ok || !password.ok || !secure.ok) return null;
-  if (bundle.source === 'organization' && [host.value, user.value, password.value].some((value) => value.trim() === '')) return null;
-  if (bundle.source === 'organization' && !/^[0-9]+$/.test(port.value)) return null;
   const portNumber = Number(port.value);
   if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65_535) return null;
   if (secure.value !== 'true' && secure.value !== 'false') return null;
@@ -162,19 +206,23 @@ export const emailTransportSmtpSettings = (bundle: EmailTransportBundle): {
 };
 
 export const emailTransportResendKey = (bundle: EmailTransportBundle): string | null => {
-  if (!emailTransportSenderAvailable(bundle)) return null;
+  if (bundle.source === 'organization' || bundle.settings === null) return null;
   const key = emailTransportSecret(bundle, 'resend.apiKey');
-  return key.ok && (bundle.source === 'workspace' || key.value.trim() !== '') ? key.value : null;
+  return key.ok ? key.value : null;
 };
 
 export const emailTransportStatus = (bundle: EmailTransportBundle): EmailTransportStatus => {
   if (bundle.source === 'organization') {
-    const smtpConfigured = emailTransportSmtpSettings(bundle) !== null;
-    const resendConfigured = emailTransportResendKey(bundle) !== null;
     const credentialsConfigured = emailTransportSesCredentials(bundle).ok;
     const sesSending = credentialsConfigured && bundle.settings !== null && bundle.settings.identityVerifiedAt !== null;
-    return { source: bundle.source, inheritedSesAvailable: inheritedSesCredentialsComplete(bundle), credentialsConfigured,
-      smtpConfigured, resendConfigured, emailSendingConfigured: sesSending || smtpConfigured || resendConfigured };
+    return {
+      source: bundle.source,
+      inheritedSesAvailable: inheritedSesCredentialsComplete(bundle),
+      credentialsConfigured,
+      smtpConfigured: false,
+      resendConfigured: false,
+      emailSendingConfigured: sesSending,
+    };
   }
   const present = (key: EmailTransportKey): boolean => bundle.secrets[key] !== undefined;
   const credentialsConfigured = present('ses.accessKeyId') && present('ses.secretAccessKey') && present('ses.region');
@@ -192,10 +240,8 @@ export const emailTransportStatus = (bundle: EmailTransportBundle): EmailTranspo
   };
 };
 
-export const organizationEmailTransportUsable = (bundle: EmailTransportBundle): boolean => {
-  const status = emailTransportStatus(bundle);
-  return bundle.source === 'organization' && (status.credentialsConfigured || status.smtpConfigured || status.resendConfigured);
-};
+export const organizationEmailTransportUsable = (bundle: EmailTransportBundle): boolean =>
+  bundle.source === 'organization' && emailTransportSesCredentials(bundle).ok;
 
 const sesSecretValue = (bundle: EmailTransportBundle, key: typeof SES_CREDENTIAL_KEYS[number]): string | null => {
   const value = bundle.secrets[key];
@@ -294,6 +340,7 @@ export const workspaceEmailSourceSchema = z.object({
 export type WorkspaceEmailSource = z.infer<typeof workspaceEmailSourceSchema>;
 
 export const claimedSenderIdentitiesSchema = z.array(z.string());
+export const verifiedWorkspaceDomainsSchema = z.array(z.string());
 
 export const emailSourceErrorDetailsSchema = z.object({
   reason: z.enum([

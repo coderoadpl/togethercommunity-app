@@ -15,12 +15,16 @@ import {
   emailLayoutSchema,
   emailEventSchema,
   isSesCredentialKey,
+  isValidSenderFromName,
   marketingConsentSchema,
   marketingMessageDto,
   marketingSendSubjectKind,
   normalizeEmail,
   REDACTED_MARKETING_SEND_SUBJECT,
   SES_CREDENTIAL_KEYS,
+  sesSenderClaimedBySibling,
+  sesSenderCoveredByIdentity,
+  sesSenderOwnedByWorkspace,
   snsWebhookDeliverySchema,
   snsWebhookDeliveryStaleBefore,
   suppressionSchema,
@@ -80,6 +84,7 @@ import {
   tenantConfigSources,
   tenantDocuments,
   tenantDocumentVersions,
+  tenantDomains,
   tenants,
   tenantSecrets,
   tenantSesSettings,
@@ -862,6 +867,41 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
           eq(organizationMembers.role, 'owner'),
         )).limit(1);
       if (ownerMember === undefined) return null;
+      const verifiedDomainRows = await tx.select({ domain: tenantDomains.domain }).from(tenantDomains).where(and(
+        eq(tenantDomains.tenantId, tenantId),
+        eq(tenantDomains.kind, 'custom'),
+        eq(tenantDomains.verified, true),
+      ));
+      const verifiedDomains = verifiedDomainRows.map((row) => row.domain);
+      const siblingRows = await tx.select({
+        identity: tenantSesSettings.identity,
+        fromAddress: tenantSesSettings.fromAddress,
+      }).from(tenantSesSettings)
+        .innerJoin(tenants, eq(tenants.id, tenantSesSettings.tenantId))
+        .innerJoin(tenantConfigSources, and(
+          eq(tenantConfigSources.tenantId, tenants.id),
+          eq(tenantConfigSources.configGroup, 'email_transport'),
+        ))
+        .where(and(eq(tenants.organizationId, organization.id), ne(tenants.id, tenantId)));
+      const siblingClaims = siblingRows.flatMap((row) => {
+        const claims: string[] = [];
+        const identity = row.identity.trim().toLowerCase();
+        if (identity !== '') claims.push(identity);
+        const atIndex = row.fromAddress.lastIndexOf('@');
+        if (atIndex !== -1) {
+          const fromDomain = row.fromAddress.slice(atIndex + 1).trim().toLowerCase();
+          if (fromDomain !== '') claims.push(fromDomain);
+        }
+        return claims;
+      });
+      if (
+        !isValidSenderFromName(settings.fromName)
+        || !sesSenderCoveredByIdentity(settings)
+        || !sesSenderOwnedByWorkspace(settings, verifiedDomains)
+        || sesSenderClaimedBySibling(settings, siblingClaims)
+      ) {
+        return null;
+      }
     } else {
       const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
         .where(eq(tenants.id, tenantId)).for('no key update');

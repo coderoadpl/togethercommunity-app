@@ -13,6 +13,7 @@ import {
   organizationSettingsSchema,
   organizationWorkspaceSchema,
   tenantConfigSourceSchema,
+  verifiedWorkspaceDomainsSchema,
   type ConfigGroup,
   type OrganizationWorkspace,
 } from '#core/domain/index.js';
@@ -218,14 +219,35 @@ const sourceRow = (tenantId: string, group: ConfigGroup) =>
 
 export const claimedSenderIdentitiesOf = (value: unknown): string[] => claimedSenderIdentitiesSchema.parse(value ?? []);
 
+export const verifiedWorkspaceDomainsOf = (value: unknown): string[] => verifiedWorkspaceDomainsSchema.parse(value ?? []);
+
 export const siblingSenderIdentities = sql<unknown>`coalesce((
-  select array_agg(sibling_settings.identity order by sibling_settings.identity)
-  from tenant_ses_settings sibling_settings
-  join tenants sibling on sibling.id = sibling_settings.tenant_id
-  join tenant_config_sources sibling_source on sibling_source.tenant_id = sibling.id and sibling_source.config_group = 'email_transport'
-  where sibling.organization_id = ${tenants.organizationId} and sibling.id <> ${tenants.id}
-    and sibling_settings.identity_verified_at is not null
-), '{}'::text[])`;
+  select array_agg(distinct claimed order by claimed)
+  from (
+    select lower(trim(sibling_settings.identity)) as claimed
+    from tenant_ses_settings sibling_settings
+    join tenants sibling on sibling.id = sibling_settings.tenant_id
+    join tenant_config_sources sibling_source on sibling_source.tenant_id = sibling.id and sibling_source.config_group = 'email_transport'
+    where sibling.organization_id = "tenants"."organization_id" and sibling.id <> "tenants"."id"
+      and trim(sibling_settings.identity) <> ''
+    union
+    select split_part(lower(trim(sibling_settings.from_address)), '@', 2) as claimed
+    from tenant_ses_settings sibling_settings
+    join tenants sibling on sibling.id = sibling_settings.tenant_id
+    join tenant_config_sources sibling_source on sibling_source.tenant_id = sibling.id and sibling_source.config_group = 'email_transport'
+    where sibling.organization_id = "tenants"."organization_id" and sibling.id <> "tenants"."id"
+      and position('@' in sibling_settings.from_address) > 0
+  ) claims
+  where claimed <> ''
+), '{}'::text[])`.as('claimed_sender_identities');
+
+export const workspaceVerifiedDomains = sql<unknown>`coalesce((
+  select array_agg(distinct lower(trim(td.domain)) order by lower(trim(td.domain)))
+  from tenant_domains td
+  where td.tenant_id = "tenants"."id"
+    and td.kind = 'custom'
+    and td.verified = true
+), '{}'::text[])`.as('verified_workspace_domains');
 
 export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfigReader => ({
   readEmailTransport: async (tenantId) => {
@@ -236,6 +258,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       workspace: tenantSecrets,
       organization: organizationSecrets,
       claimedSenderIdentities: siblingSenderIdentities,
+      verifiedWorkspaceDomains: workspaceVerifiedDomains,
     }).from(tenants)
       .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'email_transport')))
       .leftJoin(tenantSesSettings, eq(tenantSesSettings.tenantId, tenants.id))
@@ -262,6 +285,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       secrets,
       settings: settings == null ? null : parseSesSettings(settings),
       claimedSenderIdentities: source === 'organization' ? claimedSenderIdentitiesOf(rows[0]?.claimedSenderIdentities) : [],
+      verifiedWorkspaceDomains: source === 'organization' ? verifiedWorkspaceDomainsOf(rows[0]?.verifiedWorkspaceDomains) : [],
       sesStateFingerprint: sesStateFingerprintOf(source, sourceUpdatedAt, secretRows),
     };
   },

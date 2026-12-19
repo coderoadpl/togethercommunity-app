@@ -1289,30 +1289,36 @@ pnpm --silent run cli --json tenant email-source show
 ```
 
 `org workspace email-source set` switches the `email_transport` group of a
-workspace linked to the organization between the workspace's own SES, SMTP and
-Resend credentials and the organization's; only organization owners may, and
-not while the organization is suspended. `tenant email-source set` takes the
-transport back to the workspace; only a direct owner with a verified e-mail
-address may, also while the organization is suspended, and `--source` accepts
-only `workspace`. Both require a session, never a key, and take no credential.
-With `--json`, both return `{ "changed": true|false, "transport": { ... } }` in
-`data`, where `transport` is the status in force after the call; human output
+workspace linked to the organization between the workspace's own credentials and
+the organization's AWS SES credentials (shared organization SMTP and Resend
+remain unactivated); only an organization owner with a verified e-mail address
+may, and not while the organization is suspended. `tenant email-source set`
+takes the transport back to the workspace; only a direct owner with a verified
+e-mail address may, also while the organization is suspended, and `--source`
+accepts only `workspace`. Both require a session, never a key, and take no
+credential. With `--json`, both return `{ "changed": true|false, "transport": { ... } }`
+in `data`, where `transport` is the status in force after the call; human output
 prints `e-mail source switched` or `e-mail source already in force` followed by
 that status.
 
-Switching to the organization is refused with `conflict` and a reason in
-`error.details.reason` (printed on stderr in human mode):
-`sender_settings_required` (save the workspace sender name and address first),
-`organization_email_unconfigured` (the organization has no complete SES, SMTP or
-Resend configuration this workspace can use, which includes organization SES
-whose sender identity does not cover the workspace sender address or is already
-verified by another inheriting workspace) and `configuration_changed` (a
-concurrent change of the organization credentials, the sender or the source;
-retry). A suspended organization answers `forbidden`. Every switch resets the
-workspace's SES identity verification, configuration set, notification topic,
-webhook verification, quota and tracking state because they belong to the
-previous AWS account, then re-checks the sender identity with the credentials
-now in force; run [SES onboarding](ses-onboarding.md) again to restore broadcasts. See
+Switching is refused with `conflict` and a reason in `error.details.reason`
+(printed on stderr in human mode): `sender_settings_required` (save a valid
+workspace sender display name and address first),
+`organization_email_unconfigured` (the organization has no complete AWS SES
+configuration this workspace can use, including when the sender identity does
+not cover the sender address, the sender domain is not a verified custom domain
+of this workspace in `tenant_domains`, or the sender domain overlaps another
+inheriting workspace's claimed identity or sender domain),
+`email_delivery_in_progress` (a marketing campaign is running or a marketing
+outbox row is pending, dispatching or retrying; wait for delivery to finish
+before switching in either direction) and `configuration_changed` (a concurrent
+change of the organization credentials, the sender, domain ownership or the
+source; retry). A suspended organization answers `forbidden`. Every switch
+resets the workspace's SES identity verification, configuration set,
+notification topic, webhook verification, quota and tracking state because they
+belong to the previous AWS account, then re-checks the sender identity with the
+credentials now in force; run [SES onboarding](ses-onboarding.md) again to
+restore broadcasts. See
 [Organization e-mail source](deliverability.md#organization-e-mail-source).
 
 `tenant email-source show` prints the linked organization and the transport in

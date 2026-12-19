@@ -99,7 +99,7 @@ describe('marketing management use-cases', () => {
       { ...smtp, 'smtp.password': err(integrationUnavailable('Unreadable')) },
       { ...smtp, 'smtp.port': ok('65536') }, { ...smtp, 'smtp.secure': ok('invalid') },
     ]) {
-      const bundle: EmailTransportBundle = { source, settings, secrets };
+      const bundle: EmailTransportBundle = { source, settings, secrets, verifiedWorkspaceDomains: ['example.test'] };
       const configured = source === 'workspace';
       const deps = { settings: new InMemoryTenantSesSettingsRepository([settings]),
         emailTransport: { read: async () => bundle, status: async () => emailTransportStatus(bundle) },
@@ -502,11 +502,14 @@ describe('marketing management use-cases', () => {
       'ses.secretAccessKey': ok('org-secret'),
       'ses.region': ok('eu-central-1'),
     };
+    let claimedSenderIdentities: string[] = [];
+    let verifiedWorkspaceDomains: string[] = ['tenant.test', 'brand.tenant.test'];
     const bundle = async (): Promise<EmailTransportBundle> => ({
       source: 'organization',
       settings: await settings.findByTenant('tenant-1'),
       secrets: orgSecrets,
-      claimedSenderIdentities: [],
+      claimedSenderIdentities,
+      verifiedWorkspaceDomains,
     });
     const emailTransport = {
       read: async () => bundle(),
@@ -527,7 +530,8 @@ describe('marketing management use-cases', () => {
           source: 'organization' as const,
           settings: await settings.findByTenant('tenant-1'),
           organizationSecrets: {},
-          claimedSenderIdentities: [],
+          claimedSenderIdentities,
+          verifiedWorkspaceDomains,
         }),
       },
       organizationMembers: {
@@ -640,16 +644,68 @@ describe('marketing management use-cases', () => {
     orgSuspended = true;
     expect(await updateTenantSesMarketingSettings(ctx, {
       ...baseInput,
-      fromAddress: 'ceo@holding.example.test',
-      identity: 'holding.example.test',
+      fromAddress: 'news@mail.tenant.test',
+      identity: 'mail.tenant.test',
     }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     orgSuspended = false;
-    orgOwnerIds = new Set(['staff-1']);
+
+    const unverifiedOwnerCtx = {
+      ...ctx,
+      identity: { ...ctx.identity, emailVerified: false },
+    };
+    expect(await updateTenantSesMarketingSettings(unverifiedOwnerCtx, {
+      ...baseInput,
+      fromAddress: 'news@mail.tenant.test',
+      identity: 'mail.tenant.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    const impersonatedOwnerCtx = {
+      ...ctx,
+      impersonation: {
+        sessionId: 'imp-1',
+        actorUserId: 'staff-1',
+        actorEmail: 'owner@tenant.test',
+        actorStaffRole: 'owner' as const,
+        subjectMemberId: 'member-1',
+        tenantId: 'tenant-1',
+        startedAt: NOW,
+        expiresAt: NOW,
+      },
+    };
+    expect(await updateTenantSesMarketingSettings(impersonatedOwnerCtx, {
+      ...baseInput,
+      fromAddress: 'news@mail.tenant.test',
+      identity: 'mail.tenant.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+
+    for (const invalidFromName of ['Bad <ceo@holding.example.test>', 'Bad\r\nHeader', 'ceo@holding.example.test', 'A'.repeat(121)]) {
+      expect(await updateTenantSesMarketingSettings(ctx, {
+        ...baseInput,
+        fromName: invalidFromName,
+      }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+
     expect(await updateTenantSesMarketingSettings(ctx, {
       ...baseInput,
       fromAddress: 'ceo@holding.example.test',
       identity: 'holding.example.test',
-    }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' } } });
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+
+    claimedSenderIdentities = ['brand.tenant.test'];
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      fromAddress: 'news@brand.tenant.test',
+      identity: 'brand.tenant.test',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    claimedSenderIdentities = [];
+    verifiedWorkspaceDomains = ['tenant.test', 'brand.tenant.test'];
+
+    orgOwnerIds = new Set(['staff-1']);
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      fromAddress: 'news@mail.tenant.test',
+      identity: 'mail.tenant.test',
+    }, baseDeps)).toMatchObject({ ok: true, value: { settings: { fromAddress: 'news@mail.tenant.test', identity: 'mail.tenant.test' } } });
   });
 
   it('returns configuration_changed when the e-mail source or SES state shifts before persisting sender settings', async () => {

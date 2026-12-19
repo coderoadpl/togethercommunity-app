@@ -1789,6 +1789,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1822,6 +1826,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1837,6 +1845,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1852,6 +1864,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 

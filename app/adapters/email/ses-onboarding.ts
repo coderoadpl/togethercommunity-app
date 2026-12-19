@@ -62,9 +62,9 @@ const errorName = (cause: unknown): string | null => {
   return typeof name === 'string' ? name : null;
 };
 
-const failed = (action: string, cause: unknown): Result<never, AppError> => ({
+const failed = (action: string, _cause: unknown): Result<never, AppError> => ({
   ok: false,
-  error: integrationUnavailable(`${action}. Check the tenant AWS key permissions and Region, then retry. AWS: ${String(cause)}`),
+  error: integrationUnavailable(`${action}. Check the AWS key permissions and Region, then retry.`),
 });
 
 const dkimRecords = (identity: string, tokens: readonly string[] | undefined): SesDkimRecord[] =>

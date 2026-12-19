@@ -350,4 +350,19 @@ describe('SES onboarding AWS adapter', () => {
       value: { identities: [], accessDeniedAction: 'ses:GetIdentityDkimAttributes' },
     });
   });
+
+  it('sanitizes AWS control-plane errors without leaking account IDs, ARNs or raw SDK messages', async () => {
+    const ses = new SESClient(credentials);
+    vi.spyOn(ses, 'send').mockImplementation(async () => {
+      throw new Error('User: arn:aws:iam::123456789012:user/org-mailer is not authorized on arn:aws:ses:eu-central-1:123456789012:identity/example.test');
+    });
+    const controlPlane = createSesOnboardingControlPlane(() => ({ ses, sns: new SNSClient(credentials) }));
+    const result = await controlPlane.readIdentity(credentials, 'example.test');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).not.toContain('123456789012');
+      expect(result.error.message).not.toContain('arn:aws:');
+      expect(result.error.message).not.toContain('org-mailer');
+    }
+  });
 });

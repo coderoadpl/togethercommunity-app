@@ -4,6 +4,7 @@ import {
   emailTransportSesCredentials,
   err,
   forbidden,
+  isValidSenderFromName,
   notFound,
   ok,
   organizationEmailTransportUsable,
@@ -67,14 +68,20 @@ const organizationBundle = (deps: Pick<WorkspaceEmailSourceDeps, 'secretCrypto'>
     const envelope = snapshot.organizationSecrets[key];
     if (envelope !== undefined) secrets[key] = deps.secretCrypto.decrypt(envelope);
   }
-  return { source: 'organization', settings: snapshot.settings, secrets, claimedSenderIdentities: snapshot.claimedSenderIdentities };
+  return {
+    source: 'organization',
+    settings: snapshot.settings,
+    secrets,
+    claimedSenderIdentities: snapshot.claimedSenderIdentities,
+    verifiedWorkspaceDomains: snapshot.verifiedWorkspaceDomains,
+  };
 };
 
 const organizationSourceUsable = (deps: Pick<WorkspaceEmailSourceDeps, 'secretCrypto'>, snapshot: WorkspaceEmailSourceSnapshot): Result<void, AppError> => {
   if (snapshot.organization === null) return err(notFound('Workspace not found in this organization'));
   if (snapshot.organization.suspended) return err(organizationSuspendedError());
   const settings = snapshot.settings;
-  if (settings === null || settings.fromName.trim() === '' || settings.fromAddress.trim() === '') return err(refusal('sender_settings_required'));
+  if (settings === null || !isValidSenderFromName(settings.fromName) || settings.fromAddress.trim() === '') return err(refusal('sender_settings_required'));
   if (!organizationEmailTransportUsable(organizationBundle(deps, snapshot))) return err(refusal('organization_email_unconfigured'));
   return ok(undefined);
 };
@@ -93,18 +100,14 @@ const refusalError = (result: WorkspaceEmailSourceRefusal): AppError => {
 const recheckSesIdentity = async (deps: WorkspaceEmailSourceDeps, tenantId: string): Promise<void> => {
   const sesIdentity = deps.sesIdentity;
   if (sesIdentity === undefined) return;
-  try {
-    const bundle = await deps.emailTransport.read(tenantId);
-    if (bundle.settings === null || bundle.settings.identity.trim() === '' || !emailTransportSesCredentials(bundle).ok) return;
-    await refreshTenantSesIdentityStatus(
-      tenantId,
-      bundle.settings,
-      { ...sesIdentity, emailTransport: deps.emailTransport, clock: deps.clock },
-      bundle,
-    );
-  } catch {
-    return;
-  }
+  const bundle = await deps.emailTransport.read(tenantId);
+  if (bundle.settings === null || bundle.settings.identity.trim() === '' || !emailTransportSesCredentials(bundle).ok) return;
+  await refreshTenantSesIdentityStatus(
+    tenantId,
+    bundle.settings,
+    { ...sesIdentity, emailTransport: deps.emailTransport, clock: deps.clock },
+    bundle,
+  );
 };
 
 const changeSource = async (

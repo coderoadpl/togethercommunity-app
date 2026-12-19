@@ -9,7 +9,11 @@ import {
   err,
   emailTransportStatus,
   forbidden,
+  isValidSenderFromName,
   parseSnsTopicArn,
+  sesSenderClaimedBySibling,
+  sesSenderCoveredByIdentity,
+  sesSenderOwnedByWorkspace,
   sesTenantResourcesOwned,
   notFound,
   ok,
@@ -33,7 +37,8 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import { authorizeRequiredTenant, organizationSuspendedError } from '../authorize.js';
+import { authorizeOrganization, authorizeRequiredTenant } from '../authorize.js';
+import { resolveInheritedEmailOrganizationContext, type OrganizationEmailAccessDeps } from '../organization-context.js';
 import type {
   CampaignRepository,
   Clock,
@@ -42,7 +47,6 @@ import type {
   IdGenerator,
   MarketingAudienceRepository,
   MarketingSesCredentialResolver,
-  OrganizationMemberRepository,
   PlatformTransactionalPool,
   SesOnboardingControlPlane,
   SnsWebhookDeliveryRepository,
@@ -50,7 +54,6 @@ import type {
   EffectiveEmailTransport,
   TenantSesSettingsRepository,
   TokenGenerator,
-  WorkspaceEmailSourceRepository,
 } from '../ports.js';
 import { refreshTenantSesIdentityStatus, staleSesWebhookEndpoint } from './marketing-ses-onboarding.js';
 import type { SesWebhookBaseUrlResolver } from './ses-webhook-url.js';
@@ -409,14 +412,14 @@ export const updateTenantSesMarketingSettings = async (
     pool: PlatformTransactionalPool;
     snsDeliveries: SnsWebhookDeliveryRepository;
     sesOnboarding?: SesIdentityCheckDeps;
-    organizationSenderAccess?: {
-      workspaceEmailSources: Pick<WorkspaceEmailSourceRepository, 'read'>;
-      organizationMembers: Pick<OrganizationMemberRepository, 'find'>;
-    };
+    organizationSenderAccess?: OrganizationEmailAccessDeps;
   },
 ): Promise<Result<TenantSendingSettingsOutput, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:ses:write');
   if (!tenantId.ok) return tenantId;
+  if (!isValidSenderFromName(input.fromName)) {
+    return err(validation('Sender display name must be 1 to 120 characters and cannot contain control characters, <, >, or @'));
+  }
   if (input.trackingEnabled && input.configurationSet === null) {
     return err(validation('Open and click tracking requires an SES configuration set'));
   }
@@ -433,19 +436,31 @@ export const updateTenantSesMarketingSettings = async (
     || current.snsTopicArn !== input.snsTopicArn);
   if (bundle.source === 'organization') {
     if (organizationProtectedChanged) {
-      const access = deps.organizationSenderAccess;
-      if (access === undefined || ctx.machineActor !== undefined) {
-        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
+      const refusalMessage = 'Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership';
+      const orgContext = await resolveInheritedEmailOrganizationContext(
+        ctx,
+        tenantId.value,
+        deps.organizationSenderAccess,
+        refusalMessage,
+      );
+      if (!orgContext.ok) return orgContext;
+      const orgAccess = authorizeOrganization(
+        orgContext.value.octx,
+        orgContext.value.organizationId,
+        'organization:config-source:write',
+      );
+      if (!orgAccess.ok) {
+        return orgAccess.error.code === 'not_found' ? err(forbidden(refusalMessage)) : orgAccess;
       }
-      const snapshot = await access.workspaceEmailSources.read(tenantId.value);
-      if (snapshot.organization === null) {
-        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
-      }
-      if (snapshot.organization.suspended) return err(organizationSuspendedError());
-      const membership = await access.organizationMembers.find(snapshot.organization.id, ctx.identity.userId);
-      if (membership?.role !== 'owner') {
-        return err(forbidden('Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership'));
-      }
+    }
+    if (!sesSenderCoveredByIdentity(input)) {
+      return err(validation('With the organization e-mail source, the sender address must match or belong to the configured SES identity'));
+    }
+    if (!sesSenderOwnedByWorkspace(input, bundle.verifiedWorkspaceDomains ?? [])) {
+      return err(validation('With the organization e-mail source, the sender address and SES identity must belong to a verified custom domain of this workspace'));
+    }
+    if (sesSenderClaimedBySibling(input, bundle.claimedSenderIdentities ?? [])) {
+      return err(validation('With the organization e-mail source, the sender domain is already claimed by another workspace in this organization'));
     }
     const currentTopic = current?.snsTopicArn === null || current?.snsTopicArn === undefined
       ? null
@@ -461,7 +476,7 @@ export const updateTenantSesMarketingSettings = async (
     tenantId: tenantId.value,
     fromAddress: input.fromAddress,
     replyTo: input.replyTo === undefined ? current?.replyTo ?? null : input.replyTo,
-    fromName: input.fromName,
+    fromName: input.fromName.trim(),
     identity: input.identity,
     identityVerifiedAt:
       current?.identity === input.identity ? current.identityVerifiedAt : null,

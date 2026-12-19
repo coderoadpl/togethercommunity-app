@@ -11,6 +11,7 @@ import {
   tenantAdmins,
   tenantAuditEvents,
   tenantConfigSources,
+  tenantDomains,
   tenants,
   tenantSesSettings,
   user,
@@ -100,6 +101,10 @@ beforeAll(async () => {
     ['globex', 'plain-member'] as const,
   ];
   await db.insert(members).values(people.map(([tenantId, userId]) => ({ id: `${tenantId}-${userId}-member`, tenantId, userId, email: `${userId}@example.test`, createdAt: at })));
+  await db.insert(tenantDomains).values([
+    { id: 'td-acme', tenantId: 'acme', domain: 'acme.example.test', kind: 'custom', verified: true, verifiedAt: at, createdAt: at },
+    { id: 'td-globex', tenantId: 'globex', domain: 'globex.example.test', kind: 'custom', verified: true, verifiedAt: at, createdAt: at },
+  ]);
   await db.insert(tenantSesSettings).values([
     {
       tenantId: 'acme', fromAddress: 'hello@acme.example.test', fromName: 'Acme', identity: 'acme.example.test',
@@ -130,7 +135,7 @@ const request = (
   userId: string | null,
   method: string,
   path: string,
-  options: { body?: unknown; tenant?: string; headers?: Record<string, string> } = {},
+  options: { body?: unknown; tenant?: string; headers?: Record<string, string>; emailVerified?: boolean } = {},
 ) => buildApp({
   ...deps,
   authPort: {
@@ -140,7 +145,7 @@ const request = (
       userId,
       email: `${userId}@example.test`,
       name: userId,
-      emailVerified: true,
+      emailVerified: options.emailVerified ?? true,
       image: null,
     }),
   },
@@ -364,13 +369,38 @@ describe('workspace e-mail source routes', () => {
       body: { ok: true, data: { settings: { fromAddress: 'hello@acme.example.test', identity: 'acme.example.test', fromName: 'Acme News', footerLegalName: 'Acme Updated Ltd' } } },
     });
 
-    const orgOwnerChange = await answer(await request('org-owner', 'POST', API_PATHS.marketingSesSettings, {
+    const unownedDomainRefused = await request('org-owner', 'POST', API_PATHS.marketingSesSettings, {
       tenant: 'acme',
       body: { ...basePayload, fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' },
+    });
+    expect(unownedDomainRefused.status).toBe(400);
+
+    const unverifiedOwnerRefused = await request('org-owner', 'POST', API_PATHS.marketingSesSettings, {
+      tenant: 'acme',
+      emailVerified: false,
+      body: { ...basePayload, fromAddress: 'news@mail.acme.example.test', identity: 'mail.acme.example.test' },
+    });
+    expect(unverifiedOwnerRefused.status).toBe(403);
+
+    for (const actor of ['ws-admin', 'ws-owner'] as const) {
+      expect((await request(actor, 'POST', API_PATHS.marketingSesIdentityStart, {
+        tenant: 'acme',
+        body: { kind: 'domain' },
+      })).status).toBe(403);
+    }
+    expect((await request('org-owner', 'POST', API_PATHS.marketingSesIdentityStart, {
+      tenant: 'acme',
+      emailVerified: false,
+      body: { kind: 'domain' },
+    })).status).toBe(403);
+
+    const orgOwnerChange = await answer(await request('org-owner', 'POST', API_PATHS.marketingSesSettings, {
+      tenant: 'acme',
+      body: { ...basePayload, fromAddress: 'news@mail.acme.example.test', identity: 'mail.acme.example.test' },
     }));
     expect(orgOwnerChange).toMatchObject({
       status: 200,
-      body: { ok: true, data: { settings: { fromAddress: 'ceo@holding.example.test', identity: 'holding.example.test' } } },
+      body: { ok: true, data: { settings: { fromAddress: 'news@mail.acme.example.test', identity: 'mail.acme.example.test' } } },
     });
   });
 });

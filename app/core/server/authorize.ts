@@ -137,5 +137,8 @@ export const authorizeOrganization = (
   if (membership.organizationStatus === 'suspended' && !isOrganizationReadCapability(capability)) {
     return err(organizationSuspendedError());
   }
+  if (requiresVerifiedEmail(capability) && !octx.identity.emailVerified) {
+    return err(forbidden(`${capability} requires a verified email address`));
+  }
   return ok({ organizationId, role: membership.role });
 };

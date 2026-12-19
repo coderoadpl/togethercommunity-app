@@ -733,6 +733,66 @@ claim subscriptions of the organization's account through the organization key;
 a claim checks the source again inside its write transaction.
 See [payments](payments.md#switching-the-payment-source).
 
+## Workspace e-mail source switch
+
+Switching a linked workspace's `email_transport` group to the organization is an
+organization-owner action (`organization:config-source:write`, verified e-mail
+address, active organization, own session with no impersonation or machine key);
+switching it back is also open to a direct workspace owner
+(`tenant:config-source:write`, verified e-mail address, direct workspace owner
+grant re-checked inside the transaction, also while the organization is
+suspended). Admins, owners whose role comes only from the organization, machine
+keys and impersonated views are refused. Both routes pass the unsafe-request
+origin guard (see [Unsafe request origins](#unsafe-request-origins)). The
+workspace side names no workspace and operates only on the resolved workspace;
+the organization side checks the workspace's link to the organization before
+reading its configuration.
+
+Inheritance currently activates organization AWS SES only. Shared organization
+SMTP and Resend remain unactivated while `source === 'organization'` (withheld
+from runtime resolvers, status readiness and switch usability) pending their own
+rollout. Switching to the organization requires complete organization AWS SES
+credentials (`ses.accessKeyId`, `ses.secretAccessKey`, `ses.region`), a valid
+workspace sender display name (trimmed, 1 to 120 characters, rejecting CR/LF,
+control characters, `<`, `>` and `@`), a sender address covered by the SES
+identity, ownership of both the SES identity domain and the sender address
+domain by a verified custom domain of that workspace in `tenant_domains` (exact
+match or subdomain), and no overlap with any sibling inheriting workspace's
+claimed SES identity or sender address domain (whether verified or pending).
+
+Every switch runs inside a transaction locked by the per-workspace advisory lock
+and row locks on the organization, workspace and sender settings. It re-checks
+the actor's ownership, organization status, expected source, organization
+secrets, sender fields, verified custom domain ownership and sibling domain
+non-overlap, and refuses switching in either direction with
+`email_delivery_in_progress` while a marketing campaign is `running` or any
+marketing outbox row is `pending`, `dispatching` or `retry` (serialized against
+campaign start and outbox enqueue on the workspace row lock). Switching resets
+account-bound SES state (identity verification, configuration set, SNS topic and
+subscription, webhook verification, quota, sandbox flag, tracking and
+broadcasts) atomically and writes `config_source.changed` audit events to both
+the organization and the workspace audit logs. Deleting any organization `ses.*`
+secret is refused while any linked workspace inherits `email_transport`; rotating
+an organization `ses.*` secret clears inherited SES verification and broadcasts
+and invalidates the SES state fingerprint.
+
+While a workspace inherits `email_transport`, a suspended organization yields no
+organization credentials and fails closed without falling back to dormant
+workspace credentials or the platform pool. Changing protected sender or
+resource fields (`fromAddress`, `identity`, `configurationSet`, `snsTopicArn`)
+in `POST /api/marketing/ses-settings` and running AWS control-plane mutating or
+simulator operations (`startSesIdentityVerification`,
+`provisionSesInfrastructure`, `pollSesOnboarding`, `sendSesSimulatorTest`)
+require `organization:config-source:write` through `authorizeOrganization`
+(active organization, verified organization owner, no impersonation, no machine
+key) in addition to `marketing:ses:write`, and re-verify organization ownership,
+verified custom domain ownership, sibling non-overlap and the CAS SES state
+fingerprint inside the transaction. Inherited SES resources are fenced to
+workspace-derived names, the configured region and the bound account, and stored
+`identityCheckError` and repair messages are sanitized so raw AWS account IDs,
+ARNs and SDK error bodies are never persisted. See
+[Organization e-mail source](deliverability.md#organization-e-mail-source).
+
 ## Tenant API keys
 
 The `report:read` scope grants only the `report:read` capability through the

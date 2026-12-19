@@ -2202,6 +2202,14 @@ it('applies the direct checkout promotion and redemption metadata with manual co
   expect(params.metadata).toMatchObject({ directCheckout: 'true', salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1' });
 });
 
+it('sends snapshot countries unchanged and rejects any unsupported country instead of narrowing', () => {
+  const input = { tenantId: 'tenant-a', productId: 'accessory', productName: 'Printed accessory', priceCents: 4900, currency: 'PLN',
+    successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel',
+    shipping: { allowedCountries: ['GB', 'DE'], phone: true, option: { label: 'International', amountCents: 1999, currency: 'PLN' } } };
+  expect(stripeCheckoutSessionParams(input).shipping_address_collection).toEqual({ allowed_countries: ['GB', 'DE'] });
+  expect(() => stripeCheckoutSessionParams({ ...input, shipping: { ...input.shipping, allowedCountries: ['GB', 'XX'] } })).toThrow('Unsupported Stripe shipping country');
+});
+
 it('applies a direct per-unit coupon discount without the manual codes field', () => {
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 15900,

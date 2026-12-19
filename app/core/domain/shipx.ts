@@ -421,6 +421,7 @@ export const buildShipxShipmentRequest = (input: {
 } & ShipxWorkspaceSettings): Result<ShipxShipmentRequest, AppError> => {
   const service = shipxServiceFor(input.shipping);
   if (service === null) return err(validation('The order does not use an InPost delivery option'));
+  if (input.shipping.address.country !== 'PL') return err(validation('The delivery country must be Poland'));
   const method = resolveShipxSendingMethod(service, input, input.sendingMethod);
   if (!method.ok) return method;
   const phone = input.shipping.phone === null ? null : normalizeShipxPhone(input.shipping.phone);

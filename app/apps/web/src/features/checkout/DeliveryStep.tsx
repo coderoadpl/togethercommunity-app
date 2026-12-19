@@ -14,7 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 
-import { effectiveShippingCents, normalizeLockerPhone, pickupPointCodeValid, rateNeedsPolishMobile, type PublicShippingRate } from '#core/domain/index.js';
+import { effectiveShippingCents, normalizeLockerPhone, pickupPointCodeValid, rateNeedsPolishMobile, SUPPORTED_SHIPPING_COUNTRIES, type PublicShippingRate } from '#core/domain/index.js';
 
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, MapPinIcon } from '../../components/ui/account-icons.js';
 import { useTranslations } from '../../i18n/index.js';
@@ -57,6 +57,16 @@ export const DeliveryStep = ({ rates, unlockedRateIds = [], productsTotalCents, 
   layout?: 'list' | 'cards';
 }) => {
   const t = useTranslations();
+  const international = rates.some((rate) => rate.deliveryCountries?.some((country) => country !== 'PL'));
+  const countryNames = new Intl.DisplayNames([language], { type: 'region' });
+  const destinationLabel = (rate: PublicShippingRate): string => {
+    const countries = rate.deliveryCountries ?? ['PL'];
+    const label = countries.length === 1 && countries[0] === 'PL' ? t.shipping.polandOnly
+      : countries.length === SUPPORTED_SHIPPING_COUNTRIES.length ? t.shipping.allCountries
+      : countries.length <= 3 ? countries.map((country) => countryNames.of(country) ?? country).join(', ')
+      : t.shipping.countryCount({ count: countries.length });
+    return `${t.shipping.shipsTo}: ${label}`;
+  };
   const pricedRates = rates.map((rate) => {
     const cents = effectiveShippingCents(rate, productsTotalCents, productsPayableCents);
     const price = rate.freeFromCents === undefined ? formatPrice(cents, currency, language) : formatOfferPrice(cents, currency, language, t.common.free);
@@ -323,6 +333,7 @@ export const DeliveryStep = ({ rates, unlockedRateIds = [], productsTotalCents, 
                               {freeDeliveryHint}
                             </FinePrint>
                           )}
+                          {international ? <FinePrint component="span" variant="caption" sx={{ gridColumn: '1 / -1' }}>{destinationLabel(rate)}</FinePrint> : null}
                         </CheckoutDeliveryLabel>
                       )}
                     />
@@ -341,6 +352,7 @@ export const DeliveryStep = ({ rates, unlockedRateIds = [], productsTotalCents, 
                             <FinePrint component="span" variant="caption">{t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}</FinePrint>
                           )}
                           {freeDeliveryHint === null ? null : <FinePrint component="span" variant="caption">{freeDeliveryHint}</FinePrint>}
+                          {international ? <FinePrint component="span" variant="caption">{destinationLabel(rate)}</FinePrint> : null}
                         </Stack>
                       )}
                     />

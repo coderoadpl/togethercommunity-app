@@ -26,7 +26,34 @@ export const normalizeLockerPhone = (raw: string): string | null => {
   return national === null ? null : `+48${national}`;
 };
 
+export const normalizeInternationalPhone = (raw: string): string | null => {
+  const value = raw.trim();
+  if (!/^(\+|00)[\d\s-]+$/.test(value)) return null;
+  const digits = value.replace(/\D/g, '');
+  const international = value.startsWith('+') ? digits : digits.slice(2);
+  return international.length >= 6 && international.length <= 15 ? `+${international}` : null;
+};
+
+export const normalizeManualOrderPhone = (raw: string, country: string): string | null =>
+  (country === 'PL' ? normalizeLockerPhone(raw) : null) ?? normalizeInternationalPhone(raw);
+
 export const SHIPPING_ALLOWED_COUNTRIES = ['PL'] as const;
+
+export const SUPPORTED_SHIPPING_COUNTRIES = [
+  'AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AO', 'AQ', 'AR', 'AT', 'AU', 'AW', 'AX', 'AZ',
+  'BA', 'BB', 'BD', 'BE', 'BF', 'BG', 'BH', 'BI', 'BJ', 'BL', 'BM', 'BN', 'BO', 'BQ', 'BR', 'BS', 'BT', 'BV', 'BW', 'BY', 'BZ',
+  'CA', 'CD', 'CF', 'CG', 'CH', 'CI', 'CK', 'CL', 'CM', 'CN', 'CO', 'CR', 'CV', 'CW', 'CY', 'CZ',
+  'DE', 'DJ', 'DK', 'DM', 'DO', 'DZ', 'EC', 'EE', 'EG', 'EH', 'ER', 'ES', 'ET', 'FI', 'FJ', 'FK', 'FO', 'FR',
+  'GA', 'GB', 'GD', 'GE', 'GF', 'GG', 'GH', 'GI', 'GL', 'GM', 'GN', 'GP', 'GQ', 'GR', 'GS', 'GT', 'GU', 'GW', 'GY',
+  'HK', 'HN', 'HR', 'HT', 'HU', 'ID', 'IE', 'IL', 'IM', 'IN', 'IO', 'IQ', 'IS', 'IT', 'JE', 'JM', 'JO', 'JP',
+  'KE', 'KG', 'KH', 'KI', 'KM', 'KN', 'KR', 'KW', 'KY', 'KZ', 'LA', 'LB', 'LC', 'LI', 'LK', 'LR', 'LS', 'LT', 'LU', 'LV', 'LY',
+  'MA', 'MC', 'MD', 'ME', 'MF', 'MG', 'MK', 'ML', 'MM', 'MN', 'MO', 'MQ', 'MR', 'MS', 'MT', 'MU', 'MV', 'MW', 'MX', 'MY', 'MZ',
+  'NA', 'NC', 'NE', 'NG', 'NI', 'NL', 'NO', 'NP', 'NR', 'NU', 'NZ', 'OM', 'PA', 'PE', 'PF', 'PG', 'PH', 'PK', 'PL', 'PM', 'PN', 'PR', 'PS', 'PT', 'PY',
+  'QA', 'RE', 'RO', 'RS', 'RU', 'RW', 'SA', 'SB', 'SC', 'SD', 'SE', 'SG', 'SH', 'SI', 'SJ', 'SK', 'SL', 'SM', 'SN', 'SO', 'SR', 'SS', 'ST', 'SV', 'SX', 'SZ',
+  'TC', 'TD', 'TF', 'TG', 'TH', 'TJ', 'TK', 'TL', 'TM', 'TN', 'TO', 'TR', 'TT', 'TV', 'TW', 'TZ', 'UA', 'UG', 'US', 'UY', 'UZ', 'VA', 'VC', 'VE', 'VG', 'VN', 'VU', 'WF', 'WS', 'YE', 'YT', 'ZA', 'ZM', 'ZW',
+] as const;
+
+export const SHIPPING_EU_COUNTRIES = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE'] as const;
 
 export const SHIPPING_RATES_MAX = 5;
 
@@ -93,6 +120,10 @@ const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
 
+const shippingCountriesSchema = z.array(z.enum(SUPPORTED_SHIPPING_COUNTRIES)).min(1)
+  .refine((countries) => new Set(countries).size === countries.length, 'Shipping countries must be unique');
+const shipsToSchema = z.union([z.literal('all'), shippingCountriesSchema]);
+
 const storedShippingRateFieldsSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
@@ -106,7 +137,12 @@ const storedShippingRateFieldsSchema = z.object({
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
   unlockedByCouponIds: z.array(z.string().min(1).refine(storableText)).min(1).max(20)
     .refine((ids) => new Set(ids).size === ids.length, 'Unlocking coupon ids must be unique').optional(),
+  shipsTo: shipsToSchema.optional(),
 });
+
+const validShippingDestination = (rate: z.output<typeof storedShippingRateFieldsSchema>): boolean =>
+  rate.shipsTo === undefined || (rate.carrier === 'other' && rate.pickupPoint === 'none');
+const shippingDestinationError = 'Only manual delivery options without pickup points can ship outside Poland';
 
 export const shippingRateFieldsSchema = storedShippingRateFieldsSchema.extend({
   carrier: shippingCarrierSchema,
@@ -123,11 +159,19 @@ const validFurgonetkaRate = (rate: z.output<typeof storedShippingRateFieldsSchem
 };
 
 const furgonetkaRateError = 'A Furgonetka delivery option requires a matching delivery kind and an active option needs a service';
-const storedShippingRateSchema = storedShippingRateFieldsSchema.refine(validFurgonetkaRate, furgonetkaRateError);
-export const shippingRateSchema = shippingRateFieldsSchema.refine(validFurgonetkaRate, furgonetkaRateError);
+const validShippingRate = (rate: z.output<typeof storedShippingRateFieldsSchema>): boolean => validFurgonetkaRate(rate) && validShippingDestination(rate);
+const shippingRateError = `${furgonetkaRateError}. ${shippingDestinationError}`;
+const storedShippingRateSchema = storedShippingRateFieldsSchema.refine(validShippingRate, shippingRateError);
+export const shippingRateSchema = shippingRateFieldsSchema.refine(validShippingRate, shippingRateError);
 
 export type StoredShippingRate = z.output<typeof storedShippingRateSchema>;
 export type ShippingRate = z.output<typeof shippingRateSchema>;
+
+export const shippingRateDeliveryCountries = (rate: Pick<StoredShippingRate, 'carrier' | 'pickupPoint' | 'shipsTo'>): readonly (typeof SUPPORTED_SHIPPING_COUNTRIES)[number][] => {
+  if (rate.carrier !== 'other' || rate.pickupPoint !== 'none') return SHIPPING_ALLOWED_COUNTRIES;
+  if (rate.shipsTo === 'all') return SUPPORTED_SHIPPING_COUNTRIES;
+  return rate.shipsTo ?? SHIPPING_ALLOWED_COUNTRIES;
+};
 
 export const effectiveShippingCents = (
   rate: Pick<ShippingRate, 'amountCents' | 'freeFromCents'>,
@@ -154,6 +198,7 @@ export const publicShippingRateSchema = z.object({
   pickupPoint: pickupPointKindSchema,
   furgonetka: z.object(furgonetkaPublicFields).optional(),
   deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }).optional(),
+  deliveryCountries: z.array(z.enum(SUPPORTED_SHIPPING_COUNTRIES)).min(1).optional(),
 });
 
 export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
@@ -161,7 +206,7 @@ export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 const isCheckoutRate = (rate: StoredShippingRate): rate is ShippingRate =>
   rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
 
-export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds'>;
+export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds' | 'shipsTo'>;
 
 export const shippingRateAvailable = (rate: Pick<StoredShippingRate, 'unlockedByCouponIds'>, validatedCouponId?: string): boolean =>
   rate.unlockedByCouponIds === undefined || (validatedCouponId !== undefined && rate.unlockedByCouponIds.includes(validatedCouponId));
@@ -177,6 +222,7 @@ export const shippingRateTermsFrom = (rate: StoredShippingRate): ShippingRateTer
   ...(rate.furgonetka === undefined ? {} : { furgonetka: structuredClone(rate.furgonetka) }),
   ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: { ...rate.deliveryEstimateDays } }),
   ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: [...rate.unlockedByCouponIds] }),
+  ...(rate.shipsTo === undefined ? {} : { shipsTo: rate.shipsTo === 'all' ? 'all' : [...rate.shipsTo] }),
 });
 
 export const shippingRateTermsMatch = (rate: StoredShippingRate, terms: ShippingRateTerms): boolean =>
@@ -193,6 +239,7 @@ export const publicShippingRates = (rates: StoredShippingRate[] | null | undefin
     pickupPoint: rate.pickupPoint,
     ...(rate.furgonetka === undefined ? {} : { furgonetka: { carrierCode: rate.furgonetka.carrierCode, carrierLabel: rate.furgonetka.carrierLabel, pointType: rate.furgonetka.pointType } }),
     ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
+    ...(shippingRateDeliveryCountries(rate).every((country) => country === 'PL') ? {} : { deliveryCountries: [...shippingRateDeliveryCountries(rate)] }),
   }));
 
 const PICKUP_POINT_CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
@@ -348,6 +395,20 @@ export const SIMULATED_SHIPPING_DETAILS: CollectedShipping = {
   address: { line1: 'Example Street 1', line2: null, postalCode: '00-001', city: 'Warsaw', country: 'PL', state: null },
 };
 
+const SIMULATED_FOREIGN_SHIPPING_DETAILS = {
+  name: 'Simulated Buyer',
+  phone: '+442079460000',
+  address: { line1: 'Sample Road 1', line2: null, postalCode: '10000', city: 'Sample City', state: null },
+};
+
+export const simulatedShippingDetails = (allowedCountries: readonly string[]): CollectedShipping => {
+  if (allowedCountries.includes('PL')) return { ...SIMULATED_SHIPPING_DETAILS, address: { ...SIMULATED_SHIPPING_DETAILS.address } };
+  return {
+    ...SIMULATED_FOREIGN_SHIPPING_DETAILS,
+    address: { ...SIMULATED_FOREIGN_SHIPPING_DETAILS.address, country: allowedCountries[0] ?? null },
+  };
+};
+
 export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
   rates: StoredShippingRate[] | null | undefined,
@@ -403,7 +464,7 @@ export const resolveCheckoutShipping = (
     } : furgonetka === undefined ? null : {
       provider: 'furgonetka', carrierCode: furgonetka.carrierCode, code: point.code, name: null, address: null, verified: false,
     },
-    allowedCountries: [...SHIPPING_ALLOWED_COUNTRIES],
+    allowedCountries: [...shippingRateDeliveryCountries(rate)],
     ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
   });
 };
@@ -539,13 +600,24 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
 export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
   (rates ?? []).some((rate) => isCheckoutRate(rate) && rate.active && rate.pickupPoint === 'inpost_locker' && shippingRateAvailable(rate));
 
+const cityWithRegion = (city: string, state: string | null | undefined): string => {
+  const base = city.trim();
+  const region = state?.trim() ?? '';
+  if (region === '') return city;
+  if (base === '') return region;
+  const normalizedBase = base.toLowerCase();
+  const normalizedRegion = region.toLowerCase();
+  if (normalizedBase === normalizedRegion || normalizedBase.endsWith(`, ${normalizedRegion}`)) return city;
+  return `${base}, ${region}`;
+};
+
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,
   collected: CollectedShipping | null | undefined,
 ): Result<OrderShipping, AppError> => {
   if (isDpdShipping(snapshot)) return err(validation('DPD delivery is read-only'));
   const country = collected?.address.country?.toUpperCase() ?? null;
-  if (collected == null || country === null || !snapshot.allowedCountries.includes(country)) {
+  if (collected == null || country === null || !snapshot.allowedCountries.includes(country) || ((snapshot.carrier !== 'other' || snapshot.pickupPoint !== null) && country !== 'PL')) {
     return err(validation('Checkout shipping address is missing or outside the allowed countries'));
   }
   return ok({
@@ -561,7 +633,7 @@ export const orderShippingFrom = (
       line1: truncate(collected.address.line1 ?? '', SHIPPING_FIELD_MAX_LENGTH.line1),
       line2: collected.address.line2 === null || collected.address.line2 === '' ? null : truncate(collected.address.line2, SHIPPING_FIELD_MAX_LENGTH.line2),
       postalCode: truncate(collected.address.postalCode ?? '', SHIPPING_FIELD_MAX_LENGTH.postalCode),
-      city: truncate(collected.address.city ?? '', SHIPPING_FIELD_MAX_LENGTH.city),
+      city: truncate(cityWithRegion(collected.address.city ?? '', country === 'PL' ? null : collected.address.state), SHIPPING_FIELD_MAX_LENGTH.city),
       country,
     },
     phone: snapshot.phone ?? (collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone)),

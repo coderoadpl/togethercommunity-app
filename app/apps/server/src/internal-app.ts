@@ -30,7 +30,7 @@ import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source
 import { registerWorkspaceInvoicingSourceRoutes } from './workspace-invoicing-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
-import { listStripeSubscriptionsInputSchema, SIMULATED_SHIPPING_DETAILS } from '#core/domain/index.js';
+import { listStripeSubscriptionsInputSchema, simulatedShippingDetails } from '#core/domain/index.js';
 import { adoptStripeSubscription, listStripeSubscriptions, m2mAdoptStripeSubscription, m2mListStripeSubscriptions } from '#core/server/index.js';
 import { registerSessionMarketingSignupRoutes } from './marketing-signup-routes.js';
 import { marketingCampaignAudienceInputSchema } from '#core/contract/index.js';
@@ -1198,7 +1198,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 amountTotalCents: validated.value.breakdown.finalCents + (captured.value.shippingCents ?? 0),
                 discountTotalCents: validated.value.breakdown.discountCents,
                 ...(captured.value.shippingCents === undefined ? {} : {
-                  shipping: SIMULATED_SHIPPING_DETAILS,
+                  shipping: simulatedShippingDetails(checkout.shipping?.allowedCountries ?? ['PL']),
                   shippingCostCents: captured.value.shippingCents,
                 }),
                 metadata: {

@@ -1353,6 +1353,15 @@ export interface Messages {
   shipping: {
     deliveryHeading: string;
     deliveryOptionsLabel: string;
+    shipsTo: string;
+    polandOnly: string;
+    europeanUnion: string;
+    chosenCountries: string;
+    chosenCountriesRequired: string;
+    allCountries: string;
+    countryCount: (params: { count: number }) => string;
+    destinationsHint: string;
+    internationalPhoneHint: string;
     deliveryEstimate: (params: { min: number; max: number }) => string;
     freeDeliveryFrom: (params: { price: string }) => string;
     lockerPhoneLabel: string;

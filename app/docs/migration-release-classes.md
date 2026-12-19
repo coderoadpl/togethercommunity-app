@@ -59,6 +59,14 @@ gated rates before rollback and retain their configuration separately. The
 shipping rollback test records this limit. SQL class lint does not detect or
 certify application-only compatibility.
 
+International manual delivery adds `shipsTo` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. The preceding release strips
+`shipsTo` on read and treats those options as Poland-only, and a full
+shipping-settings write through that release erases the field permanently.
+Checkout snapshots created before rollback keep their `allowedCountries` array
+so in-flight payments still fulfil against it; record configured destinations
+before rolling back.
+
 ## Add a migration
 
 1. Add the SQL migration and journal entry using the existing migration process.

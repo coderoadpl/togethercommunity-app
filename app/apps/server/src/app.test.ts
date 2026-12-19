@@ -9948,6 +9948,13 @@ describe('checkout consent ordering', () => {
       },
       devEndpoints: { simulatedPayments: false, exposeMagicLinks: false },
     } satisfies AppDeps;
+    webhookDeps.configSources = {
+      ...webhookDeps.configSources,
+      readInvoicing: (tenantId) => workspaceInvoicingConfigReader({
+        tenants: { findSettings: (id) => webhookDeps.tenants.findSettings(id) },
+        tenantSecrets: { findByKey: (id, key) => webhookDeps.tenantSecrets.findByKey(id, key) },
+      }).readInvoicing(tenantId),
+    };
     webhookDeps.paymentTransaction = {
       run: async (operation) => base.paymentTransaction.run((transaction) => operation({
         ...transaction,

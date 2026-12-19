@@ -523,3 +523,34 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     .orderBy(asc(tenants.slug)))
     .map((row) => organizationWorkspaceSchema.parse(row)),
 });
+
+const invoicingKeyOf = (key: string): InvoicingSecretKey | undefined =>
+  INVOICING_SECRET_KEYS.find((candidate) => candidate === key);
+
+export const readOrganizationInvoicingSecrets = async (
+  db: Db,
+  organizationId: string,
+): Promise<Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>>> => {
+  const rows = await db.select({
+    key: organizationSecrets.key,
+    ciphertext: organizationSecrets.ciphertext,
+    iv: organizationSecrets.iv,
+    authTag: organizationSecrets.authTag,
+  }).from(organizationSecrets)
+    .where(and(eq(organizationSecrets.organizationId, organizationId), inArray(organizationSecrets.key, [...INVOICING_SECRET_KEYS])));
+  const secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>> = {};
+  for (const { key, ...envelope } of rows) {
+    const invoicingKey = invoicingKeyOf(key);
+    if (invoicingKey !== undefined) secrets[invoicingKey] = envelope;
+  }
+  return secrets;
+};
+
+export const readWorkspaceInvoicingSecretKeys = async (
+  db: Db,
+  tenantId: string,
+): Promise<InvoicingSecretKey[]> => {
+  const rows = await db.select({ key: tenantSecrets.key }).from(tenantSecrets)
+    .where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...INVOICING_SECRET_KEYS])));
+  return rows.flatMap(({ key }) => invoicingKeyOf(key) ?? []);
+};

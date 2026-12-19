@@ -1,25 +1,27 @@
 import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 
-import { INVOICING_SECRET_KEYS, type InvoicingSecretKey, type InvoicingSource } from '#core/domain/index.js';
+import { INVOICING_SECRET_KEYS, type InvoicingSource } from '#core/domain/index.js';
 import type {
-  StoredSecretEnvelope,
   WorkspaceInvoicingEvidence,
   WorkspaceInvoicingSnapshot,
   WorkspaceInvoicingSourceRepository,
 } from '#core/server/index.js';
 
-import { invoices, ksefInvoiceSeries, ksefSubmissionJobs, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets } from './app-schema.js';
+import { invoices, ksefInvoiceSeries, ksefSubmissionJobs, tenantAuditEvents, tenantConfigSources, tenants } from './app-schema.js';
 import type { Db } from './client.js';
 import { lockWorkspaceInvoicing } from './ksef-repositories.js';
-import { organizationAuditEvents, organizationSecrets, organizations } from './organization-schema.js';
-import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
+import { organizationAuditEvents, organizations } from './organization-schema.js';
+import {
+  holdsDirectOwnerGrant,
+  holdsOrganizationOwnership,
+  readOrganizationInvoicingSecrets,
+  readWorkspaceInvoicingSecretKeys,
+} from './organizations.js';
 
 const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
 const invoicingSourceRow = (tenantId: string) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, 'invoicing'));
-
-const invoicingKeyOf = (key: string): InvoicingSecretKey | undefined => INVOICING_SECRET_KEYS.find((candidate) => candidate === key);
 
 const readEvidence = async (db: Db, organizationId: string | null): Promise<WorkspaceInvoicingEvidence> => {
   if (organizationId === null) return { organizationSettings: null, organizationSecrets: {} };
@@ -29,19 +31,10 @@ const readEvidence = async (db: Db, organizationId: string | null): Promise<Work
     invoicingProvider: organizations.invoicingProvider,
     ksefSubmissionMode: organizations.ksefSubmissionMode,
   }).from(organizations).where(eq(organizations.id, organizationId));
-  const rows = await db.select({
-    key: organizationSecrets.key,
-    ciphertext: organizationSecrets.ciphertext,
-    iv: organizationSecrets.iv,
-    authTag: organizationSecrets.authTag,
-  }).from(organizationSecrets)
-    .where(and(eq(organizationSecrets.organizationId, organizationId), inArray(organizationSecrets.key, [...INVOICING_SECRET_KEYS])));
-  const secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>> = {};
-  for (const { key, ...envelope } of rows) {
-    const invoicingKey = invoicingKeyOf(key);
-    if (invoicingKey !== undefined) secrets[invoicingKey] = envelope;
-  }
-  return { organizationSettings: settings ?? null, organizationSecrets: secrets };
+  return {
+    organizationSettings: settings ?? null,
+    organizationSecrets: await readOrganizationInvoicingSecrets(db, organizationId),
+  };
 };
 
 const evidenceFingerprint = (evidence: WorkspaceInvoicingEvidence): string => JSON.stringify([
@@ -79,8 +72,7 @@ const snapshotOf = async (db: Db, tenantId: string): Promise<WorkspaceInvoicingS
     status: organizations.status,
   })
     .from(organizations).where(eq(organizations.id, organizationId));
-  const workspaceSecrets = await db.select({ key: tenantSecrets.key }).from(tenantSecrets)
-    .where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...INVOICING_SECRET_KEYS])));
+  const workspaceSecretKeys = await readWorkspaceInvoicingSecretKeys(db, tenantId);
   const numbering = await currentNumbering(db, tenantId);
   return {
     workspaceSlug: workspace?.slug ?? null,
@@ -89,7 +81,7 @@ const snapshotOf = async (db: Db, tenantId: string): Promise<WorkspaceInvoicingS
     series: numbering.series,
     workspace: {
       invoicingProvider: workspace?.invoicingProvider ?? null,
-      secretKeys: workspaceSecrets.flatMap(({ key }) => invoicingKeyOf(key) ?? []),
+      secretKeys: workspaceSecretKeys,
     },
     evidence: await readEvidence(db, organizationId),
   };

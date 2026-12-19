@@ -68,8 +68,10 @@ runner and an image recipe, not scheduled cluster jobs. The decision approves
 these exceptions, not any commit, merge or deployment.
 
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
-with `app/` as the build context. No release workflow publishes or signs it yet;
-reference the image you built by digest in the deployment. Run it with exactly
+with `app/` as the build context. The production release workflow publishes it
+as `ghcr.io/coderoadpl/togethercommunity-app-backup` from the release commit and
+signs it with the same identity as the app image; reference it by the digest in
+the release summary. Run it with exactly
 one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
 sets UID/GID `65532:65532`. In the pod spec, set the container's
 `readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,

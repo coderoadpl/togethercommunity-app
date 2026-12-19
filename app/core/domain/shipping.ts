@@ -28,10 +28,14 @@ export const normalizeLockerPhone = (raw: string): string | null => {
 
 export const normalizeInternationalPhone = (raw: string): string | null => {
   const value = raw.trim();
-  if (!/^\+?[\d\s-]+$/.test(value)) return null;
+  if (!/^(\+|00)[\d\s-]+$/.test(value)) return null;
   const digits = value.replace(/\D/g, '');
-  return digits.length >= 6 && digits.length <= 15 ? `+${digits}` : null;
+  const international = value.startsWith('+') ? digits : digits.slice(2);
+  return international.length >= 6 && international.length <= 15 ? `+${international}` : null;
 };
+
+export const normalizeManualOrderPhone = (raw: string, country: string): string | null =>
+  (country === 'PL' ? normalizeLockerPhone(raw) : null) ?? normalizeInternationalPhone(raw);
 
 export const SHIPPING_ALLOWED_COUNTRIES = ['PL'] as const;
 
@@ -202,7 +206,7 @@ export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 const isCheckoutRate = (rate: StoredShippingRate): rate is ShippingRate =>
   rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
 
-export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds'>;
+export type ShippingRateTerms = Pick<StoredShippingRate, 'label' | 'amountCents' | 'freeFromCents' | 'vatRatePercent' | 'carrier' | 'pickupPoint' | 'active' | 'furgonetka' | 'deliveryEstimateDays' | 'unlockedByCouponIds' | 'shipsTo'>;
 
 export const shippingRateAvailable = (rate: Pick<StoredShippingRate, 'unlockedByCouponIds'>, validatedCouponId?: string): boolean =>
   rate.unlockedByCouponIds === undefined || (validatedCouponId !== undefined && rate.unlockedByCouponIds.includes(validatedCouponId));
@@ -218,6 +222,7 @@ export const shippingRateTermsFrom = (rate: StoredShippingRate): ShippingRateTer
   ...(rate.furgonetka === undefined ? {} : { furgonetka: structuredClone(rate.furgonetka) }),
   ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: { ...rate.deliveryEstimateDays } }),
   ...(rate.unlockedByCouponIds === undefined ? {} : { unlockedByCouponIds: [...rate.unlockedByCouponIds] }),
+  ...(rate.shipsTo === undefined ? {} : { shipsTo: rate.shipsTo === 'all' ? 'all' : [...rate.shipsTo] }),
 });
 
 export const shippingRateTermsMatch = (rate: StoredShippingRate, terms: ShippingRateTerms): boolean =>
@@ -390,10 +395,19 @@ export const SIMULATED_SHIPPING_DETAILS: CollectedShipping = {
   address: { line1: 'Example Street 1', line2: null, postalCode: '00-001', city: 'Warsaw', country: 'PL', state: null },
 };
 
-export const simulatedShippingDetails = (allowedCountries: readonly string[]): CollectedShipping => ({
-  ...SIMULATED_SHIPPING_DETAILS,
-  address: { ...SIMULATED_SHIPPING_DETAILS.address, country: allowedCountries.includes('PL') ? 'PL' : allowedCountries[0] ?? null },
-});
+const SIMULATED_FOREIGN_SHIPPING_DETAILS = {
+  name: 'Simulated Buyer',
+  phone: '+442079460000',
+  address: { line1: 'Sample Road 1', line2: null, postalCode: '10000', city: 'Sample City', state: null },
+};
+
+export const simulatedShippingDetails = (allowedCountries: readonly string[]): CollectedShipping => {
+  if (allowedCountries.includes('PL')) return { ...SIMULATED_SHIPPING_DETAILS, address: { ...SIMULATED_SHIPPING_DETAILS.address } };
+  return {
+    ...SIMULATED_FOREIGN_SHIPPING_DETAILS,
+    address: { ...SIMULATED_FOREIGN_SHIPPING_DETAILS.address, country: allowedCountries[0] ?? null },
+  };
+};
 
 export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
@@ -586,13 +600,24 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
 export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
   (rates ?? []).some((rate) => isCheckoutRate(rate) && rate.active && rate.pickupPoint === 'inpost_locker' && shippingRateAvailable(rate));
 
+const cityWithRegion = (city: string, state: string | null | undefined): string => {
+  const base = city.trim();
+  const region = state?.trim() ?? '';
+  if (region === '') return city;
+  if (base === '') return region;
+  const normalizedBase = base.toLowerCase();
+  const normalizedRegion = region.toLowerCase();
+  if (normalizedBase === normalizedRegion || normalizedBase.endsWith(`, ${normalizedRegion}`)) return city;
+  return `${base}, ${region}`;
+};
+
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,
   collected: CollectedShipping | null | undefined,
 ): Result<OrderShipping, AppError> => {
   if (isDpdShipping(snapshot)) return err(validation('DPD delivery is read-only'));
   const country = collected?.address.country?.toUpperCase() ?? null;
-  if (collected == null || country === null || !snapshot.allowedCountries.includes(country)) {
+  if (collected == null || country === null || !snapshot.allowedCountries.includes(country) || ((snapshot.carrier !== 'other' || snapshot.pickupPoint !== null) && country !== 'PL')) {
     return err(validation('Checkout shipping address is missing or outside the allowed countries'));
   }
   return ok({
@@ -608,7 +633,7 @@ export const orderShippingFrom = (
       line1: truncate(collected.address.line1 ?? '', SHIPPING_FIELD_MAX_LENGTH.line1),
       line2: collected.address.line2 === null || collected.address.line2 === '' ? null : truncate(collected.address.line2, SHIPPING_FIELD_MAX_LENGTH.line2),
       postalCode: truncate(collected.address.postalCode ?? '', SHIPPING_FIELD_MAX_LENGTH.postalCode),
-      city: truncate(collected.address.city ?? '', SHIPPING_FIELD_MAX_LENGTH.city),
+      city: truncate(cityWithRegion(collected.address.city ?? '', country === 'PL' ? null : collected.address.state), SHIPPING_FIELD_MAX_LENGTH.city),
       country,
     },
     phone: snapshot.phone ?? (collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone)),

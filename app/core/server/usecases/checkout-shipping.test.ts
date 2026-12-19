@@ -164,6 +164,51 @@ describe('international delivery checkout paths', () => {
     expect(h.calls[0]?.shipping?.phone).toBe(true);
   });
 
+  const destinationChanges: Array<[string, Partial<ShippingRate> | null]> = [
+    ['narrowed destinations', { shipsTo: ['DE'] }],
+    ['extended destinations', { shipsTo: ['DE', 'GB', 'FR'] }],
+    ['destinations widened to all', { shipsTo: 'all' }],
+    ['destinations removed under the same id', { shipsTo: undefined }],
+    ['unchanged destinations', null],
+  ];
+
+  it.each(['single product', 'sales link', 'cart', 'staff test'] as const)('%s refuses a handoff after only the destinations changed', async (path) => {
+    const cartProduct: Product = { ...accessory, id: '8d0f6c7e-2b1a-4c3d-9e8f-0a1b2c3d4e5f' };
+    const h = path === 'cart' ? harness([accessory, course, cartProduct]) : harness();
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    const configured = (shipsTo: ShippingRate['shipsTo']): TenantSettings => ({ ...settings, shippingRates: rates.map((rate) => rate.id === 'courier' ? { ...rate, shipsTo } : rate) });
+    h.deps.tenants.findSettings = async () => configured(['DE', 'GB']);
+    const input = { productId: accessory.id, email: 'buyer@example.org', shipping: { rateId: 'courier' }, ...(path === 'sales link' ? { salesLinkId: h.link.id } : {}) };
+    const selected = path === 'cart' ? await validateCartSelection(tenant.id, { lines: [{ productId: cartProduct.id, quantity: 1 }], shipping: input.shipping }, h.deps)
+      : await validateCheckoutSelection(tenant.id, input, h.deps);
+    if (!selected.ok) throw new Error('Expected a valid international selection');
+    h.deps.tenants.findSettings = async () => configured(['GB']);
+    const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.value, h.deps, undefined,
+      path === 'staff test' ? { mode: 'test', memberId: 'staff-member' } : undefined);
+    expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+    expect(h.calls).toEqual([]);
+  });
+
+  it.each(destinationChanges)('handles %s between selection and payment session creation', async (_case, change) => {
+    const h = harness();
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    const configured = (rate: ShippingRate): TenantSettings => ({ ...settings, shippingRates: rates.map((candidate) => candidate.id === 'courier' ? rate : candidate) });
+    const original: ShippingRate = { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: 'none', active: true, shipsTo: ['DE', 'GB'] };
+    h.deps.tenants.findSettings = async () => configured(original);
+    const input = { productId: accessory.id, email: 'buyer@example.org', shipping: { rateId: 'courier' } };
+    const selected = await validateCheckoutSelection(tenant.id, input, h.deps);
+    if (!selected.ok) throw new Error('Expected a valid international selection');
+    h.deps.tenants.findSettings = async () => configured(change === null ? original : { ...original, ...change });
+    const result = await startCheckoutSession(tenant, 'https://alpha.example.com', input, selected.value, h.deps);
+    if (change === null) {
+      expect(result).toMatchObject({ ok: true });
+      expect(h.calls[0]?.shipping?.allowedCountries).toEqual(['DE', 'GB']);
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { message: 'The selected delivery option is not available' } });
+      expect(h.calls).toEqual([]);
+    }
+  });
+
   it('keeps coupon-unlocked international delivery countries in the payment request', async () => {
     const h = withCoupon(harness());
     if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');

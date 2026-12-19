@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import {
   PASSWORD_MIN_LENGTH,
+  SHIPPING_EU_COUNTRIES,
   configureShipxInputSchema,
   deriveLightAccent,
   TENANT_OG_DESCRIPTION_MAX_LENGTH,
@@ -1962,6 +1963,60 @@ describe('SettingsPanel shipping', () => {
     await userEvent.clear(screen.getByRole('textbox', { name: `${en.shipping.rateLabel} 5` }));
     await userEvent.click(screen.getByRole('button', { name: en.common.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+    expect(updates).toEqual([]);
+  });
+
+  it('saves manual delivery destinations and shows a field error when chosen countries are empty', async () => {
+    const manual = { id: 'manual', label: 'Courier', amountCents: 1999, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [manual] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    const save = card.getByRole('button', { name: en.common.save });
+    const destinationSelect = () => card.getByRole('combobox', { name: en.shipping.shipsTo });
+
+    await waitFor(() => expect(destinationSelect()).toHaveTextContent(en.shipping.polandOnly));
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.europeanUnion }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] }]));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.chosenCountries }));
+    await userEvent.click(save);
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAccessibleDescription(en.shipping.chosenCountriesRequired);
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'true');
+    expect(updates).toHaveLength(1);
+
+    fireEvent.change(card.getByRole('combobox', { name: en.shipping.chosenCountries }), { target: { value: 'United Kingdom' } });
+    await userEvent.click(await screen.findByRole('option', { name: 'United Kingdom' }));
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }] }));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.allCountries }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }] }));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.polandOnly }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual] }));
+  });
+
+  it('shows the Polish field error when saving empty chosen delivery countries', async () => {
+    const manual = { id: 'manual', label: 'Courier', amountCents: 1999, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [manual] }, true, [], [], null, { language: 'pl' });
+    await openSettingsSection(pl.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    await userEvent.click(await card.findByRole('combobox', { name: pl.shipping.shipsTo }));
+    await userEvent.click(screen.getByRole('option', { name: pl.shipping.chosenCountries }));
+    await userEvent.click(card.getByRole('button', { name: pl.common.save }));
+    expect(card.getByRole('combobox', { name: pl.shipping.chosenCountries })).toHaveAccessibleDescription(pl.shipping.chosenCountriesRequired);
     expect(updates).toEqual([]);
   });
 

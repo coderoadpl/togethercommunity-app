@@ -60,6 +60,18 @@ describe('delivery correction', () => {
     for (const phone of ['+44 7700 900000', '050000000']) expect(correct({ orderId: 'order', phone }, courier)).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
     expect(correct({ orderId: 'order', phone: '500 000 000' }, courier)).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
   });
+  it('reads a Polish manual order phone as Polish first and as international second', () => {
+    const manual = { ...shipping, carrier: 'other' as const, pickupPoint: null };
+    expect(correct({ orderId: 'order', phone: '500 600 700' }, manual)).toMatchObject({ ok: true, value: { phone: '+48500600700' } });
+    expect(correct({ orderId: 'order', phone: '+44 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+    expect(correct({ orderId: 'order', phone: '0044 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+  });
+  it('accepts only prefixed international phones for a manual order outside Poland', () => {
+    const manual: OrderShipping = { ...shipping, carrier: 'other', pickupPoint: null, address: { ...shipping.address, country: 'GB' } };
+    expect(correct({ orderId: 'order', phone: '500 600 700' }, manual)).toMatchObject({ ok: false });
+    expect(correct({ orderId: 'order', phone: '0044 20 7946 0958' }, manual)).toMatchObject({ ok: true, value: { phone: '+442079460958' } });
+    expect(correct({ orderId: 'order', phone: '+48 500 600 700' }, manual)).toMatchObject({ ok: true, value: { phone: '+48500600700' } });
+  });
   it('rejects a stale field but preserves unrelated concurrent address changes', () => {
     expect(correct({ orderId: 'order', phone: '500000000', expected: { phone: '+48600000000' } })).toMatchObject({ ok: false, error: { code: 'delivery_correction_conflict' } });
     expect(correct({ orderId: 'order', address: { line1: 'Street 2' }, expected: { address: { line1: shipping.address.line1 } } }, { ...shipping, address: { ...shipping.address, city: 'Concurrent City' } })).toMatchObject({ ok: true, value: { address: { line1: 'Street 2', city: 'Concurrent City' } } });

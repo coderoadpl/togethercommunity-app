@@ -555,7 +555,8 @@ products free.
 When Stripe reports the completed session, the webhook requires a shipping fee
 reported by the event (`shipping_cost.amount_total`, or
 `total_details.amount_shipping` in older API versions) to equal the shipping line,
-and a delivery address in an allowed country; otherwise the event is rejected as
+and a delivery address in an allowed country (integrated carriers also require
+`PL` regardless of the snapshot list); otherwise the event is rejected as
 a validation failure. When the event reports no fee, the session is accepted only
 when its total matches every snapshot line, and a session without `amount_total`
 is rejected (see [Webhook API version](payments.md#webhook-api-version)). The
@@ -568,6 +569,10 @@ snapshot lines, shipping included. The paid order stores:
   delivery address (`name`, `line1`, `line2`, `postalCode`, `city`, `country`)
   and the canonical phone from the checkout snapshot, falling back to the
   Stripe phone for older snapshots without a stored phone and for other carriers;
+  for a foreign address (country other than `PL`) that carries a non-empty
+  state or province from Stripe, the state is appended to `city` as
+  `city, state` (truncated to the `city` field limit) without adding a schema
+  column;
 - `orders.fulfilment_status = 'to_pack'`. Orders without shipping keep `null`.
 
 Existing `checkout_snapshots.shipping` and `orders.shipping` may have
@@ -622,7 +627,10 @@ details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order
 receives the shipping data when the test session completes. Simulated
-purchases accept the same `shipping` input and use Poland for Poland-only options; a manual option that excludes Poland uses its first configured destination country.
+purchases accept the same `shipping` input and use Poland with the fixed Polish
+example address and phone whenever Poland is allowed; a manual option that
+excludes Poland uses its first configured destination country with neutral
+non-Polish example address values and an international example phone.
 They use the required checkout phone for InPost rates and a fixed phone for
 other carriers.
 
@@ -670,7 +678,11 @@ An owner or admin with `order:write` can correct the phone, recipient name,
 address or existing parcel locker in the **Delivery** card before dispatch.
 The delivery option, price, country and member e-mail cannot be changed here.
 The replacement locker must be verified by InPost, and a replacement InPost
-phone follows the [checkout format](#checkout); manual address delivery accepts an optional plus and 6–15 digits, normalising spaces and dashes away. A non-Polish postal code is free text within the length limit. Delivery correction refuses
+phone follows the [checkout format](#checkout); manual address delivery
+requires `+` or `00` followed by 6–15 digits (normalising spaces, dashes and a
+leading `00` to `+`), and for an order delivered in Poland also accepts a
+9-digit Polish number stored with `+48`. A non-Polish postal code is free text
+within the length limit. Delivery correction refuses
 an order whose shipping carrier or pickup-point provider is `dpd`, with
 `400 validation`; the stored point is not looked up as an InPost locker.
 

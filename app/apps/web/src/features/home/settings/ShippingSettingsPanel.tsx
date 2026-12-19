@@ -90,12 +90,13 @@ const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.m
 
 const supportedCountry = (country: string): country is typeof SUPPORTED_SHIPPING_COUNTRIES[number] => SUPPORTED_SHIPPING_COUNTRIES.some((supported) => supported === country);
 
-const ShippingDestinationFields = ({ rate, disabled, setRate }: { rate: RateDraft; disabled: boolean; setRate(patch: Partial<RateDraft>): void }) => {
+const ShippingDestinationFields = ({ rate, disabled, showError, setRate }: { rate: RateDraft; disabled: boolean; showError: boolean; setRate(patch: Partial<RateDraft>): void }) => {
   const { language, t } = useLanguage();
   const countries = new Intl.DisplayNames([language], { type: 'region' });
   const value = rate.shipsTo;
   const eu = Array.isArray(value) && value.length === SHIPPING_EU_COUNTRIES.length && SHIPPING_EU_COUNTRIES.every((country) => value.includes(country));
   const choice = value === undefined ? 'pl' : value === 'all' ? 'all' : eu ? 'eu' : 'chosen';
+  const emptyChosen = choice === 'chosen' && (!Array.isArray(value) || value.length === 0);
   return <Stack useFlexGap spacing="0.5rem" sx={{ mt: '0.5rem', minWidth: '15rem' }}>
     <TextField select size="small" label={t.shipping.shipsTo} value={choice} disabled={disabled}
       onChange={(event) => setRate({ shipsTo: event.target.value === 'pl' ? undefined : event.target.value === 'all' ? 'all'
@@ -107,8 +108,10 @@ const ShippingDestinationFields = ({ rate, disabled, setRate }: { rate: RateDraf
     </TextField>
     {choice === 'chosen' ? <Autocomplete multiple size="small" disabled={disabled} options={[...SUPPORTED_SHIPPING_COUNTRIES]}
       value={Array.isArray(value) ? value : []} getOptionLabel={(country) => countries.of(country) ?? country}
+      openText={t.common.open} closeText={t.common.close} clearText={t.common.clear} noOptionsText={t.common.noOptions}
       onChange={(_event, selected) => setRate({ shipsTo: selected.filter(supportedCountry) })}
-      renderInput={(params) => <TextField {...params} label={t.shipping.chosenCountries} />} /> : null}
+      renderInput={(params) => <TextField {...params} label={t.shipping.chosenCountries}
+        error={emptyChosen && showError} helperText={emptyChosen && showError ? t.shipping.chosenCountriesRequired : undefined} />} /> : null}
     <FormHelperText>{t.shipping.destinationsHint}</FormHelperText>
   </Stack>;
 };
@@ -289,7 +292,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
                       {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
-                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
+                    {rate.carrier === 'other' && rate.pickupPoint === 'none' ? <ShippingDestinationFields rate={rate} disabled={disabled} showError={invalid} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
                     <TextField size="small" value={rate.estimateMin} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateEstimateMin} ${index + 1}`, inputMode: 'numeric' } }}

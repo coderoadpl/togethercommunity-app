@@ -1357,6 +1357,7 @@ export interface Messages {
     polandOnly: string;
     europeanUnion: string;
     chosenCountries: string;
+    chosenCountriesRequired: string;
     allCountries: string;
     countryCount: (params: { count: number }) => string;
     destinationsHint: string;

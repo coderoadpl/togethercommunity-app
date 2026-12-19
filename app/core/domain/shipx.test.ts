@@ -163,6 +163,10 @@ describe('ShipX domain', () => {
     const input = { orderId: 'order-1', memberEmail: 'buyer@example.org', sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', parcelTemplate: 'small' } as const;
     expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ phone: null }) })).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ carrier: 'other' }) })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ address: { ...shipping().address, country: 'GB' } }) }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'The delivery country must be Poland' } });
+    expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ pickupPoint: null, address: { ...shipping().address, country: 'GB' } }) }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'The delivery country must be Poland' } });
     expect(buildShipxShipmentRequest({
       ...input,
       shipping: shipping({ pickupPoint: null, address: { ...shipping().address, line1: 'Rynek' } }),

@@ -310,6 +310,7 @@ const deps = (input: {
     },
     workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
     workspaceShippingSources: unlinkedWorkspaceShippingSources,
+    workspaceFurgonetkaSources: { change: async () => ({ status: 'unchanged' }) },
     configSources: {
       ...workspaceOnlyConfigSources,
       readInvoicing: (tenantId) => workspaceInvoicingConfigReader({

@@ -33,7 +33,7 @@ beforeEach(async () => {
   await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', type: 'physical', deliveryMethod: 'shipping',
     description: '', slug: 'product', title: 'Example product', priceCents: 1001, currency: 'PLN', published: true, vatRate: 23, createdAt: now });
   await database.db.insert(furgonetkaSlots).values({ tenantId: 'workspace', ...binding, grant: { ciphertext: 'test-envelope' } });
-  expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', binding, 'example-nonce', hash)).toBe(true);
+  expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', binding, 'example-nonce', hash)).toBe('rotated');
   await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking', 'old-tracking', 'consent', 'canceled'].map<typeof orders.$inferInsert>((id) => ({
     id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time', status: 'paid',
     fulfilmentStatus: 'to_pack', amountCents: 1500, currency: 'PLN', provider: 'stripe', mode: 'test', shipping, createdAt: now,
@@ -120,8 +120,9 @@ it('fences tracking by connection and event time, and does not lose a signal dur
   const { db, furgonetka } = repos();
   const queue = createFurgonetkaTrackingRepository(db);
   const tenantId = 'workspace';
-  const job = { tenantId, binding, orderId: 'tracking' };
-  expect(await queue.findWebhook(hash)).toEqual({ tenantId, binding });
+  const target = { scope: 'workspace' as const, tenantId, binding };
+  const job = { source: 'workspace' as const, organizationId: null, tenantId, binding, orderId: 'tracking' };
+  expect(await queue.findWebhook(hash)).toEqual(target);
   const created = acquisition(job.orderId, 'purchase');
   expect(await furgonetka.acquire(tenantId, created)).toMatchObject({ kind: 'acquired' });
   expect(await furgonetka.beginStage(tenantId, created, stage)).toBe(true);
@@ -129,10 +130,10 @@ it('fences tracking by connection and event time, and does not lose a signal dur
   expect(await furgonetka.beginCharge(tenantId, created, charge)).toBe(true);
   expect(await furgonetka.confirmBought(tenantId, created)).toBe(true);
   expect(await furgonetka.finish(tenantId, created)).toBe(true);
-  await queue.enqueue(tenantId, binding, 'not-the-hash', '450', now);
-  await queue.enqueue(tenantId, binding, hash, '451', now);
+  await queue.enqueue(target, 'not-the-hash', '450', now);
+  await queue.enqueue(target, hash, '451', now);
   expect(await queue.listDue(later)).toEqual([]);
-  await queue.enqueue(tenantId, binding, hash, '450', now);
+  await queue.enqueue(target, hash, '450', now);
   expect(await queue.listDue(later)).toEqual([job]);
   const refresh = { ...acquisition(job.orderId, 'track', later), trackingOnly: true };
   expect(await furgonetka.acquire(tenantId, refresh)).toMatchObject({ kind: 'acquired' });
@@ -141,7 +142,7 @@ it('fences tracking by connection and event time, and does not lose a signal dur
   expect(await furgonetka.recordTrackingStatus(tenantId, refresh, observation, 'replaced')).toBe(false);
   expect(await furgonetka.recordTrackingStatus(tenantId, refresh, observation, binding.generation)).toBe(true);
   expect(await furgonetka.recordTrackingStatus(tenantId, refresh, { trackingState: 'transit', trackingObservedAt: now }, binding.generation)).toBe(false);
-  await queue.enqueue(tenantId, binding, hash, '450', later);
+  await queue.enqueue(target, hash, '450', later);
   await queue.settle(tenantId, job, refresh.token, later, null);
   await furgonetka.finish(tenantId, refresh);
   expect(await queue.listDue(afterChargeLease)).toEqual([job]);
@@ -167,10 +168,11 @@ it('runs a targeted webhook for a 31-day-old shipment but excludes it from unide
   expect(await furgonetka.beginCharge(tenantId, purchased, charge)).toBe(true);
   expect(await furgonetka.confirmBought(tenantId, purchased)).toBe(true);
   await furgonetka.finish(tenantId, purchased);
-  await queue.enqueue(tenantId, binding, hash, null, now);
+  const target = { scope: 'workspace' as const, tenantId, binding };
+  await queue.enqueue(target, hash, null, now);
   expect(await queue.listDue(later)).toEqual([]);
-  await queue.enqueue(tenantId, binding, hash, '452', now);
-  const job = { tenantId, binding, orderId: purchased.orderId };
+  await queue.enqueue(target, hash, '452', now);
+  const job = { source: 'workspace' as const, organizationId: null, tenantId, binding, orderId: purchased.orderId };
   expect(await queue.listDue(later)).toEqual([job]);
   const refresh = { ...acquisition(job.orderId, 'refresh-old', later), trackingOnly: true };
   expect(await furgonetka.acquire(tenantId, refresh)).toMatchObject({ kind: 'acquired' });

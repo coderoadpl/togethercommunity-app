@@ -2311,6 +2311,53 @@ the real client serves every order, against the sandbox for test-mode orders and
 against production for paid orders, and a missing connection refuses the
 order. See [Which ShipX client answers](shop.md#which-shipx-client-answers).
 
+## Organization Furgonetka inheritance
+
+Workspaces can inherit Furgonetka from their organization through the
+`shipping_furgonetka` configuration group, independent of `shipping_carrier`
+(InPost ShipX). Organization credentials (`furgonetka.<slot>.clientId`,
+`furgonetka.<slot>.clientSecret`) are dedicated-flow organization secrets stored
+only through `POST /api/organizations/:organizationId/furgonetka/configure`;
+the generic organization secret setter refuses them, and
+`createEffectiveTenantSecretResolver` refuses inherited `furgonetka.*` lookups
+so workspace code never reads or falls back to dormant workspace secrets.
+
+- **Browser and origin enforcement:** Organization OAuth start, callback,
+  disconnect, and webhook routes require an active organization owner with a
+  verified e-mail address in a cookie-authenticated session (no `Authorization`
+  or `x-api-key` headers, no impersonation), matching the canonical
+  `APP_BASE_URL` host and (on POST) origin. All organization Furgonetka paths
+  set `Cache-Control: private, no-store`, and OAuth start/callback set
+  `Referrer-Policy: no-referrer`.
+- **Single-flight token refresh and lock ordering:** All inheriting workspaces
+  serialize OAuth refresh through the single `organization_furgonetka_slots`
+  row (`SELECT ... FOR UPDATE`, atomic `refresh_version` increment, 30 s lease,
+  fail-closed lease expiry to `reconnect_required`, and up to 8 wait retries x
+  250 ms). Every transaction touching both `organizations` and `tenants` or
+  `organization_furgonetka_slots` locks `organizations` (`FOR NO KEY UPDATE`)
+  before `tenants` (`FOR NO KEY UPDATE`) to prevent deadlocks.
+- **Workspace write locks and shared-account mutations:** While inherited,
+  workspace `configure` (Studio and shop management key) with `app` or
+  `defaults`, plus workspace `oauth/start`, `oauth/callback`, `disconnect`, and
+  `webhook` GET/POST, are refused under the workspace row lock with `409` and
+  `details.reason: "config_inherited"`. Workspace checkout map keys remain
+  workspace-local and stamped with the organization `companyId`. Operations
+  that mutate the shared organization Furgonetka account
+  (`POST /api/integrations/furgonetka/map-client` and
+  `POST /api/orders/:orderId/furgonetka/regulations/accept`) additionally
+  require `organization:config-source:write` through `authorizeOrganization`.
+- **Organization destructive guards and webhook isolation:** Deleting
+  `furgonetka.*` organization secrets, disconnecting an organization slot,
+  clearing defaults, replacing app credentials on a connected slot, or
+  replacing the linked company are refused with `409 config_inherited` while
+  any workspace inherits `shipping_furgonetka`. Organization tracking webhooks
+  use a domain-separated `org-tracking-webhook-v1` capability fingerprint,
+  dormant workspace webhooks stop resolving immediately on switch, package-ID
+  lookups fail closed on cross-workspace conflicts
+  (`[organization-furgonetka-webhook] package-owner-conflict`), and suspended
+  organizations fail closed across settings, checkout, fulfilment, and queued
+  tracking refreshes.
+
 ## Meta conversions credentials
 
 The Meta Conversions API access token is the tenant secret

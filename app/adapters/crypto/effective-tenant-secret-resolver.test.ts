@@ -51,11 +51,14 @@ describe('createEffectiveTenantSecretResolver', () => {
       workspaceSecrets, readerFor(allGroups, new Set(organizationSecretKeySchema.options)), crypto,
     );
     const blockedInherited = new Set(['shipx.organizationId', 'shipx.token']);
-    for (const key of organizationSecretKeySchema.options.filter((candidate) => !blockedInherited.has(candidate) && !candidate.startsWith('ses.'))) {
+    for (const key of organizationSecretKeySchema.options.filter((candidate) => !blockedInherited.has(candidate) && !candidate.startsWith('ses.') && !candidate.startsWith('furgonetka.'))) {
       expect(await resolver.resolve('acme', key)).toEqual(ok(`decrypted:org:${key}`));
     }
     for (const key of ['shipx.organizationId', 'shipx.token'] as const) {
       expect(await resolver.resolve('acme', key)).toEqual(err(notFound('Inherited single-connection ShipX secret is not available')));
+    }
+    for (const key of ['furgonetka.sandbox.clientId', 'furgonetka.sandbox.clientSecret', 'furgonetka.production.clientId', 'furgonetka.production.clientSecret'] as const) {
+      expect(await resolver.resolve('acme', key)).toEqual(err(notFound('Inherited Furgonetka secret is not available')));
     }
   });
 

@@ -34,6 +34,7 @@ import {
   organizationStripeRemoveOutputSchema,
   paymentSourceChangeSchema,
   shippingSourceChangeSchema,
+  furgonetkaSourceChangeSchema,
   workspacePaymentSourcesSchema,
   emailSourceChangeSchema,
   workspaceEmailSourceSchema,
@@ -44,10 +45,12 @@ import {
   type OrganizationStripeConfigureInput,
   type OrganizationWorkspacePaymentSourceInput,
   type OrganizationWorkspaceShippingSourceInput,
+  type OrganizationWorkspaceFurgonetkaSourceInput,
   type WorkspacePaymentSourceInput,
   type OrganizationWorkspaceEmailSourceInput,
   type WorkspaceEmailSourceInput,
   type WorkspaceShippingSourceInput,
+  type WorkspaceFurgonetkaSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -75,7 +78,7 @@ import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogCont
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
-import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
+import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts, organizationFurgonetkaContracts } from '#core/contract/furgonetka.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
 import { SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, shopCouponContracts, shopCourseContracts } from '#core/contract/index.js';
 import type { ShopCoupon, ShopCouponListQuery, ShopCourseCatalogListQuery } from '#core/domain/index.js';
@@ -907,6 +910,38 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.organizationStripeRemove.method,
       API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
       organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
+  organizationFurgonetkaSettings: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaSettings.method,
+      API_ROUTES.organizationFurgonetkaSettings.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.settings.output, undefined, signal),
+  organizationFurgonetkaConfigure: (input: { organizationId: string } & z.input<typeof organizationFurgonetkaContracts.configure.input>, signal?: AbortSignal) => {
+    const { organizationId, ...body } = input;
+    return request(options, API_ROUTES.organizationFurgonetkaConfigure.method,
+      API_ROUTES.organizationFurgonetkaConfigure.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationFurgonetkaContracts.configure.output, body, signal);
+  },
+  organizationFurgonetkaServices: (input: { organizationId: string } & FurgonetkaSlotInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaServices.method,
+      serviceQuery(API_ROUTES.organizationFurgonetkaServices.path.replace(':organizationId', encodeURIComponent(input.organizationId)), { slot: input.slot }),
+      organizationFurgonetkaContracts.services.output, undefined, signal),
+  organizationFurgonetkaOAuthStart: (input: { organizationId: string } & z.input<typeof organizationFurgonetkaContracts.start.input>) => {
+    const { organizationId, ...body } = input;
+    return request(options, API_ROUTES.organizationFurgonetkaOAuthStart.method,
+      API_ROUTES.organizationFurgonetkaOAuthStart.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationFurgonetkaContracts.start.output, body);
+  },
+  organizationFurgonetkaDisconnect: (input: { organizationId: string } & FurgonetkaSlotInput) =>
+    request(options, API_ROUTES.organizationFurgonetkaDisconnect.method,
+      API_ROUTES.organizationFurgonetkaDisconnect.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.disconnect.output, { slot: input.slot }),
+  organizationFurgonetkaWebhook: (input: { organizationId: string } & FurgonetkaSlotInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaWebhook.method,
+      serviceQuery(API_ROUTES.organizationFurgonetkaWebhook.path.replace(':organizationId', encodeURIComponent(input.organizationId)), { slot: input.slot }),
+      organizationFurgonetkaContracts.webhook.output, undefined, signal),
+  organizationFurgonetkaWebhookRotate: (input: { organizationId: string } & FurgonetkaSlotInput) =>
+    request(options, API_ROUTES.organizationFurgonetkaWebhookRotate.method,
+      API_ROUTES.organizationFurgonetkaWebhookRotate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.webhook.output, { slot: input.slot }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
@@ -1009,6 +1044,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   restoreWorkspaceShippingSource: (input: WorkspaceShippingSourceInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
       shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  switchOrganizationWorkspaceFurgonetkaSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceFurgonetkaSource: (input: WorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

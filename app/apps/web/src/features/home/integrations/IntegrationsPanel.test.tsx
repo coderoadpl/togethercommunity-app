@@ -524,6 +524,7 @@ describe('IntegrationsPanel', () => {
     const submissions: unknown[] = [];
     server.use(
       http.get('/api/integrations/furgonetka', () => HttpResponse.json({ ok: true, data: {
+        source: 'workspace',
         redirectUri: 'https://example.test/api/furgonetka/callback', slots: { production: emptySlot, sandbox: emptySlot },
       } })),
       http.post('/api/integrations/furgonetka/configure', async ({ request }) => {

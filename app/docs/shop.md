@@ -964,8 +964,10 @@ connections, sender and single-connection rows apply as described above; with
 workspace credential, workspace sender or workspace single-connection row is
 read, field by field or otherwise. The order's payment mode still picks the
 sandbox or production connection, now the organization's. The two sending
-methods stay workspace settings in both cases. Furgonetka is not part of the
-group and always stays per workspace.
+methods stay workspace settings in both cases. Furgonetka uses its own separate
+`shipping_furgonetka` configuration group (see
+[Organization Furgonetka connection](#organization-furgonetka-connection)) so
+InPost ShipX and Furgonetka can be toggled independently.
 
 The source and everything it selects are read together in one database read,
 so a switch never makes one shipment mix an organization value with a
@@ -1522,6 +1524,38 @@ issue a refund. **Mark shipped** remains a separate staff action, as with
 ShipX. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.
+
+### Organization Furgonetka connection
+
+Workspaces of one [organization](cli.md#organizations) that ship through a
+shared Furgonetka account can inherit it through the dedicated
+`shipping_furgonetka` configuration group without affecting `shipping_carrier`
+(InPost ShipX). The organization stores OAuth app credentials
+(`furgonetka.sandbox.clientId`, `furgonetka.sandbox.clientSecret`,
+`furgonetka.production.clientId`, `furgonetka.production.clientSecret`),
+encrypted OAuth grants, sender/parcel defaults, and tracking webhook capability
+bindings per slot (`sandbox` and `production`).
+
+- Organization OAuth connects on the canonical application origin via
+  `/api/organizations/:organizationId/furgonetka/oauth/callback`.
+- Switching a linked workspace to `shipping_furgonetka` (`organization`)
+  requires an active organization with at least one connected slot whose app
+  credentials, OAuth grant, company ID, and sender/parcel defaults are all
+  valid.
+- While inherited, workspace `GET /api/integrations/furgonetka` returns
+  `source: "organization"` and `organizationStatus`, shows read-only status,
+  company ID, and defaults, and disables workspace credential, OAuth, webhook,
+  and default edits. Pasting a checkout map key remains workspace-local and is
+  bound to the organization's `companyId`.
+- While any workspace inherits `shipping_furgonetka`, disconnecting the
+  organization slot, clearing defaults, replacing app credentials on a
+  connected slot, deleting Furgonetka organization secrets, or replacing the
+  linked company are refused with `409 conflict` (`config_inherited`).
+  Reconnecting the same company remains permitted to recover from
+  `reconnect_required`.
+- Suspended organizations fail closed everywhere: checkout, fulfilment,
+  webhooks, and workspace settings return unconfigured/unavailable without
+  falling back to dormant workspace credentials or slots.
 
 ### First sandbox run and release acceptance
 

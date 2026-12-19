@@ -6,7 +6,7 @@ import { createScriptedShipxClient, createShipxShipmentRepositoryFake, remoteShi
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 import { createShipxHttpClient } from '../shipx/http.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
-import { createProductRepository, createTenantSecretRepository } from './repositories.js';
+import { createProductRepository } from './repositories.js';
 import { members, orders, products, tenantSecrets, tenants, user } from './schema.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';

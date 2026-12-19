@@ -67,7 +67,7 @@ const workloadSchema = z.object({
 });
 const appSpec = workloadSchema.parse(find('Deployment', 'together-app').spec);
 const appContainer = appSpec.template.spec.containers[0];
-const image = `ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:${'0'.repeat(64)}`;
+const image = `ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11`;
 const workflow = z.object({
   on: z.record(z.unknown()),
   permissions: z.record(z.string()),
@@ -131,6 +131,22 @@ describe('offline staging-1 preparation', () => {
     expect(find('StatefulSet', 'together-staging-postgres').spec).toMatchObject({
       replicas: 1, volumeClaimTemplates: [{ spec: { resources: { requests: { storage: '2Gi' } } } }],
     });
+  });
+
+  it('keeps the PostgreSQL socket where the image entrypoint connects during initialisation', () => {
+    const postgres = z.object({ template: z.object({ spec: z.object({
+      containers: z.array(z.object({
+        args: z.array(z.string()),
+        securityContext: z.object({ readOnlyRootFilesystem: z.boolean() }),
+        volumeMounts: z.array(z.object({ name: z.string(), mountPath: z.string() })),
+      })),
+      volumes: z.array(z.object({ name: z.string(), emptyDir: z.object({}).passthrough().optional() })),
+    }) }) }).parse(find('StatefulSet', 'together-staging-postgres').spec).template.spec;
+    const container = postgres.containers[0];
+    expect(container?.securityContext.readOnlyRootFilesystem).toBe(true);
+    expect(container?.args.some((arg) => arg.startsWith('unix_socket_directories='))).toBe(false);
+    const socket = container?.volumeMounts.find((mount) => mount.mountPath === '/var/run/postgresql');
+    expect(postgres.volumes.find((volume) => volume.name === socket?.name)?.emptyDir).toBeDefined();
   });
 
   it('retains the runtime entrypoint and schema gate while using staging-only secret references', () => {

@@ -2136,12 +2136,15 @@ only for a ShipX call and only for the connection of the order's mode: a
 test-mode order never resolves the production credentials or the production
 URL, and a live order never resolves the sandbox ones. The readiness check on
 the order page inspects the effective `readShipx` snapshot (key presence,
-organization status and sender) without decrypting credentials. While a
-workspace inherits `shipping_carrier`, `configureShipx`, `saveShipxSender` and
-generic tenant-secret deletes for ShipX keys re-check the source under the
-workspace row lock and refuse credential or sender writes and clears with
-`409 config_inherited`, while still permitting workspace-local sending-method
-updates.
+organization status and sender) without decrypting credentials. While a workspace inherits `shipping_carrier`, `configureShipx` and
+`saveShipxSender` re-check the source under the workspace row lock and refuse
+credential or sender writes and clears with `409 config_inherited`, while still
+permitting workspace-local sending-method updates. The generic workspace secret
+routes and an approved `shipx.set-sender` proposal still write or delete only
+the workspace's own retained values, which stay unused until the workspace
+switches back; deleting an organization ShipX secret or clearing the
+organization sender while any workspace inherits is refused with `409 conflict`
+under the organization row lock.
 
 Each `order_shipments` row keeps a plain copy of the organization id it was created
 with (an identifier that also appears in every ShipX URL), so later calls for

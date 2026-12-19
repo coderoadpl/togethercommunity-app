@@ -332,7 +332,10 @@ describe('dispatchKsefJob', () => {
         openSession: async () => ok({ sessionReference: 'session-1' }),
         submitInvoice: async () => ok({ invoiceReference: 'invoice-1' }),
         listSessionInvoices: async () => ok([]),
-        getInvoiceStatus: async () => ok({ code: 200, description: 'Sukces', details: [], extensions: {} }),
+        getInvoiceStatus: async () => ok({
+          code: 200, description: 'Sukces', details: [], extensions: {},
+          ksefNumber: null, acquisitionAt: null, invoicingAt: null, permanentStorageAt: null,
+        }),
         downloadUpo: async () => ok('<UPO/>'),
         verifyDuplicateOriginal: async () => ok(true),
         closeSession: async () => ok(undefined),

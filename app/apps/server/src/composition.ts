@@ -24,7 +24,6 @@ import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import {
   createEffectiveKsefCredentialResolver,
-  type EffectiveTenantConfigReader,
   type OrganizationAuditRepository,
   type OrganizationMemberRepository,
   type OrganizationRepository,

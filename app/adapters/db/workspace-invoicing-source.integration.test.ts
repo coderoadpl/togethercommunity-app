@@ -256,7 +256,10 @@ describe('organization invoicing over the database', () => {
           openSession: async () => { throw new Error('Suspended organization must not open a KSeF session'); },
           submitInvoice: async () => ok({ invoiceReference: 'ref-1' }),
           listSessionInvoices: async () => ok([]),
-          getInvoiceStatus: async () => ok({ code: 200, description: 'OK', details: [], extensions: {} }),
+          getInvoiceStatus: async () => ok({
+            code: 200, description: 'OK', details: [], extensions: {},
+            ksefNumber: null, acquisitionAt: null, invoicingAt: null, permanentStorageAt: null,
+          }),
           downloadUpo: async () => ok('<UPO/>'),
           verifyDuplicateOriginal: async () => ok(true),
           closeSession: async () => ok(undefined),

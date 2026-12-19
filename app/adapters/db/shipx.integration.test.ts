@@ -679,7 +679,6 @@ describe('ShipX slots on the database', () => {
   const deps = () => ({
     shipxSettings: createShipxSettingsRepository(database.db),
     shipxConfig: createEffectiveTenantConfigReader(database.db),
-    tenantSecrets: createTenantSecretRepository(database.db),
     secretCrypto: masterSecrets,
     ids: { nextId: () => `slot-secret-${String(++sequence)}` },
     clock: { nowIso: () => now },

@@ -1083,11 +1083,15 @@ describe('stored single ShipX connection', () => {
       encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
       decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
     };
-    const shipxConfig = workspaceShipxConfig(rows.repository, h.settings.repository);
+    const shipxSettings = createShipxSettingsRepositoryFake(
+      { workspace: { sender, legacyEnvironment: 'production' } },
+      { tenantSecrets: rows.repository },
+    );
+    const shipxConfig = workspaceShipxConfig(rows.repository, shipxSettings.repository);
     h.deps.shipxConfig = shipxConfig;
     h.deps.secretCrypto = crypto;
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true, value: { available: true } });
-    const settingsDeps = { shipxSettings: h.settings.repository, shipxConfig, tenantSecrets: rows.repository, secretCrypto: crypto, ids: h.deps.ids, clock: h.deps.clock };
+    const settingsDeps = { shipxSettings: shipxSettings.repository, shipxConfig, secretCrypto: crypto, ids: h.deps.ids, clock: h.deps.clock };
     expect(await configureShipx(ctx(['tenant:secret:write']), { production: { clearCredentials: true } }, settingsDeps)).toMatchObject({
       ok: true, value: { production: { organizationId: null, token: null, configured: false } },
     });
@@ -1412,12 +1416,12 @@ describe('ShipX settings', () => {
     const secrets = createTenantSecretRepositoryFake(options.secrets ?? []);
     const settings = createShipxSettingsRepositoryFake(
       options.legacyEnvironment === undefined ? {} : { workspace: { sender: null, legacyEnvironment: options.legacyEnvironment } },
+      { tenantSecrets: secrets.repository },
     );
     let id = 0;
     const deps = {
       shipxSettings: settings.repository,
       shipxConfig: workspaceShipxConfig(secrets.repository, settings.repository),
-      tenantSecrets: secrets.repository,
       secretCrypto: {
         encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
         decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
@@ -1874,7 +1878,10 @@ describe('organization-inherited ShipX configuration', () => {
 
   it('shows the organization connection with workspace sending methods and refuses saving sender or credentials while allowing sending methods', async () => {
     const secrets = createTenantSecretRepositoryFake();
-    const settings = createShipxSettingsRepositoryFake({ workspace: { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } });
+    const settings = createShipxSettingsRepositoryFake(
+      { workspace: { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } },
+      { tenantSecrets: secrets.repository, source: 'organization' },
+    );
     const shipxConfig = {
       readShipx: async (tenantId: string) => ({
         ...inheritedSnapshot(),
@@ -1885,7 +1892,6 @@ describe('organization-inherited ShipX configuration', () => {
     const deps = {
       shipxSettings: settings.repository,
       shipxConfig,
-      tenantSecrets: secrets.repository,
       secretCrypto: {
         encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
         decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
@@ -1938,6 +1944,31 @@ describe('organization-inherited ShipX configuration', () => {
         },
       },
     });
+  });
+
+  it('refuses credential and sender writes when the locked workspace source became organization after an earlier read', async () => {
+    const secrets = createTenantSecretRepositoryFake();
+    const settings = createShipxSettingsRepositoryFake(
+      { workspace: { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } },
+      { tenantSecrets: secrets.repository, source: 'organization' },
+    );
+    const deps = {
+      shipxSettings: settings.repository,
+      shipxConfig: workspaceShipxConfig(secrets.repository, settings.repository),
+      secretCrypto: {
+        encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),
+        decrypt: (input: { ciphertext: string }) => ok(input.ciphertext.slice(4)),
+      },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => NOW },
+    };
+
+    expect(await configureShipx(ctx(['tenant:secret:write']), { sandbox: { organizationId: '5678', token: 'ws-token' } }, deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+    expect(await configureShipx(ctx(['tenant:secret:write']), { sender: null }, deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+    expect(secrets.rows).toEqual([]);
+    expect(settings.rows.get('workspace')?.sender).toEqual(sender);
   });
 
   it('creates a shipment with the organization credentials and sender in one read and fails closed on every organization setup gap', async () => {

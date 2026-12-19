@@ -74,13 +74,13 @@ export const applyShipxSender = async (
 export const saveShipxSender = async (
   ctx: Ctx,
   input: unknown,
-  deps: ShipxSenderOperationScope & Pick<ShipxSenderReadDeps, 'shipxConfig'>,
+  deps: Pick<ShipxSenderOperationScope, 'shipxSender'>,
 ): Promise<Result<ShipxSenderSaved, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:secret:write', { shopManagementKeyGrant: { operation: 'shipx:configure' } });
   if (!tenant.ok) return tenant;
   const parsed = parseShipxSetSenderInput(input);
   if (!parsed.ok) return parsed;
-  if ((await deps.shipxConfig.readShipx(tenant.value)).source === 'organization') return err(shipxConnectionInherited());
-  await deps.shipxSender.save(tenant.value, parsed.value.sender);
+  const saved = await deps.shipxSender.saveIfNotInherited(tenant.value, parsed.value.sender);
+  if (saved.status === 'config_inherited') return err(shipxConnectionInherited());
   return ok({ sender: parsed.value.sender });
 };

@@ -1,7 +1,13 @@
 import { z } from 'zod';
 
 import { configSourceSchema, type ConfigSource } from './organization.js';
-import { SHIPX_SLOT_SECRET_KEYS, shipxSenderSchema, type ShipxEnvironment } from './shipx.js';
+import {
+  SHIPX_SLOT_SECRET_KEYS,
+  shipxSenderSchema,
+  shipxStoredOrganizationIdSchema,
+  shipxStoredTokenSchema,
+  type ShipxEnvironment,
+} from './shipx.js';
 
 export const SHIPPING_CONFIG_GROUP = 'shipping_carrier' as const;
 
@@ -35,13 +41,13 @@ export interface OrganizationShippingState {
   status: 'active' | 'suspended';
   shipxEnvironment: ShipxEnvironment;
   shipxSender: unknown;
-  secretKeys: readonly string[];
+  secrets: Readonly<Partial<Record<string, string>>>;
 }
 
 export const organizationShippingReady = (organization: OrganizationShippingState): boolean => {
   const keys = SHIPX_SLOT_SECRET_KEYS[organization.shipxEnvironment];
   return organization.status === 'active'
     && shipxSenderSchema.safeParse(organization.shipxSender).success
-    && organization.secretKeys.includes(keys.organizationId)
-    && organization.secretKeys.includes(keys.token);
+    && shipxStoredOrganizationIdSchema.safeParse(organization.secrets[keys.organizationId]).success
+    && shipxStoredTokenSchema.safeParse(organization.secrets[keys.token]).success;
 };

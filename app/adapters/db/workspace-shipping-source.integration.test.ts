@@ -11,6 +11,8 @@ import {
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import { deleteOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
 import { updateOrganization } from '#core/server/usecases/organizations.js';
+import { configureShipx } from '#core/server/usecases/shipx.js';
+import { saveShipxSender } from '#core/server/usecases/shipx-sender.js';
 import {
   restoreWorkspaceShippingSource,
   switchOrganizationWorkspaceShippingSource,
@@ -25,6 +27,8 @@ import {
   createOrganizationSecretRepository,
 } from './organizations.js';
 import { createTenantSecretRepository } from './repositories.js';
+import { createShipxSettingsRepository } from './shipx.js';
+import { createShipxSenderStore } from './shipx-sender.js';
 import {
   organizationAuditEvents,
   organizationMembers,
@@ -129,11 +133,11 @@ describe('workspace shipping source repository and effective ShipX reader', () =
     const slot = options.withOrgSlot ?? 'sandbox';
     const orgSecretEntries: Array<readonly [string, string]> = [
       ...(slot === 'sandbox' || slot === 'both' ? [
-        ['shipx.sandbox.organizationId', `org-sbx-id-${String(n)}`] as const,
+        ['shipx.sandbox.organizationId', String(9000 + n)] as const,
         ['shipx.sandbox.token', `org-sbx-token-${String(n)}`] as const,
       ] : []),
       ...(slot === 'production' || slot === 'both' ? [
-        ['shipx.production.organizationId', `org-prod-id-${String(n)}`] as const,
+        ['shipx.production.organizationId', String(8000 + n)] as const,
         ['shipx.production.token', `org-prod-token-${String(n)}`] as const,
       ] : []),
     ];
@@ -173,9 +177,12 @@ describe('workspace shipping source repository and effective ShipX reader', () =
     const ids = { nextId: () => `${tenantId}-id-${String(++next)}` };
     const clock = { nowIso: () => at };
     const deps = {
-      workspaceShippingSources: createWorkspaceShippingSourceRepository(database.db),
+      workspaceShippingSources: createWorkspaceShippingSourceRepository(database.db, crypto),
       organizations: createOrganizationRepository(database.db),
       organizationSecrets: createOrganizationSecretRepository(database.db),
+      shipxSettings: createShipxSettingsRepository(database.db),
+      shipxConfig: createEffectiveTenantConfigReader(database.db),
+      shipxSender: createShipxSenderStore(database.db),
       secretCrypto: crypto,
       clock,
       ids,
@@ -278,6 +285,33 @@ describe('workspace shipping source repository and effective ShipX reader', () =
       { organizationId: suspended.org, tenantId: suspended.tenantId, group: SHIPPING_CONFIG_GROUP, source: 'organization' },
       suspended.deps,
     )).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    const nonNumericOrgId = await harness({ shipxEnvironment: 'sandbox', withOrgSlot: 'none' });
+    await database.db.insert(organizationSecrets).values([
+      { id: `${nonNumericOrgId.org}-bad-id`, organizationId: nonNumericOrgId.org, key: 'shipx.sandbox.organizationId', ...crypto.encrypt('not-digits'), maskedPreview: '••••', updatedAt: at },
+      { id: `${nonNumericOrgId.org}-tok`, organizationId: nonNumericOrgId.org, key: 'shipx.sandbox.token', ...crypto.encrypt('valid-token'), maskedPreview: '••••', updatedAt: at },
+    ]);
+    expect(await switchOrganizationWorkspaceShippingSource(nonNumericOrgId.octx, {
+      organizationId: nonNumericOrgId.org, tenantId: nonNumericOrgId.tenantId, group: SHIPPING_CONFIG_GROUP, source: 'organization',
+    }, nonNumericOrgId.deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_shipping_unconfigured' } } });
+
+    const oversizedToken = await harness({ shipxEnvironment: 'sandbox', withOrgSlot: 'none' });
+    await database.db.insert(organizationSecrets).values([
+      { id: `${oversizedToken.org}-id`, organizationId: oversizedToken.org, key: 'shipx.sandbox.organizationId', ...crypto.encrypt('9001'), maskedPreview: '••••', updatedAt: at },
+      { id: `${oversizedToken.org}-big-tok`, organizationId: oversizedToken.org, key: 'shipx.sandbox.token', ...crypto.encrypt('t'.repeat(4001)), maskedPreview: '••••', updatedAt: at },
+    ]);
+    expect(await switchOrganizationWorkspaceShippingSource(oversizedToken.octx, {
+      organizationId: oversizedToken.org, tenantId: oversizedToken.tenantId, group: SHIPPING_CONFIG_GROUP, source: 'organization',
+    }, oversizedToken.deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_shipping_unconfigured' } } });
+
+    const undecryptable = await harness({ shipxEnvironment: 'sandbox', withOrgSlot: 'none' });
+    await database.db.insert(organizationSecrets).values([
+      { id: `${undecryptable.org}-corrupt-id`, organizationId: undecryptable.org, key: 'shipx.sandbox.organizationId', ciphertext: 'bad', iv: 'bad', authTag: 'bad', maskedPreview: '••••', updatedAt: at },
+      { id: `${undecryptable.org}-tok`, organizationId: undecryptable.org, key: 'shipx.sandbox.token', ...crypto.encrypt('valid-token'), maskedPreview: '••••', updatedAt: at },
+    ]);
+    expect(await switchOrganizationWorkspaceShippingSource(undecryptable.octx, {
+      organizationId: undecryptable.org, tenantId: undecryptable.tenantId, group: SHIPPING_CONFIG_GROUP, source: 'organization',
+    }, undecryptable.deps)).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_shipping_unconfigured' } } });
   });
 
   it('reads effective ShipX configuration in one statement with zero mixing and keeps Furgonetka workspace-scoped', async () => {
@@ -390,6 +424,64 @@ describe('workspace shipping source repository and effective ShipX reader', () =
       expect(await database.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, h.tenantId))).toEqual([]);
     } finally {
       await blocker.end();
+    }
+  });
+
+  it('serializes configureShipx and saveShipxSender with switching shipping_carrier to organization under the workspace row lock', async () => {
+    const h = await harness({ shipxEnvironment: 'sandbox', withOrgSlot: 'sandbox' });
+    const blocker = new pg.Client({ connectionString: database.url });
+    const observer = new pg.Client({ connectionString: database.url });
+    await Promise.all([blocker.connect(), observer.connect()]);
+    const inflight: Array<Promise<unknown>> = [];
+    try {
+      await blocker.query('begin');
+      await blocker.query('select id from tenants where id = $1 for no key update', [h.tenantId]);
+
+      const updatedSender: ShipxSender = { ...wsSender, name: 'Concurrent Workspace Write' };
+      const writeCreds = configureShipx(h.ctx, {
+        sender: updatedSender,
+        sandbox: { organizationId: '7777', token: 'concurrent-token' },
+      }, h.deps);
+      const clearCreds = configureShipx(h.ctx, { sandbox: { clearCredentials: true } }, h.deps);
+      const writeSender = saveShipxSender(h.ctx, { sender: updatedSender }, h.deps);
+      const methodsOnly = configureShipx(h.ctx, { lockerSendingMethod: 'pop' }, h.deps);
+      inflight.push(writeCreds, clearCreds, writeSender, methodsOnly);
+
+      await vi.waitFor(async () => {
+        const { rows } = await observer.query<{ count: number }>(
+          "select count(*)::int as count from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+        );
+        expect(rows[0]?.count ?? 0).toBeGreaterThanOrEqual(4);
+      }, { timeout: 4_000, interval: 20 });
+
+      await blocker.query(
+        'insert into tenant_config_sources (tenant_id, config_group, source, updated_at, updated_by_user_id) values ($1, $2, $3, $4, $5)',
+        [h.tenantId, SHIPPING_CONFIG_GROUP, 'organization', at, h.orgOwner],
+      );
+      await blocker.query('commit');
+
+      expect(await writeCreds).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+      expect(await clearCreds).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+      expect(await writeSender).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+      expect(await methodsOnly).toMatchObject({ ok: true, value: { source: 'organization', lockerSendingMethod: 'pop' } });
+
+      const [tenantRow] = await database.db.select({
+        sender: tenants.shipxSender,
+        lockerSendingMethod: tenants.shipxLockerSendingMethod,
+      }).from(tenants).where(eq(tenants.id, h.tenantId));
+      expect(tenantRow?.sender).toEqual(wsSender);
+      expect(tenantRow?.lockerSendingMethod).toBe('pop');
+
+      const [sandboxToken] = await database.db.select().from(tenantSecrets).where(and(
+        eq(tenantSecrets.tenantId, h.tenantId),
+        eq(tenantSecrets.key, 'shipx.sandbox.token'),
+      ));
+      expect(sandboxToken).toBeDefined();
+      expect(sandboxToken === undefined ? null : crypto.decrypt(sandboxToken)).toEqual(ok(`ws-sbx-token-${String(h.n)}`));
+    } finally {
+      await blocker.end();
+      await Promise.allSettled(inflight);
+      await observer.end();
     }
   });
 });

@@ -68,13 +68,13 @@ import type {
   SecretCrypto,
   ShipxConfigSnapshot,
   StoredShipxSecret,
-  TenantSecretRepository,
 } from '../ports.js';
 import type {
   ShipxClient,
   ShipxClients,
   ShipxCredentials,
   ShipxSettingsRepository,
+  ShipxSettingsWriteScope,
   ShipxShipmentPatch,
   ShipxShipmentRecord,
   ShipxShipmentRepository,
@@ -91,7 +91,6 @@ export interface ShipxConfigDeps {
 export interface ShipxSettingsDeps {
   shipxSettings: ShipxSettingsRepository;
   shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
-  tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
   ids: IdGenerator;
   clock: Clock;
@@ -133,13 +132,17 @@ export const shipxConnectionInherited = (): AppError => appError(
   { reason: 'config_inherited' },
 );
 
-const clearSlot = async (tenantId: string, environment: ShipxEnvironment, deps: ShipxSettingsDeps): Promise<void> => {
-  const legacy = await deps.shipxSettings.legacyEnvironment(tenantId);
+const clearSlot = async (
+  tenantId: string,
+  environment: ShipxEnvironment,
+  scope: Pick<ShipxSettingsWriteScope, 'shipxSettings' | 'tenantSecrets'>,
+): Promise<void> => {
+  const legacy = await scope.shipxSettings.legacyEnvironment(tenantId);
   const keys = [
     ...slotKeys(SHIPX_SLOT_SECRET_KEYS[environment]),
     ...(legacy === environment ? slotKeys(SHIPX_LEGACY_SECRET_KEYS) : []),
   ];
-  await Promise.all(keys.map((key) => deps.tenantSecrets.delete(tenantId, key)));
+  await Promise.all(keys.map((key) => scope.tenantSecrets.delete(tenantId, key)));
 };
 
 export const configureShipx = async (
@@ -160,9 +163,6 @@ export const configureShipx = async (
     return err(validation(`Clearing the ${mixed.environment} credentials cannot be combined with new ${mixed.environment} credentials`));
   }
   const { sender, lockerSendingMethod, courierSendingMethod } = parsed.data;
-  if ((sender !== undefined || slots.length > 0) && (await deps.shipxConfig.readShipx(tenant.value)).source === 'organization') {
-    return err(shipxConnectionInherited());
-  }
   const written = slots.flatMap((slot) => [
     ...(slot.organizationId === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.organizationId, slot.organizationId, deps)]),
     ...(slot.token === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.token, slot.token, deps)]),
@@ -172,11 +172,17 @@ export const configureShipx = async (
     ...(lockerSendingMethod === undefined ? {} : { lockerSendingMethod }),
     ...(courierSendingMethod === undefined ? {} : { courierSendingMethod }),
   };
-  if (Object.keys(workspace).length > 0) await deps.shipxSettings.saveSettings(tenant.value, workspace);
-  for (const slot of slots) {
-    if (slot.clearCredentials === true) await clearSlot(tenant.value, slot.environment, deps);
-  }
-  if (written.length > 0) await deps.tenantSecrets.upsertMany(tenant.value, written);
+  const touchesConnection = sender !== undefined || slots.length > 0;
+  const saved = await deps.shipxSettings.withWorkspaceLock(tenant.value, async (scope): Promise<Result<void, AppError>> => {
+    if (touchesConnection && scope.source === 'organization') return err(shipxConnectionInherited());
+    if (Object.keys(workspace).length > 0) await scope.shipxSettings.saveSettings(tenant.value, workspace);
+    for (const slot of slots) {
+      if (slot.clearCredentials === true) await clearSlot(tenant.value, slot.environment, scope);
+    }
+    if (written.length > 0) await scope.tenantSecrets.upsertMany(tenant.value, written);
+    return ok(undefined);
+  });
+  if (!saved.ok) return saved;
   return ok(settingsView(await deps.shipxConfig.readShipx(tenant.value)));
 };
 

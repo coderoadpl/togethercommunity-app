@@ -101,23 +101,53 @@ describe('organizationShippingReady', () => {
     status: 'active',
     shipxEnvironment: 'sandbox',
     shipxSender: sender,
-    secretKeys: ['shipx.sandbox.organizationId', 'shipx.sandbox.token'],
+    secrets: { 'shipx.sandbox.organizationId': '9001', 'shipx.sandbox.token': 'sandbox-token' },
   };
 
-  it('requires an active organization, a valid sender and both keys of shipxEnvironment', () => {
+  it('requires an active organization, a valid sender and valid credentials for shipxEnvironment', () => {
     expect(organizationShippingReady(readyState)).toBe(true);
     expect(organizationShippingReady({
       ...readyState,
       shipxEnvironment: 'production',
-      secretKeys: ['shipx.production.organizationId', 'shipx.production.token'],
+      secrets: { 'shipx.production.organizationId': '9002', 'shipx.production.token': 'production-token' },
     })).toBe(true);
     expect(organizationShippingReady({ ...readyState, status: 'suspended' })).toBe(false);
     expect(organizationShippingReady({ ...readyState, shipxSender: null })).toBe(false);
     expect(organizationShippingReady({ ...readyState, shipxSender: { name: 'Incomplete' } })).toBe(false);
-    expect(organizationShippingReady({ ...readyState, secretKeys: ['shipx.sandbox.organizationId'] })).toBe(false);
-    expect(organizationShippingReady({ ...readyState, secretKeys: ['shipx.sandbox.token'] })).toBe(false);
-    expect(organizationShippingReady({ ...readyState, secretKeys: ['shipx.production.organizationId', 'shipx.production.token'] })).toBe(false);
-    expect(organizationShippingReady({ ...readyState, secretKeys: ['shipx.organizationId', 'shipx.token'] })).toBe(false);
+    expect(organizationShippingReady({ ...readyState, secrets: { 'shipx.sandbox.organizationId': '9001' } })).toBe(false);
+    expect(organizationShippingReady({ ...readyState, secrets: { 'shipx.sandbox.token': 'sandbox-token' } })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.production.organizationId': '9002', 'shipx.production.token': 'production-token' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.organizationId': '9001', 'shipx.token': 'legacy-token' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': 'not-a-number', 'shipx.sandbox.token': 'sandbox-token' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': ' 9001 ', 'shipx.sandbox.token': 'sandbox-token' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': '1'.repeat(21), 'shipx.sandbox.token': 'sandbox-token' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': '9001', 'shipx.sandbox.token': '' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': '9001', 'shipx.sandbox.token': ' sandbox-token ' },
+    })).toBe(false);
+    expect(organizationShippingReady({
+      ...readyState,
+      secrets: { 'shipx.sandbox.organizationId': '9001', 'shipx.sandbox.token': 't'.repeat(4001) },
+    })).toBe(false);
   });
 });
 

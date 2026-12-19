@@ -65,7 +65,6 @@ export const registerShipxRoutes = (app: Hono<AppVars>, deps: ShipxRouteDeps): v
     return respond(await configureShipx(ctxOf(c), body.success ? body.data : {}, {
       shipxSettings: deps.shipxIntegration.shipxSettings,
       shipxConfig: deps.shipxIntegration.shipxConfig,
-      tenantSecrets: deps.tenantSecrets,
       secretCrypto: deps.secretCrypto,
       ids: deps.ids,
       clock: deps.clock,

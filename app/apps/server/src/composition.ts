@@ -1894,7 +1894,7 @@ export const createDeps = (
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
-    workspaceShippingSources: createWorkspaceShippingSourceRepository(db),
+    workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),

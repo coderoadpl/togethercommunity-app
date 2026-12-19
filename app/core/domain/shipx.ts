@@ -154,11 +154,20 @@ export const shipxSenderSchema = z.object({
 
 export type ShipxSender = z.output<typeof shipxSenderSchema>;
 
-const shipxOrganizationIdSchema = z.string().trim().regex(/^\d{1,20}$/, 'Organization id must be a number');
+export const shipxStoredOrganizationIdSchema = z.string().regex(/^\d{1,20}$/, 'Organization id must be a number');
+
+export const shipxStoredTokenSchema = z.string().min(1).max(4000).refine(
+  (value) => value.trim() === value,
+  'Token must not have leading or trailing whitespace',
+);
+
+export const shipxOrganizationIdSchema = z.string().trim().pipe(shipxStoredOrganizationIdSchema);
+
+export const shipxTokenSchema = z.string().trim().min(1).max(4000);
 
 const shipxSlotInputSchema = z.object({
   organizationId: shipxOrganizationIdSchema.optional(),
-  token: z.string().trim().min(1).max(4000).optional(),
+  token: shipxTokenSchema.optional(),
   clearCredentials: z.literal(true).optional(),
 }).strict();
 

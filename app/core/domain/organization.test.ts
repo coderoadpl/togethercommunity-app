@@ -85,6 +85,20 @@ describe('organization secret allow-list', () => {
     expect(setOrganizationSecretInputSchema.parse({ key: 'smtp.password', value: ' value-1234 ' })).toEqual({ key: 'smtp.password', value: 'value-1234' });
     expect(setOrganizationSecretInputSchema.parse({ key: 'shipx.production.token', value: ' token-1234 ' })).toEqual({ key: 'shipx.production.token', value: 'token-1234' });
   });
+
+  it('validates organization ShipX organization ids as digits and ShipX tokens up to 4000 characters', () => {
+    for (const key of ['shipx.sandbox.organizationId', 'shipx.production.organizationId'] as const) {
+      expect(setOrganizationSecretInputSchema.parse({ key, value: ' 12345 ' })).toEqual({ key, value: '12345' });
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: '1'.repeat(20) }).success, key).toBe(true);
+      for (const bad of ['abc', '123abc', '12 34', '1'.repeat(21)]) {
+        expect(setOrganizationSecretInputSchema.safeParse({ key, value: bad }).success, `${key}:${bad}`).toBe(false);
+      }
+    }
+    for (const key of ['shipx.sandbox.token', 'shipx.production.token'] as const) {
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4000) }).success, key).toBe(true);
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4001) }).success, key).toBe(false);
+    }
+  });
 });
 
 describe('organization settings input', () => {

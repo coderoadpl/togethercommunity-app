@@ -71,6 +71,10 @@ describe('the cutover of an approved sender', () => {
     const senderColumn: ShipxSenderStore = {
       read: async (tenantId) => storedShipxSenderOf(settings.rows.get(tenantId)?.sender ?? null),
       save: async (tenantId, sender) => { await settings.repository.saveSettings(tenantId, { sender }); },
+      saveIfNotInherited: async (tenantId, sender) => {
+        await settings.repository.saveSettings(tenantId, { sender });
+        return { status: 'saved' };
+      },
     };
     const approvalCommits = vi.fn(async () => {
       const applied = await applyShipxSender({ identity }, { sender: approved }, { shipxSender: senderColumn });

@@ -21,7 +21,7 @@ export const withShippingSourceReason = <T>(result: Result<T, AppError>, json: b
   return parsed.success ? err({ ...result.error, message: `${result.error.message} (${parsed.data.reason})` }) : result;
 };
 
-export const shippingSourceChangeText = (value: ShippingSourceChange): string =>
+const shippingSourceChangeText = (value: ShippingSourceChange): string =>
   value.changed ? 'shipping source switched' : 'shipping source already in force';
 
 export const configSourceChangeText = (raw: unknown) => (namesShippingGroup(raw) ? shippingSourceChangeText : paymentSourceChangeText);

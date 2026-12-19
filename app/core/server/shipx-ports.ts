@@ -2,6 +2,7 @@ import type {
   AppError,
   FulfilmentStatus,
   Result,
+  ShipxConfigSource,
   ShipxEnvironment,
   ShipxLabel,
   ShipxOperationOutcome,
@@ -10,6 +11,8 @@ import type {
   ShipxShipmentEventType,
   ShipxShipmentRequest,
   ShipxWorkspaceSettings,
+  TenantSecret,
+  TenantSecretKey,
 } from '#core/domain/index.js';
 
 export interface ShipxCredentials {
@@ -123,9 +126,19 @@ export interface ShipxShipmentRepository {
   listEvents(tenantId: string, orderId: string): Promise<ShipxShipmentEvent[]>;
 }
 
+export interface ShipxSettingsWriteScope {
+  source: ShipxConfigSource;
+  shipxSettings: Pick<ShipxSettingsRepository, 'saveSettings' | 'legacyEnvironment'>;
+  tenantSecrets: {
+    upsertMany(tenantId: string, secrets: readonly TenantSecret[]): Promise<TenantSecret[]>;
+    delete(tenantId: string, key: TenantSecretKey): Promise<boolean>;
+  };
+}
+
 export interface ShipxSettingsRepository {
   findSettings(tenantId: string): Promise<ShipxWorkspaceSettings>;
   saveSettings(tenantId: string, patch: Partial<ShipxWorkspaceSettings>): Promise<void>;
+  withWorkspaceLock<T>(tenantId: string, operation: (scope: ShipxSettingsWriteScope) => Promise<T>): Promise<T>;
   /**
    * The environment the previous release stored on the workspace. Its single
    * connection (the legacy credential rows) keeps serving the slot of this name

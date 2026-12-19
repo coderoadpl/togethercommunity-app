@@ -123,7 +123,6 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
       return respond(await configureShipx(ctx, parsed.data, {
         shipxSettings: deps.shipxIntegration.shipxSettings,
         shipxConfig: deps.shipxIntegration.shipxConfig,
-        tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
         ids: deps.ids,
         clock: deps.clock,

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { StaffGrantSource, StaffRole } from './identity.js';
 import { operatorTenantSlugSchema } from './operator-tenant.js';
-import { shipxEnvironmentSchema, shipxSenderSchema } from './shipx.js';
+import { shipxEnvironmentSchema, shipxOrganizationIdSchema, shipxSenderSchema, shipxTokenSchema } from './shipx.js';
 import { isReservedTenantSlug, tenantSchema } from './tenant.js';
 import { tenantSecretKeySchema, type TenantSecretKey } from './tenant-secret.js';
 
@@ -248,13 +248,29 @@ const DEDICATED_FLOW_SECRET_KEYS: Readonly<Partial<Record<OrganizationSecretKey,
   'shipx.token': 'Store the organization ShipX token per environment as shipx.sandbox.token or shipx.production.token',
 };
 
+const ORGANIZATION_SECRET_VALUE_SCHEMAS: Readonly<Partial<Record<OrganizationSecretKey, z.ZodType<string>>>> = {
+  'shipx.sandbox.organizationId': shipxOrganizationIdSchema,
+  'shipx.production.organizationId': shipxOrganizationIdSchema,
+  'shipx.sandbox.token': shipxTokenSchema,
+  'shipx.production.token': shipxTokenSchema,
+};
+
 export const setOrganizationSecretInputSchema = z.object({
   key: organizationSecretKeySchema.superRefine((key, context) => {
     const message = DEDICATED_FLOW_SECRET_KEYS[key];
     if (message !== undefined) context.addIssue({ code: z.ZodIssueCode.custom, message });
   }),
   value: z.string().trim().min(1),
-}).strict();
+}).strict().superRefine((input, context) => {
+  const valueSchema = ORGANIZATION_SECRET_VALUE_SCHEMAS[input.key];
+  if (valueSchema === undefined) return;
+  const parsed = valueSchema.safeParse(input.value);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: issue.message });
+    }
+  }
+});
 
 export type SetOrganizationSecretInput = z.input<typeof setOrganizationSecretInputSchema>;
 

@@ -5,6 +5,7 @@ import {
   SHIPX_WORKSPACE_CREDENTIAL_KEYS,
   type AppError,
   type Result,
+  type ShipxConfigSource,
   type ShipxEnvironment,
   type ShipxRemoteShipment,
   type ShipxWorkspaceSettings,
@@ -187,9 +188,19 @@ interface ShipxSettingsRow extends Partial<ShipxWorkspaceSettings> {
   legacyEnvironment?: ShipxEnvironment;
 }
 
-export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxSettingsRow> = {}) => {
+export const createShipxSettingsRepositoryFake = (
+  initial: Record<string, ShipxSettingsRow> = {},
+  options: {
+    tenantSecrets?: Pick<TenantSecretRepository, 'upsertMany' | 'delete'>;
+    source?: ShipxConfigSource | ((tenantId: string) => ShipxConfigSource | Promise<ShipxConfigSource>);
+  } = {},
+) => {
   const rows = new Map(Object.entries(initial));
   const legacyReads: string[] = [];
+  const unusedSecrets: Pick<TenantSecretRepository, 'upsertMany' | 'delete'> = {
+    upsertMany: async (_tenantId, secrets) => [...secrets],
+    delete: async () => false,
+  };
   const repository: ShipxSettingsRepository = {
     findSettings: async (tenantId) => {
       const row = rows.get(tenantId);
@@ -201,6 +212,14 @@ export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxS
     },
     saveSettings: async (tenantId, patch) => {
       rows.set(tenantId, { ...rows.get(tenantId), ...patch });
+    },
+    withWorkspaceLock: async (tenantId, operation) => {
+      const source = typeof options.source === 'function' ? await options.source(tenantId) : (options.source ?? 'workspace');
+      return operation({
+        source,
+        shipxSettings: repository,
+        tenantSecrets: options.tenantSecrets ?? unusedSecrets,
+      });
     },
     legacyEnvironment: async (tenantId) => {
       legacyReads.push(tenantId);

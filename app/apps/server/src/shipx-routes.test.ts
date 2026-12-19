@@ -75,7 +75,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   const fake = spiedClient();
   const carrier = fake.spies;
   const shipments = createShipxShipmentRepositoryFake();
-  const shipxSettings = createShipxSettingsRepositoryFake().repository;
+  const shipxSettings = createShipxSettingsRepositoryFake({}, { tenantSecrets: secrets.repository }).repository;
   const writes = {
     refreshUnclaimed: vi.spyOn(shipments.repository, 'refreshUnclaimed'),
     markLabelFetched: vi.spyOn(shipments.repository, 'markLabelFetched'),
@@ -95,7 +95,11 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
       shipxShipments: shipments.repository,
       shipxSettings,
       shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
-      shipxSender: { read: async () => ({ state: 'absent' }), save: async () => undefined },
+      shipxSender: {
+        read: async () => ({ state: 'absent' }),
+        save: async () => undefined,
+        saveIfNotInherited: async () => ({ status: 'saved' }),
+      },
       wait: async () => undefined,
     },
     members: { findById: async () => null },

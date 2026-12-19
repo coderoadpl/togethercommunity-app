@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { organizationShippingReady, SHIPPING_CONFIG_GROUP, SHIPX_SLOT_KEYS } from '#core/domain/index.js';
-import type { WorkspaceShippingSourceRepository } from '#core/server/ports.js';
+import type { SecretCrypto, WorkspaceShippingSourceRepository } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
@@ -10,7 +10,10 @@ import { organizationAuditEvents, organizationSecrets, organizations, tenantAudi
 const shippingSourceRow = (tenantId: string) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP));
 
-export const createWorkspaceShippingSourceRepository = (db: Db): WorkspaceShippingSourceRepository => ({
+export const createWorkspaceShippingSourceRepository = (
+  db: Db,
+  secretCrypto: Pick<SecretCrypto, 'decrypt'>,
+): WorkspaceShippingSourceRepository => ({
   change: (tenantId, input) => db.transaction(async (tx) => {
     const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
     const linked = read?.organizationId ?? null;
@@ -34,10 +37,19 @@ export const createWorkspaceShippingSourceRepository = (db: Db): WorkspaceShippi
     const from = current?.source ?? 'workspace';
     if (from === input.source) return { status: 'unchanged' } as const;
     if (input.source === 'organization') {
-      const secretKeys = (await tx.select({ key: organizationSecrets.key }).from(organizationSecrets)
-        .where(and(eq(organizationSecrets.organizationId, linked), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS))))
-        .map((row) => row.key);
-      if (organization === undefined || !organizationShippingReady({ ...organization, secretKeys })) {
+      const secretRows = await tx.select({
+        key: organizationSecrets.key,
+        ciphertext: organizationSecrets.ciphertext,
+        iv: organizationSecrets.iv,
+        authTag: organizationSecrets.authTag,
+      }).from(organizationSecrets)
+        .where(and(eq(organizationSecrets.organizationId, linked), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)));
+      const secrets: Partial<Record<string, string>> = {};
+      for (const row of secretRows) {
+        const decrypted = secretCrypto.decrypt(row);
+        if (decrypted.ok) secrets[row.key] = decrypted.value;
+      }
+      if (organization === undefined || !organizationShippingReady({ ...organization, secrets })) {
         return { status: 'organization_shipping_unconfigured' } as const;
       }
       await tx.insert(tenantConfigSources).values({

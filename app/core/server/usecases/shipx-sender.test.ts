@@ -181,7 +181,11 @@ describe('the narrow sender read of a propose-mode key', () => {
     id: key, tenantId: TENANT, key, ciphertext: 'ciphertext', iv: 'iv', authTag: 'tag', maskedPreview: '1234', updatedAt: NOW,
   });
   const readDeps = (stored: unknown, secrets: readonly TenantSecretKey[], override?: Partial<ShipxConfigSnapshot>) => {
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(stored), save: throwing('save') };
+    const shipxSender: ShipxSenderStore = {
+      read: async () => storedShipxSenderOf(stored),
+      save: throwing('save'),
+      saveIfNotInherited: throwing('saveIfNotInherited'),
+    };
     const shipxConfig = override === undefined
       ? workspaceShipxConfig({ listByTenant: async () => secrets.map(secretRow) }, createShipxSettingsRepositoryFake().repository)
       : {
@@ -568,40 +572,37 @@ describe('a sender proposal in a group', () => {
 describe('the sender-only save of a direct-mode key', () => {
   const store = (source: 'workspace' | 'organization' = 'workspace') => {
     const saved: Array<ShipxSender | null> = [];
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(current), save: async (_tenantId, sender) => { saved.push(sender); } };
-    const shipxConfig = {
-      readShipx: async (): Promise<ShipxConfigSnapshot> => ({
-        source,
-        organizationStatus: source === 'organization' ? 'active' : null,
-        legacyEnvironment: null,
-        sender: current,
-        lockerSendingMethod: 'parcel_locker',
-        courierSendingMethod: 'pop',
-        secrets: {},
-      }),
+    const shipxSender: ShipxSenderStore = {
+      read: async () => storedShipxSenderOf(current),
+      save: throwing('save'),
+      saveIfNotInherited: async (_tenantId, sender) => {
+        if (source === 'organization') return { status: 'config_inherited' };
+        saved.push(sender);
+        return { status: 'saved' };
+      },
     };
-    return { shipxSender, shipxConfig, saved };
+    return { shipxSender, saved };
   };
 
   it('saves the sender alone under the ShipX configuration grant', async () => {
-    const { shipxSender, shipxConfig, saved } = store();
-    expect(unwrap(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: { ...proposed, phone: '+48600000001' } }, { shipxSender, shipxConfig })))
+    const { shipxSender, saved } = store();
+    expect(unwrap(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: { ...proposed, phone: '+48600000001' } }, { shipxSender })))
       .toEqual({ sender: proposed });
     expect(saved).toEqual([proposed]);
   });
 
   it('refuses a direct sender save with config_inherited when shipping_carrier is inherited', async () => {
-    const { shipxSender, shipxConfig, saved } = store('organization');
-    expect(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: proposed }, { shipxSender, shipxConfig }))
+    const { shipxSender, saved } = store('organization');
+    expect(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: proposed }, { shipxSender }))
       .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
     expect(saved).toEqual([]);
   });
 
   it('refuses a body carrying credentials and a propose-mode key', async () => {
-    const { shipxSender, shipxConfig, saved } = store();
-    expect(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: proposed, production: { token: 'canary' } }, { shipxSender, shipxConfig }))
+    const { shipxSender, saved } = store();
+    expect(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: proposed, production: { token: 'canary' } }, { shipxSender }))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
-    expect(await saveShipxSender(keyCtx(), { sender: proposed }, { shipxSender, shipxConfig })).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await saveShipxSender(keyCtx(), { sender: proposed }, { shipxSender })).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(saved).toEqual([]);
   });
 });

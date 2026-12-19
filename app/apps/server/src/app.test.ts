@@ -295,6 +295,17 @@ const deps = (input: {
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
+    workspaceEmailSources: {
+      read: async () => ({
+        organization: null,
+        source: 'workspace',
+        settings: null,
+        organizationSecrets: {},
+        claimedSenderIdentities: [],
+      }),
+      readInOrganization: async () => null,
+      change: async () => ({ status: 'unchanged' }),
+    },
     stripeWebhookSource: createStripeWebhookSourceFake(() => appDeps),
     telemetry: { recordAppError: vi.fn() },
     auth: {

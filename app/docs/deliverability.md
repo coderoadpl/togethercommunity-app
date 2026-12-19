@@ -250,17 +250,21 @@ skips these scrubbed receipts. Late feedback for erased recipients is also scrub
 
 ## Cadence, budgets and throughput
 
-`vercel.json` schedules `GET /api/internal/marketing/tick` every minute and allows 60 seconds of
-function runtime. Configure the deployed scheduler to provide that cadence; hosting plans that
-cannot run every minute need an external scheduler or a standalone worker. The endpoint uses
-`CRON_SECRET` for cron bearer authentication or `MARKETING_TICK_SECRET` for operator dispatch.
+Kubernetes `CronJob` (`together-marketing-tick`, see
+[Scheduled endpoints](kubernetes.md#scheduled-endpoints)) and legacy `vercel.json`
+schedule `GET /api/internal/marketing/tick` every minute, budgeted by
+`MARKETING_WORKER_SECONDS` (up to 55 seconds; legacy Vercel allows 60 seconds of
+function runtime). Configure the deployed scheduler to provide that cadence;
+hosting plans that cannot run every minute need an external scheduler or a
+standalone worker. The endpoint uses `CRON_SECRET` for cron bearer
+authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 
 | Setting | Default | Purpose |
 |---|---:|---|
 | `MARKETING_WORKER_SECONDS` | 55 | Global tick deadline, maximum 55 seconds |
 | `MARKETING_SEND_SECONDS` | 50 | Campaign enumeration and sending window, maximum 50 seconds |
 | `MARKETING_BATCH_CAP` | 1000 | Maximum recipients allocated to a batch |
-| `MARKETING_WORKER_INTERVAL_MS` | 60000 | Standalone worker interval; hosted cadence is set in `vercel.json` |
+| `MARKETING_WORKER_INTERVAL_MS` | 60000 | Standalone worker interval; hosted cadence is set in Kubernetes `CronJob` `together-marketing-tick` or legacy `vercel.json` |
 | `MARKETING_RETENTION_RAW_SNS_INBOX_DAYS` | 7 | Raw SNS payload retention after processing or ignoring |
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
@@ -292,7 +296,9 @@ regression sends all 3,000 at 5/second, including a full minute of initial cron 
 of overhead per tick, 100 ms provider latency per send and the 90% safety margin, within one hour.
 
 At 1/second, minute cron budgets only 45 recipients per tick (67 ticks), so it does not meet the
-one-hour target. Use a continuously polling standalone worker for that rate:
+one-hour target. Use a continuously polling standalone worker for that rate (the
+packaged Kubernetes manifests do not include a `worker:marketing` workload; run
+it separately if needed):
 
 ```sh
 NODE_ENV=production MARKETING_WORKER_INTERVAL_MS=1000 pnpm run worker:marketing

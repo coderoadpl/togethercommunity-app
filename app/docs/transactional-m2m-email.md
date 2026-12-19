@@ -76,7 +76,7 @@ Platform templates resolve their language in this order: the recipient's stored 
 - `401` for a missing or invalid API key.
 - `403` when the API key lacks the `transactional` scope.
 - `409` when an idempotency key was used for a different request.
-- `412` when the tenant has no configured SES, SMTP, or Resend transport.
+- `412` when the tenant has no configured SES, SMTP, or Resend transport (for a workspace inheriting the organization e-mail source, only the organization's SES configuration counts — dormant workspace transports are never used; see [Organization e-mail source](deliverability.md#organization-e-mail-source)).
 - `422` when the recipient has an active hard-bounce, complaint or erasure suppression, or fails the [relationship check after a recorded member erasure](member-erasure.md#transactional-m2m-after-erasure). The workspace support address is exempt from the relationship check. Global marketing unsubscribe and manual suppression do not block transactional mail.
 - `429` when the per-key minute or daily limit is exceeded. Honor the `Retry-After` response header.
 

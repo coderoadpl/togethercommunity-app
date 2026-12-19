@@ -14,7 +14,7 @@ add it here before using it in either dictionary.
 | Instance operator | operator instancji | instance operator | Authenticated with the operator secret, independently of workspace roles. |
 | Operator workspace creation | utworzenie obszaru roboczego przez operatora | operator workspace provisioning | Creates the workspace and grants ownership to an existing verified account. |
 | Workspace readiness | gotowość obszaru roboczego | workspace readiness | A read-only checklist of persisted configuration evidence. |
-| Person with access | uczestnik | member | Use across courses, community, the panel, and email; avoid course-only labels. Do not use kursant or członek in user-facing copy. Seed data display names may keep legacy Kursant fixtures. |
+| Person with access | uczestnik | member | Use across courses, community, Studio, and email; avoid course-only labels. Do not use kursant or członek in user-facing copy. Seed data display names may keep legacy Kursant fixtures. |
 | Person running a workspace | twórca | creator | A persona word, never a permission label. |
 | Workspace owner role | właściciel | owner | Use in role labels and permission descriptions. |
 | Administrator role | administrator | admin | A permission level, not a synonym for creator. |
@@ -53,11 +53,11 @@ add it here before using it in either dictionary.
 | Sales ledger entry | zamówienie | order | Statuses: paid, pending, failed, refunded; lowercase in tables. |
 | Money returned to the buyer by staff | zwrot | refund | Staff refund from Studio or the CLI; distinct from the automatic refund of a sold-out order. Verb: zwrócić pieniądze / refund. |
 | Refund of part of the paid amount | zwrot częściowy | partial refund | Below the remainder it changes no stock, packing list or access. |
-| Amount still refundable | pozostało do zwrotu | remaining | Shown with Paid / Refunded on the order page. |
+| Amount still refundable | pozostaje do zwrotu | left to refund | Shown with Paid / Refunded on the order page. |
 | Put a refunded order back to pack | wyślij mimo to | ship anyway | Only for an order taken off the packing list; takes back the units the refund returned to stock. |
 | Access entitlement | dostęp | grant | Long form: przyznany dostęp. Verb: przyznać / grant. States include active, expired, and perpetual. |
 | Withdraw an entitlement | cofnąć dostęp | revoke | Keep distinct from claiming free access. Do not use odbierz for revocation. |
-| Free checkout action | odbierz za darmo | get it for free | Checkout call to action. |
+| Free checkout action | odbierz bezpłatnie | get it for free | Checkout call to action. |
 | Purchase surface | płatność | checkout | Distinguish the whole surface from the payment step; do not use checkout as a Polish noun. |
 | Shareable purchase URL | link do zakupu | checkout link | Use consistently instead of purchase link or link do płatności. |
 | Provider billing UI | portal płatności | billing portal | Member heading: Płatności / Payments; action: Zarządzaj płatnościami / Manage payments. |
@@ -117,14 +117,15 @@ add it here before using it in either dictionary.
 
 | Concept | PL | EN | Decision notes |
 |---|---|---|---|
+| Staff workspace UI | Studio | Studio | Use Studio in user-facing copy; internal route paths remain `/panel`. |
 | Tenant | platforma | workspace | Never expose tenant in user-facing copy. The Polish workspace term is distinct from the community-space term. |
-| Tenant as named to visitors | społeczność | community | Visitor-facing public pages and the workspace-not-found screens name the workspace a community; the panel, member account and billing keep workspace / platforma. Never confuse it with a space (przestrzeń). |
+| Tenant as named to visitors | społeczność | community | Visitor-facing public pages and the workspace-not-found screens name the workspace a community; Studio, member account and billing keep workspace / platforma. Never confuse it with a space (przestrzeń). |
 | Login identity | konto | account | Shared authentication identity. |
 | Automatic lesson text expansion | `account.lessonTextAutoExpandLabel` in the Polish dictionary | Expand lesson text automatically | A member preference for the initial reading-preview state, independent of video autoplay policy. |
 | Browser-local preference help | `account.lessonTextAutoExpandHint` in the Polish dictionary | Remembered in this browser. | Applies to the current browser only, not every device signed in to the account. |
 | Passwordless login URL | link do logowania | sign-in link | The one term on sign-in screens in both languages; avoid magic link there. |
 | Passwordless credential | klucz dostępu | passkey | Keep distinct from an API key. |
-| Additional sign-in factor | uwierzytelnianie dwuskładnikowe | two-factor authentication | Spell it out in action labels. |
+| Additional sign-in factor | weryfikacja dwuetapowa | two-factor authentication | Spell it out in action labels. |
 | S3-compatible service | magazyn plików | file storage | Its container is a bucket in both languages. |
 | Tenant credential surface (any scope) | klucz API | API key | Umbrella term for every key created under Integrations; the scope names the purpose. Keep distinct from a passkey. |
 | Short-lived migration credential | klucz importu | import key | An API key with the import scopes. Avoid migration API key. |
@@ -132,7 +133,7 @@ add it here before using it in either dictionary.
 | Tenant activity summary | raport aktywności | activity report | Reporting data served to read-only API keys. Distinct from a content report (zgłoszenie) in moderation. |
 | Member authentication event in the staff timeline | Zalogowano | Signed in | Timeline label of a recorded sign-in; the details cell carries the method when known. |
 | Setup status | Skonfigurowane / Nieskonfigurowane | Configured / Not configured | One adjectival pair throughout setup checklists. |
-| Staff preview of member UI | podgląd uczestnika | member view | Name whose view it is, without impersonation jargon. |
+| Staff preview of member UI | podgląd uczestnika | member view / member preview | Staff navigation uses `Member preview` while the active banner and audit labels use `Member view`; name whose view it is, without impersonation jargon. |
 | Invoice provider | iFirma | iFirma | Preserve trademark casing. |
 
 ## Redirects
@@ -166,7 +167,7 @@ Use the same action vocabulary throughout the product.
 Errors explain what happened and what the user can do next, without blame or
 raw backend messages. Expose diagnostic identifiers as Trace ID / Identyfikator
 śledzenia. Keep headings short and put details in the body. Member-safe errors
-are the default; creator integration hints belong only in the panel.
+are the default; creator integration hints belong only in Studio.
 
 Polish copy addresses the user directly, with grammatically required capitalized
 second-person forms. Avoid gendered past-tense statements addressed to the user;

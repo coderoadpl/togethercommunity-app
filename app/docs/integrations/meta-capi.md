@@ -141,7 +141,8 @@ The existing authenticated per-minute `GET /api/internal/dispatch-email` tick
 also drains CAPI after email dispatch and the order refund dispatch (see
 [the shop guide](../shop.md)). It retains the existing bearer cron-secret
 check. Self-hosted Node servers also invoke the same isolated runner from the
-email ticker; CAPI cycles for the same runtime dependencies cannot overlap in
+email ticker (unless `NODE_BACKGROUND_TICKERS_ENABLED=false`, as in the packaged
+Kubernetes app); CAPI cycles for the same runtime dependencies cannot overlap in
 one process, including a concurrent cron request. A tick handles at most 20 jobs
 within a 20-second dispatch budget, taking one due job per tenant per pass.
 A tick first lists the tenants that have due jobs and visits only those, so an

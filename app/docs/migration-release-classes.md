@@ -82,7 +82,7 @@ before rolling back.
 
    ```json
    {
-     "0197_example.sql": { "class": "window" }
+     "0198_example.sql": { "class": "window" }
    }
    ```
 

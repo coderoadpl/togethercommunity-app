@@ -1,5 +1,10 @@
 # Per-layer test coverage audit
 
+> **Historical snapshot:** The table and narrative below (verdict, gap list, and
+> tests-added notes) are an undated historical snapshot from an earlier audit
+> run. Run `pnpm run coverage` in `app/` to regenerate the table between the
+> `COVERAGE:START` / `COVERAGE:END` markers for the current commit.
+
 Reports test coverage by layer, with measured results, a risk-ranked gap list,
 and a ratchet that stops any layer from silently regressing.
 
@@ -12,9 +17,10 @@ pnpm run coverage:check  # report-only ratchet gate (used by pnpm run coverage)
 pnpm run coverage:baseline  # re-measure and rewrite coverage-baseline.json floors
 ```
 
-- Provider: `@vitest/coverage-v8` with `all: true`, so **every** source file in
-  the include globs counts — files never touched by a test show up as 0%, not
-  as absent. This is deliberate: it makes the honest denominator visible.
+- Provider: `@vitest/coverage-v8` with explicit `coverage.include` globs in
+  `vitest.config.ts`, so **every** source file in the include globs counts —
+  files never touched by a test show up as 0%, not as absent. This is
+  deliberate: it makes the honest denominator visible.
 - Measured surface: `core/**`, `adapters/**`, `apps/**`, `scripts/**`.
   Excluded: test files, Storybook stories, `.d.ts`, web test harness,
   snapshot fixtures, the coverage tooling itself, and the dev-only data scripts

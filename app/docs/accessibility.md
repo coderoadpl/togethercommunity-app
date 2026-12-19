@@ -2,8 +2,8 @@
 
 `pnpm run a11y` builds the web app, prepares the deterministic development
 database, boots the real server, and inspects the public, member, and creator
-surfaces with Playwright. It covers all seven themes at desktop width and the
-public and member surfaces at mobile width.
+surfaces with Playwright. It covers the Shadcn theme (the only maintained base
+theme) at desktop width and the public and member surfaces at mobile width.
 
 The in-house checks report images without `alt`, form controls and interactive
 ARIA roles without accessible names, missing or duplicate `main` landmarks,
@@ -32,8 +32,7 @@ bucket, dominated by screen-reader-only text but not limited to it), native
 skipped because they use a distinct pseudo-element colour. Elements that paint
 behind text without being their ancestors are outside the model. These gaps are wider
 than axe-core's renderer-aware implementation, so a full contrast audit still
-needs a manual pass. The verified run on this revision measured 6,655 of 9,373 text
-runs and skipped 2,718 (29.0%); reports expose the current skip count,
+needs a manual pass. Generated reports expose the current skip count,
 percentage, and reasons. The scan asserts per-render floors for both contrast
 runs and semantic candidates, so a dead screen fails instead of hiding behind
 busier renders.
@@ -49,10 +48,11 @@ repository had no outstanding findings from that lint layer before removal. The
 runtime checks preserve the categories that produced findings on the rendered
 app, but do not claim to reproduce every preventive JSX syntax rule.
 
-The previous post-fix axe-core result had no serious or critical findings. Its
-only remaining findings were 14 moderate heading-order skips in creator-authored
-lesson HTML, two per theme. The in-house report reproduces exactly those 14
-skips and keeps the existing pass/fail threshold.
+The previous post-fix axe-core result (historical, from the seven-theme era)
+had no serious or critical findings. Its only remaining findings were 14
+moderate heading-order skips in creator-authored lesson HTML, two per theme. The
+in-house report reproduced those skips and kept the existing pass/fail
+threshold.
 
 The first in-house run failed on two real contrast defects, both fixed in the
 same change. The banned-member badge was introduced after the last axe-core run

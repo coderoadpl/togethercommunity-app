@@ -146,13 +146,17 @@ results. Together keeps a redirect table per workspace and answers it on every
 tenant host — custom domains and workspace subdomains alike — so those links
 keep landing on the right page instead of a not-found screen.
 
-The deployment's edge serves the web app directly for most paths and forwards a
-fixed list of prefixes to the server; `app/vercel.json` is the source of truth,
-and for redirects the ones that matter are `/courses/` and `/link/`. A stored
-redirect outside a forwarded prefix never answers an ordinary browser request on
-this deployment; the web app shows its not-found screen. Requests from the
+On legacy Vercel deployments, the edge serves the web app directly for most
+paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
+server (for redirects, the ones that matter are `/courses/` and `/link/`): a
+stored redirect outside a forwarded prefix never answers an ordinary browser
+request there (the web app shows its not-found screen), while requests from the
 social and search crawlers listed in `app/vercel.json` are forwarded on every
-path, so such a crawler does receive the stored answer. `/link/` is the
+path so crawlers still receive the stored answer. On Kubernetes deployments,
+`app/scripts/generate-caddy-routes.ts` compiles the header rules from
+`app/vercel.json` into `deploy/k8s/base/edge/caddy/vercel-routes.caddy` and
+Caddy proxies requests to the Node server (`entry.node.ts`), so stored redirects
+answer on every non-asset path for browsers and crawlers alike. `/link/` is the
 platform's short-link prefix (owner decision 2026-10-04): every workspace may
 store `/link/<key>` entries for printed material and QR codes.
 
@@ -168,7 +172,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a source path under a forwarded prefix left temporary, with an available target | its destination | `302` |
 | an entry whose course or lesson target resolves to an archived or missing course | same as no entry for that path: the workspace home (`/`) for `/link/<key>`, or the not-found answer under `/courses/` for a browser; crawler behavior follows the no-entry rows below | same as no entry |
 | a `/link/<key>` with no entry | the workspace home (`/`) | `302` |
-| a path with an entry and an available target outside the forwarded prefixes | unchanged for a browser — the web app serves it; a listed crawler gets the entry's destination | — / `301` / `302` |
+| a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
 | a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
@@ -219,8 +223,8 @@ redirect already answers is refused, and so is a redirect whose destination
 normalises back to its own source. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
-`/notifications`, `/search`, `/start`, `/assets`, `/forgot-password` and
-`/reset-password`, each with everything below it.
+`/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,
+`/forgot-password` and `/reset-password`, each with everything below it.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a
@@ -288,7 +292,7 @@ four hosting-provider settings (`DOMAIN_PROVISIONER_TOKEN`,
 | `DOMAIN_PROVISIONER_TOKEN` | Part of the Vercel configuration; leave unset in DNS mode. See the warning below. |
 | `DOMAIN_PROVISIONER_PROJECT_ID` | The project the domains attach to. Required together with the token. |
 | `DOMAIN_PROVISIONER_TEAM_ID` | Set when the project lives in a team. |
-| `DOMAIN_PROVISIONER_GIT_BRANCH` | Routes attached domains at a branch deployment. Set to `staging` on the staging environment; leave unset in production so domains serve the production deployment. |
+| `DOMAIN_PROVISIONER_GIT_BRANCH` | Legacy Vercel-mode deployments only: routes attached domains at a branch deployment (for example `staging` on legacy Vercel staging). Leave unset in DNS or manual mode on Kubernetes. |
 
 These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 `VERCEL_*` system variables (including a project id) into every deployment, and

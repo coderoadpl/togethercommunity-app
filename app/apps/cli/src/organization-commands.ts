@@ -8,6 +8,7 @@ import {
   ok,
   organizationRoleSchema,
   organizationSecretKeySchema,
+  organizationWorkspaceEmailSourceInputSchema,
   organizationWorkspaceInvoicingSourceInputSchema,
   organizationWorkspacePaymentSourceInputSchema,
   organizationWorkspaceShippingSourceInputSchema,
@@ -20,6 +21,7 @@ import {
   type Result,
 } from '#core/domain/index.js';
 
+import { emailSourceChangeText, withEmailSourceReason } from './email-source-output.js';
 import { invoicingSourceChangeText, withInvoicingSourceReason } from './invoicing-source-output.js';
 import { emit } from './output.js';
 import { withPaymentSourceReason } from './payment-source-output.js';
@@ -39,6 +41,7 @@ type OrganizationCliContext = {
     | 'deleteOrganizationSecret'
     | 'getWorkspaceConfigSources'
     | 'switchOrganizationWorkspacePaymentSource'
+    | 'switchOrganizationWorkspaceEmailSource'
     | 'switchOrganizationWorkspaceInvoicingSource'
     | 'switchOrganizationWorkspaceShippingSource'
     | 'listOrganizationMembers'
@@ -350,4 +353,17 @@ export const registerOrganizationCommands = (
         organizationId, tenantId: tenantId.value, source: options.source, ...(options.series === undefined ? {} : { series: options.series }),
       }), ctx.json);
     }), invoicingSourceChangeText)(raw));
+  const emailSourceSetOptions = orgOptionSchema.extend(organizationWorkspaceEmailSourceInputSchema.shape);
+  workspace.command('email-source').description('E-mail transport source of a linked workspace')
+    .command('set <slug>')
+    .description('Take the e-mail transport from the organization or back from the workspace (organization owners only)')
+    .option(...orgOption)
+    .requiredOption('--source <source>', 'organization or workspace')
+    .action((slug: unknown, raw: unknown) => run(emailSourceSetOptions, scoped(async (ctx, organizationId, options: z.output<typeof emailSourceSetOptions>) => {
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      if (!tenantId.ok) return tenantId;
+      return withEmailSourceReason(await ctx.api.switchOrganizationWorkspaceEmailSource({
+        organizationId, tenantId: tenantId.value, source: options.source,
+      }), ctx.json);
+    }), emailSourceChangeText)(raw));
 };

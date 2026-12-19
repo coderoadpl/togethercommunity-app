@@ -19,6 +19,7 @@ import {
 import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
+import { createWorkspaceEmailSourceRepository } from '#adapters/db/workspace-email-source.js';
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
@@ -31,6 +32,7 @@ import {
   type OrganizationStripeRepository,
   type OrganizationStripeWebhookReader,
   type OrganizationWorkspaceRepository,
+  type WorkspaceEmailSourceRepository,
   type WorkspacePaymentSourceRepository,
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
@@ -670,6 +672,7 @@ export interface AppDeps extends SignInClientDeps {
   organizationStripeWebhook: OrganizationStripeWebhookReader;
   stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
+  workspaceEmailSources: WorkspaceEmailSourceRepository;
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
@@ -1900,6 +1903,7 @@ export const createDeps = (
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
+    workspaceEmailSources: createWorkspaceEmailSourceRepository(db),
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),

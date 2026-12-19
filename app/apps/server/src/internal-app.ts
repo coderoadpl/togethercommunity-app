@@ -26,6 +26,7 @@ import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
+import { registerWorkspaceEmailSourceRoutes } from './workspace-email-source-routes.js';
 import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
 import { registerWorkspaceInvoicingSourceRoutes } from './workspace-invoicing-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
@@ -1502,6 +1503,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
   registerWorkspacePaymentSourceRoutes(app, deps);
+  registerWorkspaceEmailSourceRoutes(app, {
+    ...deps,
+    ...(deps.marketing?.sesOnboarding === undefined ? {} : {
+      sesIdentity: {
+        settings: deps.marketing.sesSettings,
+        credentials: deps.marketing.sesOnboarding.credentials,
+        controlPlane: deps.marketing.sesOnboarding.controlPlane,
+      },
+    }),
+  });
   registerWorkspaceInvoicingSourceRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
@@ -1756,6 +1767,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       webhookBaseUrl: sesWebhookBaseUrl,
       pool: deps.marketing.platformTransactionalPool,
       snsDeliveries: deps.marketing.snsDeliveries,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
       ...(deps.marketing.sesOnboarding === undefined ? {} : {
         sesOnboarding: {
           credentials: deps.marketing.sesOnboarding.credentials,
@@ -1777,6 +1792,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1810,6 +1829,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1825,6 +1848,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1840,6 +1867,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 

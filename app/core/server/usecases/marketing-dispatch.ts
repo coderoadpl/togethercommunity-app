@@ -108,6 +108,12 @@ export const dispatchMarketingOutbox = async (
       if (!credentials.ok) return ok({ ...totals, credentialsError: credentials.error });
       break;
     }
+    if (payload.from.address.trim().toLowerCase() !== settings.fromAddress.trim().toLowerCase()) {
+      const completed = await finish(tenantId.value, row, send, deps, { status: 'failed', error: 'Sender address changed after enqueue' });
+      if (!completed.ok) return completed;
+      totals.failed += 1;
+      continue;
+    }
     if (send.contactId != null) {
       const contact = await deps.contacts?.findById(tenantId.value, send.contactId);
       const reason = contact == null || contact.archivedAt !== null ? 'contact_archived' : contact.email !== payload.to || contact.emailHmac !== deps.hmac.compute(tenantId.value, payload.to) ? 'contact_address_changed' : null;

@@ -163,6 +163,7 @@ export * from './usecases/organization-workspaces.js';
 export * from './usecases/organization-members.js';
 export * from './usecases/organization-secrets.js';
 export * from './usecases/organization-stripe.js';
+export * from './usecases/workspace-email-source.js';
 export * from './usecases/workspace-payment-source.js';
 export * from './usecases/workspace-invoicing-source.js';
 export * from './usecases/workspace-shipping-source.js';

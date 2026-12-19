@@ -20,7 +20,7 @@ import {
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import { invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
+import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -35,6 +35,8 @@ import {
   paymentSourceChangeSchema,
   shippingSourceChangeSchema,
   workspacePaymentSourcesSchema,
+  emailSourceChangeSchema,
+  workspaceEmailSourceSchema,
   invoicingSourceChangeSchema,
   workspaceInvoicingSourceSchema,
   type OrganizationWorkspaceInvoicingSourceInput,
@@ -43,6 +45,8 @@ import {
   type OrganizationWorkspacePaymentSourceInput,
   type OrganizationWorkspaceShippingSourceInput,
   type WorkspacePaymentSourceInput,
+  type OrganizationWorkspaceEmailSourceInput,
+  type WorkspaceEmailSourceInput,
   type WorkspaceShippingSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
@@ -620,9 +624,11 @@ type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> 
 
 const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
 const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
+const EMAIL_SOURCE_RESPONSE: RedactedResponse = { label: 'e-mail source request', details: emailSourceErrorDetailsSchema };
 const INVOICING_SOURCE_RESPONSE: RedactedResponse = { label: 'invoicing source request', details: invoicingSourceErrorDetailsSchema };
 
 const PAYMENT_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: PAYMENT_SOURCE_RESPONSE };
+const EMAIL_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: EMAIL_SOURCE_RESPONSE };
 const INVOICING_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: INVOICING_SOURCE_RESPONSE };
 
 const redactResponseError = ({ code, details }: AppError, redacted: RedactedResponse): AppError => {
@@ -970,6 +976,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getWorkspacePaymentSources: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
       workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
+  switchOrganizationWorkspaceEmailSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceEmailSourceSet.method,
+      API_ROUTES.organizationWorkspaceEmailSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  restoreWorkspaceEmailSource: (input: WorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSourceSet.method, API_ROUTES.tenantEmailSourceSet.path,
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  getWorkspaceEmailSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSource.method, API_ROUTES.tenantEmailSource.path,
+      workspaceEmailSourceSchema, undefined, signal, EMAIL_SOURCE_REQUEST),
   switchOrganizationWorkspaceInvoicingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationWorkspaceInvoicingSourceSet.method,
       API_ROUTES.organizationWorkspaceInvoicingSourceSet.path

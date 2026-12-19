@@ -15,6 +15,10 @@ import {
 } from '#core/domain/index.js';
 
 export {
+  emailSourceChangeSchema,
+  organizationWorkspaceEmailSourceInputSchema,
+  workspaceEmailSourceInputSchema,
+  workspaceEmailSourceSchema,
   invoicingSourceChangeSchema,
   organizationWorkspaceInvoicingSourceInputSchema,
   workspaceInvoicingSourceInputSchema,
@@ -39,6 +43,8 @@ export {
   updateOrganizationInputSchema,
 } from '#core/domain/index.js';
 export type {
+  OrganizationWorkspaceEmailSourceInput,
+  WorkspaceEmailSourceInput,
   OrganizationWorkspaceInvoicingSourceInput,
   WorkspaceInvoicingSourceInput,
   OrganizationWorkspacePaymentSourceInput,
@@ -72,10 +78,13 @@ export const ORGANIZATION_ROUTES = {
   organizationWorkspaceUnlink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/unlink' },
   organizationWorkspaceSources: { method: 'GET', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
   organizationWorkspaceSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
+  organizationWorkspaceEmailSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/email-source' },
   organizationWorkspaceInvoicingSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing' },
   tenantOrganizationUnlink: { method: 'POST', path: '/api/tenant/organization/unlink' },
   tenantConfigSources: { method: 'GET', path: '/api/tenant/config-sources' },
   tenantConfigSourceSet: { method: 'POST', path: '/api/tenant/config-sources' },
+  tenantEmailSource: { method: 'GET', path: '/api/tenant/email-source' },
+  tenantEmailSourceSet: { method: 'POST', path: '/api/tenant/email-source' },
   tenantInvoicingSource: { method: 'GET', path: '/api/tenant/config-sources/invoicing' },
   tenantInvoicingSourceSet: { method: 'POST', path: '/api/tenant/config-sources/invoicing' },
   organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },

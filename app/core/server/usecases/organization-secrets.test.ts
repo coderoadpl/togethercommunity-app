@@ -149,4 +149,36 @@ describe('organization secrets', () => {
       { key: 'shipx.production.token', group: 'shipping_carrier' },
     ]);
   });
+
+  it('refuses to delete any organization SES secret while a linked workspace inherits email_transport', async () => {
+    const h = harness();
+    const owner = await h.octx('owner-1');
+    for (const [key, value] of [
+      ['ses.accessKeyId', 'org-ses-access-key-1'],
+      ['ses.secretAccessKey', 'org-ses-secret-value'],
+      ['ses.region', 'eu-central-1'],
+    ] as const) {
+      await setOrganizationSecret(owner, { organizationId: 'org-1', key, value }, h.deps);
+    }
+    h.configSourceRows.push({
+      tenantId: 'acme',
+      group: 'email_transport',
+      source: 'organization',
+      updatedAt: at,
+      updatedByUserId: 'owner-1',
+    });
+
+    for (const key of ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const) {
+      expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key }, h.deps))
+        .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    }
+    expect(h.secretRows.map((row) => row.key)).toEqual(['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region']);
+
+    h.configSourceRows.splice(0, 1);
+    for (const key of ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const) {
+      expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key }, h.deps))
+        .toEqual({ ok: true, value: { key } });
+    }
+    expect(h.secretRows).toEqual([]);
+  });
 });

@@ -1060,17 +1060,17 @@ their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
 `operator org` commands, `tenant organization unlink`, `tenant config-source
-set` and `tenant config-source invoicing-set` keep working. No command changes an organization's status.
+set`, `tenant config-source invoicing-set` and `tenant email-source set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with five exceptions that need a direct owner
+workspace like a direct owner, with six exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, `tenant organization unlink`, `tenant config-source set` and
-`tenant config-source invoicing-set`; each
+`team remove`, `tenant organization unlink`, `tenant config-source set`,
+`tenant config-source invoicing-set` and `tenant email-source set`; each
 is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
@@ -1283,6 +1283,54 @@ whether the configuration in force is usable; owners and admins can read it. In
 human output, `stripe configure` and `stripe test-mode configure` add the line
 `saved; the organization's configuration stays in force` when the configured
 mode is inherited; their JSON output is unchanged.
+
+### E-mail source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace email-source set acme --org holding --source organization
+pnpm --silent run cli --json org workspace email-source set acme --org holding --source workspace
+pnpm --silent run cli --json tenant email-source set --source workspace
+pnpm --silent run cli --json tenant email-source show
+```
+
+`org workspace email-source set` switches the `email_transport` group of a
+workspace linked to the organization between the workspace's own credentials and
+the organization's AWS SES credentials (shared organization SMTP and Resend
+remain unactivated); only an organization owner with a verified e-mail address
+may, and not while the organization is suspended. `tenant email-source set`
+takes the transport back to the workspace; only a direct owner with a verified
+e-mail address may, also while the organization is suspended, and `--source`
+accepts only `workspace`. Both require a session, never a key, and take no
+credential. With `--json`, both return `{ "changed": true|false, "transport": { ... } }`
+in `data`, where `transport` is the status in force after the call; human output
+prints `e-mail source switched` or `e-mail source already in force` followed by
+that status.
+
+Switching is refused with `conflict` and a reason in `error.details.reason`
+(printed on stderr in human mode): `sender_settings_required` (save a valid
+workspace sender display name and address first),
+`organization_email_unconfigured` (the organization has no complete AWS SES
+configuration this workspace can use, including when the sender identity does
+not cover the sender address, the sender domain is not a verified custom domain
+of this workspace in `tenant_domains`, or the sender domain overlaps another
+inheriting workspace's claimed identity or sender domain),
+`email_delivery_in_progress` (a marketing campaign is running or a marketing
+outbox row is pending, dispatching or retrying; wait for delivery to finish
+before switching in either direction) and `configuration_changed` (a concurrent
+change of the organization credentials, the sender, domain ownership or the
+source; retry). A suspended organization answers `forbidden`. Every switch
+resets the workspace's SES identity verification, configuration set,
+notification topic, webhook verification, quota and tracking state because they
+belong to the previous AWS account, then re-checks the sender identity with the
+credentials now in force; run [SES onboarding](ses-onboarding.md) again to
+restore broadcasts. See
+[Organization e-mail source](deliverability.md#organization-e-mail-source).
+
+`tenant email-source show` prints the linked organization and the transport in
+force: the source, whether complete organization SES credentials exist, whether
+SES credentials are usable by this workspace, whether SMTP and Resend are
+configured, and whether any sending transport is ready. Owners and admins can
+read it.
 
 ### Invoicing source of a linked workspace
 

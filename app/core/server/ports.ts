@@ -2913,10 +2913,25 @@ export interface UnsubscribeTokenRepository {
   ): Promise<{ token: UnsubscribeToken; newlyUsed: boolean } | null>;
 }
 
+export interface TenantSesVerificationExpectation {
+  source: EmailTransportSource;
+  sesStateFingerprint: string;
+  identity: string | null;
+  fromAddress: string | null;
+  configurationSet?: string | null;
+  snsTopicArn?: string | null;
+  requireOrganizationOwnerUserId?: string;
+}
+
 export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
   upsert(tenantId: string, settings: TenantSesSettings): Promise<TenantSesSettings>;
+  upsertIfSesStateMatches?(
+    tenantId: string,
+    settings: TenantSesSettings,
+    expected: TenantSesVerificationExpectation,
+  ): Promise<TenantSesSettings | null>;
 }
 
 export interface SnsWebhookDeliveryRepository {
@@ -3390,6 +3405,9 @@ export interface EmailTransportSnapshot {
   source: EmailTransportSource;
   settings: TenantSesSettings | null;
   secrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
+  claimedSenderIdentities: string[];
+  verifiedWorkspaceDomains: string[];
+  sesStateFingerprint?: string;
 }
 
 export interface EffectiveEmailTransport {
@@ -3507,6 +3525,40 @@ export interface WorkspacePaymentSourceChange {
   checkoutInFlightSince: string;
   organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data' | 'at'>;
   tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason' | 'at'>;
+}
+
+export interface WorkspaceEmailSourceSnapshot {
+  organization: { id: string; slug: string; name: string; suspended: boolean } | null;
+  source: EmailTransportSource;
+  settings: TenantSesSettings | null;
+  organizationSecrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
+  claimedSenderIdentities: string[];
+  verifiedWorkspaceDomains: string[];
+}
+
+export type WorkspaceEmailSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'email_delivery_in_progress' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | OrganizationSuspended;
+
+export interface WorkspaceEmailSourceChange {
+  organizationId: string | null;
+  source: EmailTransportSource;
+  expectedSource: EmailTransportSource;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  expectedOrganizationSecrets: Partial<Record<EmailTransportKey, StoredSecretEnvelope>>;
+  expectedSender: { fromName: string; fromAddress: string; identity: string } | null;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+}
+
+export interface WorkspaceEmailSourceRepository {
+  read(tenantId: string): Promise<WorkspaceEmailSourceSnapshot>;
+  readInOrganization(tenantId: string, organizationId: string): Promise<WorkspaceEmailSourceSnapshot | null>;
+  change(tenantId: string, input: WorkspaceEmailSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceEmailSourceRefusal>;
 }
 
 export interface WorkspacePaymentSourceRepository {

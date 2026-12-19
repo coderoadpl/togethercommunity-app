@@ -101,7 +101,7 @@ const attempts = slots.map((slot, index) => {
           claude_args: >-
             --model claude-sonnet-5-5
             --effort high
-            --max-turns 20
+            --max-turns 50
             --tools "Read,Grep,Glob"
             --allowedTools "Read,Grep,Glob"
             --setting-sources ""

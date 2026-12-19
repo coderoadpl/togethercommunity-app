@@ -118,8 +118,12 @@ const nextId = () => globalThis.crypto.randomUUID();
 const randomState = () => `state_${String(++stateSeq).padStart(37, '0')}`;
 const hashState = (value: string) => sharedSigner.fingerprint(value);
 
-const orgOwnerCtx = (organizationId: string, status: 'active' | 'suspended' = 'active'): OrganizationCtx => ({
-  identity: { userId: 'org-owner', email: 'org-owner@example.test', emailVerified: true },
+const orgOwnerCtx = (
+  organizationId: string,
+  status: 'active' | 'suspended' = 'active',
+  emailVerified = true,
+): OrganizationCtx => ({
+  identity: { userId: 'org-owner', email: 'org-owner@example.test', emailVerified },
   membership: { organizationId, role: 'owner', organizationStatus: status },
 });
 
@@ -127,11 +131,21 @@ const workspaceCtx = (tenantId: string, userId: string, staffGrantSource: 'direc
   const identity: Identity = {
     userId,
     email: `${userId}@example.test`,
+    name: userId,
     emailVerified: true,
+    image: null,
+    tenantAccess: 'staff',
     tenantId,
+    tenantSlug: tenantId,
+    tenantName: tenantId,
     staffRole: 'owner',
     staffGrantSource,
     memberId: null,
+    memberDisplayName: null,
+    memberBannedAt: null,
+    memberDmOptOutAt: null,
+    memberLanguage: null,
+    memberVideoAutoplay: null,
   };
   return { identity };
 };
@@ -302,6 +316,25 @@ describe('organization Furgonetka inheritance integration', () => {
     const wsWebhook = await rotateFurgonetkaWebhook(workspaceCtx('ws-1', 'ws-only-owner'), ws1Browser, 'production', '/api/webhooks/furgonetka/', h.webhookDeps);
     expect(wsWebhook.ok).toBe(true);
     const wsWebhookToken = wsWebhook.ok ? (wsWebhook.value.url?.split('/').at(-1) ?? '') : '';
+
+    const unverifiedOAuth = await startOrganizationFurgonetkaOAuth(
+      orgOwnerCtx('org-1', 'active', false),
+      orgBrowser,
+      'org-1',
+      'production',
+      false,
+      h.settingsDeps,
+    );
+    expect(unverifiedOAuth).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    const unverifiedWebhook = await rotateOrganizationFurgonetkaWebhook(
+      orgOwnerCtx('org-1', 'active', false),
+      orgBrowser,
+      'org-1',
+      'production',
+      '/api/webhooks/furgonetka/',
+      h.webhookDeps,
+    );
+    expect(unverifiedWebhook).toMatchObject({ ok: false, error: { code: 'forbidden' } });
 
     const orgConfig = await configureOrganizationFurgonetka(
       orgOwnerCtx('org-1'),
@@ -528,6 +561,20 @@ describe('organization Furgonetka inheritance integration', () => {
       h.purchaseDeps,
     )).toMatchObject({ ok: false, error: { code: 'not_found' } });
 
+    const staleWorkspaceSourceStore = { ...h.store, source: async () => ({ source: 'workspace' as const }) };
+    expect(await createFurgonetkaMapClient(
+      workspaceCtx('ws-1', 'ws-only-owner'),
+      ws1Browser,
+      'production',
+      { ...h.settingsDeps, store: staleWorkspaceSourceStore },
+    )).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await acceptFurgonetkaRegulations(
+      workspaceCtx('ws-1', 'ws-only-owner'),
+      { orderId: 'ord-ws1', consent: staged.value.consent },
+      ws1Browser,
+      { ...h.purchaseDeps, settings: { ...h.settingsDeps, store: staleWorkspaceSourceStore } },
+    )).toMatchObject({ ok: false, error: { code: 'conflict' } });
+
     const acceptedByOrgOwner = await acceptFurgonetkaRegulations(
       workspaceCtx('ws-1', 'org-owner'),
       { orderId: 'ord-ws1', consent: staged.value.consent },
@@ -612,12 +659,18 @@ describe('organization Furgonetka inheritance integration', () => {
     );
     expect(restoredWhileSuspended).toEqual(ok({ changed: true }));
 
+    await h.db.update(furgonetkaSlots)
+      .set({ companyId: orgCompanyId + 999 })
+      .where(and(eq(furgonetkaSlots.tenantId, 'ws-1'), eq(furgonetkaSlots.slot, 'production')));
+
     const ws1RestoredView = await getFurgonetkaSettings(workspaceCtx('ws-1', 'ws-only-owner'), h.settingsDeps);
     expect(ws1RestoredView.ok).toBe(true);
     if (ws1RestoredView.ok) {
       expect(ws1RestoredView.value.source).toBe('workspace');
       expect(ws1RestoredView.value.slots.production.status).toBe('connected');
+      expect(ws1RestoredView.value.slots.production.map).toBeNull();
     }
+    expect(await h.checkout.map?.('ws-1', 'https://ws-1.example.test')).toBeNull();
 
     await h.db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-1'));
     const otherCrypto = createSecretCrypto(Buffer.alloc(32, 99).toString('base64'));

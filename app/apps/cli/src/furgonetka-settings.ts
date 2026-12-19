@@ -99,7 +99,7 @@ export const furgonetkaSettingsText = (settings: z.output<typeof furgonetkaContr
 
 export const organizationFurgonetkaSettingsText = (settings: z.output<typeof organizationFurgonetkaContracts.settings.output>) => [
   `OAuth redirect URI (both apps): ${settings.redirectUri}`,
-  'Use Studio on that origin to connect an organization account.',
+  'Complete OAuth and manage the tracking webhook in a verified organization owner browser session on that origin.',
   ...Object.entries(settings.slots).map(([slot, view]) => `${slot}: ${organizationFurgonetkaSlotText(view)}`),
 ].join('\n');
 

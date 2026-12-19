@@ -9,7 +9,7 @@ import { FurgonetkaSettingsCard } from './FurgonetkaSettingsCard.js';
 
 const renderCard = () =>
   renderWithProviders(
-    <LanguageProvider language="en">
+    <LanguageProvider>
       <FurgonetkaSettingsCard canEdit />
     </LanguageProvider>,
   );

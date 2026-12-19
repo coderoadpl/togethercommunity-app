@@ -322,6 +322,9 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
   const { tenantId } = owner.value;
   const orgAccess = await verifyInheritedFurgonetkaOrganizationAccess(ctx, tenantId, deps.settings);
   if (!orgAccess.ok) return orgAccess;
+  const authorizedSource = orgAccess.value.source === 'organization'
+    ? { source: 'organization' as const, organizationId: orgAccess.value.organizationId }
+    : { source: 'workspace' as const };
   const target = await findOrder(tenantId, parsed.data.orderId, deps);
   if (!target.ok) return target;
   const existing = await deps.shipments.findByOrder(tenantId, target.value.order.id);
@@ -329,6 +332,10 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
   const { slot, service } = target.value;
   return useClaim<FurgonetkaShipmentView>(ctx, tenantId, target.value, deps, (row, current) =>
     withFurgonetkaReadAccount(tenantId, slot, service.companyId, deps.settings, async (account) => {
+      if (account.source !== authorizedSource.source
+        || (authorizedSource.source === 'organization' && account.organizationId !== authorizedSource.organizationId)) {
+        return ok(err(conflict()));
+      }
       if (row.packageId === null || !mayCharge(row)) return ok(err(conflict()));
       if (row.consent !== null) {
         const reconciled = await reconcileConsent(tenantId, account, row, current, deps);
@@ -341,8 +348,9 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
       const displayed = termsView(row, tenantId, terms.value, deps);
       if (parsed.data.consent !== displayed.consent) return ok(err(conflict('Furgonetka regulations changed. Review the current version before accepting.')));
       const latest = await readEffectiveFurgonetkaSlot(tenantId, slot, deps.settings);
-      if (latest.source !== account.source
-        || (latest.source === 'organization' && (latest.organizationStatus !== 'active' || latest.organizationId !== account.organizationId))
+      if (latest.source !== authorizedSource.source
+        || (authorizedSource.source === 'organization'
+          && (latest.source !== 'organization' || latest.organizationStatus !== 'active' || latest.organizationId !== authorizedSource.organizationId))
         || latest.connection?.generation !== account.generation) return ok(err(conflict()));
       if (terms.value.some(({ datetime }) => datetime === null)) return ok(err(conflict('Furgonetka did not provide a regulation effective date.')));
       const claim = current();
@@ -351,10 +359,10 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
       const intent: FurgonetkaConsentIntent = row.consent ?? { actorUserId: claim.actorUserId, generation: account.generation,
         requestedAt: claim.now, token: claim.token, terms: versions };
       if (intent.actorUserId !== claim.actorUserId || JSON.stringify(intent.terms) !== JSON.stringify(versions)) return ok(err(conflict()));
-      if (row.consent === null && !await deps.shipments.beginConsent(tenantId, claim, intent)) return ok(err(conflict()));
+      if (row.consent === null && !await deps.shipments.beginConsent(tenantId, claim, intent, authorizedSource)) return ok(err(conflict()));
       const accepted = await deps.provider.acceptRegulations(account, slot, terms.value);
       if (!accepted.ok) return accepted;
-      if (!await deps.shipments.confirmConsent(tenantId, current(), intent, 'response')) return ok(err(conflict()));
+      if (!await deps.shipments.confirmConsent(tenantId, current(), intent, 'response', authorizedSource)) return ok(err(conflict()));
       return ok(ok(view(row)));
     }, providerError, false));
 };

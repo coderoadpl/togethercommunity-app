@@ -420,7 +420,7 @@ describe('Furgonetka purchase reconciliation', () => {
     expect(value(await acceptFurgonetkaRegulations(ctx, { ...h.input, consent: updated.consent }, browser, h.purchase)).state).toBe('staged');
     expect(h.provider.order).not.toHaveBeenCalled();
     expect(h.shipments.confirmConsent).toHaveBeenCalledWith('tenant-one', expect.anything(),
-      expect.objectContaining({ actorUserId: identity.userId, terms: [{ service: 'dpd', version: 2 }] }), 'response');
+      expect.objectContaining({ actorUserId: identity.userId, terms: [{ service: 'dpd', version: 2 }] }), 'response', { source: 'workspace' });
   });
 });
 

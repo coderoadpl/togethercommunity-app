@@ -78,8 +78,12 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     await event(tx, row, type, claim, claim.token, details);
     return true;
   });
-  const sameGeneration = (tenantId: string, generation: string) => sql`(
-    (NOT EXISTS (
+  const sameGeneration = (
+    tenantId: string,
+    generation: string,
+    expectedSource?: { source: 'workspace' } | { source: 'organization'; organizationId: string },
+  ) => {
+    const workspaceMatches = sql`(NOT EXISTS (
       SELECT 1 FROM ${tenantConfigSources}
       WHERE ${tenantConfigSources.tenantId} = ${tenantId}
         AND ${tenantConfigSources.configGroup} = ${FURGONETKA_CONFIG_GROUP}
@@ -89,9 +93,8 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
         AND ${furgonetkaSlots.slot} = ${rows.environment}
         AND ${furgonetkaSlots.generation} = ${generation}
         AND ${furgonetkaSlots.companyId}::text = ${rows.organizationId}
-    ))
-    OR
-    EXISTS (
+    ))`;
+    const organizationMatches = (organizationId?: string) => sql`EXISTS (
       SELECT 1 FROM ${tenants}
       INNER JOIN ${tenantConfigSources}
         ON ${tenantConfigSources.tenantId} = ${tenants.id}
@@ -100,14 +103,18 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       INNER JOIN ${organizations}
         ON ${organizations.id} = ${tenants.organizationId}
         AND ${organizations.status} = 'active'
+        ${organizationId === undefined ? sql`` : sql`AND ${organizations.id} = ${organizationId}`}
       INNER JOIN ${organizationFurgonetkaSlots}
         ON ${organizationFurgonetkaSlots.organizationId} = ${organizations.id}
         AND ${organizationFurgonetkaSlots.slot} = ${rows.environment}
         AND ${organizationFurgonetkaSlots.generation} = ${generation}
         AND ${organizationFurgonetkaSlots.companyId}::text = ${rows.organizationId}
       WHERE ${tenants.id} = ${tenantId}
-    )
-  )`;
+    )`;
+    if (expectedSource?.source === 'workspace') return workspaceMatches;
+    if (expectedSource?.source === 'organization') return organizationMatches(expectedSource.organizationId);
+    return sql`(${workspaceMatches} OR ${organizationMatches()})`;
+  };
   return {
     findByOrder: async (tenantId, orderId) => {
       const [row] = await db.select().from(rows).where(byProvider(tenantId, orderId)).limit(1);
@@ -161,11 +168,11 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       or(isNull(rows.trackingObservedAt), lt(rows.trackingObservedAt, observation.trackingObservedAt)),
       sameGeneration(tenantId, generation)),
       { status: observation.trackingState, trackingObservedAt: observation.trackingObservedAt }, 'status_refreshed', observation),
-    beginConsent: (tenantId, claim, intent) => step(tenantId, claim,
-      and(isNotNull(rows.providerShipmentId), isNull(rows.boughtAt), isNull(rows.furgonetkaConsent), sameGeneration(tenantId, intent.generation)),
+    beginConsent: (tenantId, claim, intent, expectedSource) => step(tenantId, claim,
+      and(isNotNull(rows.providerShipmentId), isNull(rows.boughtAt), isNull(rows.furgonetkaConsent), sameGeneration(tenantId, intent.generation, expectedSource)),
       { furgonetkaConsent: furgonetkaConsentIntentSchema.parse(intent) }, 'regulations_intended', { terms: JSON.stringify(intent.terms), intent: intent.token }),
-    confirmConsent: (tenantId, claim, intent, evidence) => step(tenantId, { ...claim, actorUserId: intent.actorUserId },
-      and(sql`${rows.furgonetkaConsent}->>'token' = ${intent.token}`, sameGeneration(tenantId, intent.generation)),
+    confirmConsent: (tenantId, claim, intent, evidence, expectedSource) => step(tenantId, { ...claim, actorUserId: intent.actorUserId },
+      and(sql`${rows.furgonetkaConsent}->>'token' = ${intent.token}`, sameGeneration(tenantId, intent.generation, expectedSource)),
       { furgonetkaConsent: null }, 'regulations_accepted', { terms: JSON.stringify(intent.terms), intent: intent.token, requestedAt: intent.requestedAt, evidence }),
     finish: (tenantId, claim) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished'),
     discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {

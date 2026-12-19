@@ -1400,16 +1400,17 @@ shows the group with the other six.
 pnpm --silent run cli org furgonetka settings --org holding
 pnpm --silent run cli org furgonetka configure --org holding --slot production --client-id <id> --client-secret-env FURGONETKA_SECRET --defaults-file defaults.json
 pnpm --silent run cli org furgonetka services --org holding --slot production
-pnpm --silent run cli org furgonetka webhook --org holding --slot production --rotate
 pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_furgonetka --source organization
 pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_furgonetka --source workspace
 pnpm --silent run cli --json tenant config-source set --group shipping_furgonetka --source workspace
 ```
 
-`org furgonetka settings`, `configure`, `services`, and `webhook` manage the
-organization's Furgonetka slots (`sandbox` and `production`). OAuth connection
-and disconnect run in an organization owner browser session on the canonical
-application origin (`/api/organizations/:organizationId/furgonetka/oauth/callback`).
+`org furgonetka settings`, `configure`, and `services` manage the
+organization's Furgonetka slots (`sandbox` and `production`). OAuth connection,
+disconnect, and tracking webhook read or rotation (`GET`/`POST /api/organizations/:organizationId/furgonetka/webhook`)
+require a verified organization owner browser cookie session on the canonical
+application origin (`/api/organizations/:organizationId/furgonetka/oauth/callback`),
+so Bearer CLI commands do not call them.
 
 Switching `shipping_furgonetka` to `organization` is refused with `conflict`
 and the reason `organization_furgonetka_unconfigured` unless the organization

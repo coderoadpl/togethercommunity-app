@@ -18,6 +18,10 @@ type FurgonetkaAcquisition =
   | { kind: 'acquired'; shipment: FurgonetkaShipmentRecord }
   | { kind: 'lease_held' | 'order_changed' | 'other_provider' | 'other_account' };
 
+export type FurgonetkaConsentSource =
+  | { source: 'workspace' }
+  | { source: 'organization'; organizationId: string };
+
 export interface FurgonetkaShipmentRepository {
   findByOrder(tenantId: string, orderId: string): Promise<FurgonetkaShipmentRecord | null>;
   acquire(tenantId: string, input: FurgonetkaClaim & {
@@ -32,8 +36,8 @@ export interface FurgonetkaShipmentRepository {
   confirmBought(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
   recordTracking(tenantId: string, claim: FurgonetkaClaim, trackingNumber: string): Promise<boolean>;
   recordTrackingStatus(tenantId: string, claim: FurgonetkaClaim, observation: FurgonetkaTrackingObservation, generation: string): Promise<boolean>;
-  beginConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent): Promise<boolean>;
-  confirmConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent, evidence: 'response' | 'readback'): Promise<boolean>;
+  beginConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent, expectedSource?: FurgonetkaConsentSource): Promise<boolean>;
+  confirmConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent, evidence: 'response' | 'readback', expectedSource?: FurgonetkaConsentSource): Promise<boolean>;
   finish(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
   discard(tenantId: string, orderId: string, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>): Promise<boolean>;
 }

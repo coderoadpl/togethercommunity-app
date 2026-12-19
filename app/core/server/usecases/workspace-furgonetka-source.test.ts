@@ -18,11 +18,21 @@ const workspaceCtx = (grantSource: 'direct' | 'organization' = 'direct'): Ctx =>
   const identity: Identity = {
     userId: 'owner-1',
     email: 'owner@example.test',
+    name: 'Workspace Owner',
     emailVerified: true,
+    image: null,
+    tenantAccess: 'staff',
     tenantId: 'ws-1',
+    tenantSlug: 'acme',
+    tenantName: 'Acme',
     staffRole: 'owner',
     staffGrantSource: grantSource,
     memberId: null,
+    memberDisplayName: null,
+    memberBannedAt: null,
+    memberDmOptOutAt: null,
+    memberLanguage: null,
+    memberVideoAutoplay: null,
   };
   return { identity };
 };

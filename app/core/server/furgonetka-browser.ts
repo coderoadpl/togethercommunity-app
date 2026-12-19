@@ -25,7 +25,9 @@ export const verifyOrganizationFurgonetkaOwner = (
 ): Result<{ organizationId: string; origin: string; redirectUri: string }, AppError> => {
   const access = allowed ?? authorizeOrganization(octx, organizationId, 'organization:secret:write');
   if (!access.ok) return access;
-  if (browser.sessionId === '') return err(forbidden('A verified organization owner browser session is required.'));
+  if (!octx.identity.emailVerified || browser.sessionId === '') {
+    return err(forbidden('A verified organization owner browser session is required.'));
+  }
   const canonical = new URL(appBaseUrl);
   if (canonical.host !== browser.host || (browser.origin !== undefined && canonical.origin !== browser.origin)) {
     return err(forbidden('Open Studio on the canonical application origin.'));

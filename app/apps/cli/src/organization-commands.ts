@@ -49,8 +49,6 @@ type OrganizationCliContext = {
     | 'organizationFurgonetkaSettings'
     | 'organizationFurgonetkaConfigure'
     | 'organizationFurgonetkaServices'
-    | 'organizationFurgonetkaWebhook'
-    | 'organizationFurgonetkaWebhookRotate'
     | 'listOrganizationSecrets'
     | 'setOrganizationSecret'
     | 'deleteOrganizationSecret'
@@ -255,14 +253,6 @@ export const registerOrganizationCommands = (
     .option(...orgOption).requiredOption('--slot <slot>', 'sandbox or production')
     .action(run(furgonetkaSlotOptions, scoped((ctx, organizationId, options: z.output<typeof furgonetkaSlotOptions>) =>
       ctx.api.organizationFurgonetkaServices({ organizationId, slot: options.slot })), furgonetkaServicesText));
-  const furgonetkaWebhookOptions = furgonetkaSlotOptions.extend({ rotate: z.boolean().optional() });
-  furgonetka.command('webhook').description('Show or rotate the organization Furgonetka tracking webhook URL (owners only)')
-    .option(...orgOption).requiredOption('--slot <slot>', 'sandbox or production')
-    .option('--rotate', 'Generate or replace the webhook URL')
-    .action(run(furgonetkaWebhookOptions, scoped((ctx, organizationId, options: z.output<typeof furgonetkaWebhookOptions>) =>
-      options.rotate === true
-        ? ctx.api.organizationFurgonetkaWebhookRotate({ organizationId, slot: options.slot })
-        : ctx.api.organizationFurgonetkaWebhook({ organizationId, slot: options.slot })), (value) => value.url ?? '(unset)'));
   const secret = org.command('secret').description('Organization secrets (values are never printed)');
   secret.command('list').description('List organization secrets with masked previews').option(...orgOption).action(run(
     orgOptionSchema,

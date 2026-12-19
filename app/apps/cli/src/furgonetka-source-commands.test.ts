@@ -106,22 +106,15 @@ describe('organization Furgonetka CLI commands', () => {
     expect(refused.errors.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('organization_furgonetka_unconfigured');
   });
 
-  it('supports org furgonetka settings, services, and webhook commands', async () => {
+  it('supports org furgonetka settings and services commands without exposing a broken bearer webhook subcommand', async () => {
     const h1 = harness();
     await h1.run(['org', 'furgonetka', 'settings', '--org', 'holding']);
     expect(h1.calls.at(-1)?.url).toBe('/api/organizations/org-1/furgonetka');
+    expect(h1.output.mock.calls.map(([line]) => String(line)).join('\n')).toContain('browser session');
 
     const h2 = harness();
     await h2.run(['org', 'furgonetka', 'services', '--org', 'holding', '--slot', 'production']);
     expect(h2.calls.at(-1)?.url).toBe('/api/organizations/org-1/furgonetka/services?slot=production');
-
-    const h3 = harness();
-    await h3.run(['org', 'furgonetka', 'webhook', '--org', 'holding', '--slot', 'production']);
-    expect(h3.calls.at(-1)).toMatchObject({ method: 'GET', url: '/api/organizations/org-1/furgonetka/webhook?slot=production' });
-
-    const h4 = harness();
-    await h4.run(['org', 'furgonetka', 'webhook', '--org', 'holding', '--slot', 'production', '--rotate']);
-    expect(h4.calls.at(-1)).toMatchObject({ method: 'POST', url: '/api/organizations/org-1/furgonetka/webhook', body: { slot: 'production' } });
   });
 
   it('renders source: organization in workspace furgonetka settings text', () => {

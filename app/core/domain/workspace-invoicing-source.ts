@@ -43,10 +43,15 @@ export const invoicingProviderConfigured = (
   hasSecret: (key: InvoicingSecretKey) => boolean,
 ): boolean => provider != null && INVOICING_PROVIDER_SECRET_KEYS[provider].every(hasSecret);
 
-export const withOrganizationInvoicing = (
-  settings: TenantSettings | null,
-  organization: OrganizationSettings | null,
-): TenantSettings | null => settings === null ? null : {
+export const withOrganizationInvoicing = <
+  Settings extends Pick<
+    TenantSettings,
+    'invoicingProvider' | 'ksefSubmissionMode' | 'invoiceSellerName' | 'invoiceSellerAddress'
+  >,
+>(
+  settings: Settings | null,
+  organization: Pick<OrganizationSettings, 'legalName' | 'legalAddress' | 'invoicingProvider' | 'ksefSubmissionMode'> | null,
+): Settings | null => settings === null ? null : {
   ...settings,
   invoicingProvider: organization?.invoicingProvider ?? null,
   ksefSubmissionMode: organization?.ksefSubmissionMode ?? 'automatic',
@@ -92,6 +97,7 @@ export const invoicingSourceErrorDetailsSchema = z.object({
     'configuration_changed',
     'organization_invoicing_unconfigured',
     'ksef_submission_in_progress',
+    'ifirma_invoices_present',
     'invoice_series_taken',
     'invoice_series_fixed',
   ]),

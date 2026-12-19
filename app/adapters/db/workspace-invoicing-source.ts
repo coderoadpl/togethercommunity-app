@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 
 import { INVOICING_SECRET_KEYS, type InvoicingSecretKey, type InvoicingSource } from '#core/domain/index.js';
 import type {
@@ -8,7 +8,7 @@ import type {
   WorkspaceInvoicingSourceRepository,
 } from '#core/server/index.js';
 
-import { ksefInvoiceSeries, ksefSubmissionJobs, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets } from './app-schema.js';
+import { invoices, ksefInvoiceSeries, ksefSubmissionJobs, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets } from './app-schema.js';
 import type { Db } from './client.js';
 import { lockWorkspaceInvoicing } from './ksef-repositories.js';
 import { organizationAuditEvents, organizationSecrets, organizations } from './organization-schema.js';
@@ -72,7 +72,12 @@ const snapshotOf = async (db: Db, tenantId: string): Promise<WorkspaceInvoicingS
     invoicingProvider: tenants.invoicingProvider,
   }).from(tenants).where(eq(tenants.id, tenantId));
   const organizationId = workspace?.organizationId ?? null;
-  const [organization] = organizationId === null ? [] : await db.select({ id: organizations.id, slug: organizations.slug, name: organizations.name })
+  const [organization] = organizationId === null ? [] : await db.select({
+    id: organizations.id,
+    slug: organizations.slug,
+    name: organizations.name,
+    status: organizations.status,
+  })
     .from(organizations).where(eq(organizations.id, organizationId));
   const workspaceSecrets = await db.select({ key: tenantSecrets.key }).from(tenantSecrets)
     .where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...INVOICING_SECRET_KEYS])));
@@ -123,7 +128,7 @@ export const createWorkspaceInvoicingSourceRepository = (db: Db): WorkspaceInvoi
       && input.requestedSeries !== null && input.requestedSeries !== current.series;
     if (seriesFixed) return { status: 'invoice_series_fixed' } as const;
     if (current.source === input.source) {
-      return { status: 'unchanged', source: current.source, series: current.source === 'organization' ? current.series : null } as const;
+      return { status: 'unchanged', source: current.source, series: current.series } as const;
     }
     if (linked === null || current.source !== input.expectedSource) return { status: 'configuration_changed' } as const;
     if (input.source === 'organization' && evidenceFingerprint(await readEvidence(tx, linked)) !== evidenceFingerprint(input.expected)) {
@@ -133,9 +138,16 @@ export const createWorkspaceInvoicingSourceRepository = (db: Db): WorkspaceInvoi
       .where(and(eq(ksefSubmissionJobs.tenantId, tenantId), inArray(ksefSubmissionJobs.status, ['queued', 'running'])))
       .limit(1);
     if (inFlight !== undefined) return { status: 'ksef_submission_in_progress' } as const;
-    let series: string | null = null;
+    const [ifirmaInvoice] = await tx.select({ id: invoices.id }).from(invoices)
+      .where(and(
+        eq(invoices.tenantId, tenantId),
+        eq(invoices.provider, 'ifirma'),
+        or(isNotNull(invoices.providerInvoiceId), ne(invoices.status, 'failed'), eq(invoices.error, 'provider_create_uncertain')),
+      ))
+      .limit(1);
+    if (ifirmaInvoice !== undefined) return { status: 'ifirma_invoices_present' } as const;
+    let series: string | null = current.series;
     if (input.source === 'organization') {
-      series = current.series;
       if (series === null) {
         const chosen = input.requestedSeries ?? input.defaultSeries;
         const [reserved] = await tx.insert(ksefInvoiceSeries)

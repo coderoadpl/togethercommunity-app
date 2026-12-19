@@ -36,7 +36,7 @@ const harness = (snapshot: Partial<WorkspaceInvoicingSnapshot> = {}, refusal: Wo
   const changes: WorkspaceInvoicingSourceChange[] = [];
   const state: WorkspaceInvoicingSnapshot = {
     workspaceSlug: 'acme',
-    organization: { id: 'org-1', slug: 'holding', name: 'Holding' },
+    organization: { id: 'org-1', slug: 'holding', name: 'Holding', status: 'active' },
     source: 'workspace',
     series: null,
     workspace: { invoicingProvider: 'ifirma', secretKeys: ['ifirma.invoiceApiKey', 'ifirma.username'] },
@@ -53,7 +53,7 @@ const harness = (snapshot: Partial<WorkspaceInvoicingSnapshot> = {}, refusal: Wo
       events.push(`change:${tenantId}`);
       changes.push(input);
       if (refusal !== null) return refusal;
-      const series = input.source === 'organization' ? state.series ?? input.requestedSeries ?? input.defaultSeries : null;
+      const series = input.source === 'organization' ? state.series ?? input.requestedSeries ?? input.defaultSeries : state.series;
       return { status: state.source === input.source ? 'unchanged' : 'changed', source: input.source, series };
     },
   };
@@ -155,16 +155,17 @@ describe('organization-side invoicing source switch', () => {
       .toEqual(ok({ changed: false, source: 'organization', series: 'ACME' }));
   });
 
-  it('switches back to workspace numbering without an organization readiness check', async () => {
+  it('switches back to workspace invoicing while keeping the reserved series without an organization readiness check', async () => {
     const h = harness({ source: 'organization', series: 'ACME', evidence: { organizationSettings: null, organizationSecrets: {} } });
     expect(await switchOrganizationWorkspaceInvoicingSource(octx(), switchInput('workspace'), h.deps))
-      .toEqual(ok({ changed: true, source: 'workspace', series: null }));
+      .toEqual(ok({ changed: true, source: 'workspace', series: 'ACME' }));
     expect(h.changes[0]).toMatchObject({ source: 'workspace', expectedSource: 'organization' });
   });
 
   const refusals: Array<[WorkspaceInvoicingSourceRefusal, { code: string; details?: { reason: string } }]> = [
     [{ status: 'configuration_changed' }, { code: 'conflict', details: { reason: 'configuration_changed' } }],
     [{ status: 'ksef_submission_in_progress' }, { code: 'conflict', details: { reason: 'ksef_submission_in_progress' } }],
+    [{ status: 'ifirma_invoices_present' }, { code: 'conflict', details: { reason: 'ifirma_invoices_present' } }],
     [{ status: 'invoice_series_taken' }, { code: 'conflict', details: { reason: 'invoice_series_taken' } }],
     [{ status: 'invoice_series_fixed' }, { code: 'conflict', details: { reason: 'invoice_series_fixed' } }],
     [{ status: 'not_in_organization' }, { code: 'not_found' }],
@@ -181,10 +182,10 @@ describe('organization-side invoicing source switch', () => {
 describe('workspace-side invoicing restore', () => {
   const ctx = (overrides: Partial<Identity> = {}): Ctx => ({ identity: identity(overrides) });
 
-  it('lets a direct owner switch back to the workspace', async () => {
+  it('lets a direct owner switch back to the workspace while keeping the reserved series', async () => {
     const h = harness({ source: 'organization', series: 'ACME' });
     expect(await restoreWorkspaceInvoicingSource(ctx(), { source: 'workspace' }, h.deps))
-      .toEqual(ok({ changed: true, source: 'workspace', series: null }));
+      .toEqual(ok({ changed: true, source: 'workspace', series: 'ACME' }));
     expect(h.changes[0]).toMatchObject({ actor: { side: 'workspace', userId: 'workspace-owner' }, requestedSeries: null });
   });
 
@@ -201,10 +202,10 @@ describe('workspace-side invoicing restore', () => {
 describe('invoicing source read', () => {
   const ctx = (): Ctx => ({ identity: identity({ staffRole: 'admin' }) });
 
-  it('answers the workspace configuration while the workspace source is in force', async () => {
+  it('answers the workspace configuration and keeps reporting a reserved series while the workspace source is in force', async () => {
     const h = harness({ series: 'ACME' });
     expect(await getWorkspaceInvoicingSource(ctx(), h.deps)).toEqual(ok({
-      organization: { slug: 'holding', name: 'Holding' }, source: 'workspace', series: null, workspaceConfigured: true, effectiveConfigured: true,
+      organization: { slug: 'holding', name: 'Holding' }, source: 'workspace', series: 'ACME', workspaceConfigured: true, effectiveConfigured: true,
     }));
   });
 
@@ -212,6 +213,18 @@ describe('invoicing source read', () => {
     const h = harness({ source: 'organization', series: 'ACME', workspace: { invoicingProvider: null, secretKeys: [] } });
     expect(await getWorkspaceInvoicingSource(ctx(), h.deps)).toEqual(ok({
       organization: { slug: 'holding', name: 'Holding' }, source: 'organization', series: 'ACME', workspaceConfigured: false, effectiveConfigured: true,
+    }));
+  });
+
+  it('reports inherited invoicing as not configured when the organization is suspended', async () => {
+    const h = harness({
+      organization: { id: 'org-1', slug: 'holding', name: 'Holding', status: 'suspended' },
+      source: 'organization',
+      series: 'ACME',
+      workspace: { invoicingProvider: 'ksef', secretKeys: ['ksef.token', 'ksef.contextNip'] },
+    });
+    expect(await getWorkspaceInvoicingSource(ctx(), h.deps)).toEqual(ok({
+      organization: { slug: 'holding', name: 'Holding' }, source: 'organization', series: 'ACME', workspaceConfigured: true, effectiveConfigured: false,
     }));
   });
 });

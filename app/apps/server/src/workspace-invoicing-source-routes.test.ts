@@ -258,7 +258,7 @@ describe('workspace invoicing source routes', () => {
     expect(await stored()).toEqual(before);
 
     expect(await answer(await request('globex-owner', 'POST', API_PATHS.tenantInvoicingSourceSet, { body: { source: 'workspace' }, tenant: 'globex' })))
-      .toEqual({ status: 200, body: { ok: true, data: { changed: true, source: 'workspace', series: null } } });
+      .toEqual({ status: 200, body: { ok: true, data: { changed: true, source: 'workspace', series: 'GLOBEX' } } });
     expect(await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') })).toEqual([]);
     const audits = await database.db.query.tenantAuditEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, 'globex') });
     expect(audits).toEqual([expect.objectContaining({
@@ -319,6 +319,19 @@ describe('workspace invoicing source routes', () => {
           organization: { slug: 'paused', name: 'Paused' },
           source: 'workspace',
           series: null,
+          workspaceConfigured: true,
+          effectiveConfigured: true,
+        },
+      },
+    });
+    expect(await read('globex-owner', 'globex')).toEqual({
+      status: 200,
+      body: {
+        ok: true,
+        data: {
+          organization: { slug: 'paused', name: 'Paused' },
+          source: 'workspace',
+          series: 'GLOBEX',
           workspaceConfigured: true,
           effectiveConfigured: true,
         },

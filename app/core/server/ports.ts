@@ -3394,8 +3394,36 @@ export interface EffectiveEmailTransport {
   status(tenantId: string): Promise<EmailTransportStatus>;
 }
 
+export type InvoicingWorkspaceSettings = Pick<
+  TenantSettings,
+  | 'autoIssueInvoices'
+  | 'autoIssueInvoiceScope'
+  | 'invoiceVatMode'
+  | 'invoiceVatRatePercent'
+  | 'invoiceExemptionBasisKind'
+  | 'invoiceExemptionBasis'
+  | 'invoicingProvider'
+  | 'ksefSubmissionMode'
+  | 'invoiceSellerName'
+  | 'invoiceSellerAddress'
+>;
+
+export type InvoicingOrganizationSettings = Pick<
+  OrganizationSettings,
+  'legalName' | 'legalAddress' | 'invoicingProvider' | 'ksefSubmissionMode'
+>;
+
+export interface InvoicingConfigSnapshot {
+  source: InvoicingSource;
+  organizationStatus: Organization['status'] | null;
+  workspaceSettings: InvoicingWorkspaceSettings | null;
+  organizationSettings: InvoicingOrganizationSettings | null;
+  secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>>;
+}
+
 export interface EffectiveTenantConfigReader {
   readEmailTransport(tenantId: string): Promise<EmailTransportSnapshot>;
+  readInvoicing(tenantId: string): Promise<InvoicingConfigSnapshot>;
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }
@@ -3476,7 +3504,7 @@ export interface WorkspaceInvoicingEvidence {
 
 export interface WorkspaceInvoicingSnapshot {
   workspaceSlug: string | null;
-  organization: { id: string; slug: string; name: string } | null;
+  organization: { id: string; slug: string; name: string; status: Organization['status'] } | null;
   source: InvoicingSource;
   series: string | null;
   workspace: { invoicingProvider: OrganizationSettings['invoicingProvider']; secretKeys: InvoicingSecretKey[] };
@@ -3489,6 +3517,7 @@ export type WorkspaceInvoicingSourceRefusal =
   | { status: 'organization_owner_required' }
   | { status: 'workspace_owner_required' }
   | { status: 'ksef_submission_in_progress' }
+  | { status: 'ifirma_invoices_present' }
   | { status: 'invoice_series_taken' }
   | { status: 'invoice_series_fixed' }
   | OrganizationSuspended;

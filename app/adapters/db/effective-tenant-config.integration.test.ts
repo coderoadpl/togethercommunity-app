@@ -214,4 +214,30 @@ describe('effective tenant secret resolver over the database', () => {
     expect(await reader.findInheritedSettings('linked-idle', 'invoicing')).toEqual({ source: 'workspace' });
     expect(await reader.findInheritedSettings('acme', 'invoicing')).toEqual({ source: 'workspace' });
   });
+
+  it('reads invoicing config in one statement and fails closed when the organization is suspended', async () => {
+    const reader = createEffectiveTenantConfigReader(database.db);
+    const select = vi.spyOn(database.db, 'select');
+    try {
+      const active = await reader.readInvoicing('akademia');
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(active.source).toBe('organization');
+      expect(active.organizationStatus).toBe('active');
+      expect(active.secrets['ksef.token']).toBeDefined();
+    } finally {
+      select.mockRestore();
+    }
+    await database.db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-full'));
+    try {
+      const suspended = await reader.readInvoicing('akademia');
+      expect(suspended.source).toBe('organization');
+      expect(suspended.organizationStatus).toBe('suspended');
+      expect(suspended.organizationSettings).toBeNull();
+      expect(suspended.secrets).toEqual({});
+      expect(await reader.findInheritedSettings('akademia', 'invoicing')).toEqual({ source: 'organization', value: null });
+      expect(await reader.findInheritedSecret('akademia', 'ksef.token')).toEqual({ source: 'organization', value: null });
+    } finally {
+      await database.db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-full'));
+    }
+  });
 });

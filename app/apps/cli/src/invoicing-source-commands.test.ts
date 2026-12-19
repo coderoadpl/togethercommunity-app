@@ -42,7 +42,7 @@ const harness = (answers: {
     if (answers.failure !== undefined) return Response.json({ ok: false, error: answers.failure.error }, { status: answers.failure.status });
     if (init?.method === 'POST') {
       const targetSource = answers.source ?? 'organization';
-      const targetSeries = targetSource === 'organization' ? (answers.series ?? 'ACME') : null;
+      const targetSeries = answers.series !== undefined ? answers.series : (targetSource === 'organization' ? 'ACME' : null);
       return Response.json({ ok: true, data: { changed: answers.changed ?? true, source: targetSource, series: targetSeries } });
     }
     return Response.json({ ok: true, data: invoicingSource(answers.source ?? 'workspace', answers.series ?? null) });
@@ -97,6 +97,14 @@ describe('invoicing source CLI', () => {
       'organization: Holding (holding)',
       'invoicing\torganization\tworkspace configured\tin force configured\tnumbering FV/ACME/<year>/<number>',
     ].join('\n'));
+    const restored = harness({ source: 'workspace', series: 'ACME' });
+    await restored.run(['tenant', 'config-source', 'invoicing-set', '--source', 'workspace'], false);
+    expect(restored.output.mock.calls.at(-1)?.[0]).toBe('invoicing source switched: workspace, numbering FV/ACME/<year>/<number>');
+    await restored.run(['tenant', 'config-source', 'invoicing'], false);
+    expect(restored.output.mock.calls.at(-1)?.[0]).toBe([
+      'organization: Holding (holding)',
+      'invoicing\tworkspace\tworkspace configured\tin force configured\tnumbering FV/ACME/<year>/<number>',
+    ].join('\n'));
   });
 
   it.each([
@@ -104,6 +112,8 @@ describe('invoicing source CLI', () => {
     { reason: 'invoice_series_taken', json: true },
     { reason: 'invoice_series_fixed', json: false },
     { reason: 'ksef_submission_in_progress', json: false },
+    { reason: 'ifirma_invoices_present', json: false },
+    { reason: 'ifirma_invoices_present', json: true },
     { reason: 'organization_invoicing_unconfigured', json: true },
   ])('shows the allow-listed reason $reason without raw details (JSON=$json)', async ({ reason, json }) => {
     const h = harness({ failure: { status: 409, error: { code: 'conflict', message: 'ksef-secret-token', details: { reason, other: 'ksef-secret-token' } } } });

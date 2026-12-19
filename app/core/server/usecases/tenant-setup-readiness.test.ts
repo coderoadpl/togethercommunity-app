@@ -17,7 +17,7 @@ import {
   type TenantSetupReadinessDeps,
 } from './tenant-setup-readiness.js';
 import { workspaceEmailTransport } from '../testing/email-transport-fake.js';
-import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { workspaceInvoicingConfigReader, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 import { emailTransportStatus, err, integrationUnavailable, tenantSesSettingsSchema, type EmailTransportBundle } from '#core/domain/index.js';
 
@@ -128,17 +128,25 @@ const deps = (input: {
   spaces?: Space[];
   sender?: TenantSesSettings | null;
   configSources?: TenantSetupReadinessDeps['configSources'];
-}): TenantSetupReadinessDeps => ({
-  paymentSource: workspaceOnlyPaymentSource,
-  configSources: input.configSources ?? workspaceOnlyConfigSources,
-  tenants: { findSettings: async () => (input.settings === undefined ? settings() : input.settings) },
-  tenantSecrets: { listByTenant: async () => (input.secretKeys ?? []).map(secret) },
-  spaces: { list: async () => input.spaces ?? [] },
-  emailTransport: workspaceEmailTransport({
-    settings: { findByTenant: async () => input.sender ?? null },
-    tenantSecrets: { listByTenant: async () => (input.secretKeys ?? []).map(secret) },
-  }),
-});
+}): TenantSetupReadinessDeps => {
+  const tenants = { findSettings: async () => (input.settings === undefined ? settings() : input.settings) };
+  const secretRows = (input.secretKeys ?? []).map(secret);
+  const tenantSecrets = {
+    listByTenant: async () => secretRows,
+    findByKey: async (_tenantId: string, key: TenantSecretKey) => secretRows.find((row) => row.key === key) ?? null,
+  };
+  return {
+    paymentSource: workspaceOnlyPaymentSource,
+    configSources: input.configSources ?? workspaceInvoicingConfigReader({ tenants, tenantSecrets }),
+    tenants,
+    tenantSecrets,
+    spaces: { list: async () => input.spaces ?? [] },
+    emailTransport: workspaceEmailTransport({
+      settings: { findByTenant: async () => input.sender ?? null },
+      tenantSecrets: { listByTenant: async () => secretRows },
+    }),
+  };
+};
 
 const configuredById = async (
   input: Parameters<typeof deps>[0],
@@ -289,26 +297,27 @@ describe('getTenantSetupReadiness', () => {
   });
 
   it('uses inherited organization invoicing settings and secrets without falling back to workspace rows', async () => {
-    const orgSecret = (key: 'ksef.token' | 'ksef.contextNip' | 'ifirma.invoiceApiKey' | 'ifirma.username') => ({
-      id: `org-${key}`, organizationId: 'org-1', key, ciphertext: 'cipher', iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: NOW,
-    });
+    const envelope = { ciphertext: 'cipher', iv: 'iv', authTag: 'tag' };
     const inherited = (
       provider: 'ksef' | 'ifirma' | null,
       present: ReadonlySet<string>,
+      organizationStatus: 'active' | 'suspended' = 'active',
     ): TenantSetupReadinessDeps['configSources'] => ({
-      findInheritedSettings: async () => ({
+      readInvoicing: async () => ({
         source: 'organization',
-        value: {
-          legalName: 'Holding', legalAddress: 'Main 1, 00-001 Warsaw',
-          invoicingProvider: provider, ksefSubmissionMode: 'automatic',
-          shipxEnvironment: 'sandbox', shipxSender: null,
-        },
-      }),
-      findInheritedSecret: async (_tenantId, key) => ({
-        source: 'organization',
-        value: present.has(key) && (key === 'ksef.token' || key === 'ksef.contextNip' || key === 'ifirma.invoiceApiKey' || key === 'ifirma.username')
-          ? orgSecret(key)
+        organizationStatus,
+        workspaceSettings: settings({ invoicingProvider: 'ifirma' }),
+        organizationSettings: organizationStatus === 'active'
+          ? { legalName: 'Holding', legalAddress: 'Main 1, 00-001 Warsaw', invoicingProvider: provider, ksefSubmissionMode: 'automatic' }
           : null,
+        secrets: organizationStatus === 'active'
+          ? {
+              ...(present.has('ksef.token') ? { 'ksef.token': envelope } : {}),
+              ...(present.has('ksef.contextNip') ? { 'ksef.contextNip': envelope } : {}),
+              ...(present.has('ifirma.invoiceApiKey') ? { 'ifirma.invoiceApiKey': envelope } : {}),
+              ...(present.has('ifirma.username') ? { 'ifirma.username': envelope } : {}),
+            }
+          : {},
       }),
     });
 
@@ -332,6 +341,11 @@ describe('getTenantSetupReadiness', () => {
       secretKeys: [],
       configSources: inherited('ifirma', new Set(['ifirma.invoiceApiKey', 'ifirma.username'])),
     })).invoicing).toBe(true);
+    expect((await configuredById({
+      settings: settings({ invoicingProvider: 'ksef' }),
+      secretKeys: ['ksef.token', 'ksef.contextNip'],
+      configSources: inherited('ksef', new Set(['ksef.token', 'ksef.contextNip']), 'suspended'),
+    })).invoicing).toBe(false);
   });
 
   it('accepts either legal document link, like the consent gate', async () => {

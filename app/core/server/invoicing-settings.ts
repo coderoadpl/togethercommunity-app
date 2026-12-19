@@ -1,58 +1,112 @@
 import {
-  INVOICING_PROVIDER_SECRET_KEYS,
+  err,
+  integrationNotConfigured,
   invoicingProviderConfigured,
+  nipSchema,
+  ok,
+  validation,
   withOrganizationInvoicing,
   type AppError,
   type InvoicingSecretKey,
   type InvoicingSource,
   type Result,
-  type TenantSettings,
 } from '#core/domain/index.js';
 
-import type { EffectiveTenantConfigReader, SecretCrypto, TenantRepository, TenantSecretRepository } from './ports.js';
+import { organizationSuspendedError } from './authorize.js';
+import type {
+  EffectiveTenantConfigReader,
+  InvoicingWorkspaceSettings,
+  KsefCredentialResolver,
+  KsefCredentials,
+  SecretCrypto,
+  StoredSecretEnvelope,
+} from './ports.js';
 
-export interface EffectiveInvoicingSettings {
+export interface EffectiveInvoicing {
   source: InvoicingSource;
-  settings: TenantSettings | null;
+  organizationSuspended: boolean;
+  settings: InvoicingWorkspaceSettings | null;
+  secrets: Partial<Record<InvoicingSecretKey, StoredSecretEnvelope>>;
 }
 
-export const readEffectiveInvoicingSettings = async (
-  deps: { tenants: Pick<TenantRepository, 'findSettings'>; configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSettings'> },
+export const readEffectiveInvoicing = async (
+  deps: { configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'> },
   tenantId: string,
-): Promise<EffectiveInvoicingSettings> => {
-  const [settings, inherited] = await Promise.all([
-    deps.tenants.findSettings(tenantId),
-    deps.configSources.findInheritedSettings(tenantId, 'invoicing'),
-  ]);
-  return inherited.source === 'workspace'
-    ? { source: 'workspace', settings }
-    : { source: 'organization', settings: withOrganizationInvoicing(settings, inherited.value) };
+): Promise<EffectiveInvoicing> => {
+  const snapshot = await deps.configSources.readInvoicing(tenantId);
+  if (snapshot.source === 'workspace') {
+    return {
+      source: 'workspace',
+      organizationSuspended: false,
+      settings: snapshot.workspaceSettings,
+      secrets: snapshot.secrets,
+    };
+  }
+  const active = snapshot.organizationStatus === 'active';
+  return {
+    source: 'organization',
+    organizationSuspended: snapshot.organizationStatus === 'suspended',
+    settings: withOrganizationInvoicing(snapshot.workspaceSettings, active ? snapshot.organizationSettings : null),
+    secrets: active ? snapshot.secrets : {},
+  };
 };
 
-export const resolveInvoicingSecret = async (
-  deps: {
-    tenantSecrets: Pick<TenantSecretRepository, 'findByKey'>;
-    secretCrypto: Pick<SecretCrypto, 'decrypt'>;
-    configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'>;
-  },
-  tenantId: string,
-  key: InvoicingSecretKey,
-): Promise<Result<string, AppError> | null> => {
-  const inherited = await deps.configSources.findInheritedSecret(tenantId, key);
-  const envelope = inherited.source === 'organization' ? inherited.value : await deps.tenantSecrets.findByKey(tenantId, key);
-  return envelope === null ? null : deps.secretCrypto.decrypt(envelope);
+export const resolveIfirmaConfigFromSnapshot = (
+  effective: EffectiveInvoicing,
+  secretCrypto: Pick<SecretCrypto, 'decrypt'>,
+): Result<{ invoiceApiKey: string; username: string }, AppError> => {
+  if (effective.organizationSuspended) return err(organizationSuspendedError());
+  const keyEnvelope = effective.secrets['ifirma.invoiceApiKey'];
+  const usernameEnvelope = effective.secrets['ifirma.username'];
+  if (keyEnvelope === undefined || usernameEnvelope === undefined) {
+    return err(integrationNotConfigured('Connect iFirma in Integrations → Invoices before issuing invoices'));
+  }
+  const invoiceApiKey = secretCrypto.decrypt(keyEnvelope);
+  if (!invoiceApiKey.ok) return invoiceApiKey;
+  const username = secretCrypto.decrypt(usernameEnvelope);
+  return username.ok
+    ? ok({ invoiceApiKey: invoiceApiKey.value, username: username.value })
+    : username;
 };
+
+export const resolveKsefCredentialsFromSnapshot = (
+  tenantId: string,
+  mode: 'live' | 'test',
+  effective: EffectiveInvoicing,
+  secretCrypto: Pick<SecretCrypto, 'decrypt'>,
+): Result<KsefCredentials, AppError> => {
+  if (effective.organizationSuspended) return err(organizationSuspendedError());
+  const tokenEnvelope = effective.secrets[mode === 'test' ? 'ksef.test.token' : 'ksef.token'];
+  const nipEnvelope = effective.secrets[mode === 'test' ? 'ksef.test.contextNip' : 'ksef.contextNip'];
+  if (tokenEnvelope === undefined || nipEnvelope === undefined) {
+    return err(integrationNotConfigured('Save the KSeF token and context NIP in Integrations → Invoices'));
+  }
+  const token = secretCrypto.decrypt(tokenEnvelope);
+  const contextNip = secretCrypto.decrypt(nipEnvelope);
+  if (!token.ok || !contextNip.ok) {
+    return err(integrationNotConfigured('Save the KSeF token and context NIP in Integrations → Invoices'));
+  }
+  const parsedNip = nipSchema.safeParse(contextNip.value);
+  if (!parsedNip.success) return err(validation('The KSeF context NIP is invalid'));
+  return ok({ tenantId, credentialSlot: mode, token: token.value, contextNip: parsedNip.data });
+};
+
+export const createEffectiveKsefCredentialResolver = (
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'>,
+  secretCrypto: Pick<SecretCrypto, 'decrypt'>,
+): KsefCredentialResolver => ({
+  resolve: async (tenantId, mode = 'live') =>
+    resolveKsefCredentialsFromSnapshot(tenantId, mode, await readEffectiveInvoicing({ configSources }, tenantId), secretCrypto),
+});
 
 export const effectiveInvoicingConfigured = async (
-  deps: { configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSettings' | 'findInheritedSecret'> },
+  deps: { configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'> },
   tenantId: string,
-  workspace: { provider: TenantSettings['invoicingProvider']; hasSecret: (key: InvoicingSecretKey) => boolean },
 ): Promise<boolean> => {
-  const inherited = await deps.configSources.findInheritedSettings(tenantId, 'invoicing');
-  if (inherited.source === 'workspace') return invoicingProviderConfigured(workspace.provider, workspace.hasSecret);
-  const provider = inherited.value?.invoicingProvider ?? null;
-  if (provider === null) return false;
-  const secrets = await Promise.all(INVOICING_PROVIDER_SECRET_KEYS[provider]
-    .map((key) => deps.configSources.findInheritedSecret(tenantId, key)));
-  return secrets.every((secret) => secret.source === 'organization' && secret.value !== null);
+  const effective = await readEffectiveInvoicing(deps, tenantId);
+  if (effective.organizationSuspended) return false;
+  return invoicingProviderConfigured(
+    effective.settings?.invoicingProvider ?? null,
+    (key) => effective.secrets[key] !== undefined,
+  );
 };

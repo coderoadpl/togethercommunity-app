@@ -45,6 +45,7 @@ const MESSAGES: Readonly<Record<InvoicingSourceRefusalReason, string>> = {
   configuration_changed: 'The invoicing configuration changed; retry the operation',
   organization_invoicing_unconfigured: 'The organization invoicing configuration is not usable: set its invoice provider, the provider credentials and, for KSeF, its legal name and address',
   ksef_submission_in_progress: 'A KSeF submission of this workspace is still queued or running; retry when it has finished',
+  ifirma_invoices_present: 'This workspace has iFirma invoices bound to the current iFirma account and cannot switch invoicing source',
   invoice_series_taken: 'This invoice series is already reserved by another workspace; choose another series',
   invoice_series_fixed: 'This workspace already holds an invoice series, which never changes',
 };
@@ -74,6 +75,7 @@ const refusalError = (result: WorkspaceInvoicingSourceRefusal): AppError => {
   switch (result.status) {
     case 'configuration_changed': return refusal('configuration_changed');
     case 'ksef_submission_in_progress': return refusal('ksef_submission_in_progress');
+    case 'ifirma_invoices_present': return refusal('ifirma_invoices_present');
     case 'invoice_series_taken': return refusal('invoice_series_taken');
     case 'invoice_series_fixed': return refusal('invoice_series_fixed');
     case 'not_in_organization': return notFound('Workspace not found in this organization');
@@ -165,8 +167,10 @@ export const getWorkspaceInvoicingSource = async (
   return ok({
     organization: snapshot.organization === null ? null : { slug: snapshot.organization.slug, name: snapshot.organization.name },
     source: snapshot.source,
-    series: snapshot.source === 'organization' ? snapshot.series : null,
+    series: snapshot.series,
     workspaceConfigured,
-    effectiveConfigured: snapshot.source === 'organization' ? organizationInvoicingReady(deps.secretCrypto, snapshot.evidence) : workspaceConfigured,
+    effectiveConfigured: snapshot.source === 'organization'
+      ? snapshot.organization?.status === 'active' && organizationInvoicingReady(deps.secretCrypto, snapshot.evidence)
+      : workspaceConfigured,
   });
 };

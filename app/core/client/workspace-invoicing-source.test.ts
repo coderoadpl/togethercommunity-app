@@ -53,6 +53,7 @@ describe('workspace invoicing source typed client', () => {
     { code: 'conflict', reason: 'configuration_changed', status: 409 },
     { code: 'conflict', reason: 'organization_invoicing_unconfigured', status: 409 },
     { code: 'conflict', reason: 'ksef_submission_in_progress', status: 409 },
+    { code: 'conflict', reason: 'ifirma_invoices_present', status: 409 },
     { code: 'conflict', reason: 'invoice_series_taken', status: 409 },
     { code: 'conflict', reason: 'invoice_series_fixed', status: 409 },
     { code: 'conflict', reason: 'config_inherited', status: 409, unlisted: true },

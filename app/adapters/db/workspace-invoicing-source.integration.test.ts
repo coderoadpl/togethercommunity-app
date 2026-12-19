@@ -3,18 +3,26 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ok, type Identity } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
-import { requestInvoice, sendInvoice, testIfirmaConnection, type InvoiceDeps } from '#core/server/usecases/invoices.js';
+import { createEffectiveKsefCredentialResolver } from '#core/server/invoicing-settings.js';
 import {
+  downloadInvoice,
+  previewKsefInvoice,
+  refreshInvoiceStatus,
+  requestInvoice,
+  sendInvoice,
+  testIfirmaConnection,
+  testKsefConnection,
+  type InvoiceDeps,
+} from '#core/server/usecases/invoices.js';
+import {
+  getWorkspaceInvoicingSource,
   restoreWorkspaceInvoicingSource,
   switchOrganizationWorkspaceInvoicingSource,
   type WorkspaceInvoicingSourceDeps,
 } from '#core/server/usecases/workspace-invoicing-source.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
-import { createEffectiveTenantSecretResolver } from '../crypto/effective-tenant-secret-resolver.js';
-import { createKsefCredentialResolver } from '../crypto/ksef-credential-resolver.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
-import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js';
 import { createFakeInvoicing } from '../invoicing/fake.js';
 import type { Db } from './client.js';
 import { createInvoiceRepository } from './invoice-repositories.js';
@@ -22,6 +30,7 @@ import { createFiscalArtifactRepository, createKsefNumberRepository } from './ks
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import {
+  invoices,
   ksefInvoiceSeries,
   ksefNumberAllocations,
   ksefSubmissionJobs,
@@ -95,7 +104,7 @@ describe('organization invoicing over the database', () => {
       clock: { nowIso: () => at },
       ksef: {
         environment: 'production',
-        credentials: createKsefCredentialResolver(createEffectiveTenantSecretResolver(createTenantSecretResolver(tenantSecrets, crypto), configSources, crypto)),
+        credentials: createEffectiveKsefCredentialResolver(configSources, crypto),
         numbers: createKsefNumberRepository(db),
         artifacts: createFiscalArtifactRepository(db),
         hash: createContentHash(),
@@ -233,9 +242,16 @@ describe('organization invoicing over the database', () => {
       .toMatchObject({ ok: false, error: { details: { reason: 'ksef_submission_in_progress' } } });
     await db.update(ksefSubmissionJobs).set({ status: 'completed' }).where(eq(ksefSubmissionJobs.tenantId, 'akademia'));
     expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps()))
-      .toEqual(ok({ changed: true, source: 'workspace', series: null }));
+      .toEqual(ok({ changed: true, source: 'workspace', series: 'AKADEMIA' }));
+    expect(await getWorkspaceInvoicingSource(staffCtx('akademia'), sourceDeps())).toEqual(ok({
+      organization: { slug: 'holding', name: 'Holding' },
+      source: 'workspace',
+      series: 'AKADEMIA',
+      workspaceConfigured: true,
+      effectiveConfigured: true,
+    }));
     expect(await requestInvoice(staffCtx('akademia'), orderId('akademia', 3), invoiceDeps())).toMatchObject({ ok: true, value: {
-      invoiceNumber: 'FV/2026/000003', ksef: { contextNip: workspaceNip, sellerName: 'akademia workspace' },
+      invoiceNumber: 'FV/AKADEMIA/2026/000003', ksef: { contextNip: workspaceNip, sellerName: 'akademia workspace' },
     } });
   });
 
@@ -246,13 +262,13 @@ describe('organization invoicing over the database', () => {
     expect(await db.select().from(ksefInvoiceSeries).where(eq(ksefInvoiceSeries.tenantId, 'akademia'))).toHaveLength(1);
   });
 
-  it('serializes a cutover with concurrent allocations so no number uses a source that is no longer in force', async () => {
+  it('serializes a cutover with concurrent allocations and preserves the reserved series after switching back to workspace', async () => {
     const indexes = Array.from({ length: 10 }, (_, index) => index + 13);
     const [switched, ...allocations] = await Promise.all([
       switchTo('studio', 'workspace'),
       ...indexes.map((index) => allocate('studio', index, 'organization')),
     ]);
-    expect(switched).toEqual(ok({ changed: true, source: 'workspace', series: null }));
+    expect(switched).toEqual(ok({ changed: true, source: 'workspace', series: 'STUDIO' }));
     for (const allocation of allocations) {
       if (allocation.ok) expect(allocation.value.p2).toMatch(/^FV\/STUDIO\/2026\/\d{6}$/);
       else expect(allocation.error).toMatchObject({ code: 'conflict', details: { reason: 'configuration_changed' } });
@@ -260,7 +276,12 @@ describe('organization invoicing over the database', () => {
     const studio = await db.select({ p2: ksefNumberAllocations.p2 }).from(ksefNumberAllocations)
       .where(eq(ksefNumberAllocations.tenantId, 'studio'));
     expect(new Set(studio.map((row) => row.p2)).size).toBe(studio.length);
-    expect(p2Of(await allocate('studio', 23, 'workspace'))).toMatch(/^FV\/2026\/\d{6}$/);
+    const afterRestore = p2Of(await allocate('studio', 23, 'workspace'));
+    expect(afterRestore).toMatch(/^FV\/STUDIO\/2026\/\d{6}$/);
+    expect(afterRestore).not.toMatch(/^FV\/2026\/\d{6}$/);
+    const cutovers = await db.select().from(organizationAuditEvents)
+      .where(and(eq(organizationAuditEvents.subjectTenantId, 'studio'), eq(organizationAuditEvents.kind, 'invoicing.series_cutover')));
+    expect(cutovers.at(-1)?.data).toEqual({ series: 'STUDIO', numbering: 'FV/STUDIO/<year>/<number>' });
   });
 
   it('keeps every organization-series number unique across the whole database', async () => {
@@ -315,19 +336,154 @@ describe('organization invoicing over the database', () => {
       },
     };
     expect(await testIfirmaConnection(staffCtx('akademia'), ifirmaDeps)).toEqual(ok({ ok: true, diagnostic: 'ok' }));
-    expect(await requestInvoice(staffCtx('akademia'), orderId('akademia', 6), ifirmaDeps)).toMatchObject({ ok: true, value: { provider: 'ifirma', invoiceNumber: 'IF/2026/1' } });
+    const ifirmaIssued = await requestInvoice(staffCtx('akademia'), orderId('akademia', 6), ifirmaDeps);
+    expect(ifirmaIssued).toMatchObject({ ok: true, value: { provider: 'ifirma', invoiceNumber: 'IF/2026/1' } });
     expect(seenConfigs).toEqual([
       { invoiceApiKey: 'org-ifirma-key', username: 'org-ifirma-user' },
       { invoiceApiKey: 'org-ifirma-key', username: 'org-ifirma-user' },
     ]);
 
+    expect(await switchTo('akademia', 'workspace')).toMatchObject({
+      ok: false, error: { code: 'conflict', details: { reason: 'ifirma_invoices_present' } },
+    });
+    expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps())).toMatchObject({
+      ok: false, error: { code: 'conflict', details: { reason: 'ifirma_invoices_present' } },
+    });
+
+    await db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-holding'));
+    expect(await requestInvoice(staffCtx('akademia'), orderId('akademia', 7), ifirmaDeps)).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(await testIfirmaConnection(staffCtx('akademia'), ifirmaDeps)).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    if (!ifirmaIssued.ok) throw new Error('Expected iFirma invoice');
+    expect(await downloadInvoice(staffCtx('akademia'), ifirmaIssued.value.id, ifirmaDeps)).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(await refreshInvoiceStatus(staffCtx('akademia'), ifirmaIssued.value.id, ifirmaDeps)).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(seenConfigs).toHaveLength(2);
+
+    await db.update(organizations).set({ invoicingProvider: 'ksef' }).where(eq(organizations.id, 'org-holding'));
+    expect(await requestInvoice(staffCtx('acme'), orderId('acme', 12), invoiceDeps())).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(await previewKsefInvoice(staffCtx('acme'), orderId('acme', 12), invoiceDeps())).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(await testKsefConnection(staffCtx('acme'), invoiceDeps())).toMatchObject({
+      ok: false, error: { code: 'forbidden' },
+    });
+    expect(await getWorkspaceInvoicingSource(staffCtx('acme'), sourceDeps())).toMatchObject({
+      ok: true, value: { source: 'organization', series: 'ACME', workspaceConfigured: true, effectiveConfigured: false },
+    });
+    expect(await requestInvoice(staffCtx('studio'), orderId('studio', 24), invoiceDeps())).toMatchObject({
+      ok: true, value: { invoiceNumber: expect.stringMatching(/^FV\/STUDIO\/2026\/\d{6}$/), ksef: { contextNip: workspaceNip } },
+    });
+
+    expect(await switchTo('acme', 'workspace')).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await restoreWorkspaceInvoicingSource(staffCtx('acme'), { source: 'workspace' }, sourceDeps()))
+      .toEqual(ok({ changed: true, source: 'workspace', series: 'ACME' }));
+
+    await db.update(organizations).set({ status: 'active', invoicingProvider: 'ifirma' }).where(eq(organizations.id, 'org-holding'));
     await db.delete(organizationSecrets).where(and(eq(organizationSecrets.organizationId, 'org-holding'), eq(organizationSecrets.key, 'ifirma.invoiceApiKey')));
     expect(await testIfirmaConnection(staffCtx('akademia'), ifirmaDeps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    await db.update(organizations).set({ invoicingProvider: 'ksef' }).where(eq(organizations.id, 'org-holding'));
+  });
 
-    await db.update(organizations).set({ invoicingProvider: 'ksef', status: 'suspended' }).where(eq(organizations.id, 'org-holding'));
-    expect(await switchTo('akademia', 'workspace')).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps()))
-      .toEqual(ok({ changed: true, source: 'workspace', series: null }));
-    await db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-holding'));
+  it('refuses switching to organization invoicing when historical workspace iFirma invoices exist, while allowing failed pre-provider attempts', async () => {
+    await db.insert(invoices).values({
+      id: 'studio-failed-pre-provider',
+      tenantId: 'studio',
+      orderId: orderId('studio', 22),
+      status: 'failed',
+      provider: 'ifirma',
+      providerInvoiceId: null,
+      invoiceNumber: null,
+      pdfUrl: null,
+      error: 'billing_details_incomplete',
+      issuedAt: null,
+      createdAt: at,
+    });
+    await db.update(ksefSubmissionJobs).set({ status: 'completed' }).where(eq(ksefSubmissionJobs.tenantId, 'studio'));
+    expect(await switchTo('studio', 'organization')).toEqual(ok({ changed: true, source: 'organization', series: 'STUDIO' }));
+    expect(await switchTo('studio', 'workspace')).toEqual(ok({ changed: true, source: 'workspace', series: 'STUDIO' }));
+
+    await db.insert(invoices).values({
+      id: 'studio-ifirma-issued',
+      tenantId: 'studio',
+      orderId: orderId('studio', 21),
+      status: 'issued',
+      provider: 'ifirma',
+      providerInvoiceId: 'ws-ifirma-99',
+      invoiceNumber: 'IF/WS/2026/99',
+      pdfUrl: null,
+      error: null,
+      issuedAt: at,
+      createdAt: at,
+    });
+    expect(await switchTo('studio', 'organization')).toMatchObject({
+      ok: false, error: { code: 'conflict', details: { reason: 'ifirma_invoices_present' } },
+    });
+  });
+
+  it('keeps two workspaces that restored workspace invoicing collision-free even when sharing the same NIP', async () => {
+    const [acmeResult, studioResult] = await Promise.all([
+      allocate('acme', 20, 'workspace'),
+      allocate('studio', 20, 'workspace'),
+    ]);
+    const acmeP2 = p2Of(acmeResult);
+    const studioP2 = p2Of(studioResult);
+    expect(acmeP2).toMatch(/^FV\/ACME\/2026\/\d{6}$/);
+    expect(studioP2).toMatch(/^FV\/STUDIO\/2026\/\d{6}$/);
+    expect(acmeP2).not.toBe(studioP2);
+  });
+
+  it('never mixes provider/settings and secrets from different sources during concurrent switches', async () => {
+    await db.insert(organizationSecrets).values([
+      { id: 'org-holding-ifirma-key-race', organizationId: 'org-holding', key: 'ifirma.invoiceApiKey', ...crypto.encrypt('org-ifirma-key'), maskedPreview: '••••-key', updatedAt: at },
+    ]).onConflictDoNothing();
+    await createTenantSecretRepository(db).upsert('acme', {
+      id: 'acme-ifirma-key', tenantId: 'acme', key: 'ifirma.invoiceApiKey', ...crypto.encrypt('ws-ifirma-key'), maskedPreview: '••••-key', updatedAt: at,
+    });
+    await createTenantSecretRepository(db).upsert('acme', {
+      id: 'acme-ifirma-user', tenantId: 'acme', key: 'ifirma.username', ...crypto.encrypt('ws-ifirma-user'), maskedPreview: '••••user', updatedAt: at,
+    });
+    const reader = createEffectiveTenantConfigReader(db);
+    for (let iteration = 0; iteration < 12; iteration++) {
+      const [snapshot] = await Promise.all([
+        reader.readInvoicing('acme'),
+        db.insert(tenantConfigSources).values({
+          tenantId: 'acme', configGroup: 'invoicing', source: 'organization', updatedAt: at, updatedByUserId: 'holding-owner',
+        }).onConflictDoNothing(),
+      ]);
+      const tokenEnvelope = snapshot.secrets['ksef.token'];
+      const nipEnvelope = snapshot.secrets['ksef.contextNip'];
+      const ifirmaKeyEnvelope = snapshot.secrets['ifirma.invoiceApiKey'];
+      const ifirmaUserEnvelope = snapshot.secrets['ifirma.username'];
+      if (tokenEnvelope === undefined || nipEnvelope === undefined || ifirmaKeyEnvelope === undefined || ifirmaUserEnvelope === undefined) {
+        throw new Error('Expected complete atomic secrets');
+      }
+      const token = crypto.decrypt(tokenEnvelope);
+      const nip = crypto.decrypt(nipEnvelope);
+      const ifirmaKey = crypto.decrypt(ifirmaKeyEnvelope);
+      const ifirmaUser = crypto.decrypt(ifirmaUserEnvelope);
+      if (snapshot.source === 'organization') {
+        expect(snapshot.organizationSettings?.legalName).toBe('Acme Holding');
+        expect(token).toEqual(ok('organization-token'));
+        expect(nip).toEqual(ok(organizationNip));
+        expect(ifirmaKey).toEqual(ok('org-ifirma-key'));
+        expect(ifirmaUser).toEqual(ok('org-ifirma-user'));
+      } else {
+        expect(snapshot.organizationSettings).toBeNull();
+        expect(token).toEqual(ok('workspace-token'));
+        expect(nip).toEqual(ok(workspaceNip));
+        expect(ifirmaKey).toEqual(ok('ws-ifirma-key'));
+        expect(ifirmaUser).toEqual(ok('ws-ifirma-user'));
+      }
+      await db.delete(tenantConfigSources).where(and(eq(tenantConfigSources.tenantId, 'acme'), eq(tenantConfigSources.configGroup, 'invoicing')));
+    }
   });
 });

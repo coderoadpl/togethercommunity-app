@@ -1285,16 +1285,17 @@ organization owners may, and not while the organization is suspended. On the
 workspace's first switch to `organization`, `--series` optionally selects the
 fixed 1–12 character uppercase alphanumeric KSeF series (defaulting to the
 workspace slug). `tenant config-source invoicing-set` switches the active
-workspace back to `workspace` invoicing and `FV/<year>/<number>` numbering;
-only a direct owner with a verified e-mail address may, also while the
-organization is suspended, and `--source` accepts only `workspace`.
+workspace back to `workspace` invoicing while keeping any reserved KSeF series
+(`FV/<series>/<year>/<number>`) permanently in force; only a direct owner with
+a verified e-mail address may, also while the organization is suspended, and
+`--source` accepts only `workspace`.
 `tenant config-source invoicing` shows the linked organization, active source,
 workspace and effective readiness, and active KSeF numbering format for owners
 and admins. All three commands require a session, never a key, and print
 allow-listed `conflict` reasons (`organization_invoicing_unconfigured`,
-`ksef_submission_in_progress`, `invoice_series_taken`, `invoice_series_fixed`,
-`configuration_changed`) on stderr in human mode and in `error.details.reason`
-in JSON mode. See
+`ksef_submission_in_progress`, `ifirma_invoices_present`,
+`invoice_series_taken`, `invoice_series_fixed`, `configuration_changed`) on
+stderr in human mode and in `error.details.reason` in JSON mode. See
 [Organization invoicing and collision-free KSeF numbering](invoicing.md#organization-invoicing-and-collision-free-ksef-numbering).
 
 ## Buyer timeline

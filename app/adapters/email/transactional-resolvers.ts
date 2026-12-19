@@ -81,7 +81,7 @@ export const createTenantSesTransactionalResolver = (
                   configurationSet: current.settings.configurationSet,
                   snsTopicArn: current.settings.snsTopicArn,
                 });
-              } else {
+              } else if (bundle.source === 'workspace') {
                 await settings.upsert(tenantId, nextSettings);
               }
             }

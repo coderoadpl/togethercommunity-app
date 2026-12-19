@@ -785,11 +785,14 @@ simulator operations (`startSesIdentityVerification`,
 `provisionSesInfrastructure`, `pollSesOnboarding`, `sendSesSimulatorTest`)
 require `organization:config-source:write` through `authorizeOrganization`
 (active organization, verified organization owner, no impersonation, no machine
-key) in addition to `marketing:ses:write`. Every write that persists sender or
-verification state (`POST /api/marketing/ses-settings`,
-`provisionSesInfrastructure`, `pollSesOnboarding`, `recheckSesIdentity`, and
-transactional repair error persistence) guards the update with the CAS SES state
-fingerprint inside the transaction, and protected-field updates in
+key) in addition to `marketing:ses:write`. In production composition, every write
+that persists inherited sender or verification state
+(`POST /api/marketing/ses-settings`, `provisionSesInfrastructure`,
+`pollSesOnboarding`, `recheckSesIdentity`, and transactional repair error
+persistence) guards the update with `upsertIfSesStateMatches` and the CAS SES
+state fingerprint inside the transaction (skipping transactional repair error
+persistence rather than falling back to an unconditional upsert if CAS is
+unavailable), and protected-field updates in
 `POST /api/marketing/ses-settings` also re-verify active organization status and
 organization ownership under the organization-then-workspace row lock. Inherited
 SES resources are fenced to

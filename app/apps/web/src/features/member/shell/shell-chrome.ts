@@ -15,6 +15,7 @@ export type ShellVariant = 'drawer' | 'sheet';
 
 export const NavRow = styled(ListItemButton)<ShellLinkProps>(({ theme }) => ({
   borderRadius: theme.shape.borderRadius,
+  minHeight: 44,
   marginBottom: 2,
   paddingTop: 8,
   paddingBottom: 8,

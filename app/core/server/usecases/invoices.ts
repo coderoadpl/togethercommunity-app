@@ -871,7 +871,13 @@ export const issueAutoInvoiceOnPayment = async (
   const detail = await deps.orderDetails.findById(tenantId, order.id);
   if (detail === null) return;
   const issued = await issue(tenantId, detail, deps, effective);
-  if (!issued.ok && issued.error.code === 'conflict') {
+  if (
+    !issued.ok
+    && issued.error.code === 'conflict'
+    && typeof issued.error.details === 'object'
+    && issued.error.details !== null
+    && Reflect.get(issued.error.details, 'reason') === 'configuration_changed'
+  ) {
     throw new Error(issued.error.message);
   }
 };

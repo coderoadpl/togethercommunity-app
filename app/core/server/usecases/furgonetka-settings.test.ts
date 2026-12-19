@@ -453,11 +453,11 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
     readWebhook: async () => ({ ...binding, nonce: capability?.nonce ?? null, hash: capability?.hash ?? null }),
     rotateWebhook: async (_tenant: string, _binding: FurgonetkaTrackingBinding, nonce: string, hash: string) => {
       capability = { hash, nonce };
-      return true;
+      return 'rotated' as const;
     },
-    findWebhook: async (hash) => hash === capability?.hash ? { tenantId, binding } : null,
+    findWebhook: async (hash) => hash === capability?.hash ? { scope: 'workspace' as const, tenantId, binding } : null,
     enqueue,
-    listDue: async () => [{ tenantId, binding, orderId: h.input.orderId }],
+    listDue: async () => [{ source: 'workspace' as const, organizationId: null, tenantId, binding, orderId: h.input.orderId }],
     settle,
   };
   const allowed = vi.fn(async () => true);
@@ -477,14 +477,14 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(value(await receiveFurgonetkaWebhook(getToken(first.url), 'example-client', body, deps))).toBe(false);
   expect(body).not.toHaveBeenCalled();
   expect(value(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))).toBe(true);
-  expect(enqueue).toHaveBeenCalledExactlyOnceWith(tenantId, binding, expect.any(String), '47001', h.purchase.clock.nowIso());
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith({ scope: 'workspace', tenantId, binding }, expect.any(String), '47001', h.purchase.clock.nowIso());
   expect(h.provider.tracking).not.toHaveBeenCalled();
   h.provider.orderResult.mockResolvedValue(ok('bought'));
   await h.buy();
   h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'collected', trackingObservedAt: '2026-11-27T10:00:00.000Z' }));
   expect(await dispatchFurgonetkaTracking(deps)).toBe(0);
   expect(h.row()?.tracking?.trackingState).toBe('collected');
-  expect(settle).toHaveBeenCalledExactlyOnceWith(tenantId, { tenantId, binding, orderId: h.input.orderId }, uuid, h.purchase.clock.nowIso(), null);
+  expect(settle).toHaveBeenCalledExactlyOnceWith(tenantId, { source: 'workspace', organizationId: null, tenantId, binding, orderId: h.input.orderId }, uuid, h.purchase.clock.nowIso(), null);
   expect(h.fulfilment.ship).not.toHaveBeenCalled();
   allowed.mockResolvedValueOnce(false);
   body.mockClear();

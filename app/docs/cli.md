@@ -1120,9 +1120,9 @@ Unlinking ends every organization-derived role in the workspace on the next
 request; derived staff cannot be removed one by one (`organization_managed`).
 
 Unlinking is a `conflict` on both routes while the workspace takes any
-configuration group from the organization. `org workspace sources` lists the six groups of a linked
+configuration group from the organization. `org workspace sources` lists the seven groups of a linked
 workspace (`payments_live`, `payments_test`, `invoicing`, `email_transport`,
-`telemetry`, `shipping_carrier`) and whether each comes from the `workspace`
+`telemetry`, `shipping_carrier`, `shipping_furgonetka`) and whether each comes from the `workspace`
 (the default) or the `organization`; owners and admins can read it:
 
 ```bash
@@ -1157,10 +1157,12 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 The generic setter accepts the iFirma, KSeF, SES, SMTP and Resend keys and the
 ShipX keys of each environment (`shipx.sandbox.organizationId`,
 `shipx.sandbox.token`, `shipx.production.organizationId`,
-`shipx.production.token`). It refuses the Stripe keys, the telemetry connection
+`shipx.production.token`). It refuses the Stripe keys, the Furgonetka OAuth
+app credentials (`furgonetka.<slot>.clientId` and
+`furgonetka.<slot>.clientSecret`), the telemetry connection
 and the single-connection `shipx.organizationId` and `shipx.token`, which can
-only be deleted. Stripe keys use the
-dedicated organization flow below; workspace webhook secrets and endpoint ids,
+only be deleted. Stripe keys and Furgonetka credentials use their
+dedicated organization flows below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace inherits that key's group
@@ -1390,7 +1392,33 @@ means the workspace moved to another organization meanwhile; retry. The reason
 is printed on stderr in human mode and in `error.details.reason` in JSON mode.
 Switching back needs nothing from the workspace: without its own connection,
 label creation then answers `credentials_missing`. `org workspace sources`
-shows the group with the other five.
+shows the group with the other six.
+
+### Organization Furgonetka configuration and source
+
+```bash
+pnpm --silent run cli org furgonetka settings --org holding
+pnpm --silent run cli org furgonetka configure --org holding --slot production --client-id <id> --client-secret-env FURGONETKA_SECRET --defaults-file defaults.json
+pnpm --silent run cli org furgonetka services --org holding --slot production
+pnpm --silent run cli org furgonetka webhook --org holding --slot production --rotate
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_furgonetka --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_furgonetka --source workspace
+pnpm --silent run cli --json tenant config-source set --group shipping_furgonetka --source workspace
+```
+
+`org furgonetka settings`, `configure`, `services`, and `webhook` manage the
+organization's Furgonetka slots (`sandbox` and `production`). OAuth connection
+and disconnect run in an organization owner browser session on the canonical
+application origin (`/api/organizations/:organizationId/furgonetka/oauth/callback`).
+
+Switching `shipping_furgonetka` to `organization` is refused with `conflict`
+and the reason `organization_furgonetka_unconfigured` unless the organization
+is active and has at least one connected slot with valid app credentials, OAuth
+grant, company ID, and sender/parcel defaults. While inherited,
+`tenant furgonetka` prints `source: organization` (plus `(suspended)` when
+suspended) and workspace credential or defaults writes return `409` with
+`config_inherited`. See
+[Organization Furgonetka connection](shop.md#organization-furgonetka-connection).
 
 ## Buyer timeline
 

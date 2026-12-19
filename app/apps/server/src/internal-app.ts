@@ -26,6 +26,7 @@ import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
+import { registerOrganizationFurgonetkaRoutes } from './organization-furgonetka-routes.js';
 import { registerWorkspaceEmailSourceRoutes } from './workspace-email-source-routes.js';
 import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
 import { registerWorkspaceInvoicingSourceRoutes } from './workspace-invoicing-source-routes.js';
@@ -1502,6 +1503,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
+  registerOrganizationFurgonetkaRoutes(app, deps);
   registerWorkspacePaymentSourceRoutes(app, deps);
   registerWorkspaceEmailSourceRoutes(app, {
     ...deps,

@@ -388,6 +388,14 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/stripe` | authenticated | mutating | organization stripe configure |
 | `GET /api/organizations/:organizationId/stripe` | authenticated | read | organization stripe status |
 | `DELETE /api/organizations/:organizationId/stripe/:mode` | authenticated | mutating | organization stripe remove |
+| `GET /api/organizations/:organizationId/furgonetka` | authenticated | read | organization furgonetka settings |
+| `POST /api/organizations/:organizationId/furgonetka/configure` | authenticated | mutating | organization furgonetka configure |
+| `GET /api/organizations/:organizationId/furgonetka/services` | authenticated | read | organization furgonetka services |
+| `POST /api/organizations/:organizationId/furgonetka/oauth/start` | authenticated | mutating | organization furgonetka oauth start |
+| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | read | organization furgonetka oauth callback |
+| `POST /api/organizations/:organizationId/furgonetka/disconnect` | authenticated | mutating | organization furgonetka disconnect |
+| `GET /api/organizations/:organizationId/furgonetka/webhook` | authenticated | read | organization furgonetka webhook |
+| `POST /api/organizations/:organizationId/furgonetka/webhook` | authenticated | mutating | organization furgonetka webhook rotate |
 | `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | mutating | organization workspace source set |
 | `GET /api/tenant/config-sources` | authenticated | read | tenant config sources |
 | `POST /api/tenant/config-sources` | authenticated | mutating | tenant config source set |

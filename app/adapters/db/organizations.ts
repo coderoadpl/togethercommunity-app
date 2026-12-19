@@ -430,7 +430,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       .limit(1);
     const row = rows[0];
     if (row === undefined) return { source: 'workspace' };
-    if (group === 'invoicing' && row.organizationStatus !== 'active') return { source: 'organization', value: null };
+    if ((group === 'invoicing' || group === 'shipping_furgonetka') && row.organizationStatus !== 'active') return { source: 'organization', value: null };
     return { source: 'organization', value: row.secret === null ? null : organizationSecretSchema.parse(row.secret) };
   },
   findInheritedSettings: async (tenantId, group) => {

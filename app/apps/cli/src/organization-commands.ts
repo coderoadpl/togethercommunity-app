@@ -9,6 +9,7 @@ import {
   organizationRoleSchema,
   organizationSecretKeySchema,
   organizationWorkspaceEmailSourceInputSchema,
+  organizationWorkspaceFurgonetkaSourceInputSchema,
   organizationWorkspaceInvoicingSourceInputSchema,
   organizationWorkspacePaymentSourceInputSchema,
   organizationWorkspaceShippingSourceInputSchema,
@@ -22,10 +23,19 @@ import {
 } from '#core/domain/index.js';
 
 import { emailSourceChangeText, withEmailSourceReason } from './email-source-output.js';
+import {
+  furgonetkaCliSlot,
+  furgonetkaServicesText,
+  organizationFurgonetkaCliInput,
+  organizationFurgonetkaCliOptions,
+  organizationFurgonetkaConfigureOptions,
+  organizationFurgonetkaSettingsText,
+  organizationFurgonetkaSlotText,
+} from './furgonetka-settings.js';
 import { invoicingSourceChangeText, withInvoicingSourceReason } from './invoicing-source-output.js';
 import { emit } from './output.js';
 import { withPaymentSourceReason } from './payment-source-output.js';
-import { configSourceChangeText, withShippingSourceReason } from './shipping-source-output.js';
+import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 
 type OrganizationCliContext = {
   api: Pick<
@@ -36,6 +46,11 @@ type OrganizationCliContext = {
     | 'configureOrganizationStripe'
     | 'getOrganizationStripeStatus'
     | 'removeOrganizationStripeMode'
+    | 'organizationFurgonetkaSettings'
+    | 'organizationFurgonetkaConfigure'
+    | 'organizationFurgonetkaServices'
+    | 'organizationFurgonetkaWebhook'
+    | 'organizationFurgonetkaWebhookRotate'
     | 'listOrganizationSecrets'
     | 'setOrganizationSecret'
     | 'deleteOrganizationSecret'
@@ -44,6 +59,7 @@ type OrganizationCliContext = {
     | 'switchOrganizationWorkspaceEmailSource'
     | 'switchOrganizationWorkspaceInvoicingSource'
     | 'switchOrganizationWorkspaceShippingSource'
+    | 'switchOrganizationWorkspaceFurgonetkaSource'
     | 'listOrganizationMembers'
     | 'addOrganizationMember'
     | 'setOrganizationMemberRole'
@@ -224,6 +240,29 @@ export const registerOrganizationCommands = (
     .option(...orgOption).requiredOption('--mode <mode>', 'live or test')
     .action(run(stripeModeOptions, scopedStripe((ctx, organizationId, options: z.output<typeof stripeModeOptions>) =>
       ctx.api.removeOrganizationStripeMode({ organizationId, mode: options.mode }))));
+  const furgonetka = org.command('furgonetka').description('Organization Furgonetka configuration');
+  furgonetka.command('settings').description('Show the masked organization Furgonetka settings for both connections')
+    .option(...orgOption)
+    .action(run(orgOptionSchema, scoped((ctx, organizationId) => ctx.api.organizationFurgonetkaSettings({ organizationId })), organizationFurgonetkaSettingsText));
+  organizationFurgonetkaConfigureOptions(
+    furgonetka.command('configure').description('Configure organization Furgonetka OAuth app credentials or sender defaults (owners only)').option(...orgOption),
+  ).action(run(organizationFurgonetkaCliOptions, scoped(async (ctx, organizationId, options: z.output<typeof organizationFurgonetkaCliOptions>) => {
+    const input = await organizationFurgonetkaCliInput(options);
+    return input.ok ? ctx.api.organizationFurgonetkaConfigure({ organizationId, ...input.value }) : input;
+  }), organizationFurgonetkaSlotText));
+  const furgonetkaSlotOptions = orgOptionSchema.merge(furgonetkaCliSlot);
+  furgonetka.command('services').description('List services available to the organization Furgonetka connection')
+    .option(...orgOption).requiredOption('--slot <slot>', 'sandbox or production')
+    .action(run(furgonetkaSlotOptions, scoped((ctx, organizationId, options: z.output<typeof furgonetkaSlotOptions>) =>
+      ctx.api.organizationFurgonetkaServices({ organizationId, slot: options.slot })), furgonetkaServicesText));
+  const furgonetkaWebhookOptions = furgonetkaSlotOptions.extend({ rotate: z.boolean().optional() });
+  furgonetka.command('webhook').description('Show or rotate the organization Furgonetka tracking webhook URL (owners only)')
+    .option(...orgOption).requiredOption('--slot <slot>', 'sandbox or production')
+    .option('--rotate', 'Generate or replace the webhook URL')
+    .action(run(furgonetkaWebhookOptions, scoped((ctx, organizationId, options: z.output<typeof furgonetkaWebhookOptions>) =>
+      options.rotate === true
+        ? ctx.api.organizationFurgonetkaWebhookRotate({ organizationId, slot: options.slot })
+        : ctx.api.organizationFurgonetkaWebhook({ organizationId, slot: options.slot })), (value) => value.url ?? '(unset)'));
   const secret = org.command('secret').description('Organization secrets (values are never printed)');
   secret.command('list').description('List organization secrets with masked previews').option(...orgOption).action(run(
     orgOptionSchema,
@@ -318,20 +357,27 @@ export const registerOrganizationCommands = (
       return tenantId.ok ? ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: tenantId.value }) : tenantId;
     }), (value) => value.sources.map((entry) => `${entry.group}\t${entry.source}`).join('\n'))(raw));
   const sourceSetOptions = orgOptionSchema.extend({
-    group: z.union([organizationWorkspacePaymentSourceInputSchema.shape.group, organizationWorkspaceShippingSourceInputSchema.shape.group]),
+    group: z.union([
+      organizationWorkspacePaymentSourceInputSchema.shape.group,
+      organizationWorkspaceShippingSourceInputSchema.shape.group,
+      organizationWorkspaceFurgonetkaSourceInputSchema.shape.group,
+    ]),
     source: organizationWorkspaceShippingSourceInputSchema.shape.source,
   });
   const source = workspace.command('source').description('Payment, invoicing or shipping source of a linked workspace');
   source
     .command('set <slug>')
-    .description('Take a payment mode or the InPost ShipX connection from the organization or back from the workspace (organization owners only)')
+    .description('Take a payment mode, InPost ShipX or Furgonetka from the organization or back from the workspace (organization owners only)')
     .option(...orgOption)
-    .requiredOption('--group <group>', 'payments_live, payments_test or shipping_carrier')
+    .requiredOption('--group <group>', 'payments_live, payments_test, shipping_carrier or shipping_furgonetka')
     .requiredOption('--source <source>', 'organization or workspace')
     .action((slug: unknown, raw: unknown) => run(sourceSetOptions, scoped(async (ctx, organizationId, options: z.output<typeof sourceSetOptions>) => {
       const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
       if (!tenantId.ok) return tenantId;
       const { group, source } = options;
+      if (group === 'shipping_furgonetka') {
+        return withFurgonetkaSourceReason(await ctx.api.switchOrganizationWorkspaceFurgonetkaSource({ organizationId, tenantId: tenantId.value, group, source }), ctx.json);
+      }
       if (group === 'shipping_carrier') {
         return withShippingSourceReason(await ctx.api.switchOrganizationWorkspaceShippingSource({ organizationId, tenantId: tenantId.value, group, source }), ctx.json);
       }

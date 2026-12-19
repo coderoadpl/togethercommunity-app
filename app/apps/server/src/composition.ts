@@ -23,6 +23,7 @@ import { createWorkspaceEmailSourceRepository } from '#adapters/db/workspace-ema
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
+import { createWorkspaceFurgonetkaSourceRepository } from '#adapters/db/workspace-furgonetka-source.js';
 import {
   createEffectiveKsefCredentialResolver,
   type OrganizationAuditRepository,
@@ -36,6 +37,7 @@ import {
   type WorkspacePaymentSourceRepository,
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
+  type WorkspaceFurgonetkaSourceRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -54,7 +56,7 @@ import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-web
 import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
 import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
 import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
-import { createFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
+import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
 import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
 import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
 import type { FurgonetkaCheckoutDirectory } from '#core/server/furgonetka-ports.js';
@@ -675,6 +677,7 @@ export interface AppDeps extends SignInClientDeps {
   workspaceEmailSources: WorkspaceEmailSourceRepository;
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
+  workspaceFurgonetkaSources: WorkspaceFurgonetkaSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
   team: TenantTeamRepository;
@@ -1294,8 +1297,13 @@ export const createDeps = (
   const furgonetkaProvider = env.PAYMENT_PROVIDER === 'fake'
     ? createFakeFurgonetkaProvider()
     : env.FURGONETKA_HTTP === 'enabled' ? createFurgonetkaHttpProvider() : undefined;
+  const organizationMembers = createOrganizationMemberRepository(db);
   const furgonetka: FurgonetkaSettingsDeps | undefined = furgonetkaProvider === undefined ? undefined : {
-    store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
+    store: createFurgonetkaSettingsStore(db, ids),
+    organizationStore: createOrganizationFurgonetkaSettingsStore(db, ids),
+    organizationMembers,
+    appBaseUrl: env.APP_BASE_URL,
+    clock, ids, secretCrypto, origin: resolveOrigin,
     provider: furgonetkaProvider,
     randomState: () => randomBytes(32).toString('base64url'),
     hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
@@ -1788,7 +1796,7 @@ export const createDeps = (
   const furgonetkaFulfilment = purchase === undefined ? {} : {
     furgonetkaPurchase: purchase,
     ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaFakePurchase: purchase } : {}),
-    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
+    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db, logger), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
   };
 
   const deps: AppDeps = {
@@ -1896,7 +1904,7 @@ export const createDeps = (
     impersonations,
     auditEvents,
     organizations: createOrganizationRepository(db),
-    organizationMembers: createOrganizationMemberRepository(db),
+    organizationMembers,
     organizationAudit: createOrganizationAuditRepository(db),
     organizationWorkspaces: createOrganizationWorkspaceRepository(db),
     organizationSecrets: createOrganizationSecretRepository(db),
@@ -1906,6 +1914,7 @@ export const createDeps = (
     workspaceEmailSources: createWorkspaceEmailSourceRepository(db),
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
+    workspaceFurgonetkaSources: createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,

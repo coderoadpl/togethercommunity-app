@@ -1,6 +1,6 @@
 {
-  "hash": "0a9ee8bc0a708485fe078bfe98f2d057469b584a01ed27c282085655c4c017f7",
-  "shortId": "0a9ee8bc0a70",
+  "hash": "7cd5088d6a756d3789fcaa2702be6dc6516f345747cf71c4681adf2d029d7db3",
+  "shortId": "7cd5088d6a75",
   "schema": {
     "constraints": [
       {
@@ -409,7 +409,7 @@
         "table": "shop_management_key_events"
       },
       {
-        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text])))",
+        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text, 'shipping_furgonetka'::text])))",
         "name": "tenant_config_sources_config_group_check",
         "table": "tenant_config_sources"
       },
@@ -829,6 +829,11 @@
         "table": "furgonetka_slots"
       },
       {
+        "definition": "CHECK ((slot = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "organization_furgonetka_slots_slot_check",
+        "table": "organization_furgonetka_slots"
+      },
+      {
         "definition": "CHECK ((source = 'organization'::text))",
         "name": "tenant_config_sources_source_check",
         "table": "tenant_config_sources"
@@ -1150,6 +1155,11 @@
       },
       {
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
+        "name": "organization_furgonetka_slots_organization_id_fkey",
+        "table": "organization_furgonetka_slots"
+      },
+      {
+        "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
         "name": "organization_members_organization_id_fkey",
         "table": "organization_members"
       },
@@ -1167,6 +1177,11 @@
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT",
         "name": "tenants_organization_id_fkey",
         "table": "tenants"
+      },
+      {
+        "definition": "FOREIGN KEY (organization_id, slot) REFERENCES organization_furgonetka_slots(organization_id, slot) ON DELETE CASCADE",
+        "name": "organization_furgonetka_oauth_states_slot_fk",
+        "table": "organization_furgonetka_oauth_states"
       },
       {
         "definition": "FOREIGN KEY (parent_post_id) REFERENCES posts(id)",
@@ -2849,6 +2864,16 @@
         "table": "organization_stripe_endpoints"
       },
       {
+        "definition": "PRIMARY KEY (organization_id, slot)",
+        "name": "organization_furgonetka_oauth_states_organization_id_slot_pk",
+        "table": "organization_furgonetka_oauth_states"
+      },
+      {
+        "definition": "PRIMARY KEY (organization_id, slot)",
+        "name": "organization_furgonetka_slots_organization_id_slot_pk",
+        "table": "organization_furgonetka_slots"
+      },
+      {
         "definition": "PRIMARY KEY (provider, customer_id)",
         "name": "provider_customer_owners_pkey",
         "table": "provider_customer_owners"
@@ -4506,6 +4531,16 @@
         "definition": "CREATE UNIQUE INDEX orders_verification_token_uidx ON orders USING btree (verification_token)",
         "name": "orders_verification_token_uidx",
         "table": "orders"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX organization_furgonetka_oauth_states_org_hash_uidx ON organization_furgonetka_oauth_states USING btree (organization_id, hash)",
+        "name": "organization_furgonetka_oauth_states_org_hash_uidx",
+        "table": "organization_furgonetka_oauth_states"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX organization_furgonetka_slots_webhook_hash_uidx ON organization_furgonetka_slots USING btree (webhook_hash) WHERE (webhook_hash IS NOT NULL)",
+        "name": "organization_furgonetka_slots_webhook_hash_uidx",
+        "table": "organization_furgonetka_slots"
       },
       {
         "definition": "CREATE UNIQUE INDEX organization_members_org_user_uidx ON organization_members USING btree (organization_id, user_id)",
@@ -10396,6 +10431,123 @@
             "default": "0",
             "generated": "",
             "identity": "",
+            "name": "refresh_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": "false",
+            "generated": "",
+            "identity": "",
+            "name": "reconnect_required",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "attempt",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "company_id",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "defaults",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "grant",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "refresh_claim_until",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_generation",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_hash",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_nonce",
+            "notNull": false,
+            "type": "text"
+          }
+        ],
+        "name": "organization_furgonetka_slots"
+      },
+      {
+        "columns": [
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
             "name": "reserved",
             "notNull": true,
             "type": "integer"
@@ -12582,6 +12734,83 @@
           }
         ],
         "name": "tenant_audit_events"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "actor_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uri",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "replace_company",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "organization_furgonetka_oauth_states"
       },
       {
         "columns": [

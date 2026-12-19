@@ -7,8 +7,8 @@ import type { FurgonetkaTrackingJob, FurgonetkaTrackingRepository } from '../fur
 import type { IdGenerator } from '../ports.js';
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import { confirmFurgonetkaQuote, furgonetkaQuoteError, furgonetkaSlotFor, priceFurgonetkaPackage, type FurgonetkaQuoteDeps } from './furgonetka-fulfilment.js';
-import { verifyFurgonetkaOwner, type FurgonetkaBrowser } from '../furgonetka-browser.js';
-import { withFurgonetkaReadAccount } from './furgonetka-settings.js';
+import { verifyFurgonetkaOwner, verifyInheritedFurgonetkaOrganizationAccess, type FurgonetkaBrowser } from '../furgonetka-browser.js';
+import { readEffectiveFurgonetkaSlot, withFurgonetkaReadAccount } from './furgonetka-settings.js';
 import { shipOrder, type ShipOrderDeps } from './order-fulfilment.js';
 
 export type FurgonetkaPurchaseDeps = Omit<FurgonetkaQuoteDeps, 'provider'> & {
@@ -198,8 +198,10 @@ export const buyFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: Furg
       const confirmed = confirm();
       if (!confirmed.ok) return ok(confirmed);
       const connectionUnchanged = async () => {
-        const latest = await deps.settings.store.read(tenant.value, slot);
-        return latest?.connection.generation === account.generation && JSON.stringify(latest.connection.defaults) === JSON.stringify(defaults);
+        const latest = await readEffectiveFurgonetkaSlot(tenant.value, slot, deps.settings);
+        if (latest.source !== account.source) return false;
+        if (latest.source === 'organization' && (latest.organizationStatus !== 'active' || latest.organizationId !== account.organizationId)) return false;
+        return latest.connection?.generation === account.generation && JSON.stringify(latest.connection.defaults) === JSON.stringify(defaults);
       };
       let row = initial;
       if (row.stage === null) {
@@ -296,12 +298,13 @@ export const refreshFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: 
 };
 
 export const refreshQueuedFurgonetkaShipment = async (job: FurgonetkaTrackingJob, deps: FurgonetkaPurchaseDeps, queue: FurgonetkaTrackingRepository): Promise<void> => {
-  const { tenantId, orderId, binding } = job;
+  const { tenantId, orderId, binding, source, organizationId } = job;
   const target = await findOrder(tenantId, orderId, deps);
   if (!target.ok || target.value.slot !== binding.slot || target.value.service.companyId !== binding.companyId) return;
   await useClaim(null, tenantId, target.value, deps, async (row, current, started) => {
     const result = await withFurgonetkaReadAccount(tenantId, row.slot, row.companyId, deps.settings, async (account) => {
-      if (account.generation !== binding.generation || row.boughtAt === null || row.packageId === null) return ok(err(conflict()));
+      if (account.source !== source || account.organizationId !== organizationId
+        || account.generation !== binding.generation || row.boughtAt === null || row.packageId === null) return ok(err(conflict()));
       const pkg = row.trackingNumber === null ? await deps.provider.packageDetails(account, row.slot, row.packageId) : null;
       return ok(await refreshTracking(tenantId, account, row, current, deps, false, pkg?.ok === true ? pkg.value : null));
     }, providerError, false);
@@ -317,6 +320,8 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
   const parsed = furgonetkaConsentInputSchema.safeParse(input);
   if (!parsed.success) return invalid();
   const { tenantId } = owner.value;
+  const orgAccess = await verifyInheritedFurgonetkaOrganizationAccess(ctx, tenantId, deps.settings);
+  if (!orgAccess.ok) return orgAccess;
   const target = await findOrder(tenantId, parsed.data.orderId, deps);
   if (!target.ok) return target;
   const existing = await deps.shipments.findByOrder(tenantId, target.value.order.id);
@@ -335,8 +340,10 @@ export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, brow
       if (terms.value.length === 0) return ok(ok(view(row, row.consent === null ? undefined : 'reconciliation_required')));
       const displayed = termsView(row, tenantId, terms.value, deps);
       if (parsed.data.consent !== displayed.consent) return ok(err(conflict('Furgonetka regulations changed. Review the current version before accepting.')));
-      const latest = await deps.settings.store.read(tenantId, slot);
-      if (latest?.connection.generation !== account.generation) return ok(err(conflict()));
+      const latest = await readEffectiveFurgonetkaSlot(tenantId, slot, deps.settings);
+      if (latest.source !== account.source
+        || (latest.source === 'organization' && (latest.organizationStatus !== 'active' || latest.organizationId !== account.organizationId))
+        || latest.connection?.generation !== account.generation) return ok(err(conflict()));
       if (terms.value.some(({ datetime }) => datetime === null)) return ok(err(conflict('Furgonetka did not provide a regulation effective date.')));
       const claim = current();
       if (claim.actorUserId === null) return ok(err(conflict()));

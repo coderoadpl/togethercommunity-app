@@ -167,6 +167,7 @@ export * from './usecases/workspace-email-source.js';
 export * from './usecases/workspace-payment-source.js';
 export * from './usecases/workspace-invoicing-source.js';
 export * from './usecases/workspace-shipping-source.js';
+export * from './usecases/workspace-furgonetka-source.js';
 export * from './usecases/operator-organizations.js';
 export * from './organization-context.js';
 export * from './usecases/operator-tenant-readiness.js';

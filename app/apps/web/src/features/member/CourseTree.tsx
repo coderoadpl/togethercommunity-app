@@ -28,15 +28,13 @@ import { useTranslations } from '../../i18n/index.js';
 import {
   COURSE_TREE_SCROLL_PADDING_REM,
   CourseTreeChapterTitle,
-  CourseTreeItem,
-  CourseTreeItemContent,
   CourseTreeModuleTitle,
-  CourseTreeRoot,
   LessonDurationText,
   TreeLessonTitle,
   TreeProgressCount,
   VisuallyHidden,
 } from '../../theme.js';
+import { CourseTreeItem, CourseTreeItemContent, CourseTreeRoot } from '../../theme-course-tree.js';
 import { branchOfLesson } from './course-tree-state.js';
 import { Highlighted } from './highlight.js';
 import { Caret, CompletionPartial, LockClosed, LockOpen } from './tree-icons.js';

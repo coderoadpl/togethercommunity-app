@@ -455,6 +455,7 @@ export const en: Messages = {
     sourceOnlyHint: 'This content uses a table, a task list, or raw HTML, which the visual editor cannot show. Editing stays on the Markdown tab so nothing is lost.',
     characterCount: ({ used, limit }) => format('Characters used: {used} of {limit}', { used, limit }),
     overLimit: 'This text is longer than the limit. Shorten it to save your changes.',
+    loadFailed: 'The editor could not be loaded.',
   },
   pagination: {
     rowsPerPage: 'Rows per page:',
@@ -4088,6 +4089,10 @@ export const en: Messages = {
     backToDiscussion: 'Back to the full discussion',
     backToAll: 'Back to all threads',
     loadMore: 'Show more threads',
+    loadingMore: 'Loading…',
+    loadMoreFailed: "Couldn't load more posts.",
+    loadedMorePosts: ({ count }) =>
+      format(count === 1 ? '{count} more post loaded.' : '{count} more posts loaded.', { count }),
     searchLabel: 'Search this discussion',
     searchHint: 'Search post content — the start of a word is enough.',
     searching: 'Searching…',

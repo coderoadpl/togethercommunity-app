@@ -3,6 +3,7 @@ import { defineConfig } from 'vite';
 
 import pkg from '../../package.json' with { type: 'json' };
 import deployment from '../../vercel.json' with { type: 'json' };
+import { webBundleBudget } from './build/web-bundle-budget.js';
 
 const commitSha =
   (process.env['APP_COMMIT_SHA'] ?? process.env['VERCEL_GIT_COMMIT_SHA'])?.slice(0, 7) ||
@@ -15,7 +16,7 @@ const crawlerPatterns = deployment.rewrites.flatMap((rewrite) =>
 
 export default defineConfig({
   root: 'apps/web',
-  plugins: [react()],
+  plugins: [react(), webBundleBudget()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
     __APP_COMMIT_SHA__: JSON.stringify(commitSha),

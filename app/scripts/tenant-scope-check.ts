@@ -199,6 +199,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   NotificationStreamSource: 'Browser event-stream boundary.',
   NotificationsStreamHandle: 'Browser event-stream lifecycle handle.',
   NotificationsStreamOptions: 'Browser event-stream callback configuration.',
+  StaleChunkReloadTarget: 'Browser window event, session storage and reload surface with no tenant data access.',
   OrderRefundDispatchTrigger: 'Use-case refund dispatch callback with no persistence access.',
   PaymentEventRejectionDeps: 'Use-case email dispatch callback and operator logger.',
   PaymentProvider: 'External payment-provider boundary.',

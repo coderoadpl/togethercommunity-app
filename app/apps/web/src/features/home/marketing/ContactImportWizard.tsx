@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Chip, FormControlLabel, LinearProgress, Paper, Stack, Step, StepLabel, Stepper, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 import { MARKETING_DIRECTORY_ATTESTATION_TEXT, MARKETING_IMPORT_ATTESTATION_TEXT, MARKETING_IMPORT_ATTESTATION_VERSION, mapMarketingImportCsv, parseMarketingImportCsv } from '#core/client/index.js';
 import { MARKETING_IMPORT_EMAIL_INVALID, MARKETING_IMPORT_EMAIL_MISSING, MARKETING_IMPORT_LIMITS, marketingImportMappingSchema, type MarketingContactImport, type MarketingImportPreviewResult, type MarketingImportValidation } from '#core/domain/index.js';
@@ -14,9 +14,8 @@ import { PanelBackLink } from '../PanelBackLink.js';
 import { usePanelContext } from '../panel-context.js';
 import { ContactImportResult, ImportErrorsDownload } from './ContactImportResult.js';
 import { DirectoryActions, DirectoryError, DirectoryField, DirectorySelect } from './DirectoryFields.js';
+import { validateContactImportSearch } from './marketing-search.js';
 
-const importSearchSchema = z.object({ importId: z.string().min(1).optional(), kind: z.enum(['contacts', 'suppressions']).optional() });
-export const validateContactImportSearch = (search: Record<string, unknown>) => importSearchSchema.parse(search);
 type Mapping = z.output<typeof marketingImportMappingSchema>;
 const contactFields = ['email', 'name', 'firstName', 'lastName', 'tags', 'source', 'consentSource', 'consentAt', 'lists'] as const;
 const suppressionFields = ['email', 'reason', 'at'] as const;
@@ -208,7 +207,7 @@ export const ContactImportWizard = () => {
   const t = useTranslations();
   const { tenant } = usePanelContext();
   const search = useSearch({ strict: false });
-  const { importId, kind } = importSearchSchema.parse(search);
+  const { importId, kind } = validateContactImportSearch(search);
   const batch = useQuery({ ...actions.directory.import(tenant.id, { importId: importId ?? '' }), enabled: importId !== undefined, refetchInterval: (query) => query.state.data && ['preview_queued', 'previewing'].includes(query.state.data.import.status) ? 1000 : false });
   const uncommitted = batch.data && ['draft', 'preview_queued', 'previewing', 'ready'].includes(batch.data.import.status);
   return <PanelPage title={(batch.data?.import.kind ?? kind) === 'suppressions' ? t.directory.suppressionImport : t.directory.importTitle} backTo={<PanelBackLink to="/panel/marketing/contacts">{t.directory.contactsTitle}</PanelBackLink>}>

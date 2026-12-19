@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
@@ -139,13 +138,12 @@ export const sesStateFingerprintOf = (
   sourceUpdatedAt: string | null,
   rows: ReadonlyArray<SecretFingerprintRow | null>,
 ): string => {
-  const byKey = new Map<string, string>();
+  const byKey = new Map<string, readonly [string, string, string, string]>();
   for (const row of rows) {
     if (row === null || !isSesCredentialKey(row.key)) continue;
-    byKey.set(row.key, `${row.updatedAt}:${row.iv}:${row.authTag}:${row.ciphertext}`);
+    byKey.set(row.key, [row.updatedAt, row.iv, row.authTag, row.ciphertext]);
   }
-  const parts = [source, sourceUpdatedAt ?? '', ...SES_CREDENTIAL_KEYS.map((key) => byKey.get(key) ?? '')];
-  return createHash('sha256').update(parts.join('\0')).digest('hex');
+  return JSON.stringify([source, sourceUpdatedAt ?? '', ...SES_CREDENTIAL_KEYS.map((key) => byKey.get(key) ?? null)]);
 };
 
 const readSesVerificationState = async (

@@ -431,6 +431,7 @@ const spacesScopes = {
   lists: () => ['spaces', 'list'] as const,
   staff: () => ['spaces', 'staff'] as const,
   feed: (spaceId: string, limit?: number) => ['spaces', 'feed', spaceId, limit ?? null] as const,
+  feedPages: (spaceId: string) => ['spaces', 'feed-pages', spaceId] as const,
 };
 
 const reportScopes = {
@@ -1545,6 +1546,14 @@ export const spaceFeedQuery = (api: ApiClient, input: SpaceFeedGetInput) =>
   defineQuery({
     queryKey: spacesScopes.feed(input.spaceId, input.limit),
     call: ({ signal }) => api.spaceFeed(input, signal),
+  });
+
+export const spaceFeedPagesQuery = (api: ApiClient, spaceId: string) =>
+  defineCursorQuery({
+    queryKey: spacesScopes.feedPages(spaceId),
+    call: ({ signal, pageParam }) =>
+      api.spaceFeed({ spaceId, ...(pageParam === undefined ? {} : { cursor: pageParam }) }, signal),
+    nextCursor: (page) => page.feed.nextCursor,
   });
 
 export const followSpaceMutation = (api: ApiClient) =>

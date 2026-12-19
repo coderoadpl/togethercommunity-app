@@ -495,6 +495,7 @@ export interface Messages {
     sourceOnlyHint: string;
     characterCount: (params: { used: number; limit: number }) => string;
     overLimit: string;
+    loadFailed: string;
   };
   pagination: {
     rowsPerPage: string;
@@ -3450,6 +3451,9 @@ export interface Messages {
     backToDiscussion: string;
     backToAll: string;
     loadMore: string;
+    loadingMore: string;
+    loadMoreFailed: string;
+    loadedMorePosts: (params: { count: number }) => string;
     searchLabel: string;
     searchHint: string;
     searching: string;

@@ -48,8 +48,27 @@ weaken Together's target production wall.
    result. The command permits the variable to be omitted, so this is a manual
    post-deployment attestation step, not an automated acceptance gate. The
    `prod-smoke` workflow also invokes `smoke:remote` after successful
-   Production deployment statuses with the deployment SHA, and on manual
-   dispatch with an optional SHA. The `staging-smoke` workflow invokes
+   Production deployment statuses with the deployment SHA in default hosting
+   mode. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute polling instead measures
+   the verified served commit until it has an unexpired cluster pass marker:
+   all measured checks green and alert state written on `main`, at or after the
+   newest unexpired alert state artifact. A newer recorded failure invalidates
+   an older pass, including after rollback. The probe makes one health request
+   and two exact-name artifacts requests (at most three attempts each, six
+   total), independent of history size; missing state, expiry or lookup failure
+   makes it due again. A scheduled measurement whose alias wait ends on a
+   different valid commit is superseded and ends green without gate, SMS, state
+   or marker; the next tick decides. Unreachable or invalid health remains an
+   alias failure. A served tree predating `state_written` is measured every tick
+   until a newer commit is served: one configured fixture reset and member
+   sign-in each time, six per hour, even when passing. This is expected after
+   rollback to such a tree. Manual dispatch requires a full
+   expected SHA and can repeat a same-SHA release in the active delivery mode.
+   Only canonical-origin dispatches on `main` use production credentials or
+   the alert gate; all others are diagnostic and create no pass marker.
+   Publication or rollback approval alone starts no smoke; see
+   [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+   The `staging-smoke` workflow invokes
    `smoke:staging` on staging pushes, a daily schedule, and manual dispatch.
    These are post-deployment monitors: they do not block a deployment and do
    not replace the owner's retained attestation or approval; see

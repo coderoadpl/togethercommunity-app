@@ -1,6 +1,8 @@
 name: prod-smoke
 on:
   deployment_status:
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       base_url:
@@ -8,21 +10,97 @@ on:
         type: string
         default: ''
       expected_sha:
-        description: Commit the deployment must report from /api/health; empty skips the match
+        description: Full lower-case commit SHA the deployment must report from /api/health
         type: string
-        default: ''
+        required: true
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: prod-smoke
-  cancel-in-progress: false
 jobs:
+  probe:
+    if: github.event_name == 'schedule' && vars.PROD_SMOKE_DELIVERY == 'cluster'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      expected_sha: ${{ steps.health.outputs.expected_sha }}
+      due: ${{ steps.marker.outputs.due }}
+    steps:
+      - name: Read the canonical served commit
+        id: health
+        shell: bash
+        env:
+          SMOKE_TENANT: ${{ vars.SMOKE_TENANT || 'acme' }}
+        run: |
+          tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]{0,61}[abcdefghijklmnopqrstuvwxyz0123456789])?$'
+          if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]] || [ "$SMOKE_TENANT" = "staging" ]; then
+            echo "::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked"
+            exit 1
+          fi
+          served=$(curl -fsS --max-time 15 "https://$SMOKE_TENANT.togethercommunity.app/api/health" |
+            jq -er '.data.sha | select(type == "string" and length == 40 and test("^[0123456789abcdef]{40}$"))')
+          [[ "$served" =~ ^[0123456789abcdef]{40}$ ]]
+          echo "expected_sha=$served" >> "$GITHUB_OUTPUT"
+      - name: Check for a recorded cluster pass of this commit
+        id: marker
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          EXPECTED_SHA: ${{ steps.health.outputs.expected_sha }}
+          MONITOR: prod-smoke.yml
+          ENVIRONMENT: production
+        run: |
+          marker="prod-smoke-cluster-pass-$EXPECTED_SHA"
+          state_name="alert-gate-${MONITOR%.yml}-$ENVIRONMENT"
+          lookup_artifacts() {
+            for attempt in 1 2 3; do
+              if artifacts=$(timeout 20s gh api "repos/$REPOSITORY/actions/artifacts?name=$1&per_page=100") &&
+                jq -e '(.artifacts | type) == "array"' <<< "$artifacts" > /dev/null; then
+                printf '%s' "$artifacts"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then sleep 2; fi
+            done
+            return 1
+          }
+          if passes=$(lookup_artifacts "$marker") && states=$(lookup_artifacts "$state_name") &&
+            accepted=$(jq -ner --argjson passes "$passes" --argjson states "$states" \
+              --arg name "$marker" --arg state_name "$state_name" --arg repository_id "$REPOSITORY_ID" '
+              [$passes.artifacts[] | select(.name == $name and .expired == false and
+                .workflow_run.head_branch == "main" and
+                .workflow_run.head_repository_id == ($repository_id | tonumber)) |
+                .created_at | fromdateiso8601] | max as $pass |
+              [$states.artifacts[] | select(.name == $state_name and .expired == false) |
+                .created_at | fromdateiso8601] | max as $state |
+              ($pass != null and $state != null and $pass >= $state) | tostring'); then
+            if [ "$accepted" = "true" ]; then
+              echo "due=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "due=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          echo "::notice::cluster pass or alert state lookup unavailable; measuring again"
+          echo "due=true" >> "$GITHUB_OUTPUT"
   smoke:
+    needs: probe
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.deployment_status.state == 'success' &&
-       github.event.deployment_status.environment == 'Production')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && needs.probe.result == 'success' && needs.probe.outputs.due == 'true') ||
+       (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+        github.event.deployment_status.state == 'success' &&
+        github.event.deployment_status.environment == 'Production'))
+    concurrency:
+      group: >-
+        ${{ (github.event_name == 'workflow_dispatch' ||
+             (github.event_name == 'schedule' && needs.probe.result == 'success' && needs.probe.outputs.due == 'true') ||
+             (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+              github.event.deployment_status.state == 'success' &&
+              github.event.deployment_status.environment == 'Production')) &&
+            'prod-smoke' || format('prod-smoke-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -32,25 +110,17 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
-        with:
-          package_json_file: app/package.json
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
       - name: Resolve the deployment under test
+        working-directory: .
         id: target
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_BASE_URL: ${{ inputs.base_url }}
           DISPATCH_SHA: ${{ inputs.expected_sha }}
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
+          SERVED_SHA: ${{ needs.probe.outputs.expected_sha }}
+          ACTIVE_DELIVERY: ${{ vars.PROD_SMOKE_DELIVERY }}
+          WORKFLOW_REF: ${{ github.ref }}
         run: |
           tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]{0,61}[abcdefghijklmnopqrstuvwxyz0123456789])?$'
           if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]] || [ "$SMOKE_TENANT" = "staging" ]; then
@@ -58,9 +128,14 @@ jobs:
             exit 1
           fi
           tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
+          delivery=hosting
+          if [ "${ACTIVE_DELIVERY,,}" = "cluster" ]; then delivery=cluster; fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
             expected_sha="$DISPATCH_SHA"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            base_url="$tenant_base_url"
+            expected_sha="$SERVED_SHA"
           else
             base_url="$tenant_base_url"
             expected_sha="$DEPLOYMENT_SHA"
@@ -71,14 +146,15 @@ jobs:
             echo "::error::the base_url input or PROD_BASE_URL is not one canonical https origin (lower-case host; no credentials, port, path, query or trailing slash); nothing was smoked"
             exit 1
           fi
-          if [ -n "$expected_sha" ] && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
+          if { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -n "$expected_sha" ]; } && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
             echo "::error::the expected commit is not a full 40-character lower-case hex SHA; nothing was smoked"
             exit 1
           fi
-          if [ "$base_url" = "$tenant_base_url" ]; then
+          if [ "$base_url" = "$tenant_base_url" ] &&
+            { [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$WORKFLOW_REF" = "refs/heads/main" ]; }; then
             production=true
           else
-            echo "::notice::$base_url is not the production smoke host $tenant_base_url; the run reports to its summary only and leaves the production alert state alone"
+            echo "::notice::diagnostic target or workflow ref; no production credentials, alert state or pass marker"
             production=false
           fi
           {
@@ -86,10 +162,36 @@ jobs:
             echo "expected_sha=$expected_sha"
             echo "base_url=$base_url"
             echo "production=$production"
+            echo "delivery=$delivery"
           } >> "$GITHUB_OUTPUT"
+      - name: Verify the served commit belongs to main
+        if: github.event_name == 'schedule'
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+        run: |
+          comparison=$(gh api "repos/$REPOSITORY/compare/$EXPECTED_SHA...main")
+          jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ github.event_name == 'schedule' && steps.target.outputs.expected_sha || github.event.deployment.sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
       - name: Wait for the deployment to serve the expected commit
         id: alias
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_URL: ${{ steps.target.outputs.base_url }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
@@ -101,13 +203,31 @@ jobs:
           echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
           commit_pattern='^[0123456789abcdef]{40}$'
-          for _ in $(seq 1 30); do
-            served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+          attempts=30
+          if [ "$EVENT_NAME" = "schedule" ]; then attempts=12; fi
+          for _ in $(seq 1 "$attempts"); do
+            if [ "$EVENT_NAME" = "schedule" ]; then
+              served=""
+              if response=$(curl -sS --max-time 15 --write-out '\n%{http_code}' "$BASE_URL/api/health"); then
+                http_status="${response##*$'\n'}"
+                if [[ "$http_status" =~ ^2[0123456789]{2}$ ]]; then
+                  served=$(jq -er '.data.sha | select(type == "string" and length == 40 and test("^[0123456789abcdef]{40}$"))' \
+                    <<< "${response%$'\n'*}") || served=""
+                fi
+              fi
+            else
+              served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            fi
             [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             sleep 10
           done
           if [ "$served" != "$EXPECTED_SHA" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] && [[ "$served" =~ $commit_pattern ]]; then
+              echo "::notice::scheduled measurement superseded: $BASE_URL now serves $served instead of $EXPECTED_SHA; the next tick decides"
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "$BASE_URL still serves \"$served\" instead of $EXPECTED_SHA"
             echo "failing=deployment-alias" >> "$GITHUB_OUTPUT"
             echo "matched=false" >> "$GITHUB_OUTPUT"
@@ -121,8 +241,13 @@ jobs:
         env:
           BASE_URL: ${{ steps.target.outputs.base_url }}
           TENANT_BASE_URL: ${{ steps.target.outputs.tenant_base_url }}
-          OPERATOR_SECRET: ${{ secrets.OPERATOR_SECRET_PRODUCTION || secrets.PROD_OPERATOR_SECRET }}
+          PRODUCTION: ${{ steps.target.outputs.production }}
+          OPERATOR_SECRET: ${{ steps.target.outputs.production == 'true' && (secrets.OPERATOR_SECRET_PRODUCTION || secrets.PROD_OPERATOR_SECRET) || '' }}
         run: |
+          if [ "$PRODUCTION" != "true" ]; then
+            echo "::notice::diagnostic measurement; production reseed is skipped"
+            exit 0
+          fi
           if [ -z "$OPERATOR_SECRET" ]; then
             echo "::notice::OPERATOR_SECRET_PRODUCTION is absent; smoking the tenant as it stands"
             exit 0
@@ -195,14 +320,24 @@ jobs:
           PRODUCTION: ${{ steps.target.outputs.production }}
           FAILING: ${{ steps.failures.outputs.failing }}
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
+          DELIVERY: ${{ steps.target.outputs.delivery }}
+          SUPERSEDED: ${{ steps.alias.outputs.superseded }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
           {
             echo "### Post-deploy smoke"
             echo ""
             echo "Target: \`$BASE_URL\`"
+            echo "Delivery: \`$DELIVERY\`"
+            echo "Expected commit: \`$EXPECTED_SHA\`"
+            echo "Commit equality does not attest an image digest."
             echo ""
+            if [ "$SUPERSEDED" = "true" ]; then
+              echo "> Scheduled measurement superseded by a different served commit; no alert state, SMS or pass marker. The next tick decides."
+              echo ""
+            fi
             if [ "$PRODUCTION" != "true" ]; then
-              echo "> Not the production smoke host: no alert state is read or recorded and no SMS is sent."
+              echo "> Diagnostic target or workflow ref: no production credentials, alert state, SMS or pass marker."
               echo ""
             fi
             if [ "$RESEED_OUTCOME" = "failure" ]; then
@@ -243,6 +378,19 @@ jobs:
           aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Record the cluster pass
+        if: >-
+          success() && steps.target.outputs.production == 'true' &&
+          vars.PROD_SMOKE_DELIVERY == 'cluster' && github.ref == 'refs/heads/main' &&
+          steps.alias.outputs.matched == 'true' && steps.smoke.outcome == 'success' &&
+          steps.smoke.outputs.failed == 'false' && steps.failures.outputs.failing == '' &&
+          steps.failures.outputs.checks != '' && steps.alert.outputs.state_written == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: prod-smoke-cluster-pass-${{ steps.target.outputs.expected_sha }}
+          path: app/smoke.log
+          retention-days: 90
+          overwrite: true
       - name: Fail the run on a failing smoke
         if: steps.failures.outputs.failing != ''
         env:

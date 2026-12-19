@@ -652,8 +652,26 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
-The `prod-smoke` workflow runs it after each successful Production deployment
-status with the deployment SHA, and on manual dispatch with an optional SHA;
+In default hosting mode, `prod-smoke` runs it after each successful Production
+deployment status with the deployment SHA. With `PROD_SMOKE_DELIVERY=cluster`,
+it skips provider events and polls the canonical served SHA every ten minutes,
+smoking verified served commits without an unexpired cluster pass marker at or
+after the newest unexpired alert state artifact. A pass requires all measured
+checks green and alert state written on `main`; a newer recorded failure
+invalidates an older pass, including after rollback. The probe makes one health
+request and two exact-name artifacts requests (at most three attempts each, six
+total), independent of history size; missing state, expiry or lookup failure
+makes it due again. A scheduled measurement whose alias wait ends on a different
+valid commit is superseded and ends green without gate, SMS, state or marker;
+the next tick decides. Unreachable or invalid health remains an alias failure.
+A served tree predating `state_written` is measured every tick until a newer
+commit is served: one configured fixture reset and member sign-in each time,
+six per hour, even when passing. This is expected after rollback to such a tree.
+Manual dispatch requires a full
+expected SHA and repeats a same-SHA release in the active delivery mode. Only a
+canonical-origin dispatch on `main` uses production credentials and the alert
+gate; other dispatches are diagnostic and create no marker. Publication or
+rollback approval alone starts no smoke. See [trigger limits](observability.md#post-deploy-remote-smoke);
 the `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment
 monitors that do not block a deployment, not this attestation. For launch,

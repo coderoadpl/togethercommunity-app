@@ -575,10 +575,29 @@ pnpm run smoke:remote
 
 The command checks the health/database/SHA attestation, the public offer API
 using the tenant header, and the public web page. It does not mutate deployed
-data. The `prod-smoke` workflow invokes `smoke:remote` after a successful
-Production deployment status and on manual dispatch. Deployment-status runs
-use the deployment SHA; manual dispatch permits an empty expected SHA, which
-skips the match and is not sufficient promotion evidence. The workflow may
+data. In default hosting mode, `prod-smoke` invokes `smoke:remote` after a
+successful Production deployment status, using the deployment SHA. With
+`PROD_SMOKE_DELIVERY=cluster`, provider events skip; ten-minute polling reads the
+canonical served SHA and runs until an unexpired cluster pass marker records
+all-green measured checks and a written alert state, at or after the newest
+unexpired alert state artifact. A newer recorded failure invalidates an older
+pass, including after rollback. The probe makes one health request and two
+exact-name artifacts requests (up to three attempts each, six total), independent
+of history size; missing state, expiry or lookup failure makes the commit due.
+Scheduled checks verify the served commit belongs to `main` and check it out.
+If the alias wait ends serving a different valid commit, only a scheduled
+measurement ends green as superseded, without gate, SMS, state or marker; the
+next tick decides. Unreachable or invalid health remains an alias failure.
+A served tree predating `state_written` is measured every tick until a newer
+commit is served: one configured fixture reset and member sign-in each time,
+six per hour, even when passing. This is expected after rollback to such a tree.
+Publication and rollback approval alone start nothing. Manual dispatch requires
+`expected_sha` as a full lower-case SHA; delivery follows the repository variable.
+Only a canonical-origin dispatch on `main` uses production credentials and the
+alert gate, and only active cluster delivery can record a cluster pass.
+Schedule delay, same-SHA re-release detection and image-digest attestation limits
+are recorded in [the smoke trigger contract](observability.md#post-deploy-remote-smoke).
+The workflow may
 reseed the demo tenant before the probe when its operator-secret and host
 checks pass, so the workflow as a whole is not read-only.
 

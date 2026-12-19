@@ -27,8 +27,28 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
-   commit, follow
+6. Confirm a measuring `prod-smoke` job passes for the commit actually deployed,
+   not merely a green polling tick. Default hosting mode follows successful
+   Production deployment events. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute
+   polling checks out the verified canonical served commit and retries until
+   an unexpired marker records green measured checks and written alert state,
+   with its timestamp at or after the newest unexpired alert state artifact.
+   A newer recorded failure invalidates an older pass, including after rollback.
+   The probe uses one health request and two exact-name artifacts requests
+   (three attempts each at most, six total), independent of history size; missing
+   state, expiry or a failed lookup makes it due again. A scheduled measurement
+   replaced by a different valid served commit ends green as superseded, without
+   gate, SMS, state or marker; the next tick decides. Unreachable or invalid
+   health remains an alias failure. A served tree predating `state_written` is
+   measured every tick until a newer commit is served: one configured fixture
+   reset and member sign-in each time, six per hour, even when passing. This is
+   expected after rollback to such a tree. Release publication and rollback
+   approval do not start a smoke. To repeat a passed
+   SHA, dispatch on `main` against the canonical origin with the selected full
+   `expected_sha`; delivery follows the repository variable. Other refs or
+   origins are diagnostic, without production credentials, alert gate or marker.
+   See [trigger limits](observability.md#post-deploy-remote-smoke).
+   When nothing ran for a hosting-mode merge commit, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:
 

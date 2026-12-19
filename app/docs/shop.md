@@ -978,8 +978,9 @@ creation answers `integration_not_configured` with the same reason in
 the other still answers the existing `organization_mismatch` conflict unless
 both use the same ShipX organization id.
 
-An organization owner switches a linked workspace, and a direct owner of the
-workspace can switch it back (see
+An organization owner with a verified e-mail address switches a linked
+workspace, and a direct owner of the workspace with a verified e-mail address
+can switch it back (see
 [Shipping source of a linked workspace](cli.md#shipping-source-of-a-linked-workspace)).
 Switching to the organization is refused while the organization is suspended,
 has no sender, or lacks the organization id or token of its `shipxEnvironment`;
@@ -1958,7 +1959,8 @@ Following the same decision, the checkout form documents add
 - `/offer/<slug>?checkout=together` and `/offer/<slug>?status=cancelled`.
 
 The server middleware (`apps/server/src/app.ts`) and the static hosting headers
-(`vercel.json`) apply the same rule. No `connect-src` change is part of it: each
+(`vercel.json`, compiled into Caddy rules for the Kubernetes edge — see
+[Routing](kubernetes.md#routing)) apply the same rule. No `connect-src` change is part of it: each
 document keeps its base value, `'self' https:` on `/checkout/*` documents and in
 the static hosting headers, and `'self' https://*.sentry.io` on `/offer/*`
 server responses. On a server-rendered `/offer/*` form document the map may
@@ -1966,7 +1968,8 @@ therefore fail to reach InPost's API; the buyer then enters the locker code in
 the typed input, which the delivery step always offers. `img-src` already allows
 `https:`. Success documents keep the
 analytics policy described in [Security](security.md) and never allow the map
-origin. No other document allows it; `vercel.json` keeps its policy entries
+origin. No other document allows it; `vercel.json` (and the generated Kubernetes
+Caddy rules) keeps its policy entries
 mutually exclusive, so header precedence cannot hand the map origin to a success
 document.
 
@@ -1987,7 +1990,8 @@ any `connect-src` change for them needs a separate owner decision.
 
 Buyers type the pickup-point code. Workspace settings can store a map client,
 but the checkout API does not serve its key, checkout does not load the
-widget, and neither the server nor Vercel gives it additional CSP sources.
+widget, and neither the server, the Kubernetes Caddy edge, nor Vercel gives it
+additional CSP sources.
 
 The map proposal is separate from the provider switch. The bundle evidence
 for `https://furgonetka.pl/js/dist/map/map.js` shows a runtime started from a
@@ -2246,7 +2250,9 @@ nothing. Recurring prices keep the commit above.
 #### Automatic refund of a cancelled order
 
 `dispatchOrderRefundJobs` runs on the existing minute tick (the
-`/api/internal/dispatch-email` cron route and the Node ticker) after e-mail
+`/api/internal/dispatch-email` cron route and the Node ticker, which is
+disabled in the packaged Kubernetes app where
+`NODE_BACKGROUND_TICKERS_ENABLED=false`) after e-mail
 dispatch has finished and before the Meta CAPI dispatch, so a slow or failing
 refund run never holds e-mail back, and is also started right after a webhook
 queues a refund job; a failing kick or tick is logged and never fails the
@@ -2275,8 +2281,9 @@ be read (a temporary failure, retried on the schedule below), never as Stripe
 refusing the refund, for sold-out and staff refunds alike (decision D-Q3'): no
 refund is created, reopened or settled from it. On the cron tick this leaves a
 payment with more than 100 refunds to be refunded by the kick after a webhook,
-the kick after a staff refund request or the Node ticker, whose 30-second runs
-leave room for more pages. A staff refund of a payment whose refunds no run can
+the kick after a staff refund request or the Node ticker (disabled in the
+packaged Kubernetes app where `NODE_BACKGROUND_TICKERS_ENABLED=false`), whose
+30-second runs leave room for more pages. A staff refund of a payment whose refunds no run can
 read in full ends when its retries end: `unconfirmed` with the staff alert when
 a create call may have reached Stripe, otherwise `failed` with nothing refunded;
 it never pays twice. Every refund call has a 5-second
@@ -2296,7 +2303,9 @@ is still claimed only when its worst case ends by the 45-second deadline (at
 most 24 seconds after the tick started); when the work before the refunds
 takes longer, the tick claims no refund job. Further due jobs wait for the next
 minute or are taken by the kick after a webhook (up to 25 jobs in 30 seconds).
-The Node ticker has no function limit and keeps the 25-job cap. Network retries
+The Node ticker (disabled in the packaged Kubernetes app where
+`NODE_BACKGROUND_TICKERS_ENABLED=false`) has no function limit and keeps the
+25-job cap. Network retries
 stay at 0 because any further SDK retry may wait for a `Retry-After` of up to
 60 seconds. On Node the SDK's timeout restarts at each
 stage of a request (connecting, sending, waiting for the answer), so a call
@@ -2492,7 +2501,9 @@ refund job, in the order list (status column) and on the order page.
 
 `checkout.session.expired` is not handled. The expiry sweep
 `releaseExpiredStockReservations` runs on the existing minute tick (the
-`/api/internal/dispatch-email` cron route and the Node ticker) before e-mail
+`/api/internal/dispatch-email` cron route and the Node ticker, which is
+disabled in the packaged Kubernetes app where
+`NODE_BACKGROUND_TICKERS_ENABLED=false`) before e-mail
 dispatch. It releases at most 100 expired `active` reservations per run, oldest
 first, each in its own transaction, and logs one line when it released any. A
 failing sweep is logged and never stops that tick's e-mail dispatch.

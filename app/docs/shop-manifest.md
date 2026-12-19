@@ -541,7 +541,7 @@ a stored credential is not detected. A server-side check is a later change.
 | `shipx.sandbox.organizationIdEnv` | Numeric ShipX organization ID of the sandbox connection | Same route |
 | `shipx.production.tokenEnv` | ShipX API token of the production connection (paid orders) | Same route |
 | `shipx.production.organizationIdEnv` | Numeric ShipX organization ID of the production connection | Same route |
-| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the organization data | Same route |
+| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the InPost account's own data | Same route |
 | `parcelLocker.tokenEnv` | Public InPost Geowidget token | `POST /api/tenant/settings` as `inpostGeowidgetToken` |
 
 ShipX fields are optional individually; at least one field must be supplied in
@@ -551,7 +551,10 @@ earlier format (`environment`, and `tokenEnv` or `organizationIdEnv` directly
 under `shipx`) are refused. Sender fields are `name`, nullable `company`,
 `email`, Polish `phone`, `street`, `buildingNumber`, `city`, and `postCode`.
 The existing route's
-validation applies. Omitted fields preserve stored settings. This manifest does
+validation applies (including `409 conflict` with `config_inherited` when the
+workspace inherits `shipping_carrier` from its organization and the apply writes
+credentials or the sender; see
+[Organization connection](shop.md#organization-connection)). Omitted fields preserve stored settings. This manifest does
 not expose credential deletion or shipment creation. The `integrations.shipx`
 block does not declare sending methods yet. Configure both workspace defaults
 separately in Studio or with the [ShipX CLI flags](cli.md#inpost-labels-and-dispatch).

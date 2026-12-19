@@ -251,7 +251,12 @@ has never set these methods uses `parcel_locker` (locker drop-off) for lockers
 and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
 has to be selected. Neither flag needs `--slot`. Use them with
 `tenant shipx-set` or `shop integrations shipx configure` (scope
-`shop:integrations:write` on a direct-mode key).
+`shop:integrations:write` on a direct-mode key). While a workspace inherits
+`shipping_carrier` from its organization, updating only sending methods still
+works, whereas changing credentials or the sender through `tenant shipx-set`,
+`shop integrations shipx configure`, or `shop integrations shipx sender set`
+returns `conflict` (`reason: config_inherited`; see
+[Organization connection](shop.md#organization-connection)).
 For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
 that finishes or reconciles an existing attempt rejects `--sending-method`
@@ -511,9 +516,9 @@ with `shop:integrations:write` holds: one line per carrier connection
 (`sandbox: configured` or `sandbox: not configured`, then the same for
 `production`) and the line
 `sender: <name>, <street> <building number>, <post code> <city>`, or
-`sender: (no sender to show)`; the company, e-mail and phone are not printed. `tenant shipx` and `shop integrations shipx show` print the same
+`sender: (no sender to show)`; the company, e-mail and phone are not printed. `tenant shipx` and `shop integrations shipx show` print `source: organization` when inheriting the organization's ShipX connection, and print the same
 sender line after the sending methods, or `sender: (not set; InPost uses the
-organization data)`. In each of these lines a control character, a
+organization data)` (referring to the InPost account's own details). In each of these lines a control character, a
 bidirectional formatting character, either Unicode line separator and a
 backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
 `--json` keeps the values, with those characters written as JSON escapes.
@@ -1218,7 +1223,8 @@ pnpm --silent run cli --json tenant config-source list
 
 `org workspace source set` switches one payment mode (`payments_live` or
 `payments_test`) of a workspace linked to the organization; only organization
-owners may, and not while the organization is suspended. The workspace is named
+owners with a verified e-mail address may, and not while the organization is
+suspended. The workspace is named
 by its slug among the organization's workspaces. `tenant config-source set`
 switches a mode of the active workspace back to its own configuration; only a
 direct owner with a verified e-mail address may, also while the organization is suspended,
@@ -1344,7 +1350,8 @@ pnpm --silent run cli --json tenant config-source invoicing
 `org workspace source invoicing` switches the `invoicing` configuration group
 (provider, legal seller details, KSeF and iFirma credentials, and KSeF invoice
 numbering) of a linked workspace between `organization` and `workspace`; only
-organization owners may, and not while the organization is suspended. On the
+organization owners with a verified e-mail address may, and not while the
+organization is suspended. On the
 workspace's first switch to `organization`, `--series` optionally selects the
 fixed 1–12 character uppercase alphanumeric KSeF series (defaulting to the
 workspace slug). `tenant config-source invoicing-set` switches the active
@@ -1372,8 +1379,9 @@ pnpm --silent run cli --json tenant config-source set --group shipping_carrier -
 The same commands switch the `shipping_carrier` group, the InPost ShipX
 connection and sender of a linked workspace (see
 [Organization connection](shop.md#organization-connection)). Only organization
-owners switch with `org workspace source set`, and not while the organization
-is suspended; a direct owner with a verified e-mail address switches the
+owners with a verified e-mail address switch with `org workspace source set`,
+and not while the organization is suspended; a direct owner with a verified
+e-mail address switches the
 active workspace back with `tenant config-source set --source workspace`, also
 while the organization is suspended. With `--json`, both return
 `{ "changed": true }` after a switch and `{ "changed": false }` when the source

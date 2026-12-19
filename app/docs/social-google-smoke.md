@@ -35,9 +35,11 @@ What it does not prove:
 - **The real Google consent screen and token exchange.** Those still need the
   manual smoke below.
 - **That One Tap loads in production.** The login document's content security
-  policy allows scripts from the platform only (`script-src 'self'` in the static
-  hosting headers of `vercel.json`; `'self'` plus a per-response nonce from the
-  server middleware in `apps/server/src/app.ts`). It blocks
+  policy allows scripts from the platform only (`script-src 'self'` in the edge
+  headers of `app/vercel.json`, compiled into
+  `deploy/k8s/base/edge/caddy/vercel-routes.caddy` for Kubernetes, and `'self'`
+  plus a per-response nonce from the server middleware in
+  `apps/server/src/app.ts`). It blocks
   `https://accounts.google.com/gsi/client`, so the One Tap prompt never runs in a
   real browser today. The One Tap scenario creates its browser context
   with the policy bypassed, which keeps the page branch and the server path
@@ -55,9 +57,10 @@ What it does not prove:
 - `apps/server/src/composition.ts` reads `GOOGLE_CLIENT_ID` and
   `GOOGLE_CLIENT_SECRET`. The Google provider is configured **only when both are
   present**; otherwise it is never registered.
-- `GET /api/public/auth-config` returns `{ googleEnabled, passkeysEnabled: true,
-  totpEnabled: true }`. The login page renders **Continue with Google** only when
-  `googleEnabled` is `true`, so the button is absent in a default checkout.
+- `GET /api/public/auth-config` returns `{ googleEnabled, googleClientId,
+  passkeysEnabled: true, totpEnabled: true, exposeMagicLinks }`. The login page
+  renders **Continue with Google** only when `googleEnabled` is `true`, so the
+  button is absent in a default checkout.
 - Sign-in goes through `AuthClientPort.signInWithGoogle()`, which the web adapter
   implements via the Better Auth social client (`signIn.social({ provider: 'google' })`).
 

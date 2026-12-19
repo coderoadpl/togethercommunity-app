@@ -1020,6 +1020,40 @@ describe('SES onboarding wizard', () => {
     }));
   });
 
+  it('filters organization SES account identities to those overlapping the workspace sender identity', async () => {
+    const repository = new InMemoryTenantSesSettingsRepository([settings({ identity: 'tenant.test' })]);
+    const controlPlane = new FakeSesOnboardingControlPlane();
+    controlPlane.accountIdentities = [
+      { identity: 'tenant.test', kind: 'domain', verified: true, dkimVerified: true },
+      { identity: 'mail.tenant.test', kind: 'domain', verified: true, dkimVerified: true },
+      { identity: 'news@tenant.test', kind: 'email', verified: false, dkimVerified: false },
+      { identity: 'other.example.test', kind: 'domain', verified: true, dkimVerified: true },
+    ];
+    const base = deps(repository, controlPlane);
+    const bundle: EmailTransportBundle = {
+      source: 'organization',
+      settings: await repository.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+    };
+    const result = await listSesIdentities(ctx, {
+      ...base,
+      emailTransport: { read: async () => bundle, status: async () => emailTransportStatus(bundle) },
+    });
+    expect(result).toEqual(ok({
+      identities: [
+        { identity: 'tenant.test', kind: 'domain', verified: true, dkimVerified: true },
+        { identity: 'mail.tenant.test', kind: 'domain', verified: true, dkimVerified: true },
+        { identity: 'news@tenant.test', kind: 'email', verified: false, dkimVerified: false },
+      ],
+      accessDeniedAction: null,
+    }));
+  });
+
   it('passes the missing list permission through as a hint instead of an error', async () => {
     const repository = new InMemoryTenantSesSettingsRepository();
     const controlPlane = new FakeSesOnboardingControlPlane();

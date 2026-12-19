@@ -60,7 +60,7 @@ export const createTenantSesTransactionalResolver = (
           infrastructure.logger.warn(`[transactional-ses] missing configuration tenant=${tenantId} repair=${repaired.ok ? 'ready' : repaired.error.code} retry=outbox`);
           if (!repaired.ok) {
             const current = await transport.read(tenantId);
-            if (current.source === 'workspace' && current.settings !== null) await settings.upsert(tenantId, { ...current.settings, identityCheckError: repaired.error.message });
+            if (current.settings !== null) await settings.upsert(tenantId, { ...current.settings, identityCheckError: repaired.error.message });
           }
         },
       },

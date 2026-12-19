@@ -26,6 +26,7 @@ import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
+import { registerWorkspaceEmailSourceRoutes } from './workspace-email-source-routes.js';
 import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
@@ -1500,6 +1501,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
   registerWorkspacePaymentSourceRoutes(app, deps);
+  registerWorkspaceEmailSourceRoutes(app, {
+    ...deps,
+    ...(deps.marketing?.sesOnboarding === undefined ? {} : {
+      sesIdentity: {
+        settings: deps.marketing.sesSettings,
+        credentials: deps.marketing.sesOnboarding.credentials,
+        controlPlane: deps.marketing.sesOnboarding.controlPlane,
+      },
+    }),
+  });
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));

@@ -494,4 +494,75 @@ describe('marketing management use-cases', () => {
     });
     expect(secretReads).toBe(2);
   });
+
+  it('fences organization SES resources to workspace-owned names and recomputes credentials for the saved sender', async () => {
+    const settings = new InMemoryTenantSesSettingsRepository();
+    const orgSecrets = {
+      'ses.accessKeyId': ok('AKIAORG'),
+      'ses.secretAccessKey': ok('org-secret'),
+      'ses.region': ok('eu-central-1'),
+    };
+    const bundle = (): EmailTransportBundle => ({
+      source: 'organization',
+      settings: null,
+      secrets: orgSecrets,
+      claimedSenderIdentities: [],
+    });
+    const emailTransport = {
+      read: async () => bundle(),
+      status: async () => emailTransportStatus(bundle()),
+    };
+    const pool = {
+      usage: async () => ({ sent: 0, reserved: 0 }),
+      reserve: async () => true,
+      settle: async () => undefined,
+      recordCapExemptSend: async () => undefined,
+    };
+    const baseDeps = {
+      settings,
+      emailTransport,
+      tokens: { nextToken: () => 'webhook_token_123456789012345' },
+      clock,
+      webhookBaseUrl: async () => 'https://tenant.test/api/webhooks/ses',
+      pool,
+      snsDeliveries,
+    };
+    const baseInput = {
+      fromAddress: 'news@tenant.test',
+      fromName: 'Tenant',
+      identity: 'tenant.test',
+      configurationSet: null,
+      snsTopicArn: null,
+      trackingEnabled: false,
+      autoPauseOnCritical: false,
+      footerLegalName: 'Tenant Ltd',
+      footerAddress: 'Street 1, Warsaw',
+    };
+
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      configurationSet: 'together-other-tenant',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+
+    expect(await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-other-tenant',
+    }, baseDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+
+    const owned = await updateTenantSesMarketingSettings(ctx, {
+      ...baseInput,
+      configurationSet: 'together-tenant-1',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
+    }, baseDeps);
+    expect(owned).toMatchObject({
+      ok: true,
+      value: {
+        credentialsConfigured: true,
+        settings: {
+          configurationSet: 'together-tenant-1',
+          snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-tenant-1',
+        },
+      },
+    });
+  });
 });

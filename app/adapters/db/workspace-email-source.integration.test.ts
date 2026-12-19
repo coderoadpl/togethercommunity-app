@@ -1,0 +1,216 @@
+import { and, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { EMAIL_TRANSPORT_KEYS, organizationAuditEventSchema, tenantAuditEventSchema, type Identity } from '#core/domain/index.js';
+import type { Ctx, OrganizationCtx } from '#core/server/context.js';
+import type { WorkspaceEmailSourceChange } from '#core/server/ports.js';
+import { restoreWorkspaceEmailSource, switchOrganizationWorkspaceEmailSource, type WorkspaceEmailSourceDeps } from '#core/server/usecases/workspace-email-source.js';
+
+import { createEffectiveEmailTransport } from '../crypto/effective-email-transport.js';
+import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import { createEffectiveTenantConfigReader } from './organizations.js';
+import {
+  organizationAuditEvents,
+  organizationMembers,
+  organizationSecrets,
+  organizations,
+  tenantAdmins,
+  tenantAuditEvents,
+  tenantConfigSources,
+  tenants,
+  tenantSesSettings,
+} from './schema.js';
+import { createTestDatabase } from './test-database-name.js';
+import { createWorkspaceEmailSourceRepository } from './workspace-email-source.js';
+
+const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
+const at = '2026-12-18T12:00:00.000Z';
+const crypto = createSecretCrypto(Buffer.alloc(32, 31).toString('base64'));
+
+const SES_VALUES = { 'ses.accessKeyId': 'AKIAORGANIZATION', 'ses.secretAccessKey': 'organization-secret', 'ses.region': 'eu-central-1' } as const;
+
+describe('workspace e-mail source repository', () => {
+  let database: Awaited<ReturnType<typeof createTestDatabase>>;
+  let sequence = 0;
+
+  beforeAll(async () => {
+    database = await createTestDatabase('together_email_source_test', databaseUrl);
+  });
+
+  afterAll(async () => {
+    await database?.close();
+  });
+
+  const fixture = async (options: { status?: 'active' | 'suspended'; inherited?: boolean } = {}) => {
+    sequence += 1;
+    const organizationId = `org-mail-${sequence}`;
+    const tenantId = `studio-${sequence}`;
+    const owner = `${organizationId}-owner`;
+    const workspaceOwner = `${tenantId}-owner`;
+    await database.db.insert(organizations).values({ id: organizationId, slug: organizationId, name: `Organization ${sequence}`, status: options.status ?? 'active', maxWorkspaces: 5, createdAt: at, updatedAt: at });
+    await database.db.insert(organizationMembers).values({ id: `${organizationId}-member`, organizationId, userId: owner, role: 'owner', createdAt: at, createdByUserId: 'operator' });
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId, createdAt: at });
+    await database.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: workspaceOwner, role: 'owner' });
+    await database.db.insert(tenantSesSettings).values({
+      tenantId, fromAddress: 'hello@studio.example.test', fromName: 'Studio', identity: 'studio.example.test',
+      webhookToken: `${tenantId}-webhook-token-123456`, identityVerifiedAt: at, configurationSet: 'together-own-account',
+      snsTopicArn: 'arn:aws:sns:eu-central-1:123456789012:together-own-account', webhookVerifiedAt: at, trackingEnabled: true,
+      quotaRefreshedAt: at, inSandbox: false, broadcastsEnabled: true,
+    });
+    await database.db.insert(organizationSecrets).values(Object.entries(SES_VALUES).map(([key, value]) => ({
+      id: `${organizationId}-${key}`, organizationId, key, ...crypto.encrypt(value), maskedPreview: '***', updatedAt: at,
+    })));
+    if (options.inherited === true) {
+      await database.db.insert(tenantConfigSources).values({ tenantId, configGroup: 'email_transport', source: 'organization', updatedAt: at, updatedByUserId: owner });
+    }
+    let next = 0;
+    const deps: WorkspaceEmailSourceDeps = {
+      workspaceEmailSources: createWorkspaceEmailSourceRepository(database.db),
+      emailTransport: createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto),
+      secretCrypto: crypto,
+      clock: { nowIso: () => at },
+      ids: { nextId: () => `${tenantId}-event-${++next}` },
+    };
+    const octx: OrganizationCtx = {
+      identity: { userId: owner, email: `${owner}@example.test`, emailVerified: true },
+      membership: { organizationId, role: 'owner', organizationStatus: 'active' },
+    };
+    const identity: Identity = {
+      userId: workspaceOwner, email: `${workspaceOwner}@example.test`, name: 'Owner', emailVerified: true, image: null,
+      tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: tenantId, staffRole: 'owner', staffGrantSource: 'direct',
+      memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+    };
+    const ctx: Ctx = { identity };
+    return { organizationId, tenantId, owner, workspaceOwner, deps, octx, ctx };
+  };
+
+  const sourceOf = async (tenantId: string) => (await database.db.select().from(tenantConfigSources)
+    .where(and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, 'email_transport'))))[0]?.source ?? 'workspace';
+
+  const settingsOf = async (tenantId: string) => (await database.db.select().from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)))[0];
+
+  it('switches to the organization, resets the account-bound SES state and audits both sides', async () => {
+    const h = await fixture();
+    const result = await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps);
+    expect(result).toMatchObject({ ok: true, value: { changed: true, transport: {
+      source: 'organization', inheritedSesAvailable: true, credentialsConfigured: true, emailSendingConfigured: false,
+    } } });
+    expect(await sourceOf(h.tenantId)).toBe('organization');
+    expect(await settingsOf(h.tenantId)).toMatchObject({
+      fromName: 'Studio', fromAddress: 'hello@studio.example.test', identity: 'studio.example.test',
+      identityVerifiedAt: null, configurationSet: null, snsTopicArn: null, webhookVerifiedAt: null,
+      trackingEnabled: false, quotaRefreshedAt: null, inSandbox: true, broadcastsEnabled: false,
+    });
+    const bundle = await h.deps.emailTransport.read(h.tenantId);
+    for (const key of EMAIL_TRANSPORT_KEYS.filter((key) => key.startsWith('ses.'))) expect(bundle.secrets[key]).toBeDefined();
+    const organizationAudit = (await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.subjectTenantId, h.tenantId)))
+      .map((row) => organizationAuditEventSchema.parse(row));
+    expect(organizationAudit).toEqual([expect.objectContaining({
+      kind: 'config_source.changed', actorUserId: h.owner, data: { group: 'email_transport', from: 'workspace', to: 'organization' }, at,
+    })]);
+    const tenantAudit = (await database.db.select().from(tenantAuditEvents).where(eq(tenantAuditEvents.tenantId, h.tenantId)))
+      .map((row) => tenantAuditEventSchema.parse({ ...row, subjectLabel: null }));
+    expect(tenantAudit).toEqual([expect.objectContaining({ kind: 'config_source.changed', reason: 'email_transport:workspace->organization' })]);
+  });
+
+  it('lets a direct workspace owner restore the workspace source', async () => {
+    const h = await fixture({ inherited: true });
+    expect(await restoreWorkspaceEmailSource(h.ctx, { source: 'workspace' }, h.deps)).toMatchObject({ ok: true, value: { changed: true, transport: { source: 'workspace' } } });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+    expect((await settingsOf(h.tenantId))?.identityVerifiedAt).toBeNull();
+    expect(await restoreWorkspaceEmailSource(h.ctx, { source: 'workspace' }, h.deps)).toMatchObject({ ok: true, value: { changed: false } });
+  });
+
+  it('fails closed for a suspended organization and keeps the workspace source', async () => {
+    const h = await fixture({ status: 'suspended' });
+    expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+  });
+
+  it('refuses the switch when incomplete organization credentials leave no usable transport', async () => {
+    const h = await fixture();
+    await database.db.delete(organizationSecrets).where(and(eq(organizationSecrets.organizationId, h.organizationId), eq(organizationSecrets.key, 'ses.region')));
+    expect(await switchOrganizationWorkspaceEmailSource(h.octx, { organizationId: h.organizationId, tenantId: h.tenantId, source: 'organization' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_email_unconfigured' } } });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+  });
+
+  const change = (h: Awaited<ReturnType<typeof fixture>>, overrides: Partial<WorkspaceEmailSourceChange> = {}): WorkspaceEmailSourceChange => ({
+    organizationId: h.organizationId, source: 'organization', expectedSource: 'workspace',
+    actor: { side: 'organization', userId: h.owner }, expectedOrganizationSecrets: {},
+    expectedSender: { fromName: 'Studio', fromAddress: 'hello@studio.example.test', identity: 'studio.example.test' },
+    organizationAudit: { id: `${h.tenantId}-manual-org`, kind: 'config_source.changed', actorUserId: h.owner, actorEmail: 'owner@example.test', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, at },
+    tenantAudit: { id: `${h.tenantId}-manual-tenant`, kind: 'config_source.changed', actorUserId: h.owner, actorEmail: 'owner@example.test', subjectMemberId: null, at },
+    ...overrides,
+  });
+
+  it('re-checks the organization credentials and sender inside the transaction', async () => {
+    const h = await fixture();
+    const repository = createWorkspaceEmailSourceRepository(database.db);
+    const snapshot = await repository.read(h.tenantId);
+    expect(await repository.change(h.tenantId, change(h))).toEqual({ status: 'configuration_changed' });
+    expect(await repository.change(h.tenantId, change(h, {
+      expectedOrganizationSecrets: snapshot.organizationSecrets,
+      expectedSender: { fromName: 'Studio', fromAddress: 'other@studio.example.test', identity: 'studio.example.test' },
+    }))).toEqual({ status: 'configuration_changed' });
+    expect(await repository.change(h.tenantId, change(h, { expectedSource: 'organization', expectedOrganizationSecrets: snapshot.organizationSecrets }))).toEqual({ status: 'configuration_changed' });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+    expect(await repository.change(h.tenantId, change(h, { expectedOrganizationSecrets: snapshot.organizationSecrets }))).toEqual({ status: 'changed' });
+    expect(await sourceOf(h.tenantId)).toBe('organization');
+  });
+
+  it('requires organization ownership and the link to the named organization', async () => {
+    const h = await fixture();
+    const repository = createWorkspaceEmailSourceRepository(database.db);
+    const snapshot = await repository.read(h.tenantId);
+    expect(await repository.change(h.tenantId, change(h, { actor: { side: 'organization', userId: 'someone-else' }, expectedOrganizationSecrets: snapshot.organizationSecrets })))
+      .toEqual({ status: 'organization_owner_required' });
+    expect(await repository.change(h.tenantId, change(h, { organizationId: 'org-elsewhere', expectedOrganizationSecrets: snapshot.organizationSecrets })))
+      .toEqual({ status: 'not_in_organization' });
+    expect(await repository.change(h.tenantId, change(h, { source: 'workspace', expectedSource: 'organization', actor: { side: 'workspace', userId: h.workspaceOwner } })))
+      .toEqual({ status: 'unchanged' });
+    expect(await sourceOf(h.tenantId)).toBe('workspace');
+  });
+
+  it('refuses a workspace-side restore by anyone without a direct owner grant', async () => {
+    const h = await fixture({ inherited: true });
+    const repository = createWorkspaceEmailSourceRepository(database.db);
+    expect(await repository.change(h.tenantId, change(h, { source: 'workspace', expectedSource: 'organization', actor: { side: 'workspace', userId: h.owner } })))
+      .toEqual({ status: 'workspace_owner_required' });
+    expect(await sourceOf(h.tenantId)).toBe('organization');
+  });
+
+  it('reads sender identities claimed by other inheriting workspaces into the snapshot', async () => {
+    const h = await fixture({ inherited: true });
+    const sibling = `${h.tenantId}-sibling`;
+    await database.db.insert(tenants).values({ id: sibling, slug: sibling, name: sibling, organizationId: h.organizationId, createdAt: at });
+    expect((await createWorkspaceEmailSourceRepository(database.db).read(sibling)).claimedSenderIdentities).toEqual(['studio.example.test']);
+    expect((await createWorkspaceEmailSourceRepository(database.db).readInOrganization(sibling, 'org-elsewhere'))).toBeNull();
+  });
+
+  it('returns unchanged when a standalone workspace direct owner restores workspace source', async () => {
+    sequence += 1;
+    const tenantId = `solo-mail-${sequence}`;
+    const owner = `${tenantId}-owner`;
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, createdAt: at });
+    await database.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: owner, role: 'owner' });
+    let next = 0;
+    const deps: WorkspaceEmailSourceDeps = {
+      workspaceEmailSources: createWorkspaceEmailSourceRepository(database.db),
+      emailTransport: createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto),
+      secretCrypto: crypto,
+      clock: { nowIso: () => at },
+      ids: { nextId: () => `${tenantId}-event-${++next}` },
+    };
+    const ctx: Ctx = {
+      identity: {
+        userId: owner, email: `${owner}@example.test`, name: 'Owner', emailVerified: true, image: null,
+        tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: tenantId, staffRole: 'owner', staffGrantSource: 'direct',
+        memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+      },
+    };
+    expect(await restoreWorkspaceEmailSource(ctx, { source: 'workspace' }, deps))
+      .toMatchObject({ ok: true, value: { changed: false, transport: { source: 'workspace' } } });
+  });
+});

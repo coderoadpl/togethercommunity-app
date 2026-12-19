@@ -7,20 +7,22 @@ import { createSecretCrypto } from './secret-crypto.js';
 const crypto = createSecretCrypto(Buffer.alloc(32, 7).toString('base64'));
 const snapshot = (source: EmailTransportSnapshot['source']): EmailTransportSnapshot => ({
   source, settings: null, secrets: Object.fromEntries(EMAIL_TRANSPORT_KEYS.map((key) => [key, crypto.encrypt(`selected:${key}`)])),
+  claimedSenderIdentities: [],
 });
 
 describe('effective email transport', () => {
-  it('reads one snapshot and decrypts only the selected organization SMTP and Resend envelopes', async () => {
-    const readEmailTransport = vi.fn(async () => snapshot('organization'));
+  it('reads one snapshot and decrypts every selected organization envelope, including SES', async () => {
+    const readEmailTransport = vi.fn(async () => ({ ...snapshot('organization'), claimedSenderIdentities: ['example.test'] }));
     const decrypt = vi.fn(crypto.decrypt);
     const transport = createEffectiveEmailTransport({ readEmailTransport }, { ...crypto, decrypt });
     const bundle = await transport.read('workspace-1');
     expect(readEmailTransport).toHaveBeenCalledExactlyOnceWith('workspace-1');
-    expect(decrypt).toHaveBeenCalledTimes(6);
-    expect(bundle.secrets['ses.accessKeyId']).toBeUndefined();
+    expect(decrypt).toHaveBeenCalledTimes(EMAIL_TRANSPORT_KEYS.length);
+    expect(emailTransportSecret(bundle, 'ses.accessKeyId')).toEqual(ok('selected:ses.accessKeyId'));
     expect(emailTransportSecret(bundle, 'smtp.password')).toEqual(ok('selected:smtp.password'));
     expect(emailTransportSecret(bundle, 'resend.apiKey')).toEqual(ok('selected:resend.apiKey'));
-    expect(await transport.status('workspace-1')).toMatchObject({ inheritedSesAvailable: false, credentialsConfigured: false });
+    expect(bundle.claimedSenderIdentities).toEqual(['example.test']);
+    expect(await transport.status('workspace-1')).toMatchObject({ inheritedSesAvailable: true, credentialsConfigured: false });
   });
 
   it('preserves local results and per-key decryption errors without falling back', async () => {

@@ -1,0 +1,244 @@
+import { describe, expect, it } from 'vitest';
+
+import { emailTransportSesCredentials, emailTransportStatus, ok, tenantSesSettingsSchema, type EmailTransportBundle, type Identity, type TenantSesSettings } from '#core/domain/index.js';
+
+import type { Ctx, OrganizationCtx } from '../context.js';
+import type {
+  SesOnboardingControlPlane,
+  StoredSecretEnvelope,
+  TenantSesSettingsRepository,
+  WorkspaceEmailSourceChange,
+  WorkspaceEmailSourceRepository,
+  WorkspaceEmailSourceSnapshot,
+} from '../ports.js';
+import {
+  getWorkspaceEmailSource,
+  restoreWorkspaceEmailSource,
+  switchOrganizationWorkspaceEmailSource,
+  type WorkspaceEmailSourceDeps,
+} from './workspace-email-source.js';
+
+const at = '2026-12-18T12:00:00.000Z';
+const sealed = (value: string): StoredSecretEnvelope => ({ ciphertext: `sealed:${value}`, iv: 'iv', authTag: 'tag' });
+const secretCrypto: WorkspaceEmailSourceDeps['secretCrypto'] = {
+  decrypt: (input) => input.ciphertext.startsWith('sealed:')
+    ? ok(input.ciphertext.slice('sealed:'.length))
+    : { ok: false, error: { code: 'internal', message: 'unreadable' } },
+};
+
+const sender: TenantSesSettings = tenantSesSettingsSchema.parse({
+  tenantId: 'workspace-1', fromName: 'Studio', fromAddress: 'hello@studio.example.test', identity: 'studio.example.test',
+  webhookToken: 'studio-webhook-token-1234567', identityVerifiedAt: null, identityCheckedAt: null, identityCheckError: null,
+  configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null, snsSubscriptionConfirmedAt: null, trackingEnabled: false,
+  autoPauseOnCritical: false, quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true,
+  webhookVerifiedAt: null, footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
+});
+
+const organizationSes = {
+  'ses.accessKeyId': sealed('AKIAORGANIZATION'),
+  'ses.secretAccessKey': sealed('organization-secret'),
+  'ses.region': sealed('eu-central-1'),
+};
+
+const harness = (snapshot: Partial<WorkspaceEmailSourceSnapshot> = {}, identityVerified = true) => {
+  const events: string[] = [];
+  const changes: WorkspaceEmailSourceChange[] = [];
+  const state: WorkspaceEmailSourceSnapshot = {
+    organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: false },
+    source: 'workspace',
+    settings: sender,
+    organizationSecrets: organizationSes,
+    claimedSenderIdentities: [],
+    ...snapshot,
+  };
+  let stored: TenantSesSettings | null = state.settings;
+  let source = state.source;
+  const repository: WorkspaceEmailSourceRepository = {
+    read: async (tenantId) => { events.push(`read:${tenantId}`); return state; },
+    readInOrganization: async (tenantId, organizationId) => {
+      events.push(`read:${tenantId}:${organizationId}`);
+      return state.organization?.id === organizationId ? state : null;
+    },
+    change: async (tenantId, input) => {
+      events.push(`change:${tenantId}`);
+      changes.push(input);
+      if (source === input.source) return { status: 'unchanged' };
+      source = input.source;
+      stored = stored === null ? null : { ...stored, identityVerifiedAt: null };
+      return { status: 'changed' };
+    },
+  };
+  const bundle = (): EmailTransportBundle => {
+    const secrets: EmailTransportBundle['secrets'] = source === 'organization'
+      ? Object.fromEntries(Object.entries(state.organizationSecrets).map(([key, envelope]) => [key, secretCrypto.decrypt(envelope)]))
+      : {};
+    return { source, settings: stored, secrets, claimedSenderIdentities: state.claimedSenderIdentities };
+  };
+  const settings: TenantSesSettingsRepository = {
+    findByTenant: async () => stored,
+    findByWebhookToken: async () => null,
+    upsert: async (_tenantId, next) => { events.push(`settings:${next.identityVerifiedAt ?? 'unverified'}`); stored = next; return next; },
+  };
+  const readIdentity: SesOnboardingControlPlane['readIdentity'] = async (credentials, identity) => {
+    events.push(`identity:${credentials.accessKeyId}:${identity}`);
+    return ok({ verified: identityVerified, dkimVerified: identityVerified, records: [] });
+  };
+  let next = 0;
+  const deps: WorkspaceEmailSourceDeps = {
+    workspaceEmailSources: repository,
+    emailTransport: {
+      read: async () => bundle(),
+      status: async () => emailTransportStatus(bundle()),
+    },
+    secretCrypto,
+    clock: { nowIso: () => at },
+    ids: { nextId: () => `id-${++next}` },
+    sesIdentity: {
+      settings,
+      credentials: { resolve: async (_tenantId, current) => emailTransportSesCredentials(current ?? bundle()) },
+      controlPlane: { readIdentity },
+    },
+  };
+  return { deps, events, changes, state, stored: () => stored };
+};
+
+const octx = (role: 'owner' | 'admin' = 'owner', organizationStatus: 'active' | 'suspended' = 'active', organizationId = 'org-1'): OrganizationCtx => ({
+  identity: { userId: 'org-owner', email: 'org-owner@example.test', emailVerified: true },
+  membership: { organizationId, role, organizationStatus },
+});
+
+const identity = (overrides: Partial<Identity> = {}): Identity => ({
+  userId: 'workspace-owner', email: 'workspace-owner@example.test', name: 'Owner', emailVerified: true, image: null,
+  tenantAccess: 'staff', tenantId: 'workspace-1', tenantSlug: 'studio', tenantName: 'Studio', staffRole: 'owner', staffGrantSource: 'direct',
+  memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+  ...overrides,
+});
+
+const switchInput = (source: 'organization' | 'workspace' = 'organization') => ({ organizationId: 'org-1', tenantId: 'workspace-1', source });
+
+describe('organization-side e-mail source switch', () => {
+  it.each<[string, OrganizationCtx, string]>([
+    ['an admin', octx('admin'), 'forbidden'],
+    ['an owner of another organization', octx('owner', 'active', 'org-2'), 'not_found'],
+    ['an owner while the organization is suspended', octx('owner', 'suspended'), 'forbidden'],
+    ['a non-member', { ...octx(), membership: null }, 'not_found'],
+  ])('refuses %s before any read', async (_name, context, code) => {
+    const h = harness();
+    expect(await switchOrganizationWorkspaceEmailSource(context, switchInput(), h.deps)).toMatchObject({ ok: false, error: { code } });
+    expect(h.events).toEqual([]);
+  });
+
+  it('answers not found for a workspace outside the organization', async () => {
+    const h = harness({ organization: null });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(h.events).toEqual(['read:workspace-1:org-1']);
+  });
+
+  it('switches to inherited SES and re-verifies the workspace sender with the organization credentials', async () => {
+    const h = harness();
+    const result = await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps);
+    expect(result).toEqual(ok({ changed: true, transport: {
+      source: 'organization', inheritedSesAvailable: true, credentialsConfigured: true,
+      smtpConfigured: false, resendConfigured: false, emailSendingConfigured: true,
+    } }));
+    expect(h.events).toEqual(['read:workspace-1:org-1', 'change:workspace-1', 'identity:AKIAORGANIZATION:studio.example.test', `settings:${at}`]);
+    expect(h.changes[0]).toMatchObject({
+      organizationId: 'org-1', source: 'organization', expectedSource: 'workspace',
+      actor: { side: 'organization', userId: 'org-owner' }, expectedOrganizationSecrets: organizationSes,
+      expectedSender: { fromName: 'Studio', fromAddress: 'hello@studio.example.test', identity: 'studio.example.test' },
+      organizationAudit: { kind: 'config_source.changed', subjectTenantId: 'workspace-1', actorEmail: 'org-owner@example.test', at },
+      tenantAudit: { kind: 'config_source.changed', actorEmail: 'org-owner@example.test', at },
+    });
+  });
+
+  it('keeps SES sending disabled until the sender is verified in the organization account', async () => {
+    const h = harness({}, false);
+    const result = await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps);
+    expect(result).toMatchObject({ ok: true, value: { changed: true, transport: { credentialsConfigured: true, emailSendingConfigured: false } } });
+    expect(h.stored()?.identityVerifiedAt).toBeNull();
+  });
+
+  it('refuses a sender identity another workspace of the organization already verified', async () => {
+    const h = harness({ claimedSenderIdentities: ['studio.example.test'] });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'organization_email_unconfigured' } } });
+    expect(h.changes).toEqual([]);
+  });
+
+  it.each<[string, Partial<WorkspaceEmailSourceSnapshot>, string, string | undefined]>([
+    ['a suspended organization', { organization: { id: 'org-1', slug: 'holding', name: 'Holding', suspended: true } }, 'forbidden', undefined],
+    ['missing sender settings', { settings: null }, 'conflict', 'sender_settings_required'],
+    ['a blank sender name', { settings: { ...sender, fromName: ' ' } }, 'conflict', 'sender_settings_required'],
+    ['incomplete organization SES keys', { organizationSecrets: { 'ses.accessKeyId': sealed('AKIAORGANIZATION'), 'ses.region': sealed('eu-central-1') } }, 'conflict', 'organization_email_unconfigured'],
+    ['unreadable organization SES keys', { organizationSecrets: { ...organizationSes, 'ses.secretAccessKey': { ciphertext: 'broken', iv: 'iv', authTag: 'tag' } } }, 'conflict', 'organization_email_unconfigured'],
+    ['a sender outside the verified identity', { settings: { ...sender, fromAddress: 'hello@other.example.test' } }, 'conflict', 'organization_email_unconfigured'],
+    ['an organization without any transport', { organizationSecrets: {} }, 'conflict', 'organization_email_unconfigured'],
+  ])('fails closed for %s before the transaction', async (_name, snapshot, code, reason) => {
+    const h = harness(snapshot);
+    const result = await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps);
+    expect(result).toMatchObject({ ok: false, error: { code, ...(reason === undefined ? {} : { details: { reason } }) } });
+    expect(h.changes).toEqual([]);
+  });
+
+  it('accepts organization SMTP for a workspace whose sender is not an SES identity', async () => {
+    const h = harness({
+      settings: { ...sender, fromAddress: 'hello@other.example.test' },
+      organizationSecrets: {
+        'smtp.host': sealed('relay.example.test'), 'smtp.port': sealed('587'), 'smtp.user': sealed('relay'),
+        'smtp.password': sealed('relay-password'), 'smtp.secure': sealed('false'),
+      },
+    });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps))
+      .toMatchObject({ ok: true, value: { changed: true, transport: { smtpConfigured: true, credentialsConfigured: false, emailSendingConfigured: true } } });
+  });
+
+  it('confirms a source already in force without validating the organization again', async () => {
+    const h = harness({ source: 'organization', organizationSecrets: {} });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps)).toMatchObject({ ok: true, value: { changed: false } });
+    expect(h.events).toEqual(['read:workspace-1:org-1', 'change:workspace-1']);
+  });
+
+  it('switches an inheriting workspace back to its own configuration', async () => {
+    const h = harness({ source: 'organization' });
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput('workspace'), h.deps))
+      .toMatchObject({ ok: true, value: { changed: true, transport: { source: 'workspace' } } });
+    expect(h.changes[0]).toMatchObject({ source: 'workspace', expectedSource: 'organization' });
+  });
+
+  it.each<[string, Awaited<ReturnType<WorkspaceEmailSourceRepository['change']>>, string]>([
+    ['a changed configuration', { status: 'configuration_changed' }, 'conflict'],
+    ['a lost ownership', { status: 'organization_owner_required' }, 'forbidden'],
+    ['a suspension inside the transaction', { status: 'organization_suspended' }, 'forbidden'],
+    ['an unlinked workspace', { status: 'not_in_organization' }, 'not_found'],
+  ])('maps %s from the transaction', async (_name, outcome, code) => {
+    const h = harness();
+    h.deps.workspaceEmailSources = { ...h.deps.workspaceEmailSources, change: async () => outcome };
+    expect(await switchOrganizationWorkspaceEmailSource(octx(), switchInput(), h.deps)).toMatchObject({ ok: false, error: { code } });
+  });
+});
+
+describe('workspace-side e-mail source restore', () => {
+  const ctx = (overrides: Partial<Identity> = {}): Ctx => ({ identity: identity(overrides) });
+
+  it('lets a direct owner take the e-mail transport back', async () => {
+    const h = harness({ source: 'organization' });
+    expect(await restoreWorkspaceEmailSource(ctx(), { source: 'workspace' }, h.deps)).toMatchObject({ ok: true, value: { changed: true } });
+    expect(h.changes[0]).toMatchObject({ source: 'workspace', actor: { side: 'workspace', userId: 'workspace-owner' } });
+  });
+
+  it.each<[string, Partial<Identity>]>([
+    ['an owner derived from the organization', { staffGrantSource: 'organization' }],
+    ['an admin', { staffRole: 'admin' }],
+  ])('refuses %s', async (_name, overrides) => {
+    const h = harness({ source: 'organization' });
+    expect(await restoreWorkspaceEmailSource(ctx(overrides), { source: 'workspace' }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(h.events).toEqual([]);
+  });
+
+  it('shows the organization and the transport in force to staff with secret access', async () => {
+    const h = harness({ source: 'organization' });
+    expect(await getWorkspaceEmailSource(ctx({ staffRole: 'admin' }), h.deps)).toMatchObject({
+      ok: true, value: { organization: { slug: 'holding', name: 'Holding' }, transport: { source: 'organization', inheritedSesAvailable: true } },
+    });
+  });
+});

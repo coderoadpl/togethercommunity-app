@@ -1,6 +1,7 @@
-import { and, asc, count, desc, eq, inArray, isNull, isNotNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, isNotNull, sql } from 'drizzle-orm';
 
 import {
+  claimedSenderIdentitiesSchema,
   ORGANIZATION_SECRET_GROUP,
   EMAIL_TRANSPORT_KEYS,
   organizationAuditEventSchema,
@@ -195,6 +196,17 @@ export const createTenantConfigSourceRepository = (db: Db): TenantConfigSourceRe
 const sourceRow = (tenantId: string, group: ConfigGroup) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, group));
 
+export const claimedSenderIdentitiesOf = (value: unknown): string[] => claimedSenderIdentitiesSchema.parse(value ?? []);
+
+export const siblingSenderIdentities = sql<unknown>`coalesce((
+  select array_agg(sibling_settings.identity order by sibling_settings.identity)
+  from tenant_ses_settings sibling_settings
+  join tenants sibling on sibling.id = sibling_settings.tenant_id
+  join tenant_config_sources sibling_source on sibling_source.tenant_id = sibling.id and sibling_source.config_group = 'email_transport'
+  where sibling.organization_id = ${tenants.organizationId} and sibling.id <> ${tenants.id}
+    and sibling_settings.identity_verified_at is not null
+), '{}'::text[])`;
+
 export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfigReader => ({
   readEmailTransport: async (tenantId) => {
     const rows = await db.select({
@@ -202,11 +214,14 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       settings: tenantSesSettings,
       workspace: tenantSecrets,
       organization: organizationSecrets,
+      claimedSenderIdentities: siblingSenderIdentities,
     }).from(tenants)
       .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'email_transport')))
       .leftJoin(tenantSesSettings, eq(tenantSesSettings.tenantId, tenants.id))
+      .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
       .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, EMAIL_TRANSPORT_KEYS)))
-      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, EMAIL_TRANSPORT_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizations.status, 'active'),
+        eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, EMAIL_TRANSPORT_KEYS)))
       .where(eq(tenants.id, tenantId));
     const source = rows[0]?.source ?? 'workspace';
     const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readEmailTransport']>>['secrets'] = {};
@@ -214,11 +229,16 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       const secret = source === 'organization' ? row.organization : row.workspace;
       if (secret === null) continue;
       const key = EMAIL_TRANSPORT_KEYS.find((key) => key === secret.key);
-      if (key === undefined || (source === 'organization' && key.startsWith('ses.'))) continue;
+      if (key === undefined) continue;
       secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag };
     }
     const settings = rows[0]?.settings;
-    return { source, secrets, settings: settings == null ? null : parseSesSettings(settings) };
+    return {
+      source,
+      secrets,
+      settings: settings == null ? null : parseSesSettings(settings),
+      claimedSenderIdentities: source === 'organization' ? claimedSenderIdentitiesOf(rows[0]?.claimedSenderIdentities) : [],
+    };
   },
   findInheritedSecret: async (tenantId, key) => {
     const rows = await db.select({ secret: organizationSecrets }).from(tenantConfigSources)

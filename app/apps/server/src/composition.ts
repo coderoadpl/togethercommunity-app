@@ -19,6 +19,7 @@ import {
 import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
+import { createWorkspaceEmailSourceRepository } from '#adapters/db/workspace-email-source.js';
 import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
 import type {
   OrganizationAuditRepository,
@@ -28,6 +29,7 @@ import type {
   OrganizationStripeRepository,
   OrganizationStripeWebhookReader,
   OrganizationWorkspaceRepository,
+  WorkspaceEmailSourceRepository,
   WorkspacePaymentSourceRepository,
   PaymentSourceReader,
   TenantConfigSourceRepository,
@@ -665,6 +667,7 @@ export interface AppDeps extends SignInClientDeps {
   organizationStripeWebhook: OrganizationStripeWebhookReader;
   stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
+  workspaceEmailSources: WorkspaceEmailSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
@@ -1889,6 +1892,7 @@ export const createDeps = (
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
+    workspaceEmailSources: createWorkspaceEmailSourceRepository(db),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),

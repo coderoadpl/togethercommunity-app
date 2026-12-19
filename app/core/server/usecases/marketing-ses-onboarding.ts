@@ -3,6 +3,8 @@ import {
   normalizeSesWebhookEndpoint,
   notFound,
   ok,
+  sesIdentitiesOverlap,
+  sesTenantResourceName,
   tenantSesBroadcastsReady,
   transactionalSesConfigurationSetName,
   TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
@@ -76,8 +78,6 @@ const onboardingContext = async (ctx: Ctx, deps: SesOnboardingDeps) => {
   });
 };
 
-const resourceName = (tenantId: string): string =>
-  `together-${tenantId.replaceAll(/[^a-zA-Z0-9_-]/g, '-')}`.slice(0, 64);
 
 const store = async (
   deps: Pick<SesOnboardingDeps, 'settings'>,
@@ -255,7 +255,7 @@ export const provisionSesInfrastructure = async (
   if (!tenantId.ok) return tenantId;
   const context = await onboardingContext(ctx, deps);
   if (!context.ok) return context;
-  const name = resourceName(context.value.tenantId);
+  const name = sesTenantResourceName(context.value.tenantId);
   let current = context.value.settings;
   const configurationSet = await deps.controlPlane.ensureConfigurationSet(context.value.credentials, current.configurationSet ?? name);
   if (!configurationSet.ok) return configurationSet;
@@ -456,7 +456,7 @@ export const pollSesOnboarding = async (
 const readIdentityStatus = async (
   tenantId: string,
   settings: TenantSesSettings,
-  deps: Pick<SesOnboardingDeps, 'clock' | 'controlPlane' | 'credentials'>,
+  deps: Pick<SesOnboardingDeps, 'clock' | 'credentials'> & { controlPlane: Pick<SesOnboardingControlPlane, 'readIdentity'> },
   bundle?: EmailTransportBundle,
 ): Promise<{ patch: Partial<TenantSesSettings>; checkedWith: SesMarketingCredentials | null }> => {
   const identityCheckedAt = deps.clock.nowIso();
@@ -483,7 +483,7 @@ const readIdentityStatus = async (
 export const refreshTenantSesIdentityStatus = async (
   tenantId: string,
   settings: TenantSesSettings,
-  deps: Pick<SesOnboardingDeps, 'clock' | 'controlPlane' | 'credentials' | 'settings' | 'webhookBaseUrl'>,
+  deps: Pick<SesOnboardingDeps, 'clock' | 'credentials' | 'settings'> & { controlPlane: Pick<SesOnboardingControlPlane, 'readIdentity'> },
   bundle?: EmailTransportBundle,
 ): Promise<TenantSesSettings> =>
   store(deps, tenantId, settings, (await readIdentityStatus(tenantId, settings, deps, bundle)).patch);
@@ -561,9 +561,13 @@ export const listSesIdentities = async (
 ): Promise<Result<SesAccountIdentities, AppError>> => {
   const tenantId = authorizeRequiredTenant(ctx, 'marketing:ses:write');
   if (!tenantId.ok) return tenantId;
-  const credentials = await deps.credentials.resolve(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const credentials = await deps.credentials.resolve(tenantId.value, bundle);
   if (!credentials.ok) return credentials;
-  return deps.controlPlane.listIdentities(credentials.value);
+  const listed = await deps.controlPlane.listIdentities(credentials.value);
+  if (!listed.ok || bundle.source === 'workspace') return listed;
+  const own = bundle.settings?.identity ?? '';
+  return ok({ ...listed.value, identities: listed.value.identities.filter((entry) => sesIdentitiesOverlap(entry.identity, own)) });
 };
 
 export const refreshSesIdentity = async (

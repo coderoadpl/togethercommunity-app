@@ -6,6 +6,7 @@ import {
   CONFIG_GROUPS,
   EMAIL_TRANSPORT_KEYS,
   emailTransportSecret,
+  emailTransportSesCredentials,
   err,
   notFound,
   ok,
@@ -145,15 +146,46 @@ describe('effective tenant secret resolver over the database', () => {
     for (const key of EMAIL_TRANSPORT_KEYS) expect(emailTransportSecret(bundle, key)).toEqual(await legacy.resolve(tenantId, key));
   });
 
-  it('yields organization SMTP and Resend but no inherited SES or dormant workspace keys', async () => {
+  it('yields every organization e-mail key, including SES, but no dormant workspace keys', async () => {
     const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
     const bundle = await transport.read('akademia');
     expect(bundle.source).toBe('organization');
-    for (const key of EMAIL_TRANSPORT_KEYS) {
-      if (key.startsWith('ses.')) expect(bundle.secrets[key]).toBeUndefined();
-      else expect(emailTransportSecret(bundle, key)).toEqual(ok(plaintext('org-full', key)));
-    }
-    expect(await transport.status('akademia')).toMatchObject({ source: 'organization', inheritedSesAvailable: false, credentialsConfigured: false });
+    for (const key of EMAIL_TRANSPORT_KEYS) expect(emailTransportSecret(bundle, key)).toEqual(ok(plaintext('org-full', key)));
+    expect(await transport.status('akademia')).toMatchObject({ source: 'organization', inheritedSesAvailable: true, credentialsConfigured: false });
+  });
+
+  it('withholds every organization key while the organization is suspended', async () => {
+    await database.db.insert(organizations).values({ id: 'org-held', slug: 'holding-held', name: 'Holding held', status: 'suspended', createdAt: at, updatedAt: at });
+    await database.db.insert(tenants).values({ id: 'held-mail', slug: 'held-mail', name: 'Held mail', createdAt: at, organizationId: 'org-held' });
+    await database.db.insert(organizationSecrets).values(organizationSecretRows('org-held', EMAIL_TRANSPORT_KEYS));
+    await database.db.insert(tenantSecrets).values(tenantSecretRows('held-mail', EMAIL_TRANSPORT_KEYS));
+    await database.db.insert(tenantConfigSources).values(sourceRows('held-mail', ['email_transport']));
+    const transport = createEffectiveEmailTransport(createEffectiveTenantConfigReader(database.db), crypto);
+    expect(await transport.read('held-mail')).toEqual({ source: 'organization', settings: null, secrets: {}, claimedSenderIdentities: [] });
+    expect(await transport.status('held-mail')).toMatchObject({ inheritedSesAvailable: false, smtpConfigured: false, emailSendingConfigured: false });
+  });
+
+  it('reports sender identities verified by other inheriting workspaces of the organization', async () => {
+    await database.db.insert(organizations).values({ id: 'org-shared', slug: 'holding-shared', name: 'Holding shared', createdAt: at, updatedAt: at });
+    await database.db.insert(tenants).values([
+      { id: 'shared-first', slug: 'shared-first', name: 'Shared first', createdAt: at, organizationId: 'org-shared' },
+      { id: 'shared-second', slug: 'shared-second', name: 'Shared second', createdAt: at, organizationId: 'org-shared' },
+      { id: 'shared-own', slug: 'shared-own', name: 'Shared own', createdAt: at, organizationId: 'org-shared' },
+    ]);
+    await database.db.insert(tenantSesSettings).values([
+      { tenantId: 'shared-first', fromAddress: 'news@studio.example.test', fromName: 'First', identity: 'studio.example.test', webhookToken: 'shared-first-webhook-token-1', identityVerifiedAt: at },
+      { tenantId: 'shared-second', fromAddress: 'news@studio.example.test', fromName: 'Second', identity: 'studio.example.test', webhookToken: 'shared-second-webhook-token' },
+      { tenantId: 'shared-own', fromAddress: 'news@acme.example.test', fromName: 'Own', identity: 'acme.example.test', webhookToken: 'shared-own-webhook-token-12', identityVerifiedAt: at },
+    ]);
+    await database.db.insert(organizationSecrets).values(organizationSecretRows('org-shared', EMAIL_TRANSPORT_KEYS));
+    await database.db.insert(tenantConfigSources).values([...sourceRows('shared-first', ['email_transport']), ...sourceRows('shared-second', ['email_transport'])]);
+    const reader = createEffectiveTenantConfigReader(database.db);
+    expect((await reader.readEmailTransport('shared-second')).claimedSenderIdentities).toEqual(['studio.example.test']);
+    expect((await reader.readEmailTransport('shared-first')).claimedSenderIdentities).toEqual([]);
+    expect((await reader.readEmailTransport('shared-own')).claimedSenderIdentities).toEqual([]);
+    const second = await createEffectiveEmailTransport(reader, crypto).read('shared-second');
+    expect(emailTransportSesCredentials(second)).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
+    expect(emailTransportSesCredentials(await createEffectiveEmailTransport(reader, crypto).read('shared-first')).ok).toBe(true);
   });
 
   it('executes one statement for source, selected keys and local sender settings', async () => {
@@ -183,7 +215,7 @@ describe('effective tenant secret resolver over the database', () => {
     expect(partial.source).toBe('organization');
     expect(emailTransportSecret(partial, 'smtp.host')).toEqual(ok('org-partial:smtp.host'));
     expect(emailTransportSecret(partial, 'smtp.password')).toMatchObject({ ok: false, error: { code: 'not_found' } });
-    expect(await transport.read('orphan-mail')).toEqual({ source: 'organization', settings: null, secrets: {} });
+    expect(await transport.read('orphan-mail')).toEqual({ source: 'organization', settings: null, secrets: {}, claimedSenderIdentities: [] });
   });
 
   it('never pairs a workspace host with an organization password during concurrent source changes', async () => {

@@ -6,6 +6,7 @@ import {
   emailLayoutSchema,
   err,
   emailTransportStatus,
+  sesTenantResourcesOwned,
   notFound,
   ok,
   requiresConsentVersionBump,
@@ -320,7 +321,6 @@ const checkSesIdentityAfterSave = async (
       credentials: sesOnboarding.credentials,
       controlPlane: sesOnboarding.controlPlane,
       clock: deps.clock,
-      webhookBaseUrl: deps.webhookBaseUrl,
     }, { ...bundle, settings });
   } catch {
     return settings;
@@ -413,8 +413,10 @@ export const updateTenantSesMarketingSettings = async (
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
+  if (bundle.source === 'organization' && !sesTenantResourcesOwned(tenantId.value, input)) {
+    return err(validation('With the organization e-mail source, the SES configuration set and topic must be the ones created for this workspace'));
+  }
   const current = bundle.settings;
-  const hasCredentials = emailTransportStatus(bundle).credentialsConfigured;
   const settings: TenantSesSettings = {
     tenantId: tenantId.value,
     fromAddress: input.fromAddress,
@@ -449,6 +451,7 @@ export const updateTenantSesMarketingSettings = async (
     reputationAlertStatus: current?.reputationAlertStatus ?? null,
     reputationAlertedAt: current?.reputationAlertedAt ?? null,
   };
+  const hasCredentials = emailTransportStatus({ ...bundle, settings }).credentialsConfigured;
   settings.broadcastsEnabled = broadcastsEnabled(settings, hasCredentials);
   const stored = await checkSesIdentityAfterSave(
     tenantId.value,
@@ -461,7 +464,7 @@ export const updateTenantSesMarketingSettings = async (
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId.value)}/${stored.webhookToken}`;
   return ok({
     settings: stored,
-    credentialsConfigured: hasCredentials,
+    credentialsConfigured: status.credentialsConfigured,
     smtpConfigured: status.smtpConfigured,
     resendConfigured: status.resendConfigured,
     platformPool: { used: usage.sent, limit: 1000 as const },

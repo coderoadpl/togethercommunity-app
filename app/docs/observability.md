@@ -640,6 +640,7 @@ deployment without deployment protection.
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 Obtain the bypass secret in Vercel → Settings → Deployment Protection →
 Protection Bypass for Automation, then copy it into Settings → Secrets and

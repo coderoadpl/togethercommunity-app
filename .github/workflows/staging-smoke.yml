@@ -146,6 +146,7 @@ jobs:
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           OPERATOR_SECRET: ${{ secrets.OPERATOR_SECRET_STAGING || secrets.STAGING_OPERATOR_SECRET }}
+          SMOKE_MEMBER_PASSWORD: ${{ secrets.STAGING_SMOKE_MEMBER_PASSWORD }}
           SANITIZED: ${{ steps.sanitize.outputs.sanitized }}
         run: |
           set -o pipefail

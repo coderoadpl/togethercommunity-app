@@ -353,7 +353,7 @@ describe('SES onboarding AWS adapter', () => {
 
   it('sanitizes AWS control-plane errors without leaking account IDs, ARNs or raw SDK messages', async () => {
     const ses = new SESClient(credentials);
-    vi.spyOn(ses, 'send').mockImplementation(async () => {
+    vi.spyOn(ses, 'send').mockImplementation(() => {
       throw new Error('User: arn:aws:iam::123456789012:user/org-mailer is not authorized on arn:aws:ses:eu-central-1:123456789012:identity/example.test');
     });
     const controlPlane = createSesOnboardingControlPlane(() => ({ ses, sns: new SNSClient(credentials) }));

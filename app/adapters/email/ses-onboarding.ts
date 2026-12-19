@@ -62,7 +62,7 @@ const errorName = (cause: unknown): string | null => {
   return typeof name === 'string' ? name : null;
 };
 
-const failed = (action: string, _cause: unknown): Result<never, AppError> => ({
+const failed = (action: string): Result<never, AppError> => ({
   ok: false,
   error: integrationUnavailable(`${action}. Check the AWS key permissions and Region, then retry.`),
 });
@@ -87,7 +87,6 @@ const SES_IDENTITY_LIMIT = 500;
 
 interface SesCallFailure {
   deniedAction: string | null;
-  cause: unknown;
 }
 
 const attempt = async <T>(
@@ -97,7 +96,7 @@ const attempt = async <T>(
   try {
     return ok(await run());
   } catch (cause) {
-    return err({ deniedAction: isAccessDenied(cause) ? action : null, cause });
+    return err({ deniedAction: isAccessDenied(cause) ? action : null });
   }
 };
 
@@ -145,7 +144,7 @@ const describeIdentities = async (
 
 const identityListFailure = (failure: SesCallFailure): Result<SesAccountIdentities, AppError> =>
   failure.deniedAction === null
-    ? failed('Could not list the SES identities of this AWS account', failure.cause)
+    ? failed('Could not list the SES identities of this AWS account')
     : ok({ identities: [], accessDeniedAction: failure.deniedAction });
 
 const subscriptionArnState = (arn: string | undefined): { confirmed: boolean; arn: string | null } => {
@@ -262,16 +261,16 @@ export const createSesOnboardingControlPlane = (
       return described.ok
         ? ok({ identities: described.value, accessDeniedAction: null })
         : identityListFailure(described.error);
-    } catch (cause) {
-      return failed('Could not list the SES identities of this AWS account', cause);
+    } catch {
+      return failed('Could not list the SES identities of this AWS account');
     }
   },
   startDomainIdentity: async (credentials, identity) => {
     try {
       const output = await factory(credentials).ses.send(new VerifyDomainDkimCommand({ Domain: identity }));
       return ok({ records: dkimRecords(identity, output.DkimTokens) });
-    } catch (cause) {
-      return failed('Could not start SES domain and DKIM verification', cause);
+    } catch {
+      return failed('Could not start SES domain and DKIM verification');
     }
   },
   startEmailIdentity: async (credentials, identity) => {
@@ -282,8 +281,8 @@ export const createSesOnboardingControlPlane = (
         await ses.send(new VerifyEmailIdentityCommand({ EmailAddress: identity }));
       }
       return ok({ records: [] });
-    } catch (cause) {
-      return failed('Could not send the SES e-mail identity verification message', cause);
+    } catch {
+      return failed('Could not send the SES e-mail identity verification message');
     }
   },
   readIdentity: async (credentials, identity) => {
@@ -301,8 +300,8 @@ export const createSesOnboardingControlPlane = (
         dkimVerified: isEmail || dkimAttributes?.DkimVerificationStatus === 'Success',
         records: isEmail ? [] : dkimRecords(identity, dkimAttributes?.DkimTokens),
       });
-    } catch (cause) {
-      return failed('Could not poll the SES identity status', cause);
+    } catch {
+      return failed('Could not poll the SES identity status');
     }
   },
   ensureConfigurationSet: async (credentials, name) => {
@@ -316,8 +315,8 @@ export const createSesOnboardingControlPlane = (
         }
       }
       return ok({ name });
-    } catch (cause) {
-      return failed('Could not create the SES configuration set', cause);
+    } catch {
+      return failed('Could not create the SES configuration set');
     }
   },
   ensureTopic: async (credentials, name) => {
@@ -325,7 +324,7 @@ export const createSesOnboardingControlPlane = (
       const sns = factory(credentials).sns;
       const output = await sns.send(new CreateTopicCommand({ Name: name }));
       if (output.TopicArn === undefined) {
-        return failed('SNS created the topic without returning its ARN', 'missing TopicArn');
+        return failed('SNS created the topic without returning its ARN');
       }
       await sns.send(new SetTopicAttributesCommand({
         TopicArn: output.TopicArn,
@@ -333,8 +332,8 @@ export const createSesOnboardingControlPlane = (
         AttributeValue: topicPolicy(output.TopicArn),
       }));
       return ok({ arn: output.TopicArn });
-    } catch (cause) {
-      return failed('Could not create the SNS topic', cause);
+    } catch {
+      return failed('Could not create the SNS topic');
     }
   },
   ensureSubscription: async (credentials, input) => {
@@ -356,8 +355,8 @@ export const createSesOnboardingControlPlane = (
         Endpoint: input.endpoint,
       });
       return ok({ ...subscriptionArnState(created.SubscriptionArn), endpoint: input.endpoint });
-    } catch (cause) {
-      return failed('Could not subscribe the Together webhook to SNS', cause);
+    } catch {
+      return failed('Could not subscribe the Together webhook to SNS');
     }
   },
   listSubscriptions: async (credentials, topicArn) => {
@@ -368,16 +367,16 @@ export const createSesOnboardingControlPlane = (
           ? [{ arn: subscriptionArnState(subscription.SubscriptionArn).arn, endpoint: subscription.Endpoint }]
           : []
       ));
-    } catch (cause) {
-      return failed('Could not list the SNS topic subscriptions', cause);
+    } catch {
+      return failed('Could not list the SNS topic subscriptions');
     }
   },
   unsubscribe: async (credentials, subscriptionArn) => {
     try {
       await subscriptions.unsubscribe(factory(credentials).sns, subscriptionArn);
       return ok(undefined);
-    } catch (cause) {
-      return failed('Could not unsubscribe the previous Together webhook from SNS', cause);
+    } catch {
+      return failed('Could not unsubscribe the previous Together webhook from SNS');
     }
   },
   readInfrastructure: async (credentials, input) => {
@@ -424,8 +423,8 @@ export const createSesOnboardingControlPlane = (
         eventDestinationReady,
         subscriptionConfirmed: subscriptionArnState(subscription?.SubscriptionArn).confirmed,
       });
-    } catch (cause) {
-      return failed('Could not inspect the SES and SNS onboarding state', cause);
+    } catch {
+      return failed('Could not inspect the SES and SNS onboarding state');
     }
   },
   ensureEventDestination: async (credentials, input) => {
@@ -438,7 +437,7 @@ export const createSesOnboardingControlPlane = (
       if (!input.engagementTracking && configuration.EventDestinations?.some((item) =>
         item.Name !== destinationName && item.Enabled === true
           && item.MatchingEventTypes?.some((type) => type === 'open' || type === 'click'))) {
-        return failed('Transactional SES configuration has another engagement destination', 'Remove engagement events from that destination before retrying');
+        return failed('Transactional SES configuration has another engagement destination');
       }
       const eventDestination = {
         Name: destinationName,
@@ -471,12 +470,12 @@ export const createSesOnboardingControlPlane = (
           item.Enabled === true && item.MatchingEventTypes?.some((type) => type === 'open' || type === 'click'));
         if (unsafe || managed?.Enabled !== true || managed.SNSDestination?.TopicARN !== input.topicArn
           || !required.every((type) => managed.MatchingEventTypes?.includes(type))) {
-          return failed('Concurrent SES event destination is not ready', 'Verify its topic and enabled event types before retrying');
+          return failed('Concurrent SES event destination is not ready');
         }
       }
       return ok({ ready: true });
-    } catch (cause) {
-      return failed('Could not wire SES events to the SNS topic', cause);
+    } catch {
+      return failed('Could not wire SES events to the SNS topic');
     }
   },
   disableFeedbackForwarding: async (credentials, identity) => {
@@ -486,8 +485,8 @@ export const createSesOnboardingControlPlane = (
         ForwardingEnabled: false,
       }));
       return ok({ disabled: true });
-    } catch (cause) {
-      return failed('Could not disable SES identity feedback forwarding after SNS confirmation', cause);
+    } catch {
+      return failed('Could not disable SES identity feedback forwarding after SNS confirmation');
     }
   },
   readQuota: async (credentials) => {
@@ -500,8 +499,8 @@ export const createSesOnboardingControlPlane = (
         sentLast24Hours: Math.floor(quota.SentLast24Hours ?? 0),
         inSandbox: daily <= 200,
       });
-    } catch (cause) {
-      return failed('Could not read the SES sending quota', cause);
+    } catch {
+      return failed('Could not read the SES sending quota');
     }
   },
   sendSimulator: async (credentials, input) => {
@@ -519,10 +518,10 @@ export const createSesOnboardingControlPlane = (
         ConfigurationSetName: input.configurationSet,
       }));
       return output.MessageId === undefined
-        ? failed('SES accepted the simulator test without returning a message id', 'missing MessageId')
+        ? failed('SES accepted the simulator test without returning a message id')
         : ok({ messageId: output.MessageId });
-    } catch (cause) {
-      return failed('Could not send the SES mailbox simulator bounce', cause);
+    } catch {
+      return failed('Could not send the SES mailbox simulator bounce');
     }
   },
 });

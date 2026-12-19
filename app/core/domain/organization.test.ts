@@ -63,10 +63,6 @@ describe('organization secret allow-list', () => {
       's3.accessKeyId',
       's3.configuration',
       's3.secretAccessKey',
-      'shipx.production.organizationId',
-      'shipx.production.token',
-      'shipx.sandbox.organizationId',
-      'shipx.sandbox.token',
       'stripe.testLastEventAt',
       'stripe.testWebhookEndpointId',
       'stripe.testWebhookSecret',
@@ -83,10 +79,25 @@ describe('organization secret allow-list', () => {
   });
 
   it('keeps the dedicated-flow keys out of the generic setter', () => {
-    for (const key of ['stripe.restrictedKey', 'stripe.testRestrictedKey', 'telemetry.mongodb', 'stripe.webhookSecret', 's3.accessKeyId']) {
+    for (const key of ['stripe.restrictedKey', 'stripe.testRestrictedKey', 'telemetry.mongodb', 'shipx.organizationId', 'shipx.token', 'stripe.webhookSecret', 's3.accessKeyId']) {
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 'value-1234' }).success, key).toBe(false);
     }
     expect(setOrganizationSecretInputSchema.parse({ key: 'smtp.password', value: ' value-1234 ' })).toEqual({ key: 'smtp.password', value: 'value-1234' });
+    expect(setOrganizationSecretInputSchema.parse({ key: 'shipx.production.token', value: ' token-1234 ' })).toEqual({ key: 'shipx.production.token', value: 'token-1234' });
+  });
+
+  it('validates organization ShipX organization ids as digits and ShipX tokens up to 4000 characters', () => {
+    for (const key of ['shipx.sandbox.organizationId', 'shipx.production.organizationId'] as const) {
+      expect(setOrganizationSecretInputSchema.parse({ key, value: ' 12345 ' })).toEqual({ key, value: '12345' });
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: '1'.repeat(20) }).success, key).toBe(true);
+      for (const bad of ['abc', '123abc', '12 34', '1'.repeat(21)]) {
+        expect(setOrganizationSecretInputSchema.safeParse({ key, value: bad }).success, `${key}:${bad}`).toBe(false);
+      }
+    }
+    for (const key of ['shipx.sandbox.token', 'shipx.production.token'] as const) {
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4000) }).success, key).toBe(true);
+      expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4001) }).success, key).toBe(false);
+    }
   });
 });
 
@@ -129,10 +140,10 @@ describe('configuration group policy', () => {
     's3.accessKeyId': 'workspace',
     's3.secretAccessKey': 'workspace',
     's3.configuration': 'workspace',
-    'shipx.sandbox.organizationId': 'workspace',
-    'shipx.sandbox.token': 'workspace',
-    'shipx.production.organizationId': 'workspace',
-    'shipx.production.token': 'workspace',
+    'shipx.sandbox.organizationId': 'shipping_carrier',
+    'shipx.sandbox.token': 'shipping_carrier',
+    'shipx.production.organizationId': 'shipping_carrier',
+    'shipx.production.token': 'shipping_carrier',
     'furgonetka.production.clientId': 'workspace',
     'furgonetka.production.clientSecret': 'workspace',
     'furgonetka.sandbox.clientId': 'workspace',
@@ -154,8 +165,8 @@ describe('configuration group policy', () => {
     'ksef.contextNip': 'invoicing',
     'ksef.test.token': 'invoicing',
     'ksef.test.contextNip': 'invoicing',
-    'shipx.organizationId': 'workspace',
-    'shipx.token': 'workspace',
+    'shipx.organizationId': 'shipping_carrier',
+    'shipx.token': 'shipping_carrier',
   };
 
   it('classifies every workspace secret key, so a new key fails until it is classified', () => {
@@ -177,15 +188,12 @@ describe('configuration group policy', () => {
     );
   });
 
-  it('inherits exactly the organization allow-list except the ShipX credentials, each key through its group', () => {
-    const storedOnly: readonly string[] = ['shipx.organizationId', 'shipx.token'];
+  it('inherits exactly the organization allow-list, each key through its group', () => {
     const inheritable = tenantSecretKeySchema.options.filter((key) => CONFIG_GROUP_POLICY[key] !== 'workspace');
-    expect(inheritable.toSorted()).toEqual(organizationSecretKeySchema.options.filter((key) => !storedOnly.includes(key)).toSorted());
-    expect(tenantSecretKeySchema.options.filter((key) => key.startsWith('shipx.')).map((key) => CONFIG_GROUP_POLICY[key]))
-      .toEqual(tenantSecretKeySchema.options.filter((key) => key.startsWith('shipx.')).map(() => 'workspace'));
-    for (const key of organizationSecretKeySchema.options.filter((candidate) => !storedOnly.includes(candidate))) {
+    expect(inheritable.toSorted()).toEqual([...organizationSecretKeySchema.options].toSorted());
+    for (const key of organizationSecretKeySchema.options) {
       expect(CONFIG_GROUP_POLICY[key]).toBe(ORGANIZATION_SECRET_GROUP[key]);
     }
-    expect(NEVER_INHERIT_SECRET_KEYS.filter((key) => organizationSecretKeySchema.safeParse(key).success)).toEqual(['shipx.organizationId', 'shipx.token']);
+    expect(NEVER_INHERIT_SECRET_KEYS.filter((key) => organizationSecretKeySchema.safeParse(key).success)).toEqual([]);
   });
 });

@@ -2038,7 +2038,7 @@ describe('SettingsPanel shipping', () => {
   it('saves independent sending methods and restores point drop-off without touching either connection', async () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
-    let view: ShipxSettingsView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -2095,7 +2095,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
     const sender = { name: 'Anna Sender', company: null, email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' };
-    let view: ShipxSettingsView = { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -2119,6 +2119,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const stored = { maskedPreview: '••••9999', updatedAt: '2026-11-08T10:00:00.000Z' };
     const view: ShipxSettingsView = {
+      source: 'workspace',
       sender: null,
       lockerSendingMethod: 'parcel_locker',
       courierSendingMethod: 'pop',
@@ -2173,5 +2174,54 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
     expect(await card.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
     expect(configured).toEqual([]);
+  });
+
+  it('omits sender and credentials and locks organization-owned fields when ShipX is inherited', async () => {
+    const configured: unknown[] = [];
+    const stored = { maskedPreview: '••••9001', updatedAt: '2026-12-18T12:00:00.000Z' };
+    const sender = {
+      name: 'Holding Warehouse', company: 'Holding Group', email: 'shipping@example.test', phone: '600111222',
+      street: 'Harbour', buildingNumber: '4', city: 'Gdansk', postCode: '80-001',
+    };
+    let view: ShipxSettingsView = {
+      source: 'organization',
+      sender,
+      lockerSendingMethod: 'parcel_locker',
+      courierSendingMethod: 'pop',
+      sandbox: { organizationId: stored, token: stored, configured: true },
+      production: { organizationId: null, token: null, configured: false },
+    };
+    server.use(
+      http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
+      http.post('*/api/integrations/shipx/configure', async ({ request }) => {
+        const body = configureShipxInputSchema.parse(await request.json());
+        configured.push(body);
+        view = {
+          ...view,
+          lockerSendingMethod: body.lockerSendingMethod ?? view.lockerSendingMethod,
+          courierSendingMethod: body.courierSendingMethod ?? view.courierSendingMethod,
+        };
+        return HttpResponse.json({ ok: true, data: view });
+      }),
+    );
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
+    const card = within(await screen.findByTestId('shipx-settings'));
+    const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
+    expect(await sandbox.findByText(en.shipx.slotConnected)).toBeVisible();
+    expect(sandbox.getByLabelText(en.shipx.organizationId)).toBeDisabled();
+    expect(sandbox.getByLabelText(en.shipx.token)).toBeDisabled();
+    expect(card.queryByTestId('shipx-sandbox-clear-credentials')).toBeNull();
+    expect(card.getByLabelText(en.shipx.senderName)).toHaveValue(sender.name);
+    expect(card.getByLabelText(en.shipx.senderName)).toBeDisabled();
+    const lockerMethod = card.getByRole('combobox', { name: en.shipx.lockerSendingMethodLabel });
+    const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
+    await userEvent.click(lockerMethod);
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.pop }));
+    await userEvent.click(courierMethod);
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
+    await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
+    await waitFor(() => expect(configured).toEqual([{ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' }]));
+    expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
+    expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order);
   });
 });

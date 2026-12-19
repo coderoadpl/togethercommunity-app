@@ -51,6 +51,7 @@ export const server = setupServer(
   ),
   http.get('*/api/integrations/shipx', () =>
     HttpResponse.json({ ok: true, data: {
+      source: 'workspace',
       sender: null,
       lockerSendingMethod: 'parcel_locker',
       courierSendingMethod: 'pop',

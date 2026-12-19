@@ -1,5 +1,6 @@
 import { ok, type AppError, type Result } from '#core/domain/index.js';
 
+import { isOrganizationSuspendedError } from '../authorize.js';
 import { safeLogMessage } from '../log-safety.js';
 import type { KsefSubmissionJobRepository } from '../ports.js';
 import { runKsefSubmission, type KsefSubmissionDeps } from './ksef-submissions.js';
@@ -25,8 +26,12 @@ export const dispatchKsefJob = async (
     if (job === null) break;
     const submitted = await runKsefSubmission(job.tenantId, job.invoiceId, deps);
     if (!submitted.ok) {
-      if (submitted.error.code === 'forbidden') {
-        await deps.jobs.complete(job.tenantId, job.id);
+      if (isOrganizationSuspendedError(submitted.error)) {
+        const delayMs = Math.max(deps.retry.capMs, deps.retry.baseMs);
+        await deps.jobs.reschedule(job.tenantId, job.id, {
+          nextAttemptAt: new Date(Date.parse(now) + delayMs).toISOString(),
+          error: safeLogMessage(submitted.error.message),
+        });
         processedCount += 1;
         invoiceId = job.invoiceId;
         continue;

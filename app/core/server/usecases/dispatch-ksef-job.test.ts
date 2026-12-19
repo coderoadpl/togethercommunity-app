@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { err, ok, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
+import { err, forbidden, ok, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
 
 import { organizationSuspendedError } from '../authorize.js';
 import type { DispatchKsefJobDeps } from './dispatch-ksef-job.js';
@@ -143,39 +143,43 @@ describe('dispatchKsefJob', () => {
     expect(claims).toBe(4);
   });
 
-  it('completes a suspended organization job without rescheduling and continues processing other tenants', async () => {
+  it('reschedules a suspended organization job with backoff, continues other tenants, and resumes after reactivation', async () => {
+    let suspended = true;
     const due = [
       { id: 'job-suspended', tenantId: 'tenant-suspended', invoiceId: 'invoice-suspended' },
       { id: 'job-healthy', tenantId: 'tenant-healthy', invoiceId: 'invoice-healthy' },
     ];
     const completed: Array<{ tenantId: string; jobId: string }> = [];
-    const rescheduled: Array<{ tenantId: string; jobId: string }> = [];
+    const rescheduled: Array<{ tenantId: string; jobId: string; nextAttemptAt: string; error: string | null }> = [];
     const sessionOpenedFor: string[] = [];
-    const queuedInvoice = (tenantId: string, invoiceId: string): Invoice => ({
-      ...succeededInvoice(invoiceId),
-      tenantId,
-      status: 'queued',
-      providerInvoiceId: null,
-      issuedAt: null,
-      ksef: {
-        ...succeededKsef(invoiceId),
-        state: 'queued',
-        sessionReference: null,
-        invoiceReference: null,
-        ksefNumber: null,
-        lastStatusCode: null,
-        lastStatusDescription: null,
-        lastPolledAt: null,
-        acquisitionAt: null,
-        invoicingAt: null,
-        permanentStorageAt: null,
-        upoArtifactKey: null,
-        upoSha256: null,
-        upoRetrievedAt: null,
-        attempt: 0,
-        version: 0,
-      },
-    });
+    const storedInvoices = new Map<string, Invoice>([
+      ['invoice-suspended', {
+        ...succeededInvoice('invoice-suspended'),
+        tenantId: 'tenant-suspended',
+        status: 'queued',
+        providerInvoiceId: null,
+        issuedAt: null,
+        ksef: {
+          ...succeededKsef('invoice-suspended'),
+          state: 'queued',
+          sessionReference: null,
+          invoiceReference: null,
+          ksefNumber: null,
+          lastStatusCode: null,
+          lastStatusDescription: null,
+          lastPolledAt: null,
+          acquisitionAt: null,
+          invoicingAt: null,
+          permanentStorageAt: null,
+          upoArtifactKey: null,
+          upoSha256: null,
+          upoRetrievedAt: null,
+          attempt: 0,
+          version: 0,
+        },
+      }],
+      ['invoice-healthy', { ...succeededInvoice('invoice-healthy'), tenantId: 'tenant-healthy' }],
+    ]);
     const deps: DispatchKsefJobDeps = {
       jobs: {
         claimDue: async () => {
@@ -195,16 +199,16 @@ describe('dispatchKsefJob', () => {
         complete: async (tenantId, jobId) => {
           completed.push({ tenantId, jobId });
         },
-        reschedule: async (tenantId, jobId) => {
-          rescheduled.push({ tenantId, jobId });
+        reschedule: async (tenantId, jobId, input) => {
+          rescheduled.push({ tenantId, jobId, nextAttemptAt: input.nextAttemptAt, error: input.error });
         },
       },
       invoices: {
-        findById: async (tenantId, invoiceId) =>
-          tenantId === 'tenant-suspended'
-            ? queuedInvoice(tenantId, invoiceId)
-            : { ...succeededInvoice(invoiceId), tenantId },
-        checkpointKsef: async (_tenantId, invoice) => invoice,
+        findById: async (_tenantId, invoiceId) => storedInvoices.get(invoiceId) ?? null,
+        checkpointKsef: async (_tenantId, invoice) => {
+          storedInvoices.set(invoice.id, invoice);
+          return invoice;
+        },
       },
       artifacts: {
         findByKey: async (tenantId, key) => ({
@@ -221,7 +225,7 @@ describe('dispatchKsefJob', () => {
       },
       credentials: {
         resolve: async (tenantId, mode = 'live') =>
-          tenantId === 'tenant-suspended'
+          tenantId === 'tenant-suspended' && suspended
             ? err(organizationSuspendedError())
             : ok({ tenantId, credentialSlot: mode, token: 'token', contextNip: '5555555555' }),
       },
@@ -259,10 +263,88 @@ describe('dispatchKsefJob', () => {
       processedCount: 2,
     }));
     expect(completed).toEqual([
-      { tenantId: 'tenant-suspended', jobId: 'job-suspended' },
       { tenantId: 'tenant-healthy', jobId: 'job-healthy' },
     ]);
-    expect(rescheduled).toEqual([]);
+    expect(rescheduled).toEqual([{
+      tenantId: 'tenant-suspended',
+      jobId: 'job-suspended',
+      nextAttemptAt: '2026-07-27T10:01:00.000Z',
+      error: organizationSuspendedError().message,
+    }]);
     expect(sessionOpenedFor).toEqual([]);
+
+    suspended = false;
+    due.push({ id: 'job-suspended', tenantId: 'tenant-suspended', invoiceId: 'invoice-suspended' });
+    expect(await dispatchKsefJob(deps)).toEqual(ok({
+      processed: true,
+      invoiceId: 'invoice-suspended',
+      processedCount: 1,
+    }));
+    expect(completed).toEqual([
+      { tenantId: 'tenant-healthy', jobId: 'job-healthy' },
+      { tenantId: 'tenant-suspended', jobId: 'job-suspended' },
+    ]);
+    expect(sessionOpenedFor).toEqual(['tenant-suspended']);
+  });
+
+  it('does not treat a generic forbidden error as organization suspension', async () => {
+    const due = [{ id: 'job-other', tenantId: 'tenant-other', invoiceId: 'invoice-other' }];
+    const completed: string[] = [];
+    const rescheduled: string[] = [];
+    const deps: DispatchKsefJobDeps = {
+      jobs: {
+        claimDue: async () => {
+          const next = due.shift();
+          return next === undefined
+            ? null
+            : { ...next, status: 'running', attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now };
+        },
+        complete: async (_tenantId, jobId) => { completed.push(jobId); },
+        reschedule: async (_tenantId, jobId) => { rescheduled.push(jobId); },
+      },
+      invoices: {
+        findById: async () => ({
+          ...succeededInvoice('invoice-other'),
+          tenantId: 'tenant-other',
+          status: 'queued',
+          providerInvoiceId: null,
+          issuedAt: null,
+          ksef: { ...succeededKsef('invoice-other'), state: 'queued', sessionReference: null, invoiceReference: null, ksefNumber: null },
+        }),
+        checkpointKsef: async (_tenantId, invoice) => invoice,
+      },
+      artifacts: {
+        findByKey: async (tenantId, key) => ({
+          key,
+          tenantId,
+          invoiceId: 'invoice-other',
+          kind: 'fa3',
+          content: 'x',
+          sha256: 'a'.repeat(64),
+          byteSize: 1,
+          createdAt: now,
+        }),
+        store: async () => true,
+      },
+      credentials: { resolve: async () => err(forbidden('Other forbidden failure')) },
+      ksef: {
+        validateCredentials: async () => ok({ diagnostic: 'ok' }),
+        openSession: async () => ok({ sessionReference: 'session-1' }),
+        submitInvoice: async () => ok({ invoiceReference: 'invoice-1' }),
+        listSessionInvoices: async () => ok([]),
+        getInvoiceStatus: async () => ok({ code: 200, description: 'Sukces', details: [], extensions: {} }),
+        downloadUpo: async () => ok('<UPO/>'),
+        verifyDuplicateOriginal: async () => ok(true),
+        closeSession: async () => ok(undefined),
+      },
+      hash: { sha256: () => 'a'.repeat(64) },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => now },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+    };
+
+    expect(await dispatchKsefJob(deps)).toEqual(err(forbidden('Other forbidden failure')));
+    expect(completed).toEqual([]);
+    expect(rescheduled).toEqual(['job-other']);
   });
 });

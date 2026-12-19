@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ok, type Identity } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import { createEffectiveKsefCredentialResolver } from '#core/server/invoicing-settings.js';
+import { dispatchKsefJob } from '#core/server/usecases/dispatch-ksef-job.js';
 import {
   downloadInvoice,
   previewKsefInvoice,
@@ -26,10 +27,11 @@ import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createFakeInvoicing } from '../invoicing/fake.js';
 import type { Db } from './client.js';
 import { createInvoiceRepository } from './invoice-repositories.js';
-import { createFiscalArtifactRepository, createKsefNumberRepository } from './ksef-repositories.js';
+import { createFiscalArtifactRepository, createKsefNumberRepository, createKsefSubmissionJobRepository } from './ksef-repositories.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import {
+  invoiceEvents,
   invoices,
   ksefInvoiceSeries,
   ksefNumberAllocations,
@@ -240,6 +242,40 @@ describe('organization invoicing over the database', () => {
     expect(await switchTo('akademia', 'workspace')).toMatchObject({ ok: false, error: { details: { reason: 'ksef_submission_in_progress' } } });
     expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps()))
       .toMatchObject({ ok: false, error: { details: { reason: 'ksef_submission_in_progress' } } });
+    await db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-holding'));
+    try {
+      const ksefDeps = invoiceDeps().ksef;
+      if (ksefDeps === undefined) throw new Error('Expected KSeF deps');
+      const dispatched = await dispatchKsefJob({
+        jobs: createKsefSubmissionJobRepository(db),
+        invoices: createInvoiceRepository(db),
+        artifacts: createFiscalArtifactRepository(db),
+        credentials: ksefDeps.credentials,
+        ksef: {
+          validateCredentials: async () => ok({ diagnostic: 'ok' }),
+          openSession: async () => { throw new Error('Suspended organization must not open a KSeF session'); },
+          submitInvoice: async () => ok({ invoiceReference: 'ref-1' }),
+          listSessionInvoices: async () => ok([]),
+          getInvoiceStatus: async () => ok({ code: 200, description: 'OK', details: [], extensions: {} }),
+          downloadUpo: async () => ok('<UPO/>'),
+          verifyDuplicateOriginal: async () => ok(true),
+          closeSession: async () => ok(undefined),
+        },
+        hash: createContentHash(),
+        ids: { nextId: () => 'id-dispatch' },
+        clock: { nowIso: () => '2026-12-18T11:00:00.000Z' },
+        retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      });
+      expect(dispatched).toMatchObject({ ok: true, value: { processed: true } });
+      const [waitingJob] = await db.select().from(ksefSubmissionJobs)
+        .where(and(eq(ksefSubmissionJobs.tenantId, 'akademia'), eq(ksefSubmissionJobs.status, 'queued')));
+      expect(waitingJob).toMatchObject({ status: 'queued' });
+      expect(waitingJob?.lastError).toContain('suspended');
+      expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps()))
+        .toMatchObject({ ok: false, error: { details: { reason: 'ksef_submission_in_progress' } } });
+    } finally {
+      await db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-holding'));
+    }
     await db.update(ksefSubmissionJobs).set({ status: 'completed' }).where(eq(ksefSubmissionJobs.tenantId, 'akademia'));
     expect(await restoreWorkspaceInvoicingSource(staffCtx('akademia'), { source: 'workspace' }, sourceDeps()))
       .toEqual(ok({ changed: true, source: 'workspace', series: 'AKADEMIA' }));
@@ -585,6 +621,7 @@ describe('organization invoicing over the database', () => {
       ok(await locked.lockInvoicingSource?.(workspaceId, oppositeAfterRace)))).toEqual(ok('configuration_changed'));
 
     if (!switched.ok) {
+      await db.delete(invoiceEvents).where(eq(invoiceEvents.tenantId, workspaceId));
       await db.delete(invoices).where(eq(invoices.tenantId, workspaceId));
       expect(await switchTo(workspaceId, 'organization', 'RACE')).toEqual(ok({ changed: true, source: 'organization', series: 'RACE' }));
     }

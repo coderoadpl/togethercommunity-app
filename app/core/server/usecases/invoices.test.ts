@@ -5,7 +5,6 @@ import {
   appError,
   err,
   integrationUnavailable,
-  integrationNotConfigured,
   ok,
   renderFa3Invoice,
   validation,

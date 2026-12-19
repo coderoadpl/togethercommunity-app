@@ -251,9 +251,17 @@ const issueIfirma = async (
   const vatResolution = resolveOrderVat(order, effective.settings);
   const claim = deps.invoices.withInvoiceOrderLock === undefined
     ? await claimIfirmaInvoice(tenantId, order, effectiveInvoiceBilling(order), vatResolution, deps)
-    : await deps.invoices.withInvoiceOrderLock(tenantId, order.id, (locked) => locked.order === null
-      ? Promise.resolve(err(notFound('Order was not found')))
-      : claimIfirmaInvoice(tenantId, order, effectiveInvoiceBilling(locked.order), vatResolution, { ...deps, invoices: locked.invoices }));
+    : await deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
+      if (locked.order === null) return err(notFound('Order was not found'));
+      if (locked.lockInvoicingSource !== undefined) {
+        const verified = await locked.lockInvoicingSource(tenantId, effective.source);
+        if (verified === 'organization_suspended') return err(organizationSuspendedError());
+        if (verified === 'configuration_changed') {
+          return err(appError('conflict', 'Invoicing configuration changed during issuance', { reason: 'configuration_changed' }));
+        }
+      }
+      return claimIfirmaInvoice(tenantId, order, effectiveInvoiceBilling(locked.order), vatResolution, { ...deps, invoices: locked.invoices });
+    });
   if (!claim.ok) return claim;
   if (!claim.value.ready) return ok(claim.value.invoice);
   let { invoice } = claim.value;
@@ -570,6 +578,8 @@ export const downloadInvoice = async (
   if (!tenant.ok) return tenant;
   const invoice = await deps.invoices.findById(tenant.value, invoiceId);
   if (invoice === null) return err(notFound('Invoice was not found'));
+  const effective = await readEffectiveInvoicing(deps, tenant.value);
+  if (effective.organizationSuspended) return err(organizationSuspendedError());
   if (invoice.provider === 'ksef') {
     if (invoice.ksef === null || invoice.ksef === undefined || invoice.ksef.state === 'held' || deps.ksef?.pdf === undefined) {
       return err(validation('The KSeF invoice visualization is unavailable'));
@@ -589,7 +599,7 @@ export const downloadInvoice = async (
     });
   }
   if (invoice.providerInvoiceId === null) return err(validation('The provider has not created this invoice yet'));
-  const config = await invoicingConfig(tenant.value, deps);
+  const config = resolveIfirmaConfigFromSnapshot(effective, deps.secretCrypto);
   if (!config.ok) return config;
   const downloaded = await deps.invoicing.downloadInvoice({
     providerInvoiceId: invoice.providerInvoiceId,
@@ -617,6 +627,8 @@ export const downloadMemberInvoice = async (
     invoiceId,
   );
   if (invoice === null) return err(notFound('Invoice was not found'));
+  const effective = await readEffectiveInvoicing(deps, tenant.value);
+  if (effective.organizationSuspended) return err(organizationSuspendedError());
   if (invoice.status !== 'issued' && invoice.status !== 'delivered') {
     return err(validation('The invoice has not been issued yet'));
   }
@@ -858,7 +870,10 @@ export const issueAutoInvoiceOnPayment = async (
   }
   const detail = await deps.orderDetails.findById(tenantId, order.id);
   if (detail === null) return;
-  await issue(tenantId, detail, deps, effective);
+  const issued = await issue(tenantId, detail, deps, effective);
+  if (!issued.ok && issued.error.code === 'conflict') {
+    throw new Error(issued.error.message);
+  }
 };
 
 export const autoIssueOnPayment = async (
@@ -882,9 +897,11 @@ export const refreshInvoiceStatus = async (
   if (!tenant.ok) return tenant;
   const invoice = await deps.invoices.findById(tenant.value, invoiceId);
   if (invoice === null) return err(notFound('Invoice was not found'));
+  const effective = await readEffectiveInvoicing(deps, tenant.value);
+  if (effective.organizationSuspended) return err(organizationSuspendedError());
   if (invoice.provider === 'ksef') return ok(invoice);
   if (invoice.providerInvoiceId === null) return ok(invoice);
-  const config = await invoicingConfig(tenant.value, deps);
+  const config = resolveIfirmaConfigFromSnapshot(effective, deps.secretCrypto);
   if (!config.ok) return config;
   const status = await deps.invoicing.getInvoiceStatus({
     providerInvoiceId: invoice.providerInvoiceId,

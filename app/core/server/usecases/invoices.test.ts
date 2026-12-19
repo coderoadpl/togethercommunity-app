@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
+  appError,
   err,
   integrationUnavailable,
   integrationNotConfigured,
@@ -1146,6 +1147,66 @@ describe('dispatchAutoInvoiceJobs', () => {
       error: 'database unavailable',
     }]);
   });
+
+  it.each(['ifirma', 'ksef'] as const)('reschedules a %s auto-invoice job on configuration_changed without marking it complete', async (provider) => {
+    const h = harness({ auto: true, scope: 'all', provider });
+    if (provider === 'ifirma') {
+      const baseLock = h.deps.invoices.withInvoiceOrderLock;
+      if (baseLock === undefined) throw new Error('Expected invoice order lock');
+      h.deps.invoices.withInvoiceOrderLock = (tenantId, orderId, work) =>
+        baseLock(tenantId, orderId, (locked) => work({
+          ...locked,
+          lockInvoicingSource: async () => 'configuration_changed',
+        }));
+    } else {
+      if (h.deps.ksef === undefined) throw new Error('Expected KSeF dependencies');
+      h.deps.ksef.numbers.allocate = async () =>
+        err(appError('conflict', 'The invoicing configuration changed; retry the operation', { reason: 'configuration_changed' }));
+    }
+    let claimed = false;
+    const completed: string[] = [];
+    const rescheduled: Array<{ nextAttemptAt: string; error: string }> = [];
+    const result = await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        enqueue: async () => true,
+        claimDue: async () => {
+          if (claimed) return null;
+          claimed = true;
+          return {
+            id: 'job-1',
+            tenantId: 'tenant-1',
+            webhookEventId: 'event-1',
+            orderId: 'order-1',
+            status: 'running',
+            attempts: 1,
+            nextAttemptAt: now,
+            lockedAt: now,
+            lastError: null,
+            createdAt: now,
+          };
+        },
+        reschedule: async (_tenantId, _jobId, input) => {
+          rescheduled.push(input);
+        },
+        complete: async (_tenantId, jobId) => {
+          completed.push(jobId);
+        },
+      },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(completed).toEqual([]);
+    expect(h.invoices).toEqual([]);
+    expect(h.calls()).toBe(0);
+    expect(rescheduled).toEqual([{
+      nextAttemptAt: '2026-07-27T10:01:00.000Z',
+      error: provider === 'ifirma'
+        ? 'Invoicing configuration changed during issuance'
+        : 'The invoicing configuration changed; retry the operation',
+    }]);
+    await expect(autoIssueOnPayment('tenant-1', order(), h.deps)).resolves.toBeUndefined();
+  });
 });
 
 describe('testIfirmaConnection', () => {
@@ -1436,6 +1497,42 @@ describe('controlled KSeF submission', () => {
       if (provider === 'ksef') {
         expect(await previewKsefInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
         expect(await sendInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        let pdfRenderCalls = 0;
+        const ksefInv: Invoice = {
+          id: 'ksef-inv-1', tenantId: 'tenant-1', orderId: 'order-1', status: 'issued', provider: 'ksef',
+          providerInvoiceId: 'ref-1', invoiceNumber: 'FV/ACME/2026/000001', pdfUrl: null, error: null, issuedAt: now, createdAt: now,
+          ksef: {
+            environment: 'test', credentialMode: 'live', schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
+            contextNip: '5555555555', sellerName: 'Org Seller', sellerAddress: 'Org Street 1',
+            p2: 'FV/ACME/2026/000001', invoiceType: 'VAT', issueDate: '2026-07-27',
+            xmlArtifactKey: 'invoice/ksef-inv-1/fa3.xml', xmlByteSize: 10, xmlSha256: 'a'.repeat(64),
+            state: 'succeeded', authConfigVersion: 1, sessionReference: 's-1', invoiceReference: 'ref-1',
+            ksefNumber: '5555555555-20260727-ABC-01', lastStatusCode: 200, lastStatusDescription: 'OK',
+            lastStatusDetails: [], lastStatusExtensions: {}, lastPolledAt: now, acquisitionAt: now,
+            invoicingAt: now, permanentStorageAt: now, upoArtifactKey: null, upoSha256: null,
+            upoRetrievedAt: null, originalSessionReference: null, originalKsefNumber: null,
+            lastTransportError: null, retryAt: null, attempt: 1, correlationChecks: 0, version: 1,
+          },
+        };
+        h.invoices.push(ksefInv);
+        h.deps.invoices.findByIdForMember = async (_tenantId, memberId, id) =>
+          memberId === 'member-1' && id === ksefInv.id ? ksefInv : null;
+        if (h.deps.ksef === undefined) throw new Error('Expected KSeF dependencies');
+        h.deps.ksef.artifacts.findByKey = async () => ({
+          key: 'invoice/ksef-inv-1/fa3.xml', tenantId: 'tenant-1', invoiceId: ksefInv.id, kind: 'fa3',
+          content: '<Faktura/>', sha256: 'a'.repeat(64), byteSize: 10, createdAt: now,
+        });
+        h.deps.ksef.pdf = {
+          render: () => {
+            pdfRenderCalls += 1;
+            return new TextEncoder().encode('%PDF-1.4');
+          },
+        };
+        const memberCtx = { identity: { ...ctx.identity, staffRole: null, memberId: 'member-1' } };
+        expect(await downloadInvoice(ctx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await downloadMemberInvoice(memberCtx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await refreshInvoiceStatus(ctx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(pdfRenderCalls).toBe(0);
       } else {
         expect(await testIfirmaConnection(ctx, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
         h.invoices.push({
@@ -1528,5 +1625,34 @@ describe('controlled KSeF submission', () => {
     };
     expect(await requestInvoice(ctx, 'order-1', ifirmaHarness.deps)).toMatchObject({ ok: true, value: { provider: 'ifirma' } });
     expect(ifirmaReads).toBe(1);
+  });
+
+  it('aborts iFirma claim when lockInvoicingSource reports a concurrent source change or suspension', async () => {
+    for (const outcome of ['configuration_changed', 'organization_suspended'] as const) {
+      const h = harness({ provider: 'ifirma' });
+      const baseLock = h.deps.invoices.withInvoiceOrderLock;
+      if (baseLock === undefined) throw new Error('Expected invoice order lock');
+      let seenExpected: string | null = null;
+      h.deps.invoices.withInvoiceOrderLock = (tenantId, orderId, work) =>
+        baseLock(tenantId, orderId, (locked) => work({
+          ...locked,
+          lockInvoicingSource: async (_scopedTenantId, expectedSource) => {
+            seenExpected = expectedSource;
+            return outcome;
+          },
+        }));
+      const result = await requestInvoice(ctx, 'order-1', h.deps);
+      expect(seenExpected).toBe('workspace');
+      if (outcome === 'configuration_changed') {
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'conflict', details: { reason: 'configuration_changed' } },
+        });
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      }
+      expect(h.invoices).toEqual([]);
+      expect(h.calls()).toBe(0);
+    }
   });
 });

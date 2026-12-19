@@ -486,4 +486,114 @@ describe('organization invoicing over the database', () => {
       await db.delete(tenantConfigSources).where(and(eq(tenantConfigSources.tenantId, 'acme'), eq(tenantConfigSources.configGroup, 'invoicing')));
     }
   });
+
+  it('serializes iFirma issuance against concurrent invoicing source switches without deadlocks or mixed credentials', async () => {
+    const workspaceId = 'ifirma-race';
+    await db.insert(tenants).values({
+      id: workspaceId,
+      slug: workspaceId,
+      name: 'iFirma Race',
+      createdAt: at,
+      organizationId: 'org-holding',
+      invoicingProvider: 'ifirma',
+      ksefSubmissionMode: 'automatic',
+      invoiceVatRatePercent: 23,
+      invoiceSellerName: 'Race workspace',
+      invoiceSellerAddress: 'Workspace Street 1, 00-001 Warsaw',
+    });
+    await db.insert(tenantAdmins).values({ id: `${workspaceId}-owner`, tenantId: workspaceId, userId: 'holding-owner', role: 'owner' });
+    await createTenantSecretRepository(db).upsert(workspaceId, {
+      id: `${workspaceId}-ifirma-key`, tenantId: workspaceId, key: 'ifirma.invoiceApiKey', ...crypto.encrypt('ws-race-key'), maskedPreview: '••••-key', updatedAt: at,
+    });
+    await createTenantSecretRepository(db).upsert(workspaceId, {
+      id: `${workspaceId}-ifirma-user`, tenantId: workspaceId, key: 'ifirma.username', ...crypto.encrypt('ws-race-user'), maskedPreview: '••••user', updatedAt: at,
+    });
+    await db.insert(members).values({ id: `${workspaceId}-buyer`, tenantId: workspaceId, userId: `${workspaceId}-buyer`, email: 'race@example.test', createdAt: at });
+    await db.insert(products).values({ id: `${workspaceId}-course`, tenantId: workspaceId, type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 7900, currency: 'PLN', createdAt: at });
+    await db.insert(orders).values([1, 2, 3].map((index) => ({
+      id: orderId(workspaceId, index),
+      tenantId: workspaceId,
+      memberId: `${workspaceId}-buyer`,
+      productId: `${workspaceId}-course`,
+      kind: 'one_time' as const,
+      status: 'paid' as const,
+      amountCents: 7900,
+      currency: 'PLN',
+      provider: 'simulated' as const,
+      createdAt: at,
+    })));
+
+    const base = invoiceDeps();
+    let ifirmaCalls = 0;
+    const issueDeps: InvoiceDeps = {
+      ...base,
+      invoicing: {
+        ...base.invoicing,
+        issueInvoice: async () => {
+          ifirmaCalls += 1;
+          return ok({ status: 'issued', providerInvoiceId: 'ifirma-race-1', invoiceNumber: 'IF/RACE/1', pdfUrl: null });
+        },
+      },
+    };
+    let switchedMidFlight = false;
+    const midFlightDeps: InvoiceDeps = {
+      ...issueDeps,
+      configSources: {
+        readInvoicing: async (tenantId) => {
+          const snapshot = await base.configSources.readInvoicing(tenantId);
+          if (!switchedMidFlight) {
+            switchedMidFlight = true;
+            expect(await switchTo(workspaceId, 'organization', 'RACE')).toEqual(ok({ changed: true, source: 'organization', series: 'RACE' }));
+          }
+          return snapshot;
+        },
+      },
+    };
+    expect(await requestInvoice(staffCtx(workspaceId), orderId(workspaceId, 1), midFlightDeps)).toMatchObject({
+      ok: false,
+      error: { code: 'conflict', details: { reason: 'configuration_changed' } },
+    });
+    expect(ifirmaCalls).toBe(0);
+    expect(await db.select().from(invoices).where(eq(invoices.tenantId, workspaceId))).toEqual([]);
+
+    expect(await switchTo(workspaceId, 'workspace')).toEqual(ok({ changed: true, source: 'workspace', series: 'RACE' }));
+    const [switched, issued] = await Promise.all([
+      switchTo(workspaceId, 'organization', 'RACE'),
+      requestInvoice(staffCtx(workspaceId), orderId(workspaceId, 2), issueDeps),
+    ]);
+    if (switched.ok) {
+      if (issued.ok) {
+        expect(issued.value).toMatchObject({ provider: 'ksef', ksef: { contextNip: organizationNip } });
+        expect(ifirmaCalls).toBe(0);
+      } else {
+        expect(issued.error).toMatchObject({ code: 'conflict', details: { reason: 'configuration_changed' } });
+        expect(ifirmaCalls).toBe(0);
+      }
+    } else {
+      expect(switched).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'ifirma_invoices_present' } } });
+      expect(issued).toMatchObject({ ok: true, value: { provider: 'ifirma', status: 'issued' } });
+    }
+
+    const repo = createInvoiceRepository(db);
+    const lock = repo.withInvoiceOrderLock;
+    if (lock === undefined) throw new Error('Expected invoice order lock');
+    const expectedAfterRace = switched.ok ? 'organization' : 'workspace';
+    const oppositeAfterRace = switched.ok ? 'workspace' : 'organization';
+    expect(await lock(workspaceId, orderId(workspaceId, 3), async (locked) =>
+      ok(await locked.lockInvoicingSource?.(workspaceId, expectedAfterRace)))).toEqual(ok('ok'));
+    expect(await lock(workspaceId, orderId(workspaceId, 3), async (locked) =>
+      ok(await locked.lockInvoicingSource?.(workspaceId, oppositeAfterRace)))).toEqual(ok('configuration_changed'));
+
+    if (!switched.ok) {
+      await db.delete(invoices).where(eq(invoices.tenantId, workspaceId));
+      expect(await switchTo(workspaceId, 'organization', 'RACE')).toEqual(ok({ changed: true, source: 'organization', series: 'RACE' }));
+    }
+    await db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-holding'));
+    try {
+      expect(await lock(workspaceId, orderId(workspaceId, 3), async (locked) =>
+        ok(await locked.lockInvoicingSource?.(workspaceId, 'organization')))).toEqual(ok('organization_suspended'));
+    } finally {
+      await db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-holding'));
+    }
+  });
 });

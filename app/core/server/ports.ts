@@ -1734,6 +1734,7 @@ export interface LockedInvoiceOrder {
   numbers: KsefNumberRepository;
   listInvoiceRecords(tenantId: string): Promise<Invoice[]>;
   writeBillingCorrection(tenantId: string, billing: BillingData): Promise<void>;
+  lockInvoicingSource?(tenantId: string, expectedSource: InvoicingSource): Promise<'ok' | 'configuration_changed' | 'organization_suspended'>;
 }
 
 export interface InvoiceRepository {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { ok, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
+import { err, ok, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
 
+import { organizationSuspendedError } from '../authorize.js';
 import type { DispatchKsefJobDeps } from './dispatch-ksef-job.js';
 import { dispatchKsefJob } from './dispatch-ksef-job.js';
 
@@ -140,5 +141,128 @@ describe('dispatchKsefJob', () => {
     });
     expect(completed).toEqual(['job-invoice-1', 'job-invoice-2', 'job-invoice-3']);
     expect(claims).toBe(4);
+  });
+
+  it('completes a suspended organization job without rescheduling and continues processing other tenants', async () => {
+    const due = [
+      { id: 'job-suspended', tenantId: 'tenant-suspended', invoiceId: 'invoice-suspended' },
+      { id: 'job-healthy', tenantId: 'tenant-healthy', invoiceId: 'invoice-healthy' },
+    ];
+    const completed: Array<{ tenantId: string; jobId: string }> = [];
+    const rescheduled: Array<{ tenantId: string; jobId: string }> = [];
+    const sessionOpenedFor: string[] = [];
+    const queuedInvoice = (tenantId: string, invoiceId: string): Invoice => ({
+      ...succeededInvoice(invoiceId),
+      tenantId,
+      status: 'queued',
+      providerInvoiceId: null,
+      issuedAt: null,
+      ksef: {
+        ...succeededKsef(invoiceId),
+        state: 'queued',
+        sessionReference: null,
+        invoiceReference: null,
+        ksefNumber: null,
+        lastStatusCode: null,
+        lastStatusDescription: null,
+        lastPolledAt: null,
+        acquisitionAt: null,
+        invoicingAt: null,
+        permanentStorageAt: null,
+        upoArtifactKey: null,
+        upoSha256: null,
+        upoRetrievedAt: null,
+        attempt: 0,
+        version: 0,
+      },
+    });
+    const deps: DispatchKsefJobDeps = {
+      jobs: {
+        claimDue: async () => {
+          const next = due.shift();
+          return next === undefined
+            ? null
+            : {
+                ...next,
+                status: 'running',
+                attempts: 1,
+                nextAttemptAt: now,
+                lockedAt: now,
+                lastError: null,
+                createdAt: now,
+              };
+        },
+        complete: async (tenantId, jobId) => {
+          completed.push({ tenantId, jobId });
+        },
+        reschedule: async (tenantId, jobId) => {
+          rescheduled.push({ tenantId, jobId });
+        },
+      },
+      invoices: {
+        findById: async (tenantId, invoiceId) =>
+          tenantId === 'tenant-suspended'
+            ? queuedInvoice(tenantId, invoiceId)
+            : { ...succeededInvoice(invoiceId), tenantId },
+        checkpointKsef: async (_tenantId, invoice) => invoice,
+      },
+      artifacts: {
+        findByKey: async (tenantId, key) => ({
+          key,
+          tenantId,
+          invoiceId: 'invoice-suspended',
+          kind: 'fa3',
+          content: 'x',
+          sha256: 'a'.repeat(64),
+          byteSize: 1,
+          createdAt: now,
+        }),
+        store: async () => true,
+      },
+      credentials: {
+        resolve: async (tenantId, mode = 'live') =>
+          tenantId === 'tenant-suspended'
+            ? err(organizationSuspendedError())
+            : ok({ tenantId, credentialSlot: mode, token: 'token', contextNip: '5555555555' }),
+      },
+      ksef: {
+        validateCredentials: async () => ok({ diagnostic: 'ok' }),
+        openSession: async ({ credentials }) => {
+          sessionOpenedFor.push(credentials.tenantId);
+          return ok({ sessionReference: 'session-1' });
+        },
+        submitInvoice: async () => ok({ invoiceReference: 'invoice-1' }),
+        listSessionInvoices: async () => ok([]),
+        getInvoiceStatus: async () => ok({
+          code: 200,
+          description: 'Sukces',
+          details: [],
+          extensions: {},
+          ksefNumber: 'ksef-1',
+          acquisitionAt: now,
+          invoicingAt: now,
+          permanentStorageAt: now,
+        }),
+        downloadUpo: async () => ok('<UPO/>'),
+        verifyDuplicateOriginal: async () => ok(true),
+        closeSession: async () => ok(undefined),
+      },
+      hash: { sha256: () => 'a'.repeat(64) },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => now },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+    };
+
+    expect(await dispatchKsefJob(deps)).toEqual(ok({
+      processed: true,
+      invoiceId: 'invoice-healthy',
+      processedCount: 2,
+    }));
+    expect(completed).toEqual([
+      { tenantId: 'tenant-suspended', jobId: 'job-suspended' },
+      { tenantId: 'tenant-healthy', jobId: 'job-healthy' },
+    ]);
+    expect(rescheduled).toEqual([]);
+    expect(sessionOpenedFor).toEqual([]);
   });
 });

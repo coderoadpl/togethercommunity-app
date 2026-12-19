@@ -25,6 +25,12 @@ export const dispatchKsefJob = async (
     if (job === null) break;
     const submitted = await runKsefSubmission(job.tenantId, job.invoiceId, deps);
     if (!submitted.ok) {
+      if (submitted.error.code === 'forbidden') {
+        await deps.jobs.complete(job.tenantId, job.id);
+        processedCount += 1;
+        invoiceId = job.invoiceId;
+        continue;
+      }
       await deps.jobs.reschedule(job.tenantId, job.id, {
         nextAttemptAt: new Date(Date.parse(now) + deps.retry.baseMs).toISOString(),
         error: safeLogMessage(submitted.error.message),

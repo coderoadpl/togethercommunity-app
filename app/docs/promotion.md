@@ -5,9 +5,12 @@ Production is promoted through a pull request from `staging` to `main`.
 
 ## Runbook
 
-0. One time, the owner marks `staging-freeze` as a required status check in the
-   `staging` branch ruleset. Until that ruleset requires the check, setting
-   `STAGING_FREEZE=true` only turns the check red; it does not block merges.
+0. One-time owner prerequisite: require `staging-freeze` in the `staging`
+   branch ruleset. Until `staging-freeze` is required in the live ruleset,
+   setting `STAGING_FREEZE=true` does not block merges to `staging`. Once it is
+   required, setting `STAGING_FREEZE=true` fails new and re-run
+   `staging-freeze` checks (changing the variable does not re-run checks or
+   invalidate already-green runs on open pull requests).
 
 1. Freeze staging merges before starting the promotion:
 
@@ -27,8 +30,24 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
-   commit, follow
+6. The owner dispatches `.github/workflows/release-production.yml` on `main`
+   with `edge_mode=default` and approves its protected signing environment. The
+   workflow publishes signed app and edge images and a signed release artifact;
+   it does not deploy. The owner then updates the pinned release digest in their
+   cluster deployment manifests. For Kubernetes deployments, a Vercel build of
+   `main` is not production delivery evidence.
+   See the [release contract](kubernetes.md#release-workflows).
+
+7. Once `/api/health` reports the promoted commit, dispatch `prod-smoke` with
+   the full 40-character commit and confirm it passes:
+
+   ```bash
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   ```
+
+   A merge alone does not dispatch the signed release or update the cluster
+   manifest digest.
+   If the merge has no CI push run, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:
 
@@ -58,25 +77,29 @@ Production is promoted through a pull request from `staging` to `main`.
 ## Recovery: the merge commit is on `main` but nothing ran
 
 GitHub can create the merge commit and still deliver no push event, for example
-when the merge request itself answers with a server error. No workflow starts
-and the hosting provider builds nothing; `main-watchdog` reports `main-delivery`
-failing on its ci run part 10 minutes after the commit, and on its deployment
-part too from 30 minutes. That is one incident: one FAILED SMS, and nothing more
-while the owner fixes one part after the other.
+when the merge request itself answers with a server error. The `ci` push run is
+then missing. `main-watchdog` reports `main-delivery` failing on its ci run part
+from 10 minutes after the commit, and on its deployment part from 30 minutes if
+production health reports another commit. It does not check Vercel build status
+or dispatch a release. The two parts form one delivery incident: one FAILED SMS,
+and nothing more while the owner fixes one part after the other; see
+[Main watchdog](observability.md#main-watchdog).
 
 1. Confirm on the commit page
    (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
-   has no checks and no deployment, or from the command line:
+   has no `ci` push run, or from the command line:
 
    ```bash
-   gh run list --commit <commit>
-   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
+   gh run list --workflow ci.yml --commit <commit> --event push
    ```
 
-   No run with event `push` and an empty list confirm it.
+   An empty list confirms the missing CI event, not the production runtime state.
 
-2. The owner creates a production deployment of that commit in the hosting
-   provider's dashboard. Agents hold no hosting access.
+2. The owner follows step 6 of the [runbook](#runbook): publish the signed
+   release for `main` and update the deployed cluster manifest digest. Do not
+   recover a Kubernetes production deployment through the Vercel dashboard.
+   `rollback-production.yml` only verifies a signed rollback candidate; an
+   actual manifest digest update remains an owner action outside this repository.
 
 3. Once production serves the commit, smoke it explicitly with the full
    40-character commit (the workflow rejects a shortened one):
@@ -154,15 +177,18 @@ and links to the staging runs it evaluated.
 `promote-*` branches are retired. Promotion pull requests come from `staging`
 itself so the production candidate is the same commit that passed staging.
 
-The owner adds `promotion-guard` to the `main` ruleset as a required check.
+The owner keeps `promotion-guard`, `ai-review`, and `dispatch-ci` required in
+the `main` branch ruleset (verify live ruleset state under go-live item 16).
 
 ## Required checks
 
-After the [transition from per-job checks](#transition-from-per-job-checks),
-the `staging` and `main` rulesets will require one CI check, `dispatch-ci`, plus
-their separate workflow checks. What CI runs and what blocks a merge is decided
-in the repository by `app/ci/dispatch-ci.manifest.json`, so adding, removing or
-relaxing a CI job never needs a ruleset edit.
+In the target ruleset state described under
+[Transition from per-job checks](#transition-from-per-job-checks),
+the `staging` and `main` rulesets require one CI check, `dispatch-ci`, plus
+their separate workflow checks (`staging-freeze` and `ai-review` on `staging`;
+`promotion-guard` and `ai-review` on `main`). What CI runs and what blocks a
+merge is decided in the repository by `app/ci/dispatch-ci.manifest.json`, so
+adding, removing or relaxing a CI job never needs a ruleset edit.
 
 ### Manifest, plan and gate
 
@@ -396,13 +422,16 @@ Three surfaces run that comparison:
 ### Transition from per-job checks
 
 `ci.yml` still reports every per-job check under its old name (`check`,
-`visual`, `smoke`, `e2e (<suite>)`), because the live rulesets keep requiring
-them until the owner swaps the list. Until then the drift report lists
-`dispatch-ci` as expected and the per-job names as legacy to keep until
-`dispatch-ci` is required on that branch, and the `Ruleset drift` issue stays
-open. Swap order: wait until `dispatch-ci` has
-reported on a run of each branch, add it to both rulesets, then remove the
-legacy names, and add the separate deletion-protection ruleset.
+`visual`, `smoke`, `e2e (<suite>)`), because live rulesets may still require
+them until the owner completes the swap to `dispatch-ci`. Until then,
+`rulesets-drift.yml` lists `dispatch-ci` as expected and the per-job names as
+legacy to keep until `dispatch-ci` is required on that branch, and keeps the
+`Ruleset drift` issue open. Swap order: wait until `dispatch-ci` has reported
+on a run of each branch, add it to both rulesets, then remove the legacy names,
+and add the separate deletion-protection ruleset. Live GitHub ruleset state is
+verified by the owner under go-live item 16 and checked daily by
+`rulesets-drift.yml`; repository files alone do not establish whether the swap
+is complete.
 
 Rollout order matters in both directions. Add a check to a ruleset only after
 a run of the branch has already reported it, otherwise every open pull request

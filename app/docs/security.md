@@ -41,9 +41,11 @@ A remembered sign-in clears any stale session-only marker. The authentication
 library's revocation routes expire the browser's session cookie when revoking
 the current session or all sessions, using the same scope and security attributes
 as when it was issued. The web account pages use the application's own
-session-management routes (`apps/server/src/internal-app.ts:1989-2013`). Those
-routes revoke the stored sessions through `adapters/auth/create-auth.ts:1103-1110`
-and do not send an expiry cookie; that behaviour is unchanged.
+session-management routes (`listMyAccountSessions`, `revokeMyAccountSession`,
+and `revokeMyOtherAccountSessions` in `apps/server/src/internal-app.ts`). Those
+routes revoke the stored sessions through `revokeSessions` in
+`adapters/auth/create-auth.ts` and do not send an expiry cookie; that behaviour
+is unchanged.
 
 ## Session tokens and browsers
 
@@ -355,7 +357,10 @@ are added. Entry, cancellation, handoff
 and other documents retain the baseline script policy, except that checkout form
 documents allow the InPost parcel locker map origin as described below.
 
-The hosted deployment serves these SPA returns statically. In `vercel.json`,
+The hosted deployment serves these SPA returns statically. In `vercel.json`
+(which `app/scripts/generate-caddy-routes.ts` compiles into
+`deploy/k8s/base/edge/caddy/vercel-routes.caddy` for the Kubernetes Caddy edge,
+alongside the server middleware in `apps/server/src/app.ts`),
 the `/offer/(.*)` and `/checkout/(.*)` success header entries both require
 `status=success` and allow
 `script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net`.
@@ -427,8 +432,9 @@ consent is revoked without loading or initializing the Pixel. The owner is
 responsible for applicable consent rules when enabling the bypass. Each configured
 library sends page-view and purchase events independently. See [checkout analytics](payments.md#checkout-analytics).
 Ordinary API request bodies
-are limited to 100KB. Public HTML mutations are limited to 16KB,
-provider webhooks to 512KB, and bounded layout, document, and lesson authoring
+are limited to 100KB. Public HTML mutations and Furgonetka webhooks
+(`FURGONETKA_WEBHOOK_BODY_LIMIT`) are limited to 16KB,
+Stripe and SES provider webhooks to 512KB, and bounded layout, document, and lesson authoring
 payloads to 2MB. JSON errors and authenticated successes are always `no-store`;
 only successful public-offer responses opt into revalidated shared caching.
 
@@ -522,8 +528,9 @@ The audit allowlist contains these reviewed advisories:
   memory. The fix exists only in zod 4.6.6; Together runs zod 3 and nested zod 4
   copies are overridden to 4.6.7. Every schema parse of attacker-controlled
   input in Together runs on a request body, and bodies are capped before
-  parsing by `apps/server/src/body-limits.ts` (16 KiB on public forms, 100 KiB
-  on API bodies, 512 KiB on webhooks and transactional M2M calls, 1 MiB on
+  parsing by `apps/server/src/body-limits.ts` (16 KiB on public forms and
+  Furgonetka webhooks via `FURGONETKA_WEBHOOK_BODY_LIMIT`, 100 KiB
+  on API bodies, 512 KiB on Stripe and SES webhooks and transactional M2M calls, 1 MiB on
   contact-import row pages, 2 MiB on content and M2M import bodies, 4 MiB on
   the contact-import upload, 10 MiB on the authenticated M2M import validation,
   the largest cap), which bounds the array length and therefore the issue
@@ -576,12 +583,13 @@ holds an `organization:*` capability.
   team list read direct grants only, so neither includes derived staff; the
   team list shows them in a separate read-only organization section. Removing a user whose only access is derived answers
   `organization_managed` (HTTP 409, CLI exit 32).
-- **Results that outlive the request.** Creating a tenant API key, adding or
-  removing a team administrator and the workspace-side unlink require the
-  owner role to come from a direct workspace grant; an owner whose role comes
-  from the organization is `forbidden`. Shop management keys stay open to such
-  an owner because the issuer's role is checked again on every request with
-  the key (below).
+- **Results that outlive the request.** Creating a tenant API key, issuing or
+  managing application keys and sign-in clients, adding or removing a team
+  administrator, the workspace-side unlink, and workspace-side config-source
+  restores require the owner role to come from a direct workspace grant; an
+  owner whose role comes from the organization is `forbidden`. Shop management
+  keys stay open to such an owner because the issuer's role is checked again on
+  every request with the key (below).
 - **What remains after a derived role ends or is lowered.** Removal from the
   organization, unlinking the workspace and suspending the organization end
   the derived role on the next request. Demoting an organization owner to
@@ -649,7 +657,8 @@ readiness and the rollback boundary.
 ## Workspace payment source switch
 
 Switching a linked workspace's payment mode to the organization is an
-organization-owner action (`organization:config-source:write`); switching it
+organization-owner action (`organization:config-source:write`, requiring an
+active organization and a verified e-mail address); switching it
 back is also open to a direct workspace owner (`tenant:config-source:write`,
 verified e-mail address, owner grant made in the workspace and checked again in
 the transaction). Admins, owners whose role comes only from the organization,
@@ -801,6 +810,29 @@ workspace-derived names, the configured region and the bound account, and stored
 AWS error codes so raw AWS account IDs, ARNs and SDK error bodies are never
 persisted. See
 [Organization e-mail source](deliverability.md#organization-e-mail-source).
+
+## Workspace invoicing source switch
+
+Switching a linked workspace's `invoicing` configuration group to the
+organization is an organization-owner action
+(`POST /api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing`,
+capability `organization:config-source:write`, active organization, verified
+e-mail address, session only); switching it back is also open to a direct
+workspace owner (`POST /api/tenant/config-sources/invoicing`, capability
+`tenant:config-source:write`, verified e-mail address, direct workspace grant,
+session only, staying open while the organization is suspended). Admins,
+organization-derived owners, keys, and impersonated views are refused.
+
+Every switch takes an exclusive per-workspace advisory lock serialized with KSeF
+number allocation, refuses while any KSeF submission job of the workspace is
+`queued` or `running`, and refuses when iFirma invoices bound to the current
+account exist (`ifirma_invoices_present`). The first switch to `organization`
+reserves a globally unique permanent KSeF series identifier in
+`ksef_invoice_series`, and completed switches write audit events to both the
+organization and workspace audit logs. While `invoicing` is `organization`,
+resolution fails closed on a suspended organization or missing organization
+credentials without falling back to dormant workspace settings or secrets. See
+[Organization invoicing and collision-free KSeF numbering](invoicing.md#organization-invoicing-and-collision-free-ksef-numbering).
 
 ## Tenant API keys
 
@@ -1043,9 +1075,13 @@ scopes on every shop key.
   does not take back what it read.
 - **Fulfilment scope.** `shop:fulfilment:write` grants `order:write`, which
   includes creating carrier shipments (InPost ShipX), a paid action at the
-  carrier charged to the workspace's carrier account. A key reaches it through
+  carrier charged to the workspace's carrier account, as well as Furgonetka
+  fulfilment actions. A key reaches InPost ShipX through
   `POST /api/m2m/shop/orders/<orderId>/shipx` (see
-  [InPost ShipX credentials](#inpost-shipx-credentials)).
+  [InPost ShipX credentials](#inpost-shipx-credentials)) and Furgonetka
+  fulfilment through `POST /api/m2m/shop/orders/<orderId>/furgonetka` (with
+  quote, refresh, discard, and label routes under the same prefix; see
+  [Furgonetka](shop.md#furgonetka)).
 - **Uniform refusal.** A missing key answers `401 Missing API key`; an unknown,
   revoked, expired, legacy or other-workspace key and an issuer who no longer
   qualifies all answer the same `401 Invalid API key`. A missing scope answers
@@ -1163,8 +1199,10 @@ scopes on every shop key.
   transaction that stores the proposal; a removal may name only a ready file,
   and a file proposal whose dry run changes nothing is refused. The approval
   asks the storage about each attached object before its transaction, at most
-  4 at a time within one 25-second budget that leaves the rest of the
-  60-second server function to the transaction, so none of these file checks
+  4 at a time within an explicit 25-second server-side pre-check budget
+  (originally sized to leave the rest of the 60-second legacy Vercel server
+  function to the transaction; on Kubernetes Caddy sets
+  `response_header_timeout 310s`), so none of these file checks
   waits under the workspace's approval lock, then locks the staged row and
   checks it is the same file
   (key, object, size, SHA-256, held by that proposal); a gone file ends the
@@ -1580,7 +1618,8 @@ scopes on every shop key.
   configuring creates the webhook signing secret and endpoint id), the ShipX
   configure use-case (the credentials of both carrier connections, the sender
   and the shared `lockerSendingMethod` and `courierSendingMethod` settings),
-  the storage configure
+  the Furgonetka configure use-case (`furgonetka:configure`, covering the
+  sandbox and production OAuth client credentials), the storage configure
   use-case (the object storage connection) and the generic secret write or
   delete of the invoicing credentials (`ifirma.invoiceApiKey`,
   `ifirma.username`, `ksef.token`, `ksef.contextNip`, `ksef.test.token`,
@@ -1596,13 +1635,15 @@ scopes on every shop key.
   Stripe key; `POST /api/m2m/shop/integrations/storage/configure`, which
   probes the bucket against the workspace origins before it stores anything;
   `POST /api/m2m/shop/integrations/shipx/configure` (see
-  [InPost ShipX credentials](#inpost-shipx-credentials)); and
+  [InPost ShipX credentials](#inpost-shipx-credentials));
+  `POST /api/m2m/shop/integrations/furgonetka/configure` (with `slot` as its
+  `resourceIdField`, refusing propose mode with `reason: 'secret'`); and
   `POST /api/m2m/shop/integrations/secrets` and
   `DELETE /api/m2m/shop/integrations/secrets/:key`, whose accepted names are
   that same domain allow-list (`SHOP_MANAGEMENT_KEY_SECRET_KEYS`) and whose
   use-cases name the secret to the guard. Any other secret name answers `400`
   and changes nothing, so the keyed generic route never reaches the Stripe,
-  storage, ShipX, Meta, video, mail or telemetry secrets.
+  storage, ShipX, Furgonetka, Meta, video, mail or telemetry secrets.
   `POST /api/m2m/shop/integrations/shipx/sender` saves the InPost sender alone
   for a direct-mode key under the same ShipX configure grant, and its strict
   body holds no credential field. On a propose-mode key the scope grants no
@@ -2051,8 +2092,9 @@ op run --env-file secrets-verify.production.env -- pnpm --silent run secrets:ver
 
 The staging example is for a staging or preview endpoint reachable by the
 owner without an additional edge credential (for example, on a private
-network). The verifier does not support [deployment protection on the hosted
-staging endpoint](observability.md#staging-smoke); do not use a CI bypass value
+network). The verifier does not support endpoints fronted by edge deployment
+protection (such as legacy Vercel preview/staging endpoints; see
+[staging smoke](observability.md#staging-smoke)); do not use a CI bypass value
 with it. Never copy a production field into a staging item.
 
 The tool authenticates only with `SECRET_FINGERPRINT_READ_SECRET` and exits 2
@@ -2194,9 +2236,10 @@ organization sender is missing, or the organization has no usable credentials
 for that mode.
 
 Switching `shipping_carrier` to `organization` is restricted to organization
-owners (`POST /api/organizations/:organizationId/workspaces/:tenantId/sources`)
-and restoring `workspace` to direct workspace owners
-(`POST /api/tenant/config-sources`). Both run under the organization-then-workspace
+owners with a verified e-mail address
+(`organization:config-source:write`, `POST /api/organizations/:organizationId/workspaces/:tenantId/sources`)
+and restoring `workspace` to direct workspace owners with a verified e-mail
+address (`tenant:config-source:write`, `POST /api/tenant/config-sources`). Both run under the organization-then-workspace
 row lock and audit both sides; switching to `organization` decrypts the
 organization's ShipX secrets inside the switch transaction solely to verify
 that the organization's configured environment is ready before activating

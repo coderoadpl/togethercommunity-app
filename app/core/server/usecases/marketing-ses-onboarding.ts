@@ -127,7 +127,7 @@ const storeVerified = async (
       snsTopicArn: base.snsTopicArn,
     });
     return saved === null
-      ? { stored: false, latest: await deps.settings.findByTenant(tenantId) }
+      ? { stored: false, latest: (await deps.emailTransport.read(tenantId)).settings }
       : { stored: true, settings: saved };
   }
   return { stored: true, settings: await deps.settings.upsert(tenantId, next) };
@@ -590,7 +590,7 @@ const checkTenantSesIdentity = async (
   });
   if (!migrated.ok) {
     if (migrated.error.code === 'conflict') {
-      return (await deps.settings.findByTenant(tenantId)) ?? settings;
+      return (await deps.emailTransport.read(tenantId)).settings ?? settings;
     }
     const saved = await storeVerified(deps, tenantId, bundle, settings, {
       ...patch,

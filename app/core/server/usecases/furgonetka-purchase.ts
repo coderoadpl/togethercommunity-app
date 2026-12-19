@@ -78,15 +78,24 @@ const termsView = (row: FurgonetkaShipmentRecord, tenantId: string, regulations:
 const mayCharge = (row: FurgonetkaShipmentRecord) => row.charge === null || row.charge.failed === true;
 const canceled = () => conflict('The Furgonetka shipment was canceled.');
 
-const reconcileConsent = async (tenantId: string, account: FurgonetkaAccount & { generation: string }, row: FurgonetkaShipmentRecord,
-  current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps): Promise<Result<boolean, AppError>> => {
+const reconcileConsent = async (
+  tenantId: string,
+  account: FurgonetkaAccount & { generation: string; source: 'workspace' | 'organization'; organizationId: string | null },
+  row: FurgonetkaShipmentRecord,
+  current: () => FurgonetkaClaim,
+  deps: FurgonetkaPurchaseDeps,
+): Promise<Result<boolean, AppError>> => {
   const intent = row.consent;
   if (intent === null) return ok(true);
   if (intent.generation !== account.generation) return err(conflict('The Furgonetka account changed while carrier consent was pending.'));
   const accepted = await deps.provider.regulationsAccepted(account, row.slot, intent.terms);
   if (!accepted.ok) return err(providerError(accepted.error));
   if (!accepted.value) return ok(false);
-  return await deps.shipments.confirmConsent(tenantId, current(), intent, 'readback') ? ok(true) : err(conflict());
+  const expectedSource = account.source === 'organization'
+    ? (account.organizationId === null ? null : { source: 'organization' as const, organizationId: account.organizationId })
+    : { source: 'workspace' as const };
+  if (expectedSource === null) return err(conflict());
+  return await deps.shipments.confirmConsent(tenantId, current(), intent, 'readback', expectedSource) ? ok(true) : err(conflict());
 };
 
 const saveTracking = async (tenantId: string, row: FurgonetkaShipmentRecord, pkg: FurgonetkaPackage | null, current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps) => {

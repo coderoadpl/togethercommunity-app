@@ -158,15 +158,26 @@ beforeAll(async () => {
     { id: 'ws-only-owner', email: 'ws-only-owner@example.test', name: 'Workspace Owner', emailVerified: true },
     { id: 'buyer', email: 'buyer@example.test', name: 'Buyer', emailVerified: true },
   ]);
-  await db.insert(organizations).values({
-    id: 'org-1',
-    slug: 'holding',
-    name: 'Holding Org',
-    status: 'active',
-    maxWorkspaces: 10,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  });
+  await db.insert(organizations).values([
+    {
+      id: 'org-1',
+      slug: 'holding',
+      name: 'Holding Org',
+      status: 'active',
+      maxWorkspaces: 10,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'org-2',
+      slug: 'other-holding',
+      name: 'Other Holding Org',
+      status: 'active',
+      maxWorkspaces: 10,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ]);
   await db.insert(organizationMembers).values({
     id: 'om-1',
     organizationId: 'org-1',
@@ -178,6 +189,8 @@ beforeAll(async () => {
   await db.insert(tenants).values([
     { id: 'ws-1', slug: 'ws-one', name: 'Workspace One', createdAt: nowIso, organizationId: 'org-1' },
     { id: 'ws-2', slug: 'ws-two', name: 'Workspace Two', createdAt: nowIso, organizationId: 'org-1' },
+    { id: 'ws-non-inheriting', slug: 'ws-non-inheriting', name: 'Non Inheriting Org One', createdAt: nowIso, organizationId: 'org-1' },
+    { id: 'ws-org2', slug: 'ws-org-two', name: 'Workspace Org Two', createdAt: nowIso, organizationId: 'org-2' },
     { id: 'ws-solo', slug: 'ws-solo', name: 'Solo Workspace', createdAt: nowIso },
   ]);
   await db.insert(tenantAdmins).values([
@@ -189,11 +202,15 @@ beforeAll(async () => {
   await db.insert(members).values([
     { id: 'm-1', tenantId: 'ws-1', userId: 'buyer', email: 'buyer@example.test', createdAt: nowIso },
     { id: 'm-2', tenantId: 'ws-2', userId: 'buyer', email: 'buyer@example.test', createdAt: nowIso },
+    { id: 'm-non-inheriting', tenantId: 'ws-non-inheriting', userId: 'buyer', email: 'buyer@example.test', createdAt: nowIso },
+    { id: 'm-org2', tenantId: 'ws-org2', userId: 'buyer', email: 'buyer@example.test', createdAt: nowIso },
     { id: 'm-solo', tenantId: 'ws-solo', userId: 'buyer', email: 'buyer@example.test', createdAt: nowIso },
   ]);
   await db.insert(products).values([
     { id: 'p-1', tenantId: 'ws-1', type: 'physical', deliveryMethod: 'shipping', description: '', slug: 'book', title: 'Book', priceCents: 2000, currency: 'PLN', published: true, vatRate: 23, createdAt: nowIso },
     { id: 'p-2', tenantId: 'ws-2', type: 'physical', deliveryMethod: 'shipping', description: '', slug: 'book', title: 'Book', priceCents: 2000, currency: 'PLN', published: true, vatRate: 23, createdAt: nowIso },
+    { id: 'p-non-inheriting', tenantId: 'ws-non-inheriting', type: 'physical', deliveryMethod: 'shipping', description: '', slug: 'book', title: 'Book', priceCents: 2000, currency: 'PLN', published: true, vatRate: 23, createdAt: nowIso },
+    { id: 'p-org2', tenantId: 'ws-org2', type: 'physical', deliveryMethod: 'shipping', description: '', slug: 'book', title: 'Book', priceCents: 2000, currency: 'PLN', published: true, vatRate: 23, createdAt: nowIso },
     { id: 'p-solo', tenantId: 'ws-solo', type: 'physical', deliveryMethod: 'shipping', description: '', slug: 'book', title: 'Book', priceCents: 2000, currency: 'PLN', published: true, vatRate: 23, createdAt: nowIso },
   ]);
 });
@@ -539,6 +556,8 @@ describe('organization Furgonetka inheritance integration', () => {
     await h.db.insert(orders).values([
       { id: 'ord-ws1', tenantId: 'ws-1', memberId: 'm-1', productId: 'p-1', kind: 'one_time', status: 'paid', fulfilmentStatus: 'to_pack', amountCents: 3500, currency: 'PLN', provider: 'stripe', mode: 'live', shipping: orderShipping, createdAt: nowIso, lines: orderLines },
       { id: 'ord-ws2', tenantId: 'ws-2', memberId: 'm-2', productId: 'p-2', kind: 'one_time', status: 'paid', fulfilmentStatus: 'to_pack', amountCents: 3500, currency: 'PLN', provider: 'stripe', mode: 'live', shipping: orderShipping, createdAt: nowIso, lines: orderLines.map((line) => line.productId === 'p-1' ? { ...line, productId: 'p-2' } : line) },
+      { id: 'ord-non-inheriting', tenantId: 'ws-non-inheriting', memberId: 'm-non-inheriting', productId: 'p-non-inheriting', kind: 'one_time', status: 'paid', fulfilmentStatus: 'to_pack', amountCents: 3500, currency: 'PLN', provider: 'stripe', mode: 'live', shipping: orderShipping, createdAt: nowIso, lines: orderLines.map((line) => line.productId === 'p-1' ? { ...line, productId: 'p-non-inheriting' } : line) },
+      { id: 'ord-org2', tenantId: 'ws-org2', memberId: 'm-org2', productId: 'p-org2', kind: 'one_time', status: 'paid', fulfilmentStatus: 'to_pack', amountCents: 3500, currency: 'PLN', provider: 'stripe', mode: 'live', shipping: orderShipping, createdAt: nowIso, lines: orderLines.map((line) => line.productId === 'p-1' ? { ...line, productId: 'p-org2' } : line) },
     ]);
 
     const quoted = await quoteFurgonetkaShipment(workspaceCtx('ws-1', 'ws-only-owner'), { orderId: 'ord-ws1' }, h.purchaseDeps);
@@ -592,11 +611,45 @@ describe('organization Furgonetka inheritance integration', () => {
     if (!bought.ok) throw new Error('expected bought package');
     expect(bought.value.state).toBe('bought');
 
+    await h.db.insert(orderShipments).values([
+      {
+        id: 'isolated-non-inheriting',
+        tenantId: 'ws-non-inheriting',
+        orderId: 'ord-non-inheriting',
+        provider: 'furgonetka',
+        environment: 'production',
+        organizationId: String(orgCompanyId),
+        providerShipmentId: ws1PackageId,
+        status: 'bought',
+        boughtAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'isolated-org2',
+        tenantId: 'ws-org2',
+        orderId: 'ord-org2',
+        provider: 'furgonetka',
+        environment: 'production',
+        organizationId: String(orgCompanyId),
+        providerShipmentId: ws1PackageId,
+        status: 'bought',
+        boughtAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ]);
+
     expect(await receiveFurgonetkaWebhook(orgWebhookToken, '127.0.0.1', async () => ({ package_id: ws1PackageId }), h.webhookDeps)).toEqual(ok(true));
     nowIso = '2026-12-19T12:00:05.000Z';
     const due = await h.trackingRepo.listDue(nowIso);
     expect(due).toHaveLength(1);
     expect(due[0]).toMatchObject({ source: 'organization', organizationId: 'org-1', tenantId: 'ws-1', orderId: 'ord-ws1' });
+    const isolatedRowsAfterTargeted = await h.db.select({ id: orderShipments.id, dueAt: orderShipments.trackingRefreshDueAt })
+      .from(orderShipments)
+      .where(eq(orderShipments.providerShipmentId, ws1PackageId));
+    expect(isolatedRowsAfterTargeted.find((r) => r.id === 'isolated-non-inheriting')?.dueAt).toBeNull();
+    expect(isolatedRowsAfterTargeted.find((r) => r.id === 'isolated-org2')?.dueAt).toBeNull();
     expect(await dispatchFurgonetkaTracking(h.webhookDeps)).toBe(0);
     expect(await h.trackingRepo.listDue(nowIso)).toEqual([]);
 
@@ -621,6 +674,11 @@ describe('organization Furgonetka inheritance integration', () => {
     expect(await receiveFurgonetkaWebhook(orgWebhookToken, '127.0.0.1', async () => ({}), h.webhookDeps)).toEqual(ok(true));
     const sweepDue = await h.trackingRepo.listDue('2026-12-19T12:00:15.000Z');
     expect(sweepDue.map((job) => job.tenantId).sort()).toEqual(['ws-1', 'ws-2']);
+    const isolatedRowsAfterSweep = await h.db.select({ id: orderShipments.id, dueAt: orderShipments.trackingRefreshDueAt })
+      .from(orderShipments)
+      .where(eq(orderShipments.providerShipmentId, ws1PackageId));
+    expect(isolatedRowsAfterSweep.find((r) => r.id === 'isolated-non-inheriting')?.dueAt).toBeNull();
+    expect(isolatedRowsAfterSweep.find((r) => r.id === 'isolated-org2')?.dueAt).toBeNull();
 
     await h.db.update(organizationFurgonetkaSlots)
       .set({ expiresAt: Date.parse(nowIso) - 1000 })

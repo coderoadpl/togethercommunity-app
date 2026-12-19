@@ -572,7 +572,7 @@ it('reconciles a lost consent response only on proof of the exact audited versio
   expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).state).toBe('staged');
   expect(h.provider.regulationsAccepted).toHaveBeenLastCalledWith(expect.objectContaining({ companyId: 42 }), sandbox, [{ service: 'dpd', version: 4 }]);
   expect(h.shipments.confirmConsent).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.anything(),
-    expect.objectContaining({ actorUserId: identity.userId, requestedAt: h.purchase.clock.nowIso(), terms: [{ service: 'dpd', version: 4 }] }), 'readback');
+    expect.objectContaining({ actorUserId: identity.userId, requestedAt: h.purchase.clock.nowIso(), terms: [{ service: 'dpd', version: 4 }] }), 'readback', { source: 'workspace' });
   expect(h.provider.acceptRegulations).toHaveBeenCalledTimes(1);
 });
 

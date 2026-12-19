@@ -61,24 +61,54 @@ beforeAll(async () => {
   const db = database.db;
   await db.insert(user).values([
     { id: 'org-owner', name: 'Org Owner', email: 'org-owner@example.test', emailVerified: true },
+    { id: 'org-admin', name: 'Org Admin', email: 'org-admin@example.test', emailVerified: true },
+    { id: 'other-org-owner', name: 'Other Org Owner', email: 'other-org-owner@example.test', emailVerified: true },
     { id: 'ws-owner', name: 'Workspace Owner', email: 'ws-owner@example.test', emailVerified: true },
   ]);
-  await db.insert(organizations).values({
-    id: 'org-1',
-    slug: 'holding',
-    name: 'Holding',
-    status: 'active',
-    createdAt: at,
-    updatedAt: at,
-  });
-  await db.insert(organizationMembers).values({
-    id: 'om-owner',
-    organizationId: 'org-1',
-    userId: 'org-owner',
-    role: 'owner',
-    createdAt: at,
-    createdByUserId: 'org-owner',
-  });
+  await db.insert(organizations).values([
+    {
+      id: 'org-1',
+      slug: 'holding',
+      name: 'Holding',
+      status: 'active',
+      createdAt: at,
+      updatedAt: at,
+    },
+    {
+      id: 'org-2',
+      slug: 'other-holding',
+      name: 'Other Holding',
+      status: 'active',
+      createdAt: at,
+      updatedAt: at,
+    },
+  ]);
+  await db.insert(organizationMembers).values([
+    {
+      id: 'om-owner',
+      organizationId: 'org-1',
+      userId: 'org-owner',
+      role: 'owner',
+      createdAt: at,
+      createdByUserId: 'org-owner',
+    },
+    {
+      id: 'om-admin',
+      organizationId: 'org-1',
+      userId: 'org-admin',
+      role: 'admin',
+      createdAt: at,
+      createdByUserId: 'org-owner',
+    },
+    {
+      id: 'om-other-owner',
+      organizationId: 'org-2',
+      userId: 'other-org-owner',
+      role: 'owner',
+      createdAt: at,
+      createdByUserId: 'other-org-owner',
+    },
+  ]);
   await db.insert(tenants).values({
     id: 'acme',
     slug: 'acme',
@@ -267,5 +297,48 @@ describe('organization Furgonetka HTTP routes', () => {
       ok: true,
       data: { disconnected: true, providerRevocation: 'unconfirmed' },
     });
+  });
+
+  it('denies another organization owner across all 8 routes and denies an organization admin on all write routes', async () => {
+    const orgBase = '/api/organizations/org-1/furgonetka';
+    const otherOwnerJsonRoutes: { method: string; path: string; body?: unknown }[] = [
+      { method: 'GET', path: orgBase },
+      { method: 'POST', path: `${orgBase}/configure`, body: { slot: 'sandbox', defaults: sampleDefaults } },
+      { method: 'GET', path: `${orgBase}/services?slot=sandbox` },
+      { method: 'POST', path: `${orgBase}/oauth/start`, body: { slot: 'sandbox' } },
+      { method: 'POST', path: `${orgBase}/disconnect`, body: { slot: 'sandbox' } },
+      { method: 'GET', path: `${orgBase}/webhook?slot=sandbox` },
+      { method: 'POST', path: `${orgBase}/webhook`, body: { slot: 'sandbox' } },
+    ];
+    for (const route of otherOwnerJsonRoutes) {
+      const response = await request('other-org-owner', route.method, route.path, { body: route.body });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    }
+    const otherOwnerCallback = await request('other-org-owner', 'GET', `${orgBase}/oauth/callback?state=fake&code=fake`);
+    expect(otherOwnerCallback.status).toBe(303);
+    expect(otherOwnerCallback.headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
+
+    const adminSettings = await request('org-admin', 'GET', orgBase);
+    expect(adminSettings.status).toBe(200);
+    const adminServices = await request('org-admin', 'GET', `${orgBase}/services?slot=sandbox`);
+    expect(adminServices.status).not.toBe(403);
+    expect(adminServices.status).not.toBe(404);
+
+    const adminWriteJsonRoutes: { method: string; path: string; body?: unknown }[] = [
+      { method: 'POST', path: `${orgBase}/configure`, body: { slot: 'sandbox', defaults: sampleDefaults } },
+      { method: 'POST', path: `${orgBase}/oauth/start`, body: { slot: 'sandbox' } },
+      { method: 'POST', path: `${orgBase}/disconnect`, body: { slot: 'sandbox' } },
+      { method: 'GET', path: `${orgBase}/webhook?slot=sandbox` },
+      { method: 'POST', path: `${orgBase}/webhook`, body: { slot: 'sandbox' } },
+    ];
+    for (const route of adminWriteJsonRoutes) {
+      const response = await request('org-admin', route.method, route.path, { body: route.body });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    }
+    const adminCallback = await request('org-admin', 'GET', `${orgBase}/oauth/callback?state=fake&code=fake`);
+    expect(adminCallback.status).toBe(303);
+    expect(adminCallback.headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
   });
 });

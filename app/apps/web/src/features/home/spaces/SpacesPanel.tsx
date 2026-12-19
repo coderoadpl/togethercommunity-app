@@ -1,18 +1,24 @@
 import { useState } from 'react';
-import { Alert, Button, Chip, Stack, Typography } from '@mui/material';
+import { Alert, Button, Chip, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import type { StaffSpace } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
-import { PanelListRow } from '../../../components/ui/PanelListRow.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListCover, ListRow } from '../../../components/ui/ListRow.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 import { DataValue } from '../../../theme.js';
 
 type SpaceFilter = 'all' | 'active' | 'archived';
+
+const matchesFilter = (space: StaffSpace, filter: SpaceFilter) =>
+  filter === 'all' ? true : filter === 'archived' ? space.archivedAt !== null : space.archivedAt === null;
 
 const SpaceRow = ({ space }: { space: StaffSpace }) => {
   const t = useTranslations();
@@ -29,10 +35,17 @@ const SpaceRow = ({ space }: { space: StaffSpace }) => {
   });
 
   return (
-    <PanelListRow
+    <ListRow
       data-testid="space-row"
+      cover={<ListCover src={null} name={space.name} />}
       title={space.name}
-      badges={
+      secondary={
+        <>
+          {space.slug} · <DataValue>{space.stats.posts}</DataValue> {t.spacesPanel.postsNoun({ count: space.stats.posts })} ·{' '}
+          <DataValue>{space.stats.followers}</DataValue> {t.spacesPanel.followersNoun({ count: space.stats.followers })}
+        </>
+      }
+      status={
         <>
           <Chip
             size="small"
@@ -53,16 +66,6 @@ const SpaceRow = ({ space }: { space: StaffSpace }) => {
           ) : null}
         </>
       }
-      meta={
-        <>
-          <span>{space.slug}</span>
-          <span>
-            <DataValue>{space.stats.posts}</DataValue> {t.spacesPanel.postsNoun({ count: space.stats.posts })} ·{' '}
-            <DataValue>{space.stats.followers}</DataValue>{' '}
-            {t.spacesPanel.followersNoun({ count: space.stats.followers })}
-          </span>
-        </>
-      }
       actions={
         <>
           <Button
@@ -74,36 +77,30 @@ const SpaceRow = ({ space }: { space: StaffSpace }) => {
           >
             {t.spacesPanel.manage}
           </Button>
-          <Button
-            size="small"
-            variant="text"
-            component={Link}
-            to={`/panel/spaces/${encodeURIComponent(space.id)}/events`}
-            data-testid={`space-events-${space.id}`}
-          >
-            {t.events.manageEvents}
-          </Button>
-          {isArchived ? (
-            <Button
-              size="small"
-              variant="text"
-              disabled={setArchived.isPending}
-              onClick={() => setArchived.mutate({ id: space.id, archived: false })}
-              data-testid={`space-restore-${space.id}`}
-            >
-              {t.spacesPanel.restore}
-            </Button>
-          ) : (
-            <Button
-              size="small"
-              variant="text"
-              color="error"
-              onClick={() => setConfirmArchive(true)}
-              data-testid={`space-archive-${space.id}`}
-            >
-              {t.spacesPanel.archive}
-            </Button>
-          )}
+          <RowActionsMenu
+            label={t.common.rowActions({ name: space.name })}
+            data-testid={`space-actions-${space.id}`}
+            actions={[
+              {
+                label: t.events.manageEvents,
+                to: `/panel/spaces/${encodeURIComponent(space.id)}/events`,
+                'data-testid': `space-events-${space.id}`,
+              },
+              isArchived
+                ? {
+                    label: t.spacesPanel.restore,
+                    disabled: setArchived.isPending,
+                    onSelect: () => setArchived.mutate({ id: space.id, archived: false }),
+                    'data-testid': `space-restore-${space.id}`,
+                  }
+                : {
+                    label: t.spacesPanel.archive,
+                    destructive: true,
+                    onSelect: () => setConfirmArchive(true),
+                    'data-testid': `space-archive-${space.id}`,
+                  },
+            ]}
+          />
         </>
       }
     >
@@ -119,7 +116,7 @@ const SpaceRow = ({ space }: { space: StaffSpace }) => {
         onClose={() => setConfirmArchive(false)}
         confirmTestId={`space-archive-confirm-${space.id}`}
       />
-    </PanelListRow>
+    </ListRow>
   );
 };
 
@@ -129,47 +126,52 @@ export const SpacesPanel = () => {
   const [filter, setFilter] = useState<SpaceFilter>('active');
 
   const all = spaces.data?.spaces ?? [];
-  const visible = all.filter((space) =>
-    filter === 'all' ? true : filter === 'archived' ? space.archivedAt !== null : space.archivedAt === null,
-  );
+  const visible = all.filter((space) => matchesFilter(space, filter));
   const filterLabels: Record<SpaceFilter, string> = {
     all: t.spacesPanel.filterAll,
     active: t.spacesPanel.filterActive,
     archived: t.spacesPanel.filterArchived,
   };
 
+  const addSpace = (
+    <Button component={Link} to="/panel/spaces/new" variant="contained">
+      + {t.common.add}
+    </Button>
+  );
+
   return (
-    <PanelPage
-      width="studio"
-      title={t.sections.spaces}
-      action={
-        <Button component={Link} to="/panel/spaces/new" variant="contained">
-          + {t.common.add}
-        </Button>
-      }
-    >
-      <ListSection
+    <PanelPage width="studio" title={t.sections.spaces}>
+      <PanelListSection
         toolbar={{
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.spacesPanel.filterAria}>
-              {(['all', 'active', 'archived'] as const).map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={filter === value ? 'filled' : 'outlined'}
-                  color={filter === value ? 'primary' : 'default'}
-                  label={filterLabels[value]}
-                  aria-pressed={filter === value}
-                  onClick={() => setFilter(value)}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.spacesPanel.filterAria}
+              value={filter}
+              onChange={setFilter}
+              options={(['all', 'active', 'archived'] as const).map((value) => ({
+                value,
+                label: filterLabels[value],
+                count: spaces.isSuccess ? all.filter((space) => matchesFilter(space, value)).length : undefined,
+              }))}
+            />
           ),
+          actions: addSpace,
         }}
+        status={
+          spaces.isPending
+            ? { kind: 'loading', label: t.spacesPanel.loading }
+            : spaces.isError
+              ? {
+                  kind: 'error',
+                  message: localizePanelError(spaces.error, t),
+                  retry: { label: t.common.retry, onRetry: () => void spaces.refetch() },
+                }
+              : undefined
+        }
         isEmpty={spaces.isSuccess && all.length === 0}
         empty={
           <StatusView
+            surface={false}
             state={{
               kind: 'empty',
               title: t.spacesPanel.empty,
@@ -183,23 +185,15 @@ export const SpacesPanel = () => {
           />
         }
         noMatches={
-          spaces.isSuccess && all.length > 0 && visible.length === 0 ? (
+          all.length > 0 && visible.length === 0 ? (
             <Typography variant="body1">{t.spacesPanel.noMatches}</Typography>
           ) : undefined
         }
       >
-        {spaces.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.spacesPanel.loading }} />
-        ) : spaces.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(spaces.error, t), retry: { label: t.common.retry, onRetry: () => void spaces.refetch() } }} />
-        ) : (
-          <Stack useFlexGap spacing="1rem">
-            {visible.map((space) => (
-              <SpaceRow key={space.id} space={space} />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+        {visible.map((space) => (
+          <SpaceRow key={space.id} space={space} />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

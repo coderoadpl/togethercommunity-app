@@ -399,6 +399,7 @@ export interface Messages {
     unsavedChangesConfirm: string;
     saving: string;
     saved: string;
+    rowActions: (params: { name: string }) => string;
   };
   copyField: {
     copy: string;
@@ -2988,7 +2989,6 @@ export interface Messages {
     moveDown: (params: { index: number }) => string;
     removeBlock: (params: { index: number }) => string;
     delete: string;
-    deleteAria: (params: { name: string }) => string;
     deleteConfirmTitle: string;
     deleteConfirmIntro: (params: { name: string }) => string;
     deleteReferencesNone: string;

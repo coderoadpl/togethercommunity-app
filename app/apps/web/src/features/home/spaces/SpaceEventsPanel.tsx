@@ -1,13 +1,17 @@
 import { useState } from 'react';
-import { Alert, Box, Button, Chip, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Button, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import type { PublicSpaceEvent } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListRow } from '../../../components/ui/ListRow.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { DataValue } from '../../../theme.js';
@@ -32,44 +36,43 @@ const EventRow = ({ spaceId, event }: { spaceId: string; event: PublicSpaceEvent
   });
 
   return (
-    <Paper elevation={1} sx={{ p: '1rem', display: 'grid', gap: '0.75rem' }} data-testid={`panel-event-${event.id}`}>
-      <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
-        <Typography variant="h2" component="h2">
-          {event.title}
-        </Typography>
-        <Box sx={{ flex: 1 }} />
-        <Typography variant="body2" color="text.secondary" component="time" dateTime={event.startsAt}>
-          {formatDateTime(event.startsAt, language)}
-        </Typography>
-      </Stack>
-
-      <Typography variant="body2" color="text.secondary" component="span">
-        <DataValue>{event.goingCount}</DataValue> {t.events.rsvpGoing} ·{' '}
-        <DataValue>{event.notGoingCount}</DataValue> {t.events.rsvpNotGoing}
-        {event.location === null ? null : ` · ${event.location}`}
-      </Typography>
-
-      <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
-        <Button
-          size="small"
-          variant="text"
-          component={Link}
-          to={`/panel/spaces/${encodeURIComponent(spaceId)}/events/${encodeURIComponent(event.id)}`}
-          data-testid={`panel-event-edit-${event.id}`}
-        >
-          {t.events.edit}
-        </Button>
-        <Button
-          size="small"
-          variant="text"
-          color="error"
-          onClick={() => setConfirmDelete(true)}
-          data-testid={`panel-event-delete-${event.id}`}
-        >
-          {t.common.remove}
-        </Button>
-      </Stack>
-
+    <ListRow
+      data-testid={`panel-event-${event.id}`}
+      title={event.title}
+      secondary={
+        <>
+          <time dateTime={event.startsAt}>{formatDateTime(event.startsAt, language)}</time> ·{' '}
+          <DataValue>{event.goingCount}</DataValue> {t.events.rsvpGoing} ·{' '}
+          <DataValue>{event.notGoingCount}</DataValue> {t.events.rsvpNotGoing}
+          {event.location === null ? null : ` · ${event.location}`}
+        </>
+      }
+      actions={
+        <>
+          <Button
+            size="small"
+            variant="text"
+            component={Link}
+            to={`/panel/spaces/${encodeURIComponent(spaceId)}/events/${encodeURIComponent(event.id)}`}
+            data-testid={`panel-event-edit-${event.id}`}
+          >
+            {t.events.edit}
+          </Button>
+          <RowActionsMenu
+            label={t.common.rowActions({ name: event.title })}
+            data-testid={`panel-event-actions-${event.id}`}
+            actions={[
+              {
+                label: t.common.remove,
+                destructive: true,
+                onSelect: () => setConfirmDelete(true),
+                'data-testid': `panel-event-delete-${event.id}`,
+              },
+            ]}
+          />
+        </>
+      }
+    >
       {remove.isError ? <Alert severity="error">{localizePanelError(remove.error, t)}</Alert> : null}
 
       <ConfirmDialog
@@ -83,7 +86,7 @@ const EventRow = ({ spaceId, event }: { spaceId: string; event: PublicSpaceEvent
         onClose={() => setConfirmDelete(false)}
         confirmTestId={`panel-event-delete-confirm-${event.id}`}
       />
-    </Paper>
+    </ListRow>
   );
 };
 
@@ -105,45 +108,53 @@ export const SpaceEventsPanel = ({ spaceId }: { spaceId: string }) => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.events.panelTitle}
       description={space?.name}
       backTo={<PanelBackLink to="/panel/spaces">{t.spacesPanel.allSpaces}</PanelBackLink>}
-      action={
-        <Button
-          component={Link}
-          to={`/panel/spaces/${encodeURIComponent(spaceId)}/events/new`}
-          variant="contained"
-          data-testid="panel-event-new"
-        >
-          + {t.events.newEvent}
-        </Button>
-      }
     >
-      <ListSection
+      <PanelListSection
         toolbar={{
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.events.sectionTitle}>
-              {(['upcoming', 'past'] as const).map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={scope === value ? 'filled' : 'outlined'}
-                  color={scope === value ? 'primary' : 'default'}
-                  label={scopeLabels[value]}
-                  aria-pressed={scope === value}
-                  data-testid={`panel-events-scope-${value}`}
-                  onClick={() => setScope(value)}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.events.sectionTitle}
+              value={scope}
+              onChange={setScope}
+              options={(['upcoming', 'past'] as const).map((value) => ({
+                value,
+                label: scopeLabels[value],
+                'data-testid': `panel-events-scope-${value}`,
+              }))}
+            />
+          ),
+          actions: (
+            <Button
+              component={Link}
+              to={`/panel/spaces/${encodeURIComponent(spaceId)}/events/new`}
+              variant="contained"
+              data-testid="panel-event-new"
+            >
+              + {t.events.newEvent}
+            </Button>
           ),
         }}
+        status={
+          events.isPending
+            ? { kind: 'loading', label: t.events.loading }
+            : events.isError
+              ? {
+                  kind: 'error',
+                  message: localizePanelError(events.error, t),
+                  retry: { label: t.common.retry, onRetry: () => void events.refetch() },
+                }
+              : undefined
+        }
         isEmpty={false}
         empty={null}
         noMatches={
           events.isSuccess && listed.length === 0 ? (
             <StatusView
+              surface={false}
               state={{
                 kind: 'empty',
                 title: t.events.panelEmpty,
@@ -159,24 +170,10 @@ export const SpaceEventsPanel = ({ spaceId }: { spaceId: string }) => {
           ) : undefined
         }
       >
-        {events.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.events.loading }} />
-        ) : events.isError ? (
-          <StatusView
-            state={{
-              kind: 'error',
-              message: localizePanelError(events.error, t),
-              retry: { label: t.common.retry, onRetry: () => void events.refetch() },
-            }}
-          />
-        ) : (
-          <Stack useFlexGap spacing="1rem">
-            {listed.map((event) => (
-              <EventRow key={event.id} spaceId={spaceId} event={event} />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+        {listed.map((event) => (
+          <EventRow key={event.id} spaceId={spaceId} event={event} />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

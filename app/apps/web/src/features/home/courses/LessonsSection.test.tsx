@@ -908,7 +908,8 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
 
     await renderLessonsAt();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.lessons.deleteAria({ name: 'Intro lesson' }) }));
+    await userEvent.click(await screen.findByRole('button', { name: en.common.rowActions({ name: 'Intro lesson' }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.lessons.delete }));
 
     expect(await screen.findByText(en.lessons.deleteReferencesChapters({ count: 1 }))).toBeInTheDocument();
     expect(screen.getByText(en.lessons.deleteReferencesProducts({ count: 1 }))).toBeInTheDocument();

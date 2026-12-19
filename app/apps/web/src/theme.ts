@@ -1,8 +1,8 @@
 import type { ElementType } from 'react';
-import { Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
+import { Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { TreeItem, TreeItemContent } from '@mui/x-tree-view/TreeItem';
 import { SimpleTreeView } from '@mui/x-tree-view/SimpleTreeView';
-import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme } from '@mui/material/styles';
+import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
 import { accentOnSurface, type AccentGradient } from './theme-branding.js';
 
@@ -34,6 +34,7 @@ const FONT_DISPLAY =
 declare module '@mui/material/styles' {
   interface Theme {
     headerRule?: string;
+    borderStrong?: string;
     numericFontFamily?: string;
     statusAccent?: string;
     moneyColor?: string;
@@ -59,6 +60,7 @@ declare module '@mui/material/styles' {
   }
   interface ThemeOptions {
     headerRule?: string;
+    borderStrong?: string;
     numericFontFamily?: string;
     statusAccent?: string;
     moneyColor?: string;
@@ -346,8 +348,77 @@ const MEMBER_TOKENS = (scheme: ResolvedColorScheme): Pick<ShadcnTokens, 'backgro
   input: scheme === 'dark' ? MEMBER_BACKGROUND[scheme] : '#FFFFFF',
 });
 
+const shadcnMemberTypeScale = (inkSoft: string): TypographyVariantsOptions => ({
+  body1: { fontSize: '0.875rem', lineHeight: 1.6 },
+  body2: { fontSize: '0.8125rem', lineHeight: 1.55 },
+  h1: {
+    fontFamily: SHADCN_FONT_DISPLAY,
+    fontSize: '1.875rem',
+    fontWeight: 700,
+    letterSpacing: '-0.025em',
+    lineHeight: 1.2,
+  },
+  h2: {
+    fontFamily: SHADCN_FONT_DISPLAY,
+    fontSize: '1.125rem',
+    fontWeight: 600,
+    letterSpacing: '-0.015em',
+    lineHeight: 1.4,
+  },
+  h3: {
+    fontFamily: SHADCN_FONT_DISPLAY,
+    fontSize: '1rem',
+    fontWeight: 600,
+    lineHeight: 1.45,
+  },
+  overline: {
+    fontSize: '0.75rem',
+    fontWeight: 500,
+    letterSpacing: 0,
+    lineHeight: 1.7,
+    textTransform: 'none',
+    color: inkSoft,
+  },
+  caption: { fontSize: '0.75rem', lineHeight: 1.5, color: inkSoft },
+});
+
+const shadcnStudioTypeScale = (inkSoft: string): TypographyVariantsOptions => ({
+  body1: { fontSize: '0.875rem', lineHeight: '1.25rem' },
+  body2: { fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  h1: {
+    fontFamily: SHADCN_FONT_DISPLAY,
+    fontSize: '1.75rem',
+    fontWeight: 700,
+    letterSpacing: '-0.015em',
+    lineHeight: '2.25rem',
+  },
+  h2: {
+    fontFamily: SHADCN_FONT_DISPLAY,
+    fontSize: '1.125rem',
+    fontWeight: 600,
+    letterSpacing: '-0.005em',
+    lineHeight: '1.625rem',
+  },
+  h3: {
+    fontFamily: SHADCN_FONT,
+    fontSize: '0.9375rem',
+    fontWeight: 600,
+    lineHeight: '1.375rem',
+  },
+  overline: {
+    fontSize: '0.75rem',
+    fontWeight: 500,
+    letterSpacing: 0,
+    lineHeight: '1rem',
+    textTransform: 'none',
+    color: inkSoft,
+  },
+  caption: { fontSize: '0.75rem', lineHeight: '1rem', color: inkSoft },
+});
+
 const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 'studio'): Theme => {
   const member = surface === 'member';
+  const studioAccent = scheme === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive;
   const controlMinHeight = member ? MEMBER_CONTROL_MIN_HEIGHT : STUDIO_CONTROL_MIN_HEIGHT;
   const base = scheme === 'dark' ? SHADCN_DARK : SHADCN_LIGHT;
   const tokens: ShadcnTokens = {
@@ -397,6 +468,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
   } = tokens;
   return createTheme({
     headerRule: `1px solid ${SHADCN_BORDER}`,
+    borderStrong: SHADCN_BORDER_STRONG,
     focusRing: member ? accentOnSurface(SHADCN_RING, SHADCN_BG) : scheme === 'dark' ? SHADCN_RING : SHADCN_EMBER_ACTIVE,
     borderInput: SHADCN_BORDER_INPUT,
     primaryActive: SHADCN_PRIMARY_ACTIVE,
@@ -450,36 +522,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
     shape: { borderRadius: 8 },
     typography: {
       fontFamily: SHADCN_FONT,
-      body1: { fontSize: '0.875rem', lineHeight: 1.6 },
-      body2: { fontSize: '0.8125rem', lineHeight: 1.55 },
-      h1: {
-        fontFamily: SHADCN_FONT_DISPLAY,
-        fontSize: '1.875rem',
-        fontWeight: 700,
-        letterSpacing: '-0.025em',
-        lineHeight: 1.2,
-      },
-      h2: {
-        fontFamily: SHADCN_FONT_DISPLAY,
-        fontSize: '1.125rem',
-        fontWeight: 600,
-        letterSpacing: '-0.015em',
-        lineHeight: 1.4,
-      },
-      h3: {
-        fontFamily: SHADCN_FONT_DISPLAY,
-        fontSize: '1rem',
-        fontWeight: 600,
-        lineHeight: 1.45,
-      },
-      overline: {
-        fontSize: '0.75rem',
-        fontWeight: 500,
-        letterSpacing: 0,
-        lineHeight: 1.7,
-        textTransform: 'none',
-        color: SHADCN_INK_SOFT,
-      },
+      ...(member ? shadcnMemberTypeScale(SHADCN_INK_SOFT) : shadcnStudioTypeScale(SHADCN_INK_SOFT)),
       button: {
         fontSize: '0.875rem',
         fontWeight: 500,
@@ -487,7 +530,6 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
         lineHeight: 1.45,
         textTransform: 'none',
       },
-      caption: { fontSize: '0.75rem', lineHeight: 1.5, color: SHADCN_INK_SOFT },
     },
     components: {
       MuiCssBaseline: {
@@ -755,14 +797,16 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
       MuiTabs: {
         styleOverrides: {
           root: { minHeight: 40 },
-          indicator: { backgroundColor: SHADCN_INK, height: 2 },
+          indicator: member
+            ? { backgroundColor: SHADCN_INK, height: 2 }
+            : { height: 2, padding: '0 10px', boxSizing: 'border-box', backgroundClip: 'content-box', backgroundColor: studioAccent },
         },
       },
       MuiTab: {
         styleOverrides: {
           root: ({ theme }) => ({
             minHeight: 40,
-            padding: '0.5rem 0.85rem',
+            padding: member ? '0.5rem 0.85rem' : '0 0.75rem',
             color: SHADCN_INK_SOFT,
             fontSize: '0.875rem',
             fontWeight: 500,
@@ -821,17 +865,12 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
       },
       MuiTableCell: {
         styleOverrides: {
-          root: {
-            borderBottom: `1px solid ${SHADCN_BORDER}`,
-            fontSize: '0.875rem',
-            padding: '0.6rem 0.75rem',
-          },
-          head: {
-            color: SHADCN_INK_SOFT,
-            fontSize: '0.8125rem',
-            fontWeight: 500,
-            backgroundColor: 'transparent',
-          },
+          root: member
+            ? { borderBottom: `1px solid ${SHADCN_BORDER}`, fontSize: '0.875rem', padding: '0.6rem 0.75rem' }
+            : { borderBottom: `1px solid ${SHADCN_BORDER}`, fontSize: '0.875rem', lineHeight: '1.25rem', height: 48, padding: '6px 10px' },
+          head: member
+            ? { color: SHADCN_INK_SOFT, fontSize: '0.8125rem', fontWeight: 500, backgroundColor: 'transparent' }
+            : { color: SHADCN_INK_SOFT, fontSize: '0.75rem', lineHeight: '1rem', fontWeight: 500, height: 40, paddingTop: 0, paddingBottom: 0, whiteSpace: 'nowrap', '&&&': { backgroundColor: SHADCN_MUTED } },
           alignRight: { fontVariantNumeric: 'tabular-nums' },
         },
       },
@@ -3312,7 +3351,7 @@ export const ChecklistDoneLabel = styled('span')(({ theme }) => ({
 
 export const DemoValue = styled('code')(({ theme }) => ({ color: theme.palette.text.primary }));
 
-export const LedgerHeader = styled(Box)<AsElement>(({ theme }) => ({
+const LedgerHeader = styled(Box)<AsElement>(({ theme }) => ({
   borderBottom: theme.headerRule ?? `3px double ${alpha(theme.palette.text.primary, 0.55)}`,
 }));
 
@@ -3400,21 +3439,22 @@ export const CommandPaletteResults = styled(Box)({
 
 export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
   position: 'relative',
+  flex: 'none',
   minHeight: 44,
+  gap: 10,
   borderRadius: theme.shape.borderRadius,
-  marginBottom: 2,
-  paddingTop: 8,
-  paddingBottom: 8,
+  padding: '0 10px 0 12px',
   color: theme.palette.text.secondary,
-  '& .MuiListItemIcon-root': { color: 'inherit', minWidth: 34 },
-  '&:hover': { backgroundColor: theme.palette.action.hover },
+  [theme.breakpoints.up('md')]: { minHeight: 38 },
+  '& .MuiListItemIcon-root': { color: 'inherit', minWidth: 0 },
+  '& .MuiListItemText-root': { margin: 0 },
+  '& .MuiListItemText-primary': { fontSize: '0.875rem', lineHeight: '1.25rem', fontWeight: 500 },
+  '&:hover': { backgroundColor: theme.palette.action.hover, color: theme.palette.text.primary },
   '&.Mui-selected': {
     color: theme.palette.text.primary,
     backgroundColor: theme.palette.action.selected,
-    '& .MuiListItemIcon-root': { color: theme.palette.text.primary },
-    '&::before': { content: '""', position: 'absolute', left: 0, top: 8, bottom: 8, width: 3, borderRadius: 2, backgroundColor: theme.palette.mode === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive },
-    boxShadow: theme.shadows[1],
-    '&:hover': { backgroundColor: theme.palette.action.hover },
+    '&::before': { content: '""', position: 'absolute', left: -12, top: 9, bottom: 9, width: 3, borderRadius: '0 3px 3px 0', backgroundColor: theme.palette.mode === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive },
+    '&:hover': { backgroundColor: theme.palette.action.selected },
   },
 }));
 
@@ -4117,6 +4157,193 @@ export const StatTileButton = styled(ButtonBase)(({ theme }) => ({
     outlineOffset: 2,
   },
 }));
+
+const ellipsis: CSSObject = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+export const PanelPageHeader = styled(Box)<AsElement>({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: 16,
+  rowGap: 12,
+  minHeight: 48,
+  marginBottom: 20,
+});
+
+export const PanelTabsBar = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: 8,
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  marginBottom: 20,
+  '& > .MuiTabs-root': { flex: '0 1 auto', minWidth: 0 },
+  '& .MuiTab-root': { flexDirection: 'row' },
+  '& > .PanelTabs-secondary': { flexBasis: '100%', borderTop: `1px solid ${theme.palette.divider}` },
+  '& > .PanelTabs-aside': { marginLeft: 'auto' },
+}));
+
+export const PanelTabCount = styled('span')(({ theme }) => ({
+  display: 'inline-grid',
+  placeItems: 'center',
+  minWidth: 20,
+  height: 20,
+  marginLeft: 8,
+  padding: '0 6px',
+  borderRadius: 10,
+  backgroundColor: theme.palette.action.selected,
+  color: theme.palette.text.secondary,
+  fontSize: '0.75rem',
+  fontWeight: 600,
+  lineHeight: 1,
+  fontVariantNumeric: 'tabular-nums',
+}));
+
+export const PanelListCard = styled(Box)(({ theme }) => ({
+  backgroundColor: theme.palette.background.paper,
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: 12,
+  overflow: 'hidden',
+  '& .ResponsiveTable-root': { border: 0, borderRadius: 0 },
+}));
+
+export const PanelListToolbar = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: 8,
+  minHeight: 56,
+  padding: '10px 12px',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  '& > .PanelList-search': { flex: '1 1 100%', minWidth: 0, [theme.breakpoints.up('sm')]: { flex: '0 1 340px' } },
+  '& > .PanelList-search .MuiOutlinedInput-root': {
+    width: '100%',
+    minWidth: 0,
+    [theme.breakpoints.up('md')]: { height: 36, minHeight: 36, '& input': { fontSize: '0.875rem' } },
+  },
+  '& > .PanelList-actions': { marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+}));
+
+export const PanelListMessage = styled(Box)({
+  maxHeight: 320,
+  overflow: 'auto',
+  padding: '40px 24px',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  textAlign: 'center',
+  gap: 8,
+  '& > *': { width: '100%' },
+  '& > .MuiPaper-root': { border: 0, boxShadow: 'none', backgroundColor: 'transparent', padding: 0 },
+});
+
+export const PanelListFooter = styled(Box)(({ theme }) => ({
+  padding: '8px 12px',
+  borderTop: `1px solid ${theme.palette.divider}`,
+  '&:empty': { display: 'none' },
+}));
+
+export const PanelFilterChip = styled(ButtonBase)(({ theme }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: 30,
+  padding: '0 11px',
+  borderRadius: 15,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.secondary,
+  fontFamily: theme.typography.fontFamily,
+  fontSize: '0.8125rem',
+  fontWeight: 500,
+  lineHeight: '1.125rem',
+  whiteSpace: 'nowrap',
+  transition: 'background-color 120ms ease, border-color 120ms ease, color 120ms ease',
+  '&:hover': { backgroundColor: theme.palette.action.hover, color: theme.palette.text.primary },
+  '&[aria-pressed="true"]': {
+    backgroundColor: theme.palette.action.selected,
+    borderColor: theme.borderStrong ?? theme.palette.divider,
+    color: theme.palette.text.primary,
+  },
+  '&.Mui-focusVisible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export const PanelFilterCount = styled('span')(({ theme }) => ({
+  display: 'inline-grid',
+  placeItems: 'center',
+  minWidth: 18,
+  height: 18,
+  padding: '0 5px',
+  borderRadius: 9,
+  backgroundColor: theme.palette.action.selected,
+  color: theme.palette.text.secondary,
+  fontSize: '0.6875rem',
+  fontWeight: 600,
+  lineHeight: 1,
+  fontVariantNumeric: 'tabular-nums',
+}));
+
+export const ListRowRoot = styled(Box, {
+  shouldForwardProp: (prop) => prop !== 'twoLine',
+})<{ twoLine: boolean }>(({ theme, twoLine }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: 12,
+  minHeight: twoLine ? 56 : 48,
+  [theme.breakpoints.up('md')]: { flexWrap: 'nowrap' },
+  padding: '6px 12px',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  '&:last-of-type': { borderBottom: 0 },
+  '&:hover': { backgroundColor: theme.palette.action.hover },
+}));
+
+export const ListRowTitle = styled(Typography)<AsElement>(({ theme }) => ({
+  ...ellipsis,
+  fontSize: '0.875rem',
+  lineHeight: '1.25rem',
+  fontWeight: 500,
+  color: theme.palette.text.primary,
+  '& a': { color: 'inherit', textDecoration: 'none' },
+  '& a:hover': { textDecoration: 'underline' },
+  '& a:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2, borderRadius: 4 },
+}));
+
+export const ListRowSecondary = styled(Typography)<AsElement>(({ theme }) => ({
+  ...ellipsis,
+  fontSize: '0.8125rem',
+  lineHeight: '1.125rem',
+  color: theme.palette.text.secondary,
+}));
+
+export const ListCoverRoot = styled(Box)(({ theme }) => ({
+  width: 40,
+  height: 40,
+  flex: 'none',
+  display: 'grid',
+  placeItems: 'center',
+  overflow: 'hidden',
+  borderRadius: 8,
+  backgroundColor: theme.palette.action.hover,
+  color: theme.palette.text.secondary,
+  fontSize: '0.875rem',
+  fontWeight: 600,
+  '& img': { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+}));
+
+export const DestructiveMenuItem = styled(MenuItem)(({ theme }) => ({ color: theme.palette.error.main }));
+
+export const OutlineIcon = styled(SvgIcon)({
+  width: 16,
+  height: 16,
+  fontSize: 16,
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.75,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+});
 
 export const PanelRowMeta = styled(Stack)(({ theme }) => ({
   ...theme.typography.body2,

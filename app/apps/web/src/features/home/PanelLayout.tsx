@@ -37,6 +37,7 @@ import { useChangeProposalSummary } from '../../notifications-data.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { actions } from '../../api.js';
 import { AppShell, BrandLoader, StatusView } from '../../components/layout/index.js';
+import { PageTabsProvider } from '../../components/layout/page-tabs.js';
 import { localizePanelError, useTranslations, type Messages } from '../../i18n/index.js';
 import { loginPathWithReturnTo, pathWithSearch } from '../../lib/auth-return.js';
 import { forgetLoginIdentifier } from '../../lib/login-identifier.js';
@@ -49,41 +50,19 @@ import {
   createThemeForMode,
   Eyebrow,
   PanelNavItem,
+  PanelTabCount,
+  PanelTabsBar,
   VisuallyHidden,
   WrapAnywhereText,
 } from '../../theme.js';
-import {
-  CoursesIcon,
-  DashboardIcon,
-  IntegrationsIcon,
-  MarketingCampaignsIcon,
-  MembersIcon,
-  MenuIcon,
-  MessagesIcon,
-  ProductsIcon,
-  SalesIcon,
-  SettingsIcon,
-  SignOutIcon,
-  SpacesIcon,
-} from './panel-icons.js';
+import { MenuIcon, MessagesIcon, ProductsIcon, SignOutIcon } from './panel-icons.js';
+import { studioNavIcons } from './studio-nav-icons.js';
 import { CommandPalette } from './CommandPalette.js';
 import { activeSubsection, groupedSubsections, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
 import { PanelContextProvider, usePanelContext, type PanelTenant } from './panel-context.js';
 
 const roleLabel = (t: Messages, role: PanelTenant['staffRole']): string =>
   role === 'owner' ? t.tenant.roleOwner : role === 'admin' ? t.tenant.roleAdmin : t.tenant.roleMember;
-
-const sectionIcons = {
-  dashboard: DashboardIcon,
-  products: ProductsIcon,
-  sales: SalesIcon,
-  courses: CoursesIcon,
-  members: MembersIcon,
-  spaces: SpacesIcon,
-  marketingCampaigns: MarketingCampaignsIcon,
-  integrations: IntegrationsIcon,
-  settings: SettingsIcon,
-};
 
 const NavCountBadge = styled('span')(({ theme }) => ({
   display: 'inline-flex',
@@ -99,20 +78,25 @@ const NavCountBadge = styled('span')(({ theme }) => ({
   fontWeight: 600,
 }));
 
-const PanelNav = ({ onNavigate }: { onNavigate: (to: string) => void }) => {
-  const t = useTranslations();
-  const { pathname } = useLocation();
+const useOpenReportCount = () => {
   const openReports = useQuery(actions.reports({ status: 'open', limit: 1 }));
   const openDmReports = useQuery(actions.dmReports({ status: 'open', limit: 1 }));
   const count = openReports.isSuccess && openDmReports.isSuccess
     ? openReports.data.openCount + openDmReports.data.openCount
     : null;
   const failedQuery = openReports.isError ? openReports : openDmReports.isError ? openDmReports : null;
+  return { count, failedQuery };
+};
+
+const PanelNav = ({ onNavigate }: { onNavigate: (to: string) => void }) => {
+  const t = useTranslations();
+  const { pathname } = useLocation();
+  const { count, failedQuery } = useOpenReportCount();
 
   return (
-    <List component="nav" aria-label={t.sections.aria} sx={{ px: '0.6rem', py: '0.5rem' }}>
+    <List component="nav" aria-label={t.sections.aria} sx={{ px: '12px', py: '8px', display: 'flex', flexDirection: 'column', rowGap: '2px' }}>
       {studioDestinations(t).map(({ id, label, to }) => {
-        const Icon = sectionIcons[id];
+        const Icon = studioNavIcons[id];
         const active = studioSection(pathname) === id;
         return (
           <PanelNavItem key={id} data-testid={`section-${id}`} selected={active}
@@ -144,20 +128,26 @@ const SectionNavigation = () => {
   })) : destinations;
   const primaryValue = section === 'marketingCampaigns' ? activeMarketingGroup[0]?.to ?? false : activeSubsection(pathname, destinations);
   const pending = summary.data?.pending ?? 0;
-  return <>
+  const { count: openReportCount } = useOpenReportCount();
+  const tabLabel = (id: string, label: string) => id === 'reports' && openReportCount !== null && openReportCount > 0
+    ? <>{label}<PanelTabCount aria-hidden data-testid="reports-tab-count">{openReportCount}</PanelTabCount><VisuallyHidden>{t.reports.navBadge({ count: openReportCount })}</VisuallyHidden></>
+    : label;
+  const proposals = owner && ((section === 'dashboard' && pending > 0) || section === 'integrations' || section === 'settings');
+  if (destinations.length === 0 && !proposals) return null;
+  return <PanelTabsBar data-testid="section-tabs">
     {destinations.length === 0 ? null : <Tabs aria-label={t.panel.sectionNavigation} value={primaryValue} variant="scrollable" scrollButtons="auto">
-      {primaryDestinations.map(({ id, label, to }) => <Tab key={id} component={Link} to={to} value={to} label={label} />)}
+      {primaryDestinations.map(({ id, label, to }) => <Tab key={id} component={Link} to={to} value={to} label={tabLabel(id, label)} />)}
     </Tabs>}
-    {section === 'marketingCampaigns' && activeMarketingGroup.length > 1 ? <Tabs aria-label={t.panel.marketingNavigation} value={activeSubsection(pathname, activeMarketingGroup)} variant="scrollable" scrollButtons="auto">
+    {section === 'marketingCampaigns' && activeMarketingGroup.length > 1 ? <Tabs className="PanelTabs-secondary" aria-label={t.panel.marketingNavigation} value={activeSubsection(pathname, activeMarketingGroup)} variant="scrollable" scrollButtons="auto">
       {activeMarketingGroup.map(({ id, label, to }) => <Tab key={id} component={Link} to={to} value={to} label={label} />)}
     </Tabs> : null}
-    {owner && ((section === 'dashboard' && pending > 0) || section === 'integrations' || section === 'settings') ?
-      <Button component={Link} to="/panel/proposals" data-testid="proposals-link">
+    {proposals ?
+      <Button className="PanelTabs-aside" component={Link} to="/panel/proposals" data-testid="proposals-link">
         {t.sections.proposals}
         {section === 'dashboard' && pending > 0 ? <NavCountBadge data-testid="proposals-pending-count">{pending}</NavCountBadge> : null}
         {section === 'dashboard' && pending > 0 ? <VisuallyHidden>{t.changeProposals.navBadge({ count: pending })}</VisuallyHidden> : null}
       </Button> : null}
-  </>;
+  </PanelTabsBar>;
 };
 
 const UserMenu = ({
@@ -243,7 +233,7 @@ const UserMenu = ({
           sx={{ minHeight: '44px', px: '1rem' }}
           onClick={() => setAnchorEl(null)}
         >
-          <ListItemIcon><CoursesIcon /></ListItemIcon>
+          <ListItemIcon><studioNavIcons.courses /></ListItemIcon>
           <ListItemText primary={t.panel.memberView} />
         </MenuItem>
         <MenuItem
@@ -396,7 +386,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
               to="/start"
               color="inherit"
               size="small"
-              startIcon={<CoursesIcon />}
+              startIcon={<studioNavIcons.courses />}
               aria-label={t.panel.memberView}
               data-testid="panel-member-view-link"
               sx={{
@@ -421,8 +411,9 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
         </>
       }
     >
-      <SectionNavigation />
-      <Outlet />
+      <PageTabsProvider tabs={<SectionNavigation />}>
+        <Outlet />
+      </PageTabsProvider>
     </AppShell>
     <Snackbar open={signOut.isError} autoHideDuration={6000} onClose={() => signOut.reset()}>
       <Alert severity="error" onClose={() => signOut.reset()}>{signOut.isError ? localizePanelError(signOut.error, t) : ''}</Alert>

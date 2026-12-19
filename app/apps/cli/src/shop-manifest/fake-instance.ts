@@ -95,7 +95,7 @@ export const createInstanceFetch = (instances: FakeInstance[]) => {
           lastProbeAt: null, stripeConfigured: false, mode: null, webhookEndpointRegistered: false, legalUrlsSet: false, publishedProducts: 0 },
       });
     }
-    const identity = { userId: 'u1', email: 'owner@togethercommunity.app', name: 'Owner', emailVerified: true };
+    const identity = { userId: 'u1', email: 'owner@example.com', name: 'Owner', emailVerified: true };
     if (slug === null) {
       return request.path === '/api/me' ? json({ ...identity, tenant: null }) : json({ code: 'forbidden', message: 'No workspace' }, 403);
     }

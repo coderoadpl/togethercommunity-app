@@ -627,16 +627,180 @@ again. Removal is refused for an inherited mode. These operations do not write
 workspace secrets, select a source, or change workspace webhook verification.
 The organization webhook is authorized by its signing secret, not a session or
 application key. Signature verification precedes workspace resolution and any
-provider lookup. All signed workspace ids must agree and identify a linked
-workspace inheriting the selected mode. With no workspace metadata, stored
-ownership is restricted to this organization's inheriting workspaces and must
-identify exactly one. An unresolved event is acknowledged without workspace
-writes. The current secret and the unexpired previous secret are accepted;
+provider lookup. All signed workspace ids must agree and identify a workspace
+currently linked to the route's organization; this link is checked before any
+tenant read, lock or workspace credential lookup. Admission and fulfillment
+rechecks scope their SQL to that organization and accept its current source or
+valid organization-route grace after a return to the workspace. Without
+workspace metadata, stored ownership supplies candidates only from this
+organization and mode; at most two are taken and exactly one must remain.
+The current source is then checked for that workspace, and a handled refusal
+can be recorded for it. Selection precedes admission; only the previous owner
+inside valid grace is admitted despite an inactive current source. A source-inactive
+workspace receives `200` with `processed: false`; failure to save its refusal
+returns a server error so Stripe retries. An unresolved event is acknowledged
+without workspace writes. The current secret and the unexpired previous secret are accepted;
 live and test slots remain separate. Resolved events retain the existing
 workspace ownership and duplicate checks. Invoice lookups use the explicit
 organization key, while the workspace webhook retains its own key and secret.
 See [payments](payments.md#organization-stripe-configuration) for configuration,
 readiness and the rollback boundary.
+
+## Workspace payment source switch
+
+Switching a linked workspace's payment mode to the organization is an
+organization-owner action (`organization:config-source:write`); switching it
+back is also open to a direct workspace owner (`tenant:config-source:write`,
+verified e-mail address, owner grant made in the workspace and checked again in
+the transaction). Admins, owners whose role comes only from the organization,
+keys and impersonated views are refused. Both routes pass the unsafe-request
+origin guard: a cookie session needs the first-party origin, and a verified
+explicit bearer session (the CLI) passes without browser origin metadata, with
+its cookies removed (see [Unsafe request origins](#unsafe-request-origins)). The
+workspace side names no workspace and can only choose the workspace's own
+configuration. The organization side checks the workspace's link to the
+organization before it reads any of the workspace's credential rows.
+
+A switch never trusts a request value about the provider account. The
+same-account proof, when required, retrieves the workspace's stored webhook endpoint with the
+organization's stored key and with the workspace's stored key, before the
+transaction, and accepts it only with this workspace's id, no organization id,
+the requested mode, an enabled status, this workspace's webhook address built
+on the server and the platform's event types. The transaction compares the
+stored source and encrypted rows the decision used and makes no provider call.
+Answers and logs carry no raw request body and no provider diagnostic; no
+answer, log, span or audit row carries a key, a signing secret or an endpoint
+id. Refusals of the switch's own preconditions carry a fixed reason token;
+authorization, not-found and provider-unavailable refusals carry their fixed
+message without one. The audit rows record the validated group, the source
+before and after the change (from the locked state), whether the proof was made,
+the subject workspace and the acting user. The stored credential fingerprint is
+internal audit evidence used to check webhook grace; it is never returned,
+exported or logged.
+
+The workspace webhook never fulfills while the mode inherits, even when both
+keys passed same-account proof. Only the previous organization route can have
+grace after a proven return to the workspace, for less than one hour with the
+same credential fingerprint and current organization link. An unproven return
+has no grace. On the organization route, before a new claim, outcome or receipt,
+the transaction locks the workspace row for share and checks the captured link.
+The workspace's own route does not depend on that link. Existing claim release
+and settlement of a provider cancellation already performed remain separate.
+The proof cannot authenticate a separately stored signing secret; a mismatched
+secret can still prevent signatures from working after a return.
+
+A handled source refusal with one confirmed owner commits to the existing
+rejection register before 2xx; a failed write returns 500. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session must carry the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Processed, unsupported, foreign, unknown-owner and ambiguous events create no
+refusal row. Positive ownership requires signed metadata naming exactly this
+workspace or its own stored subscription, invoice, payment intent, charge or
+checkout session in the delivery mode, with no foreign owner in either case.
+Ownership may come from tenantId on a nested object of the signed event.
+Customer ownership alone is not positive evidence. Rows contain fixed reasons,
+not payloads or provider diagnostics, and send no staff e-mail. They appear in
+the existing unresolved Sales alert and CLI list until a proper copy processes
+or terminally consumes the event; proper duplicates retry resolution, and
+inactive duplicates cannot reopen a resolved row. The list excludes rows whose
+checkout session already has a live order. No manual dismissal action exists.
+Resolved and test-mode refusal rows conservatively count as live provider
+objects for switching; returning live after a test refusal still needs an
+enabled workspace endpoint on the same account and same-account proof. Event
+identifiers in source-refusal, rejection, checkout-consent and Stripe fulfillment
+log markers are bounded, single-line and allowlisted; invalid values become
+`invalid`. Stored identifiers are unchanged. Checkout session and consent capture
+identifiers in these markers are bounded the same way; the payment failure
+marker prints only the error code and keeps the message inside the serialized
+error chain.
+
+Ordinary checkout creation and pending markers take the shared workspace-and-mode
+lock in short transactions; switches take it exclusively. The marker commits
+before resolving the effective key or calling Stripe, and a lock timeout makes
+no provider call. This also applies to workspaces that never switch. Purchase
+smoke is the exception: the outer transaction retains its fixture lock across
+the provider call, and nested marker locks last until the outer commit.
+Diagnostics from a resolved payment client redact its exact key before generic
+credential masking; failures before key resolution have no resolved key to mask.
+
+`GET /api/tenant/config-sources` answers only the linked organization's slug and
+name and, per mode, the source and two usability flags; it carries no key,
+preview, endpoint id, member or other workspace. While the live mode is
+inherited, subscription adoption is refused, so a workspace cannot list or
+claim subscriptions of the organization's account through the organization key;
+a claim checks the source again inside its write transaction.
+See [payments](payments.md#switching-the-payment-source).
+
+## Workspace e-mail source switch
+
+Switching a linked workspace's `email_transport` group to the organization is an
+organization-owner action (`organization:config-source:write`, verified e-mail
+address, active organization, own session with no impersonation or machine key);
+switching it back is also open to a direct workspace owner
+(`tenant:config-source:write`, verified e-mail address, direct workspace owner
+grant re-checked inside the transaction, also while the organization is
+suspended). Admins, owners whose role comes only from the organization, machine
+keys and impersonated views are refused. Both routes pass the unsafe-request
+origin guard (see [Unsafe request origins](#unsafe-request-origins)). The
+workspace side names no workspace and operates only on the resolved workspace;
+the organization side checks the workspace's link to the organization before
+reading its configuration.
+
+Inheritance currently activates organization AWS SES only. Shared organization
+SMTP and Resend remain unactivated while `source === 'organization'` (withheld
+from runtime resolvers, status readiness and switch usability) pending their own
+rollout. Switching to the organization requires complete organization AWS SES
+credentials (`ses.accessKeyId`, `ses.secretAccessKey`, `ses.region`), a valid
+workspace sender display name (trimmed, 1 to 120 characters, rejecting CR/LF,
+control characters, `<`, `>` and `@`), a sender address covered by the SES
+identity, ownership of both the SES identity domain and the sender address
+domain by a verified custom domain of that workspace in `tenant_domains` (exact
+match or subdomain), and no overlap with any sibling inheriting workspace's
+claimed SES identity or sender address domain (whether verified or pending).
+
+Every switch runs inside a transaction locked by the per-workspace advisory lock
+and row locks on the organization, workspace and sender settings. It re-checks
+the actor's ownership, organization status, expected source, organization
+secrets, sender fields, verified custom domain ownership and sibling domain
+non-overlap, and refuses switching in either direction with
+`email_delivery_in_progress` while a marketing campaign is `running` or any
+marketing outbox row is `pending`, `dispatching` or `retry` (serialized against
+campaign start and outbox enqueue on the workspace row lock). Switching resets
+account-bound SES state (identity verification, configuration set, SNS topic and
+subscription, webhook verification, quota, sandbox flag, tracking and
+broadcasts) atomically and writes `config_source.changed` audit events to both
+the organization and the workspace audit logs. Deleting any organization `ses.*`
+secret is refused while any linked workspace inherits `email_transport`; rotating
+an organization `ses.*` secret clears inherited SES verification and broadcasts
+and invalidates the SES state fingerprint.
+
+While a workspace inherits `email_transport`, a suspended organization yields no
+organization credentials and fails closed without falling back to dormant
+workspace credentials or the platform pool. Changing protected sender or
+resource fields (`fromAddress`, `identity`, `configurationSet`, `snsTopicArn`)
+in `POST /api/marketing/ses-settings` and running AWS control-plane mutating or
+simulator operations (`startSesIdentityVerification`,
+`provisionSesInfrastructure`, `pollSesOnboarding`, `sendSesSimulatorTest`)
+require `organization:config-source:write` through `authorizeOrganization`
+(active organization, verified organization owner, no impersonation, no machine
+key) in addition to `marketing:ses:write`. In production composition, every write
+that persists inherited sender or verification state
+(`POST /api/marketing/ses-settings`, `provisionSesInfrastructure`,
+`pollSesOnboarding`, `recheckSesIdentity`, and transactional repair error
+persistence) guards the update with `upsertIfSesStateMatches` and the CAS SES
+state fingerprint inside the transaction (skipping transactional repair error
+persistence rather than falling back to an unconditional upsert if CAS is
+unavailable), and protected-field updates in
+`POST /api/marketing/ses-settings` also re-verify active organization status and
+organization ownership under the organization-then-workspace row lock. Inherited
+SES resources are fenced to
+workspace-derived names, the configured region and the bound account, and stored
+`identityCheckError` and repair messages are sanitized to keep only allow-listed
+AWS error codes so raw AWS account IDs, ARNs and SDK error bodies are never
+persisted. See
+[Organization e-mail source](deliverability.md#organization-e-mail-source).
 
 ## Tenant API keys
 
@@ -1053,11 +1217,18 @@ scopes on every shop key.
   function for single and grouped proposals, each enforce it; for a coupon
   proposal the use-case checks `coupon:catalog:read`, and the
   `shop:catalog:read` beside it rests on the creation schema and the database
-  check. Whether a dry run
-  accepts or refuses a proposal depends on live state (a negative stock
-  adjustment, the effect size), so a write-only key could otherwise probe
-  values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope.
+  check. A settings write or proposal that introduces an unlocking coupon id
+  not already stored on the delivery option with the same id also requires
+  `coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+  lookup, identically for an own, missing or foreign id. Existing stored ids
+  may be retained on that same option or removed without that capability.
+  Retention is checked again under the settings lock, after earlier items of
+  the same group; a direct settings write may by then have verified ownership
+  of an id it retained at first. Whether a dry run accepts
+  or refuses a proposal depends on live state (a negative stock adjustment, the
+  effect size), so a write-only key could otherwise probe values it cannot read;
+  with the rule, a propose-mode key learns nothing from a refused or accepted
+  proposal that it could not read with its read scope.
   The course, module and lesson checks of a product's access list therefore run
   only at the approval, for every propose-mode key, whether or not it holds
   `shop:courses:read`: the submission picks the approval-time check from its
@@ -1937,8 +2108,9 @@ server call a third party on an anonymous request. Its limits:
   blocking the sale.
 - The answer is parsed with zod and reduced to the code, a name, an address and
   a usable verdict; nothing else from the carrier reaches the caller.
-- The route answers only in a workspace with an active parcel locker option (a
-  `not_found` error otherwise, with no carrier call), is same-origin only (no
+- The route answers only in a workspace with an active parcel locker option
+  offered without a discount code (a `not_found` error otherwise, with no
+  carrier call; a code-only locker option does not open it), is same-origin only (no
   open CORS), returns `Cache-Control: no-store` and is limited per client
   address (`parcel-locker:ip`, 30 per minute) and per workspace
   (`parcel-locker:tenant`, 600 per minute). The per-address bucket keys a
@@ -1981,35 +2153,69 @@ within the existing checkout write limits. See [the shop guide](shop.md#parcel-l
 ## InPost ShipX credentials
 
 Each workspace keeps two ShipX connections, `production` for live orders and
-`sandbox` for test-mode orders. Their organization ids and API tokens are
-encrypted tenant secrets (`shipx.production.organizationId`,
-`shipx.production.token`, `shipx.sandbox.organizationId`,
-`shipx.sandbox.token`), written only through the owner-only
-session route `POST /api/integrations/shipx/configure` (or the owner-only
-generic tenant-secret route) and through the keyed
+`sandbox` for test-mode orders, unless its `shipping_carrier` configuration
+group inherits the connection from its organization (see
+[Organization connection](shop.md#organization-connection)). Workspace
+organization ids and API tokens are encrypted tenant secrets
+(`shipx.production.organizationId`, `shipx.production.token`,
+`shipx.sandbox.organizationId`, `shipx.sandbox.token`), written only through
+the owner-only session route `POST /api/integrations/shipx/configure` (or the
+owner-only generic tenant-secret route) and through the keyed
 `POST /api/m2m/shop/integrations/shipx/configure` with a
 [shop management key](#shop-management-keys) holding
 `shop:integrations:write`. A shop management key may write them only through
 the ShipX configure use-case, never through the generic tenant-secret write;
 the keyed generic secret route refuses all four names, which stay off the
 shop-key secret allow-list, and the configure route writes no other secret
-name. Saving or clearing one connection never touches the other's rows. They
-are returned only as
-masked previews. They are not part of tenant
-settings, the public offer or the public payment configuration. The server
-decrypts them only for a ShipX call, and only the connection of the order's
-mode: a test-mode order never resolves the production credentials or the
-production URL, and a live order never the sandbox ones. The readiness check on
-the order page asks the secret repository whether both secrets of that
-connection exist without decrypting them. There is no data migration: the
-legacy single-connection rows (`shipx.organizationId`, `shipx.token`) keep
-serving only the connection that the workspace's stored environment names, for
-each value that connection has no row of; a connection row that cannot be
-decrypted never falls back to them, and an order of the other mode never reads
-them. Removing the credentials of that connection deletes the legacy rows as
-well (see
-[Upgrade from the single connection](shop.md#upgrade-from-the-single-connection)). None of these ShipX secrets is inherited from an organization: an organization may store ShipX credentials, but a workspace always reads its own, so one connection never combines an organization value with a workspace value. Each
-`order_shipments` row keeps a plain copy of the organization id it was created
+name. Saving or clearing one connection never touches the other's rows.
+Organization ShipX credentials are stored per environment under the same four
+keys in `organization_secrets` (with strict numeric organization id and token
+validation); legacy single-connection keys (`shipx.organizationId`,
+`shipx.token`) are refused on organization secret writes and are ignored when a
+workspace inherits.
+
+All ShipX secrets are returned only as masked previews. They are not part of
+tenant settings, the public offer or the public payment configuration. A single
+SQL read (`readShipx`) loads the active `shipping_carrier` source, organization
+status, sender and per-environment secrets together so a workspace never mixes
+organization values with dormant workspace values. When the workspace uses its
+own connection, legacy single-connection rows (`shipx.organizationId`,
+`shipx.token`) keep serving only the connection that the workspace's stored
+environment names, for each value that connection has no row of; a connection
+row that cannot be decrypted never falls back to them, an order of the other
+mode never reads them, and removing the credentials of that connection deletes
+the legacy rows as well (see
+[Upgrade from the single connection](shop.md#upgrade-from-the-single-connection)).
+When `shipping_carrier` is switched to `organization`, the workspace reads only
+the organization's sender and the organization secret pair for the order's
+mode, failing closed without falling back to dormant workspace rows whenever
+the organization is suspended, the workspace is no longer linked, the
+organization sender is missing, or the organization has no usable credentials
+for that mode.
+
+Switching `shipping_carrier` to `organization` is restricted to organization
+owners (`POST /api/organizations/:organizationId/workspaces/:tenantId/sources`)
+and restoring `workspace` to direct workspace owners
+(`POST /api/tenant/config-sources`). Both run under the organization-then-workspace
+row lock and audit both sides; switching to `organization` decrypts the
+organization's ShipX secrets inside the switch transaction solely to verify
+that the organization's configured environment is ready before activating
+inheritance. Outside that switch check, the server decrypts ShipX credentials
+only for a ShipX call and only for the connection of the order's mode: a
+test-mode order never resolves the production credentials or the production
+URL, and a live order never resolves the sandbox ones. The readiness check on
+the order page inspects the effective `readShipx` snapshot (key presence,
+organization status and sender) without decrypting credentials. While a workspace inherits `shipping_carrier`, `configureShipx` and
+`saveShipxSender` re-check the source under the workspace row lock and refuse
+credential or sender writes and clears with `409 config_inherited`, while still
+permitting workspace-local sending-method updates. The generic workspace secret
+routes and an approved `shipx.set-sender` proposal still write or delete only
+the workspace's own retained values, which stay unused until the workspace
+switches back; deleting an organization ShipX secret or clearing the
+organization sender while any workspace inherits is refused with `409 conflict`
+under the organization row lock.
+
+Each `order_shipments` row keeps a plain copy of the organization id it was created
 with (an identifier that also appears in every ShipX URL), so later calls for
 that shipment can refuse to run against another organization or another
 connection than the order's mode; the shipment

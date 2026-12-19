@@ -1,6 +1,6 @@
 {
-  "hash": "4360eac05e369d362637a7e4c52b94585c5d65173cafbee81fda503778e35bc3",
-  "shortId": "4360eac05e36",
+  "hash": "0a9ee8bc0a708485fe078bfe98f2d057469b584a01ed27c282085655c4c017f7",
+  "shortId": "0a9ee8bc0a70",
   "schema": {
     "constraints": [
       {
@@ -792,6 +792,11 @@
         "definition": "CHECK ((sequence >= 1))",
         "name": "change_proposal_events_sequence_check",
         "table": "change_proposal_events"
+      },
+      {
+        "definition": "CHECK ((series ~ '^[A-Z0-9]{1,12}$'::text))",
+        "name": "ksef_invoice_series_series_check",
+        "table": "ksef_invoice_series"
       },
       {
         "definition": "CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))",
@@ -1924,6 +1929,11 @@
         "table": "unsubscribe_tokens"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL",
+        "name": "ksef_invoice_series_tenant_id_fkey",
+        "table": "ksef_invoice_series"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, audience_snapshot_id) REFERENCES marketing_campaign_audience_snapshots(tenant_id, id)",
         "name": "campaign_sends_tenant_snapshot_fk",
         "table": "campaign_sends"
@@ -2864,6 +2874,11 @@
         "table": "telemetry_outbox"
       },
       {
+        "definition": "PRIMARY KEY (series)",
+        "name": "ksef_invoice_series_pkey",
+        "table": "ksef_invoice_series"
+      },
+      {
         "definition": "PRIMARY KEY (singleton)",
         "name": "order_feed_epoch_pkey",
         "table": "order_feed_epoch"
@@ -3112,6 +3127,11 @@
         "definition": "UNIQUE (slug)",
         "name": "tenants_slug_unique",
         "table": "tenants"
+      },
+      {
+        "definition": "UNIQUE (tenant_id)",
+        "name": "ksef_invoice_series_tenant_id_key",
+        "table": "ksef_invoice_series"
       },
       {
         "definition": "UNIQUE (tenant_id, client_id)",
@@ -19755,6 +19775,43 @@
           }
         ],
         "name": "survey_events"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reserved_at",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reserved_by_user_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "series",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": false,
+            "type": "text"
+          }
+        ],
+        "name": "ksef_invoice_series"
       },
       {
         "columns": [

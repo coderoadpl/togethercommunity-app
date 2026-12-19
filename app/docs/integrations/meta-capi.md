@@ -59,8 +59,12 @@ restores the default.
 In **Studio → Settings → Analytics**, configure CAPI next to the Meta pixel
 ID. The toggle, test event code and four consent-copy fields save with the
 analytics form. Empty copy fields restore the defaults shown as placeholders.
-The separate write-only token card saves or removes the encrypted secret and
-shows only whether it is configured. Only workspace owners can manage it.
+The write-only token field shares one Save action with the analytics settings
+and shows only whether the encrypted secret is configured. Only workspace
+owners can manage it. The form validates all settings before any write, then
+stores a replacement token before saving settings. If settings fail after the
+token is stored, a warning explains the partial save; retrying saves settings
+without resending the token. Token removal runs only after settings save.
 
 On `/checkout/<slug>?status=success`, the hosted cart page's return
 `/checkout/cart/pay?status=success` and `/offer/<slug>?status=success`, an eligible

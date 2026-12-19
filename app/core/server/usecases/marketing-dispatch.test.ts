@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { capabilitiesForPrincipal, ok, type TenantSesSettings } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { withWorkspaceEmailTransport } from '../testing/email-transport-fake.js';
 import { createInMemoryMarketingDelivery } from '../testing/marketing-delivery-fakes.js';
 import { FakeEmailHmac, InMemoryCampaignRepository, InMemoryCampaignSendRepository, InMemoryConsentDefinitionRepository, InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemoryMarketingConsentRepository, InMemoryMarketingThrottleRepository, InMemorySuppressionRepository, InMemoryTenantSesSettingsRepository, InMemoryUnsubscribeTokenRepository } from '../testing/marketing-fakes.js';
 import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
@@ -56,7 +57,7 @@ describe('marketing throughput', () => {
     while (starts.length < 3000 && ticks < 60) {
       const tickStart = now;
       now += 5000;
-      const dispatched = await dispatchMarketingOutbox(ctx, { workerId: `worker-${String(ticks)}`, deadlineAt: new Date(tickStart + 55_000).toISOString(), maxSends: marketingSendBudget({ ratePerSecond: 5, sendSeconds: 50, dailyRemaining: 10000 - starts.length, batchCap: 1000 }) }, deps);
+      const dispatched = await dispatchMarketingOutbox(ctx, { workerId: `worker-${String(ticks)}`, deadlineAt: new Date(tickStart + 55_000).toISOString(), maxSends: marketingSendBudget({ ratePerSecond: 5, sendSeconds: 50, dailyRemaining: 10000 - starts.length, batchCap: 1000 }) }, withWorkspaceEmailTransport(deps));
       expect(dispatched.ok).toBe(true);
       ticks += 1;
       if (starts.length < 3000) now = tickStart + 60_000;
@@ -65,5 +66,79 @@ describe('marketing throughput', () => {
     expect(ticks).toBe(14);
     expect(now - Date.parse(nowIso)).toBeLessThan(60 * 60_000);
     expect(starts.every((start, index) => index === 0 || start - (starts[index - 1] ?? 0) >= 222)).toBe(true);
+  });
+
+  const runSingleQueuedSenderCheck = async (queuedFromAddress: string) => {
+    const now = Date.parse(nowIso) + 60_000;
+    const sentPayloads: string[] = [];
+    let sequence = 0;
+    const events = new InMemoryEmailEventRepository();
+    const definitions = new InMemoryConsentDefinitionRepository();
+    const consents = new InMemoryMarketingConsentRepository();
+    const repos = {
+      campaigns: new InMemoryCampaignRepository(),
+      sends: new InMemoryCampaignSendRepository(events),
+      events,
+      suppressions: new InMemorySuppressionRepository(events),
+      unsubscribes: new InMemoryUnsubscribeTokenRepository(events),
+      sesSettings: new InMemoryTenantSesSettingsRepository([settings]),
+      outbox: new InMemoryEmailOutboxRepository(events),
+    };
+    const delivery = createInMemoryMarketingDelivery(() => repos);
+    const to = 'recipient@example.test';
+    await definitions.create('tenant', { id: 'definition', tenantId: 'tenant', key: 'updates', kind: 'optional_marketing', channel: 'email', doubleOptIn: false, documentRef: { mode: 'url', url: 'https://courses.example.org/legal' }, status: 'active', createdAt: nowIso, updatedAt: nowIso }, { id: 'version', tenantId: 'tenant', definitionId: 'definition', version: 1, label: 'Updates', documentVersionRef: { mode: 'url', url: 'https://courses.example.org/legal' }, createdAt: nowIso, createdBy: null });
+    await consents.record('tenant', { id: 'consent-1', tenantId: 'tenant', memberId: null, email: to, definitionId: 'definition', definitionVersion: 1, wordingSnapshot: 'Updates', documentRefSnapshot: { mode: 'url', url: 'https://courses.example.org/legal' }, status: 'granted', previousId: null, source: 'api', evidence: { collectedAt: nowIso }, occurredAt: nowIso });
+    await repos.sends.claimRecipient('tenant', { id: 'send-1', tenantId: 'tenant', runId: null, campaignId: null, memberId: null, source: 'api', email: to, subject: 'Updates', consentRowId: 'consent-1', unsubscribeTokenId: null, status: 'pending', skipReason: null, sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: null, renderedBodyPurgedAt: null, createdAt: nowIso, sentAt: null });
+    await delivery.marketingOutbox.enqueue('tenant', {
+      id: 'send-1',
+      tenantId: 'tenant',
+      campaignSendId: 'send-1',
+      payload: { campaignSendId: 'send-1', consentDefinitionId: 'definition', to, subject: 'Updates', html: '<p>Updates</p>', text: 'Updates', headers: {}, from: { address: queuedFromAddress, name: settings.fromName }, replyTo: 'reply@example.test', configurationSet: 'marketing' },
+      payloadPurgedAt: null,
+      status: 'pending',
+      attempts: 0,
+      nextAttemptAt: nowIso,
+      lockedBy: null,
+      lockedUntil: null,
+      claimVersion: 0,
+      sesMessageId: null,
+      lastError: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const deps = {
+      ...repos,
+      ...delivery,
+      definitions,
+      consents,
+      hmac: new FakeEmailHmac(),
+      throttle: new InMemoryMarketingThrottleRepository(),
+      clock: { nowIso: () => new Date(now).toISOString() },
+      waiter: { wait: async () => undefined },
+      ids: { nextId: () => `event-${String(++sequence)}` },
+      credentials: { resolve: async () => ok({ accessKeyId: 'test', secretAccessKey: 'test', region: 'eu-central-1' }) },
+      ses: { send: async (message: { from: { address: string } }) => { sentPayloads.push(message.from.address); return ok({ messageId: 'ses-1' }); } },
+    };
+    const dispatched = await dispatchMarketingOutbox(ctx, { workerId: 'worker-1', deadlineAt: new Date(now + 55_000).toISOString(), maxSends: 10 }, withWorkspaceEmailTransport(deps));
+    const row = delivery.marketingOutbox.rows.find((item) => item.id === 'send-1');
+    const send = await repos.sends.findById('tenant', 'send-1');
+    return { dispatched, sentPayloads, row, send };
+  };
+
+  it('fails queued marketing outbox rows when the configured sender address changed after enqueue', async () => {
+    const result = await runSingleQueuedSenderCheck('old-sender@other.example.test');
+    expect(result.dispatched).toEqual(ok({ sent: 0, skipped: 0, failed: 1, uncertain: 0 }));
+    expect(result.sentPayloads).toEqual([]);
+    expect(result.row?.status).toBe('failed');
+    expect(result.row?.lastError).toBe('Sender address changed after enqueue');
+    expect(result.send?.status).toBe('failed');
+  });
+
+  it('sends queued marketing outbox rows when the enqueued sender matches ignoring case and whitespace', async () => {
+    const result = await runSingleQueuedSenderCheck('  SENDER@EXAMPLE.TEST ');
+    expect(result.dispatched).toEqual(ok({ sent: 1, skipped: 0, failed: 0, uncertain: 0 }));
+    expect(result.sentPayloads).toEqual(['  SENDER@EXAMPLE.TEST ']);
+    expect(result.row?.status).toBe('sent');
+    expect(result.send?.status).toBe('sent');
   });
 });

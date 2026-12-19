@@ -64,7 +64,15 @@ export const buildCheckoutLines = async (
   return ok({ lines: [...lines, shippingLine(selection.shipping)], totalCents, currency, shippingCents: selection.shipping.amountCents });
 };
 
-const paymentLineSchema = orderLineSchema.omit({ personalization: true });
+export const withCheckoutLineDiscounts = (
+  lines: OrderLine[],
+  discounts: readonly { productId: string; discountCents: number }[] | undefined,
+): OrderLine[] => lines.map((line) => {
+  const discount = line.productType === SHIPPING_LINE_TYPE ? undefined : discounts?.find((item) => item.productId === line.productId);
+  return discount === undefined ? line : { ...line, discountCents: discount.discountCents };
+});
+
+const paymentLineSchema = orderLineSchema.omit({ personalization: true, discountCents: true });
 
 export const paymentLines = (lines: readonly OrderLine[]): OrderLine[] =>
   lines.map((line) => paymentLineSchema.parse(line));
@@ -75,11 +83,14 @@ export const captureCheckoutSelection = async (
   deps: CheckoutLineDeps,
   attribution?: OrderAttribution,
   clientReference?: string,
+  lineDiscounts?: readonly { productId: string; discountCents: number }[],
 ): Promise<Result<CheckoutLines & { checkoutSnapshotId?: string }, AppError>> => {
   const built = await buildCheckoutLines(tenantId, selection, deps);
   if (!built.ok) return built;
+  built.value.lines = withCheckoutLineDiscounts(built.value.lines, lineDiscounts);
   if (deps.checkoutSnapshots === undefined || deps.ids === undefined || deps.clock === undefined) {
     if (selection.cartLines !== undefined) return err(validation('Cart checkout is not configured'));
+    if (lineDiscounts !== undefined) return err(validation('Coupon checkout is not configured'));
     if (clientReference !== undefined) return err(validation('Checkout client references are not configured'));
     if (selection.returnUrl !== undefined) return err(validation('Checkout return addresses are not configured'));
     if (selection.personalizations !== undefined) return err(validation('Checkout personalisation is not configured'));

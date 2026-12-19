@@ -20,7 +20,7 @@ import {
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
+import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -32,7 +32,22 @@ import {
   organizationStripeConfigureOutputSchema,
   organizationStripeStatusSchema,
   organizationStripeRemoveOutputSchema,
+  paymentSourceChangeSchema,
+  shippingSourceChangeSchema,
+  workspacePaymentSourcesSchema,
+  emailSourceChangeSchema,
+  workspaceEmailSourceSchema,
+  invoicingSourceChangeSchema,
+  workspaceInvoicingSourceSchema,
+  type OrganizationWorkspaceInvoicingSourceInput,
+  type WorkspaceInvoicingSourceInput,
   type OrganizationStripeConfigureInput,
+  type OrganizationWorkspacePaymentSourceInput,
+  type OrganizationWorkspaceShippingSourceInput,
+  type WorkspacePaymentSourceInput,
+  type OrganizationWorkspaceEmailSourceInput,
+  type WorkspaceEmailSourceInput,
+  type WorkspaceShippingSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -605,8 +620,19 @@ const serverErrorWithout = (error: AppError, secret: CredentialRedaction | undef
     ? error
     : appError(error.code, redactCredentials(error.message, [secret]), withoutSecret(error.details, secret));
 
-const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
-  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> };
+
+const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
+const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
+const EMAIL_SOURCE_RESPONSE: RedactedResponse = { label: 'e-mail source request', details: emailSourceErrorDetailsSchema };
+const INVOICING_SOURCE_RESPONSE: RedactedResponse = { label: 'invoicing source request', details: invoicingSourceErrorDetailsSchema };
+
+const PAYMENT_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: PAYMENT_SOURCE_RESPONSE };
+const EMAIL_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: EMAIL_SOURCE_RESPONSE };
+const INVOICING_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: INVOICING_SOURCE_RESPONSE };
+
+const redactResponseError = ({ code, details }: AppError, redacted: RedactedResponse): AppError => {
+  const parsed = redacted.details.safeParse(details);
   return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
 };
 
@@ -617,7 +643,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -677,7 +703,8 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
-  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
+  const redacted = raw?.redactResponseErrors === true ? raw.redactedResponse ?? ORGANIZATION_STRIPE_RESPONSE : null;
+  const diagnosticPath = redacted === null ? path : redacted.label;
   let payload: unknown;
   try {
     payload = await response.json();
@@ -690,7 +717,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
   if (!envelope.data.ok) {
-    if (raw?.redactResponseErrors === true) return err(failedAt('server', redactOrganizationStripeError(envelope.data.error)));
+    if (redacted !== null) return err(failedAt('server', redactResponseError(envelope.data.error, redacted)));
     const sentCredential = raw?.redactErrors === true ? sentCredentialOf(raw.headers) : undefined;
     return err(failedAt('server', serverErrorWithout(envelope.data.error, sentCredential)));
   }
@@ -937,6 +964,51 @@ export const createApiClient = (options: ApiClientOptions) => ({
   unlinkTenantFromOrganization: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantOrganizationUnlink.method, API_ROUTES.tenantOrganizationUnlink.path,
       organizationWorkspaceChangeOutputSchema, {}, signal),
+  switchOrganizationWorkspacePaymentSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  restoreWorkspacePaymentSource: (input: WorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  getWorkspacePaymentSources: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
+      workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
+  switchOrganizationWorkspaceEmailSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceEmailSourceSet.method,
+      API_ROUTES.organizationWorkspaceEmailSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  restoreWorkspaceEmailSource: (input: WorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSourceSet.method, API_ROUTES.tenantEmailSourceSet.path,
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  getWorkspaceEmailSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSource.method, API_ROUTES.tenantEmailSource.path,
+      workspaceEmailSourceSchema, undefined, signal, EMAIL_SOURCE_REQUEST),
+  switchOrganizationWorkspaceInvoicingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceInvoicingSourceSet.method,
+      API_ROUTES.organizationWorkspaceInvoicingSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      invoicingSourceChangeSchema, { source: input.source, ...(input.series === undefined ? {} : { series: input.series }) }, signal, INVOICING_SOURCE_REQUEST),
+  restoreWorkspaceInvoicingSource: (input: WorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSourceSet.method, API_ROUTES.tenantInvoicingSourceSet.path,
+      invoicingSourceChangeSchema, { source: input.source }, signal, INVOICING_SOURCE_REQUEST),
+  getWorkspaceInvoicingSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSource.method, API_ROUTES.tenantInvoicingSource.path,
+      workspaceInvoicingSourceSchema, undefined, signal, INVOICING_SOURCE_REQUEST),
+  switchOrganizationWorkspaceShippingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceShippingSource: (input: WorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),
@@ -947,7 +1019,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
   createSalesLink: (input: z.input<typeof salesLinkContracts.createSalesLink.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.createSalesLink.path, salesLinkContracts.createSalesLink.output, input, signal),
   updateSalesLink: (input: z.input<typeof salesLinkContracts.updateSalesLink.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.updateSalesLink.path.replace(':id', encodeURIComponent(input.id)), salesLinkContracts.updateSalesLink.output, input, signal),
   deleteSalesLink: (input: z.input<typeof salesLinkContracts.deleteSalesLink.input>, signal?: AbortSignal) => request(options, 'DELETE', API_ROUTES.deleteSalesLink.path.replace(':id', encodeURIComponent(input.id)), salesLinkContracts.deleteSalesLink.output, input, signal),
-  getPublicSalesLink: (input: z.input<typeof salesLinkContracts.getPublicSalesLink.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.getPublicSalesLink.path.replace(':slug', encodeURIComponent(input.slug))}${input.variant?.length ? `?${new URLSearchParams(input.variant.map((value) => [SALES_LINK_VARIANT_PARAM, value]))}` : ''}`, salesLinkContracts.getPublicSalesLink.output, undefined, signal),
+  getPublicSalesLink: (input: z.input<typeof salesLinkContracts.getPublicSalesLink.input>, signal?: AbortSignal) => {
+    const query = new URLSearchParams(input.variant?.map((value) => [SALES_LINK_VARIANT_PARAM, value]));
+    if (input.currency !== undefined) query.set('currency', input.currency);
+    const suffix = query.toString();
+    return request(options, 'GET', `${API_ROUTES.getPublicSalesLink.path.replace(':slug', encodeURIComponent(input.slug))}${suffix === '' ? '' : `?${suffix}`}`, salesLinkContracts.getPublicSalesLink.output, undefined, signal);
+  },
   directSalesLinkCheckout: ({ slug, ...input }: z.input<typeof salesLinkContracts.directSalesLinkCheckout.input> & { slug: string }, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.directSalesLinkCheckout.path.replace(':slug', encodeURIComponent(slug)), salesLinkContracts.directSalesLinkCheckout.output, input, signal),
   listSurveys: (input: z.input<typeof surveyContracts.listSurveys.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.listSurveys.path, surveyContracts.listSurveys.output, undefined, signal),
   getSurvey: (input: z.input<typeof surveyContracts.getSurvey.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.getSurvey.path.replace(':id', encodeURIComponent(input.id)), surveyContracts.getSurvey.output, undefined, signal),

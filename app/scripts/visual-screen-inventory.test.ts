@@ -89,6 +89,11 @@ const isCapturePage = (value: object): value is CapturePage =>
   ['viewportSize', 'getByTestId', 'locator', 'evaluate', 'keyboard', 'mouse'].every((member) => member in value);
 
 describe('capture viewport selection', () => {
+  it('keeps full-page catalog captures free of masks', () => {
+    for (const spec of [...pageScreens, ...componentScreens, ...SCREENS.filter((entry) => serverHtmlScreenNames.has(entry.name))]) {
+      expect(Boolean(spec.fullPage && spec.mask), `${spec.name} combines fullPage with mask`).toBe(false);
+    }
+  });
   it('registers each marketing directory page for desktop and mobile capture', () => {
     for (const name of ['panel-marketing-contacts', 'panel-marketing-lists', 'panel-marketing-contact-import']) {
       const spec = pageScreens.find((entry) => entry.name === name);

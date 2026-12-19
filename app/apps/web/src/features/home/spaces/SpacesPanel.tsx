@@ -140,6 +140,7 @@ export const SpacesPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.sections.spaces}
       action={
         <Button component={Link} to="/panel/spaces/new" variant="contained">

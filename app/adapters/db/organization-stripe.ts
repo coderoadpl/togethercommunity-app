@@ -60,10 +60,12 @@ const lockOwner = async (tx: Db, organizationId: string, actorUserId: string) =>
   return owner === undefined ? { status: 'organization_owner_required' } as const : { status: 'allowed' } as const;
 };
 
+export const lockOrganizationStripeSlot = (tx: Db, organizationId: string, mode: StripeMode, waitMs: number): Promise<boolean> =>
+  boundedAdvisoryLock(tx, `organization-stripe-slot:${organizationId}:${mode}`, { lockWaitMs: waitMs, lockWaitAfterMs: null });
+
 export const createOrganizationStripeRepository = (db: Db, options: { lockWaitMs?: number } = {}): OrganizationStripeRepository => {
-  const waits = { lockWaitMs: lockWaitMs(options.lockWaitMs), lockWaitAfterMs: null };
-  const lockSlot = (tx: Db, organizationId: string, mode: StripeMode) =>
-    boundedAdvisoryLock(tx, `organization-stripe-slot:${organizationId}:${mode}`, waits);
+  const waitMs = lockWaitMs(options.lockWaitMs);
+  const lockSlot = (tx: Db, organizationId: string, mode: StripeMode) => lockOrganizationStripeSlot(tx, organizationId, mode, waitMs);
   const underSlot = <T>(work: (tx: Db) => Promise<T>) => db.transaction(work, { isolationLevel: 'read committed' });
 
   return {

@@ -5,7 +5,6 @@ import {
   ok,
   validation,
   type AppError,
-  type NewProductPriceInput,
   type ProductPrice,
   type Result,
 } from '#core/domain/index.js';
@@ -35,7 +34,7 @@ export const listProductPrices = async (
 
 export const createProductPrice = async (
   ctx: Ctx,
-  input: NewProductPriceInput,
+  input: unknown,
   deps: ProductPriceDeps,
 ): Promise<Result<ProductPrice, AppError>> => {
   const tenant = authorizeTenant(ctx, 'product:price:write');

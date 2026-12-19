@@ -9,6 +9,7 @@ export const directSalesLinkCopyPl = {
   offerUnavailableTitle: 'Oferta niedostępna',
   unavailable: 'Ta oferta się zakończyła albo jest teraz niedostępna.',
   soldOut: 'Ta oferta została wyprzedana.',
+  invalidCurrency: 'Wybierz dokładnie jedną obsługiwaną walutę: PLN, EUR lub USD.',
   temporaryProblem: 'Nie udało się rozpocząć płatności z powodu chwilowego problemu. Spróbuj ponownie za chwilę.',
   tryAgain: 'Spróbuj ponownie',
   homeLink: 'Przejdź na stronę główną',

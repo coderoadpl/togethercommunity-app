@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { productSchema } from './product.js';
 import { productPriceSchema } from './commerce.js';
 import { productStockSchema } from './stock.js';
-import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
+import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestProductPrices, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
 
 const productInput = { slug: 'paperback', title: 'Paperback', price: { amountCents: 4900, currency: 'PLN' }, published: true };
 const manifest = { version: 1, shops: [{ workspace: 'acme', products: [productInput] }] };
@@ -26,11 +26,22 @@ describe('shop manifest v1', () => {
     { ...manifest, shops: [{ workspace: 'acme', products: [{ ...productInput, price: { ...productInput.price, token: 'forbidden' } }] }] },
     { ...manifest, shops: [{ workspace: 'acme', products: [{ ...productInput, images: [{ url: 'https://cdn.example.test/front.jpg', alt: '', token: 'forbidden' }] }] }] },
     { ...manifest, company: { settings: { checkoutAppearance: { password: 'forbidden' } } } },
-    { ...manifest, company: { settings: { socialLinks: [{ label: 'Acme', url: 'https://togethercommunity.app', token: 'forbidden' }] } } },
+    { ...manifest, company: { settings: { socialLinks: [{ label: 'Acme', url: 'https://example.com', token: 'forbidden' }] } } },
     { ...manifest, company: { settings: { shippingRates: [{ id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, token: 'forbidden' }] } } },
     { ...manifest, company: { settings: { shippingRates: [{ id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, deliveryEstimateDays: { min: 1, max: 2, token: 'forbidden' } }] } } },
   ])('rejects unknown keys at every object boundary', (input) => {
     expect(shopManifestSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('round-trips coupon gates through strict manifest settings and list replacement diffs', () => {
+    const rate = { id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const parsed = shopManifestSchema.parse({ ...manifest, company: { settings: { shippingRates: [rate] } } });
+    const readBack = shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)));
+    const settings = effectiveShopSettings(readBack.company?.settings, undefined);
+    expect(settings.shippingRates).toEqual([{ ...rate, vatRatePercent: 23 }]);
+    expect(diffShopSettings(settings, { shippingRates: settings.shippingRates }).changes).toEqual({});
+    const publicRate = { id: rate.id, label: rate.label, amountCents: rate.amountCents, carrier: 'other', pickupPoint: 'none', active: rate.active, vatRatePercent: 23 } as const;
+    expect(diffShopSettings({ shippingRates: [publicRate] }, settings).changes).toEqual({ shippingRates: [publicRate] });
   });
 
   it('keeps a shipping threshold when applying manifest settings', () => {
@@ -57,7 +68,7 @@ describe('shop manifest v1', () => {
   });
 
   it('accepts provisioning only inside a strict workspace object and deduplicates its slug', () => {
-    const workspace = { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@togethercommunity.app' } };
+    const workspace = { slug: 'acme', provision: { name: 'Acme', ownerEmail: 'owner@example.com' } };
     expect(shopManifestSchema.safeParse({ version: 1, shops: [{ workspace, products: [] }] }).success).toBe(true);
     expect(shopManifestSchema.safeParse({ version: 1, shops: [{ workspace, products: [] }, { workspace: 'acme', products: [] }] }).success).toBe(false);
     for (const provision of [{ name: 'Acme', ownerEmail: 'invalid' }, { ...workspace.provision, secret: 'forbidden' }]) {
@@ -70,7 +81,7 @@ describe('shop manifest v1', () => {
   });
 
   it('merges company fields recursively, replaces arrays, and respects explicit null', () => {
-    const company = { invoiceSellerName: 'Acme', termsUrl: 'https://togethercommunity.app/terms', socialLinks: [{ label: 'Acme', url: 'https://togethercommunity.app' }], checkoutAppearance: { displayName: 'Company', buttonColor: '#123456' } };
+    const company = { invoiceSellerName: 'Acme', termsUrl: 'https://example.com/terms', socialLinks: [{ label: 'Acme', url: 'https://example.com' }], checkoutAppearance: { displayName: 'Company', buttonColor: '#123456' } };
     expect(effectiveShopSettings(company, { termsUrl: null, socialLinks: [], checkoutAppearance: { displayName: 'Shop' } })).toEqual({
       invoiceSellerName: 'Acme', termsUrl: null, socialLinks: [], checkoutAppearance: { displayName: 'Shop', buttonColor: '#123456' },
     });
@@ -91,7 +102,7 @@ describe('shop manifest v1', () => {
   });
 
   it('diffs metadata, active prices, on-hand rather than available, cover and publication', () => {
-    const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://togethercommunity.app/cover.png', published: false });
+    const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://example.com/cover.png', published: false });
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'update', fields: ['title'], price: 'add', deactivatePriceIds: ['price1'], stock: 'unchanged', cover: 'update', publication: 'unpublish' });
     expect(diffManifestProduct({ ...desired, stock: { onHand: 5 } }, current).stock).toBe('adjust');
     expect(diffManifestProduct(desired, { ...current, stock: null }).stock).toBe('enable');
@@ -116,5 +127,29 @@ describe('shop manifest v1', () => {
     if (price === undefined) throw new Error('Expected an active price');
     expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, { ...price, id: 'price2' }] }).deactivatePriceIds).toEqual(['price2']);
     expect(diffManifestProduct(desired, { ...current, prices: current.prices.map((price) => ({ ...price, imported: true })) }).price).toBe('add');
+  });
+
+  it('accepts additional currency prices, rejects duplicate currencies, and round-trips them unchanged', () => {
+    const input = { ...manifest, shops: [{ ...manifest.shops[0], products: [{ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' }] }] }] };
+    const parsed = shopManifestSchema.parse(input);
+    expect(manifestProductPrices(parsed.shops[0]?.products[0] ?? shopManifestProductSchema.parse(productInput))).toEqual([
+      productInput.price, { amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' },
+    ]);
+    expect(shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(shopManifestProductSchema.safeParse({ ...productInput, prices: [{ amountCents: 1200, currency: 'PLN' }] }).success).toBe(false);
+  });
+
+  it('reconciles every desired currency price independently', () => {
+    const desired = shopManifestProductSchema.parse({ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }] });
+    const basePrice = current.prices[0];
+    if (basePrice === undefined) throw new Error('Expected an active price');
+    const euro = productPriceSchema.parse({ ...basePrice, id: 'price-eur', amountCents: 1200, currency: 'EUR' });
+    const stale = productPriceSchema.parse({ ...basePrice, id: 'stale' });
+    expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, euro, stale] })).toMatchObject({
+      price: 'unchanged', priceOperations: [
+        { action: 'unchanged', matchingId: 'price1', price: { amountCents: 4900, currency: 'PLN' } },
+        { action: 'unchanged', matchingId: 'price-eur', price: { amountCents: 1200, currency: 'EUR' } },
+      ], deactivatePriceIds: ['stale'],
+    });
   });
 });

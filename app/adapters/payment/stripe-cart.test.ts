@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { describe, expect, it } from 'vitest';
 
-import { checkoutCartInputSchema, ok, type CheckoutCartInput, type Product, type ProductPrice } from '#core/domain/index.js';
+import { allocatePaidOrderLineGross, calculateDiscount, checkoutCartInputSchema, ok, type CheckoutCartInput, type Product, type ProductPrice, type Coupon, type CouponCheckoutSession } from '#core/domain/index.js';
 import { fulfillStripeWebhook, startCheckoutSession, validateCartSelection, type PaymentProvider } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
@@ -36,13 +36,17 @@ const createCartHarness = () => {
   h.webhookDeps.products = { ...h.webhookDeps.products, findById };
   h.checkoutDeps.prices = { ...h.checkoutDeps.prices, listActiveByProducts: async (tenantId, productIds) => cartPrices.filter((item) => item.tenantId === tenantId && productIds.includes(item.productId)) };
   h.captures.set('capture-1', {
-    termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+    termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
     selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: legacyNow, confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
   });
   const bodies: string[] = [];
+  const idempotencyKeys: (string | null)[] = [];
   const inputs: PortInput[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
-    bodies.push(await new Request(input, init).text());
+    const request = new Request(input, init);
+    bodies.push(await request.text());
+    idempotencyKeys.push(request.headers.get('idempotency-key'));
+    if (new URL(request.url).pathname === '/v1/coupons') return new Response(JSON.stringify({ id: 'coupon_checkout_once', object: 'coupon' }), { headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ id: 'cs_live_cart1', object: 'checkout.session', url: 'https://checkout.stripe.com/c/pay/cs_live_cart1' }), {
       status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_cart' },
     });
@@ -58,7 +62,7 @@ const createCartHarness = () => {
       return provider.createCheckoutSession(input);
     },
   };
-  return { h, bodies, inputs, provider };
+  return { h, bodies, idempotencyKeys, inputs, provider };
 };
 
 const cartCheckout = async (h: ReturnType<typeof createLegacyCheckoutHarness>, input: CheckoutCartInput) => {
@@ -68,7 +72,7 @@ const cartCheckout = async (h: ReturnType<typeof createLegacyCheckoutHarness>, i
   return startCheckoutSession(legacyTenant, legacyBaseUrl, parsed, selection.value, h.checkoutDeps, 'capture-1');
 };
 
-const signedCompletion = (provider: PaymentProvider, metadata: Record<string, string>, amountTotal: number) => {
+const signedCompletion = (provider: PaymentProvider, metadata: Record<string, string>, amountTotal: number, discountTotal = 0) => {
   const payloadRaw = JSON.stringify({
     id: 'evt_cart', object: 'event', api_version: '2025-03-31.basil', created: Math.floor(Date.parse(legacyNow) / 1000),
     livemode: true, type: 'checkout.session.completed',
@@ -76,7 +80,7 @@ const signedCompletion = (provider: PaymentProvider, metadata: Record<string, st
       object: {
         id: 'cs_live_cart1', object: 'checkout.session', livemode: true, mode: 'payment', status: 'complete', payment_status: 'paid',
         currency: 'pln', customer: null, customer_email: 'buyer@example.com', payment_intent: 'pi_cart1', subscription: null, invoice: null,
-        amount_total: amountTotal, total_details: { amount_discount: 0, amount_shipping: 0, amount_tax: 0 },
+        amount_total: amountTotal, total_details: { amount_discount: discountTotal, amount_shipping: 0, amount_tax: 0 },
         customer_details: { email: 'buyer@example.com', name: 'Buyer Example', phone: null, address: null, tax_ids: [] },
         metadata,
       },
@@ -133,6 +137,173 @@ describe('cart checkout through the Stripe adapter and a signed completion', () 
     const refused = await cartCheckout(h, { lines: [{ productId: POSTER, quantity: 11 }], email: 'buyer@example.com', termsAccepted: true });
     expect(refused.ok ? null : refused.error.code).toBe('validation');
     expect(inputs).toStrictEqual([]);
+  });
+});
+
+const createPerUnitCartHarness = (value: number) => {
+  const harness = createCartHarness();
+  const { h } = harness;
+  const coupon: Coupon = {
+    id: 'coupon-per-unit', tenantId: legacyTenant.id, code: 'PERUNIT', kind: 'amount', value, currency: 'PLN',
+    scope: { kind: 'products', productIds: [MUG], mode: 'per_unit' }, appliesTo: 'one_time', recurringDuration: 'first_invoice',
+    startsAt: null, endsAt: null, maxRedemptions: 1, maxRedemptionsPerMember: 1, status: 'active', partnerLabel: null,
+    stripeCouponId: 'legacy_coupon', stripePromotionCodeId: 'legacy_promotion', createdAt: legacyNow,
+  };
+  const sessions: CouponCheckoutSession[] = [];
+  const coupons = {
+    findByCode: async () => coupon, findById: async () => coupon,
+    cacheStripeIds: async (): Promise<Coupon> => { throw new Error('Per-unit checkout must not cache provider identifiers'); },
+  };
+  const couponCheckoutSessions = {
+    create: async (_tenantId: string, session: CouponCheckoutSession) => { sessions.push(session); },
+    attachProviderSession: async (_tenantId: string, id: string, providerSessionId: string) => {
+      const session = sessions.find((row) => row.id === id);
+      if (session !== undefined) session.providerSessionId = providerSessionId;
+    },
+    findById: async (_tenantId: string, id: string) => sessions.find((row) => row.id === id) ?? null,
+  };
+  let claims = 0;
+  const redemptions: NonNullable<typeof h.checkoutDeps.couponRedemptions> = {
+    counts: async () => ({ total: claims, member: claims }),
+    createOrderAndClaim: async (_tenantId, claim) => { claims += 1; h.orders.push(claim.order); return true; },
+  };
+  const priceHistory = { lowestSince: async (_tenantId: string, input: { currentAmountCents: number }) => input.currentAmountCents };
+  Object.assign(h.checkoutDeps, { coupons, couponCheckoutSessions, couponRedemptions: redemptions, priceHistory });
+  Object.assign(h.webhookDeps, { coupons, couponCheckoutSessions, couponRedemptions: redemptions, priceHistory });
+  const transaction = h.webhookDeps.paymentTransaction;
+  h.webhookDeps.paymentTransaction = { run: async (operation) => transaction.run((scope) => operation({ ...scope, couponRedemptions: redemptions })) };
+  return { ...harness, coupon, claimCount: () => claims };
+};
+
+const perUnitCart: CheckoutCartInput = { lines: [{ productId: POSTER, quantity: 1 }, { productId: MUG, quantity: 3 }], couponCode: 'PERUNIT', email: 'buyer@example.com', termsAccepted: true };
+
+it.each([1000, 4000])('creates one checkout-specific capped coupon and attributes the mixed cart payment (value %i)', async (value) => {
+  const { h, bodies, idempotencyKeys, inputs, provider, coupon, claimCount } = createPerUnitCartHarness(value);
+  const discount = Math.min(value, 2500) * 3;
+  const original = 3500 + 2500 * 3;
+  const paid = original - discount;
+  expect(await cartCheckout(h, perUnitCart)).toMatchObject({ ok: true, value: { free: false } });
+  expect(bodies).toHaveLength(2);
+  expect(Object.fromEntries(new URLSearchParams(bodies[0]))).toEqual({
+    amount_off: String(discount), currency: 'pln', duration: 'once', max_redemptions: '1',
+    redeem_by: String(Date.parse(legacyNow) / 1000 + 3600), name: 'PERUNIT',
+    'metadata[tenantId]': legacyTenant.id, 'metadata[couponId]': coupon.id,
+  });
+  const sessionBody = new URLSearchParams(bodies[1]);
+  expect(sessionBody.get('discounts[0][coupon]')).toBe('coupon_checkout_once');
+  expect(sessionBody.has('discounts[0][promotion_code]')).toBe(false);
+  expect(sessionBody.get('line_items[0][price_data][unit_amount]')).toBe('3500');
+  expect(sessionBody.get('line_items[1][price_data][unit_amount]')).toBe('2500');
+  expect(sessionBody.get('line_items[1][quantity]')).toBe('3');
+  expect(sessionBody.get('expires_at')).toBe(String(Date.parse(legacyNow) / 1000 + 3600));
+  const input = inputs[0];
+  if (input === undefined) throw new Error('Missing checkout request');
+  expect(input).not.toHaveProperty('promotionCodeId');
+  expect(input.couponCheckoutSessionId).toEqual(expect.any(String));
+  expect(idempotencyKeys).toEqual([
+    `per-unit-coupon:${String(input.couponCheckoutSessionId)}`,
+    `per-unit-checkout:${String(input.couponCheckoutSessionId)}`,
+  ]);
+  const params = stripeCheckoutSessionParams(input, 'coupon_checkout_once');
+  const metadata = Object.fromEntries(Object.entries(params.metadata ?? {}).map(([key, entry]) => [key, String(entry)]));
+  const event = await signedCompletion(provider, metadata, paid, discount);
+  if (!event.ok) throw new Error(event.error.message);
+  expect(await fulfillStripeWebhook(legacyTenant, event.value, h.webhookDeps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ amountCents: paid, discountCents: discount, couponId: coupon.id,
+    lines: [{ grossCents: 3500, quantity: 1 }, { grossCents: 7500, quantity: 3 }] });
+  expect((h.orders[0]?.amountCents ?? 0) + (h.orders[0]?.discountCents ?? 0)).toBe(original);
+  const order = h.orders[0];
+  if (order?.lines === undefined) throw new Error('Missing paid order lines');
+  expect(order.lines.map((line) => line.discountCents)).toEqual([undefined, discount]);
+  expect(order.lines[0]).not.toHaveProperty('discountCents');
+  expect(order.lines.reduce((sum, line) => sum + (line.discountCents ?? 0), 0)).toBe(order.discountCents);
+  const snapshot = await h.checkoutDeps.checkoutSnapshots?.findById(legacyTenant.id, input.checkoutSnapshotId ?? '');
+  expect(snapshot?.lines).toEqual(order.lines);
+  expect(input.lines?.every((line) => !('discountCents' in line))).toBe(true);
+  const allocated = allocatePaidOrderLineGross(order.lines, order.amountCents);
+  expect(allocated.reduce((sum, amount) => sum + amount, 0)).toBe(paid);
+  expect(allocated).toEqual(value === 1000 ? [3500, 4500] : [3500, 0]);
+  expect(claimCount()).toBe(1);
+  expect(await fulfillStripeWebhook(legacyTenant, event.value, h.webhookDeps)).toEqual(ok({ processed: false }));
+  expect(claimCount()).toBe(1);
+  expect(h.errors).toEqual([]);
+});
+
+it('keeps the earlier stock expiry on a per-unit checkout that holds stock', async () => {
+  const { h, bodies } = createPerUnitCartHarness(1000);
+  h.stockFake.track(legacyTenant.id, MUG, 5);
+  expect(await cartCheckout(h, perUnitCart)).toMatchObject({ ok: true, value: { free: false } });
+  expect(bodies).toHaveLength(2);
+  expect(new URLSearchParams(bodies[0]).get('redeem_by')).toBe(String(Date.parse(legacyNow) / 1000 + 3600));
+  expect(new URLSearchParams(bodies[1]).get('expires_at')).toBe(String(Date.parse(legacyNow) / 1000 + 31 * 60));
+});
+
+it.each([{ recurringInterval: 'month' as const }, { promotionCodeId: 'legacy-promotion' }])('refuses incompatible per-unit provider requests before network access (%j)', async (incompatible) => {
+  const { provider, bodies } = createCartHarness();
+  const result = await provider.createCheckoutSession({
+    tenantId: legacyTenant.id, productId: POSTER, productName: 'Poster', priceCents: 3500, currency: 'PLN',
+    successUrl: `${legacyBaseUrl}/checkout/x?status=success`, cancelUrl: `${legacyBaseUrl}/checkout/x?status=cancelled`,
+    perUnitCoupon: { couponId: 'coupon-1', code: 'PERUNIT', discountCents: 1000, redeemBy: '2026-11-01T10:00:00.000Z' },
+    ...incompatible,
+  });
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: 'Per-unit fixed coupons require a one-time checkout without a promotion code' } });
+  expect(bodies).toEqual([]);
+});
+
+it('refuses a per-unit provider request without a recorded coupon checkout before network access', async () => {
+  const { provider, bodies } = createCartHarness();
+  const result = await provider.createCheckoutSession({
+    tenantId: legacyTenant.id, productId: POSTER, productName: 'Poster', priceCents: 3500, currency: 'PLN',
+    successUrl: `${legacyBaseUrl}/checkout/x?status=success`, cancelUrl: `${legacyBaseUrl}/checkout/x?status=cancelled`,
+    perUnitCoupon: { couponId: 'coupon-1', code: 'PERUNIT', discountCents: 1000, redeemBy: '2026-11-01T10:00:00.000Z' },
+  });
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: 'Per-unit fixed coupons require a recorded coupon checkout' } });
+  expect(bodies).toEqual([]);
+});
+
+it('sends no idempotency key for a checkout without a per-unit coupon', async () => {
+  const { provider, idempotencyKeys } = createCartHarness();
+  expect(await provider.createCheckoutSession({
+    tenantId: legacyTenant.id, productId: POSTER, productName: 'Poster', priceCents: 3500, currency: 'PLN',
+    successUrl: `${legacyBaseUrl}/checkout/x?status=success`, cancelUrl: `${legacyBaseUrl}/checkout/x?status=cancelled`,
+  })).toMatchObject({ ok: true });
+  expect(idempotencyKeys).toEqual([null]);
+});
+
+it('sends an exact aggregate discount while retaining twenty lines and two hundred original units', async () => {
+  const { provider, bodies } = createCartHarness();
+  const lines = Array.from({ length: 20 }, (_, index) => ({
+    productId: `product-${String(index)}`, name: `Product ${String(index)}`, grossCents: 50000, quantity: 10,
+  }));
+  const discountCents = calculateDiscount(lines.map((line) => ({ amountCents: line.grossCents / line.quantity, quantity: line.quantity, eligible: true })), {
+    kind: 'amount', value: 1000, scope: { kind: 'all', mode: 'per_unit' },
+  });
+  expect(await provider.createCheckoutSession({
+    tenantId: legacyTenant.id, productId: 'product-0', productName: 'Product 0', lines,
+    priceCents: 1000000, currency: 'PLN', successUrl: `${legacyBaseUrl}/success`, cancelUrl: `${legacyBaseUrl}/cancel`,
+    perUnitCoupon: { couponId: 'coupon-1', code: 'EACH10', discountCents, redeemBy: '2026-11-01T10:00:00.000Z' },
+    couponCheckoutSessionId: 'coupon-checkout-1',
+  })).toMatchObject({ ok: true });
+  expect(new URLSearchParams(bodies[0]).get('amount_off')).toBe('200000');
+  const session = new URLSearchParams(bodies[1]);
+  for (let index = 0; index < 20; index += 1) {
+    expect(session.get(`line_items[${String(index)}][quantity]`)).toBe('10');
+    expect(session.get(`line_items[${String(index)}][price_data][unit_amount]`)).toBe('5000');
+  }
+  expect(session.get('discounts[0][coupon]')).toBe('coupon_checkout_once');
+});
+
+it('keeps the whole-order promotion request unchanged', () => {
+  expect(stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Product', priceCents: 4900,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', promotionCodeId: 'promotion-1',
+  })).toEqual({
+    mode: 'payment', payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
+    success_url: 'https://example.test/success', cancel_url: 'https://example.test/cancel',
+    line_items: [{ quantity: 1, price_data: { currency: 'pln', unit_amount: 4900, product_data: { name: 'Product' } } }],
+    metadata: { tenantId: 'tenant-a', productId: 'product-1', priceId: '', memberEmail: '', language: '' },
+    discounts: [{ promotion_code: 'promotion-1' }],
   });
 });
 

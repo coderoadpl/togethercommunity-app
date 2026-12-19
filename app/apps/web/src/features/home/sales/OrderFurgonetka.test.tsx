@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { FurgonetkaShipmentView } from '#core/domain/furgonetka-fulfilment.js';
@@ -19,7 +19,10 @@ const handle = `1893456000000.1549.${'a'.repeat(64)}`;
 const consent = 'b'.repeat(64);
 
 const requestQuote = async () => userEvent.click(await screen.findByRole('button', { name: messages.quote }));
-const buy = async () => userEvent.click(await screen.findByRole('button', { name: messages.buy }));
+const buy = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: messages.buy }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: messages.buy }));
+};
 
 describe('OrderFurgonetka', () => {
   it('requires a fresh quote after consent and shows a sending code instead of a file', async () => {
@@ -39,7 +42,7 @@ describe('OrderFurgonetka', () => {
     expect(await screen.findByText(/Example carrier terms/u)).toBeVisible();
     expect(fake.buy).toHaveBeenCalledExactlyOnceWith({ orderId: order.id, parcel: {}, confirmation: handle });
     expect(fake.accept).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: messages.accept }));
+    await userEvent.click(await screen.findByRole('button', { name: messages.accept }));
     expect(await screen.findByText(messages.accepted)).toBeVisible();
     expect(fake.accept).toHaveBeenCalledExactlyOnceWith({ orderId: order.id, consent });
     expect(screen.queryByRole('button', { name: messages.buy })).not.toBeInTheDocument();

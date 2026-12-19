@@ -32,13 +32,13 @@ root-relative platform asset path such as
 trimmed text of up to 250 characters and defaults to `""`. A new product starts
 with `[]`.
 
-In the Studio product editor, **Product details** → **Gallery images** lets
-staff upload an image or add it by URL, edit its alt text, move it earlier or
-later in the list, or remove it. A gallery holds up to 12 images with distinct
+In the Studio product editor, the **Gallery images** card lets staff upload an
+image or add it by URL, edit its alt text, move it earlier or later in the
+list, or remove it. A gallery holds up to 12 images with distinct
 URLs. Each image can have up to 250 characters of alt text. Uploads accept the
 same formats as the cover (PNG, JPEG, WebP or SVG), up to 5 MiB per file. Use
-**Save details** to apply the changes; the editor only sends the list if it has
-changed. See [Product photos](shop.md#product-photos) for what buyers see.
+**Save** in the bar that appears at the bottom of the editor while it has
+unsaved changes; the editor only sends the list if it has changed. See [Product photos](shop.md#product-photos) for what buyers see.
 
 The staff product API, the shop management key routes, the import API and the
 shop manifest accept `images`. An update with `images` replaces the whole list

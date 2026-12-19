@@ -1,7 +1,7 @@
 import { members, products, productGrants } from './schema.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { appError, err } from '#core/domain/index.js';
+import { appError, capabilitiesForApiKey, err } from '#core/domain/index.js';
 import { upsertMarketingContact, listMarketingContacts, createMarketingList, addMarketingListContacts, removeMarketingListContacts, previewMarketingList, archiveMarketingContact, updateMarketingList, syncMarketingMemberContacts } from '#core/server/index.js';
 
 import { createDirectoryFixture, directoryCtx, directoryValue, directoryWorkerCtx, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
@@ -11,6 +11,25 @@ let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 describe('contact and list repositories', () => {
+  it('defaults new panel contacts to studio and preserves imported contact sources', async () => {
+    const email = 'panel-existing@example.test';
+    await fixture.deps.contacts.upsertByEmail('directory-a', { email });
+    const existing = directoryValue(await upsertMarketingContact(directoryCtx(), { email, displayName: 'Panel update' }, fixture.deps));
+    expect(existing.contact.source).toBe('import');
+    expect((await fixture.deps.contacts.findByEmail('directory-a', email))?.source).toBe('import');
+    const created = directoryValue(await upsertMarketingContact(directoryCtx(), { email: 'panel-new@example.test' }, fixture.deps));
+    expect(created.contact.source).toBe('studio');
+    expect((await fixture.deps.contacts.findByEmail('directory-a', created.contact.email))?.source).toBe('studio');
+  });
+  it('keeps machine upsert defaults and explicit source updates unchanged', async () => {
+    const ctx = { ...directoryCtx(), capabilities: capabilitiesForApiKey({ scopes: ['marketing'] }) };
+    const email = 'machine-source@example.test';
+    const created = directoryValue(await upsertMarketingContact(ctx, { email }, fixture.deps));
+    expect(created.contact.source).toBe('import');
+    const updated = directoryValue(await upsertMarketingContact(ctx, { email, source: 'external' }, fixture.deps));
+    expect(updated.contact.source).toBe('external');
+    expect((await fixture.deps.contacts.findByEmail('directory-a', email))?.source).toBe('external');
+  });
   it('serializes concurrent upserts, isolates tenants and preserves archival', async () => {
     const results = await Promise.all(['one', 'two'].map((tag) => upsertMarketingContact(directoryCtx(), { email: ' A+Tag@Example.Test ', firstName: 'Anna', lastName: 'Example', tags: [tag] }, fixture.deps)));
     const first = directoryValue(results[0] ?? err(appError('internal', 'Missing result'))).contact;

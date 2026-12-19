@@ -22,7 +22,7 @@ SPEC D5 deliberately delegates report resolution to `community:moderate`; a futu
 
 `member:commerce:read` is the union capability for the member commerce card: member profile, order, and subscription data. Any future role split must grant it only when that role may read every included slice.
 
-The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller's own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin` and `tenant-team.ts#removeTenantAdmin`, whose results outlive the request; shop management keys stay open to a derived owner because the key issuer's grant is re-read on every request.
+The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller's own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin`, `tenant-team.ts#removeTenantAdmin`, `workspace-payment-source.ts#restoreWorkspacePaymentSource`, `workspace-shipping-source.ts#restoreWorkspaceShippingSource` (`POST /api/tenant/config-sources`), `workspace-invoicing-source.ts#restoreWorkspaceInvoicingSource` (`POST /api/tenant/config-sources/invoicing`) and `workspace-email-source.ts#restoreWorkspaceEmailSource` (`POST /api/tenant/email-source`). Shop management keys stay open to a derived owner because the key issuer's grant is re-read on every request. When a workspace inherits `email_transport` from its organization, `marketing-management.ts#updateTenantSesMarketingSettings` (`POST /api/marketing/ses-settings`, on changes to `fromAddress`, `identity`, `configurationSet`, or `snsTopicArn`) and the AWS control-plane use-cases `marketing-ses-onboarding.ts#startSesIdentityVerification` (`POST /api/marketing/ses-onboarding/identity`), `marketing-ses-onboarding.ts#provisionSesInfrastructure` (`POST /api/marketing/ses-onboarding/provision`), `marketing-ses-onboarding.ts#pollSesOnboarding` (`POST /api/marketing/ses-onboarding`), and `marketing-ses-onboarding.ts#sendSesSimulatorTest` (`POST /api/marketing/ses-onboarding/simulator`) additionally require `organization:config-source:write` through `authorizeOrganization` (active organization, organization owner with a verified e-mail address, no impersonation, no machine key), with protected-field updates in `POST /api/marketing/ses-settings` also re-checking active organization status and organization ownership inside the CAS transaction.
 
 The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list's members come from direct grants only.
 
@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 159. Route rows: 666. Exported `Ctx` use-case rows: 490.
+Closed capability count: 160. Route rows: 675. Exported `Ctx` use-case rows: 501.
 
 ## Human-readable diff
 
@@ -471,6 +471,15 @@ no changes
 | `POST /api/organizations/:organizationId/stripe` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
 | `GET /api/organizations/:organizationId/stripe` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
 | `DELETE /api/organizations/:organizationId/stripe/:mode` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | organization:config-source:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `GET /api/tenant/config-sources` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/tenant/config-sources` | tenant:config-source:write | owner | owner | yes | identity middleware + use-case guard |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/email-source` | organization:config-source:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `GET /api/tenant/email-source` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/tenant/email-source` | tenant:config-source:write | owner | owner | yes | identity middleware + use-case guard |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing` | organization:config-source:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `GET /api/tenant/config-sources/invoicing` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/tenant/config-sources/invoicing` | tenant:config-source:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/consent-definitions/:id` | marketing:consent-definition:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions/update` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -1223,6 +1232,17 @@ no changes
 | `tenant-team.ts#addTenantAdmin` | tenant:settings:write | owner | owner | yes | core/server/usecases/tenant-team.ts authorization call |
 | `tenant-team.ts#removeTenantAdmin` | tenant:settings:write | owner | owner | yes | core/server/usecases/tenant-team.ts authorization call |
 | `tenants.ts#listMyTenants` | tenant:list-own | owner, admin, member, authenticated | owner, admin, member, authenticated | yes | core/server/usecases/tenants.ts authorization call |
+| `workspace-email-source.ts#switchOrganizationWorkspaceEmailSource` | organization:config-source:write | organization-owner | organization-owner | yes | core/server/usecases/workspace-email-source.ts organization authorization call |
+| `workspace-email-source.ts#restoreWorkspaceEmailSource` | tenant:config-source:write | owner | owner | yes | core/server/usecases/workspace-email-source.ts authorization call |
+| `workspace-email-source.ts#getWorkspaceEmailSource` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/workspace-email-source.ts authorization call |
+| `workspace-invoicing-source.ts#switchOrganizationWorkspaceInvoicingSource` | organization:config-source:write | organization-owner | organization-owner | yes | core/server/usecases/workspace-invoicing-source.ts organization authorization call |
+| `workspace-invoicing-source.ts#restoreWorkspaceInvoicingSource` | tenant:config-source:write | owner | owner | yes | core/server/usecases/workspace-invoicing-source.ts authorization call |
+| `workspace-invoicing-source.ts#getWorkspaceInvoicingSource` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/workspace-invoicing-source.ts authorization call |
+| `workspace-payment-source.ts#switchOrganizationWorkspacePaymentSource` | organization:config-source:write | organization-owner | organization-owner | yes | core/server/usecases/workspace-payment-source.ts organization authorization call |
+| `workspace-payment-source.ts#restoreWorkspacePaymentSource` | tenant:config-source:write | owner | owner | yes | core/server/usecases/workspace-payment-source.ts authorization call |
+| `workspace-payment-source.ts#getWorkspacePaymentSources` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/workspace-payment-source.ts authorization call |
+| `workspace-shipping-source.ts#switchOrganizationWorkspaceShippingSource` | organization:config-source:write | organization-owner | organization-owner | yes | core/server/usecases/workspace-shipping-source.ts organization authorization call |
+| `workspace-shipping-source.ts#restoreWorkspaceShippingSource` | tenant:config-source:write | owner | owner | yes | core/server/usecases/workspace-shipping-source.ts authorization call |
 
 ## Authorization source evidence
 
@@ -1234,14 +1254,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/entitlement-routes.ts:71` | `const key = headers.get(API_KEY_HEADER);` |
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:44` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:232` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1359` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1361` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1383` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1397` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1938` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1938` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:48` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:236` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1372` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1374` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1396` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1410` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1988` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1988` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1249,8 +1269,8 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:118` | `const key = headers.get(API_KEY_HEADER);` |
 | api-key | `apps/server/src/marketing-routes.ts:120` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:126` | `identity: apiIdentity(resolved.value.tenant),` |
-| api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:691` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| api-key | `apps/server/src/marketing-routes.ts:609` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
+| staff-role | `apps/server/src/public-app.ts:705` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:128` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/application-key-auth.ts:77` | `if (grant?.staffRole !== 'owner' \|\| grant.source !== 'direct' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
@@ -1264,9 +1284,9 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `core/server/usecases/community-access.ts:129` | `if (ctx.identity.staffRole) return ok(new Set(lessons.map((lesson) => lesson.id)));` |
 | staff-role | `core/server/usecases/community-access.ts:232` | `if (ctx.identity.staffRole) return ok(space);` |
 | staff-role | `core/server/usecases/community-access.ts:248` | `if (ctx.identity.staffRole) return ok(spaces);` |
-| member-scope | `core/server/usecases/community.ts:181` | `if (tenantId !== null && identity.memberId !== null) {` |
-| staff-role | `core/server/usecases/community.ts:195` | `if (ctx.identity.staffRole !== null) return false;` |
-| staff-role | `core/server/usecases/community.ts:445` | `if (post.authorUserId !== actor.value.userId && !ctx.identity.staffRole) {` |
+| member-scope | `core/server/usecases/community.ts:179` | `if (tenantId !== null && identity.memberId !== null) {` |
+| staff-role | `core/server/usecases/community.ts:193` | `if (ctx.identity.staffRole !== null) return false;` |
+| staff-role | `core/server/usecases/community.ts:443` | `if (post.authorUserId !== actor.value.userId && !ctx.identity.staffRole) {` |
 | member-scope | `core/server/usecases/entitlements.ts:64` | `if (!ctx.identity.memberId) return err(forbidden('Only members have entitlements'));` |
 | member-scope | `core/server/usecases/entitlements.ts:65` | `return ok({ tenantId: tenant.value, memberId: ctx.identity.memberId });` |
 | staff-role | `core/server/usecases/entitlements.ts:71` | `ctx.identity.memberId === null && ctx.identity.staffRole === null;` |
@@ -1280,7 +1300,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | member-scope | `core/server/usecases/image-assets.ts:357` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:368` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:452` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
-| member-scope | `core/server/usecases/invoices.ts:608` | `if (ctx.identity.memberId === null) return err(forbidden('Only the invoice buyer can download it'));` |
+| member-scope | `core/server/usecases/invoices.ts:620` | `if (ctx.identity.memberId === null) return err(forbidden('Only the invoice buyer can download it'));` |
 | api-key | `core/server/usecases/m2m-enroll.ts:30` | `export const authenticateApiKey = async (` |
 | member-scope | `core/server/usecases/member-billing-orders.ts:32` | `if (ctx.identity.memberId === null) return err(forbidden('Only tenant members can read billing history'));` |
 | member-scope | `core/server/usecases/member-data-export.ts:46` | `if (ctx.identity.memberId === null) {` |
@@ -1307,7 +1327,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `core/server/usecases/shop-machine-auth.ts:125` | `if (grant?.staffRole !== 'owner' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:13` | `if (ctx.identity.staffRole === null \|\| ctx.impersonation !== undefined) return err(forbidden());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:25` | `if (identity === null \|\| identity.staffRole === null \|\| cookie === undefined) return false;` |
-| staff-role | `core/server/usecases/tenant-settings.ts:49` | `if (ctx.identity.staffRole === null) return err(forbidden('Staff role is required'));` |
+| staff-role | `core/server/usecases/tenant-settings.ts:50` | `if (ctx.identity.staffRole === null) return err(forbidden('Staff role is required'));` |
 
 ## Suspicious but preserved
 

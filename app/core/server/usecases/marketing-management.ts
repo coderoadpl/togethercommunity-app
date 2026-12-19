@@ -2,9 +2,19 @@ import type { ContactAudiencePreview, ContactCampaignAudience } from '#core/doma
 import type { MarketingContactAudienceDeps } from '../marketing-audience-ports.js';
 import { prepareMarketingContactAudience, previewMarketingContactAudience } from './marketing-contact-audience.js';
 import {
+  appError,
   campaignCanEditContent,
   emailLayoutSchema,
+  emailTransportSesRegion,
   err,
+  emailTransportStatus,
+  forbidden,
+  isValidSenderFromName,
+  parseSnsTopicArn,
+  sesSenderClaimedBySibling,
+  sesSenderCoveredByIdentity,
+  sesSenderOwnedByWorkspace,
+  sesTenantResourcesOwned,
   notFound,
   ok,
   requiresConsentVersionBump,
@@ -18,6 +28,7 @@ import {
   type ConsentDocumentRef,
   type ConsentDocumentVersionRef,
   type EmailLayout,
+  type EmailTransportBundle,
   type Result,
   type SnsWebhookDelivery,
   type TenantDocument,
@@ -26,7 +37,8 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import { authorizeRequiredTenant } from '../authorize.js';
+import { authorizeOrganization, authorizeRequiredTenant } from '../authorize.js';
+import { resolveInheritedEmailOrganizationContext, type OrganizationEmailAccessDeps } from '../organization-context.js';
 import type {
   CampaignRepository,
   Clock,
@@ -39,7 +51,7 @@ import type {
   SesOnboardingControlPlane,
   SnsWebhookDeliveryRepository,
   TenantDocumentRepository,
-  TenantSecretRepository,
+  EffectiveEmailTransport,
   TenantSesSettingsRepository,
   TokenGenerator,
 } from '../ports.js';
@@ -290,16 +302,6 @@ export const updateMarketingCampaign = async (
   return updated === null ? err(notFound('Campaign was not found')) : ok({ campaign: updated });
 };
 
-const sesSecretKeys = ['ses.accessKeyId', 'ses.secretAccessKey', 'ses.region'] as const;
-const smtpSecretKeys = ['smtp.host', 'smtp.port', 'smtp.user', 'smtp.password', 'smtp.secure'] as const;
-const resendSecretKeys = ['resend.apiKey'] as const;
-
-const hasSecrets = (stored: readonly { key: string }[], keys: readonly string[]): boolean =>
-  keys.every((key) => stored.some((secret) => secret.key === key));
-
-const senderIdentityConfigured = (settings: TenantSesSettings | null): boolean =>
-  settings !== null && settings.fromName.trim() !== '' && settings.fromAddress.trim() !== '';
-
 const broadcastsEnabled = (settings: TenantSesSettings, hasCredentials: boolean): boolean =>
   hasCredentials && tenantSesBroadcastsReady(settings);
 
@@ -312,8 +314,10 @@ const checkSesIdentityAfterSave = async (
   tenantId: string,
   settings: TenantSesSettings,
   hasCredentials: boolean,
+  bundle: EmailTransportBundle,
   deps: {
     settings: TenantSesSettingsRepository;
+    emailTransport: EffectiveEmailTransport;
     clock: Clock;
     webhookBaseUrl: SesWebhookBaseUrlResolver;
     sesOnboarding?: SesIdentityCheckDeps;
@@ -324,11 +328,11 @@ const checkSesIdentityAfterSave = async (
   try {
     return await refreshTenantSesIdentityStatus(tenantId, settings, {
       settings: deps.settings,
+      emailTransport: deps.emailTransport,
       credentials: sesOnboarding.credentials,
       controlPlane: sesOnboarding.controlPlane,
       clock: deps.clock,
-      webhookBaseUrl: deps.webhookBaseUrl,
-    });
+    }, { ...bundle, settings });
   } catch {
     return settings;
   }
@@ -350,25 +354,25 @@ export const getTenantSesMarketingSettings = async (
   input: { webhookBaseUrl: SesWebhookBaseUrlResolver },
   deps: {
     settings: TenantSesSettingsRepository;
-    secrets: TenantSecretRepository;
+    emailTransport: EffectiveEmailTransport;
     pool: PlatformTransactionalPool;
     snsDeliveries: SnsWebhookDeliveryRepository;
   },
 ): Promise<Result<TenantSendingSettingsOutput, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:ses:read');
   if (!tenantId.ok) return tenantId;
-  const [settings, storedSecrets, usage, lastSnsDelivery] = await Promise.all([
-    deps.settings.findByTenant(tenantId.value),
-    deps.secrets.listByTenant(tenantId.value),
+  const [bundle, usage, lastSnsDelivery] = await Promise.all([
+    deps.emailTransport.read(tenantId.value),
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
-  const hasCredentials = hasSecrets(storedSecrets, sesSecretKeys);
-  const hasSenderIdentity = senderIdentityConfigured(settings);
+  const settings = bundle.settings;
+  const status = emailTransportStatus(bundle);
+  const hasCredentials = status.credentialsConfigured;
   const transport = {
     credentialsConfigured: hasCredentials,
-    smtpConfigured: hasSenderIdentity && hasSecrets(storedSecrets, smtpSecretKeys),
-    resendConfigured: hasSenderIdentity && hasSecrets(storedSecrets, resendSecretKeys),
+    smtpConfigured: status.smtpConfigured,
+    resendConfigured: status.resendConfigured,
     platformPool: { used: usage.sent, limit: 1000 as const },
     lastSnsDelivery,
   };
@@ -401,32 +405,78 @@ export const updateTenantSesMarketingSettings = async (
   },
   deps: {
     settings: TenantSesSettingsRepository;
-    secrets: TenantSecretRepository;
+    emailTransport: EffectiveEmailTransport;
     tokens: TokenGenerator;
     clock: Clock;
     webhookBaseUrl: SesWebhookBaseUrlResolver;
     pool: PlatformTransactionalPool;
     snsDeliveries: SnsWebhookDeliveryRepository;
     sesOnboarding?: SesIdentityCheckDeps;
+    organizationSenderAccess?: OrganizationEmailAccessDeps;
   },
 ): Promise<Result<TenantSendingSettingsOutput, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:ses:write');
   if (!tenantId.ok) return tenantId;
+  if (!isValidSenderFromName(input.fromName)) {
+    return err(validation('Sender display name must be 1 to 120 characters and cannot contain control characters, <, >, or @'));
+  }
   if (input.trackingEnabled && input.configurationSet === null) {
     return err(validation('Open and click tracking requires an SES configuration set'));
   }
-  const [current, storedSecrets, usage, lastSnsDelivery] = await Promise.all([
-    deps.settings.findByTenant(tenantId.value),
-    deps.secrets.listByTenant(tenantId.value),
+  const [bundle, usage, lastSnsDelivery] = await Promise.all([
+    deps.emailTransport.read(tenantId.value),
     deps.pool.usage(tenantId.value),
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
-  const hasCredentials = hasSecrets(storedSecrets, sesSecretKeys);
+  const current = bundle.settings;
+  const organizationProtectedChanged = bundle.source === 'organization' && (current === null
+    || current.fromAddress.trim().toLowerCase() !== input.fromAddress.trim().toLowerCase()
+    || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase()
+    || current.configurationSet !== input.configurationSet
+    || current.snsTopicArn !== input.snsTopicArn);
+  if (bundle.source === 'organization') {
+    if (organizationProtectedChanged) {
+      const refusalMessage = 'Changing the sender address, SES identity, configuration set, or SNS topic while using the organization e-mail source requires organization ownership';
+      const orgContext = await resolveInheritedEmailOrganizationContext(
+        ctx,
+        tenantId.value,
+        deps.organizationSenderAccess,
+        refusalMessage,
+      );
+      if (!orgContext.ok) return orgContext;
+      const orgAccess = authorizeOrganization(
+        orgContext.value.octx,
+        orgContext.value.organizationId,
+        'organization:config-source:write',
+      );
+      if (!orgAccess.ok) {
+        return orgAccess.error.code === 'not_found' ? err(forbidden(refusalMessage)) : orgAccess;
+      }
+    }
+    if (!sesSenderCoveredByIdentity(input)) {
+      return err(validation('With the organization e-mail source, the sender address must match or belong to the configured SES identity'));
+    }
+    if (!sesSenderOwnedByWorkspace(input, bundle.verifiedWorkspaceDomains ?? [])) {
+      return err(validation('With the organization e-mail source, the sender address and SES identity must belong to a verified custom domain of this workspace'));
+    }
+    if (sesSenderClaimedBySibling(input, bundle.claimedSenderIdentities ?? [])) {
+      return err(validation('With the organization e-mail source, the sender domain is already claimed by another workspace in this organization'));
+    }
+    const currentTopic = current?.snsTopicArn === null || current?.snsTopicArn === undefined
+      ? null
+      : parseSnsTopicArn(current.snsTopicArn);
+    if (!sesTenantResourcesOwned(tenantId.value, input, {
+      region: emailTransportSesRegion(bundle),
+      accountId: currentTopic?.accountId ?? null,
+    })) {
+      return err(validation('With the organization e-mail source, the SES configuration set and topic must be the ones created for this workspace'));
+    }
+  }
   const settings: TenantSesSettings = {
     tenantId: tenantId.value,
     fromAddress: input.fromAddress,
     replyTo: input.replyTo === undefined ? current?.replyTo ?? null : input.replyTo,
-    fromName: input.fromName,
+    fromName: input.fromName.trim(),
     identity: input.identity,
     identityVerifiedAt:
       current?.identity === input.identity ? current.identityVerifiedAt : null,
@@ -456,20 +506,38 @@ export const updateTenantSesMarketingSettings = async (
     reputationAlertStatus: current?.reputationAlertStatus ?? null,
     reputationAlertedAt: current?.reputationAlertedAt ?? null,
   };
+  const hasCredentials = emailTransportStatus({ ...bundle, settings }).credentialsConfigured;
   settings.broadcastsEnabled = broadcastsEnabled(settings, hasCredentials);
+  const persisted = deps.settings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined
+    ? await deps.settings.upsertIfSesStateMatches(tenantId.value, settings, {
+      source: bundle.source,
+      sesStateFingerprint: bundle.sesStateFingerprint,
+      identity: current?.identity ?? null,
+      fromAddress: current?.fromAddress ?? null,
+      ...(current === null ? {} : {
+        configurationSet: current.configurationSet,
+        snsTopicArn: current.snsTopicArn,
+      }),
+      ...(organizationProtectedChanged ? { requireOrganizationOwnerUserId: ctx.identity.userId } : {}),
+    })
+    : await deps.settings.upsert(tenantId.value, settings);
+  if (persisted === null) {
+    return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+  }
   const stored = await checkSesIdentityAfterSave(
     tenantId.value,
-    await deps.settings.upsert(tenantId.value, settings),
+    persisted,
     hasCredentials,
+    bundle,
     deps,
   );
-  const hasSenderIdentity = senderIdentityConfigured(stored);
+  const status = emailTransportStatus({ ...bundle, settings: stored });
   const webhookUrl = `${await deps.webhookBaseUrl(tenantId.value)}/${stored.webhookToken}`;
   return ok({
     settings: stored,
-    credentialsConfigured: hasCredentials,
-    smtpConfigured: hasSenderIdentity && hasSecrets(storedSecrets, smtpSecretKeys),
-    resendConfigured: hasSenderIdentity && hasSecrets(storedSecrets, resendSecretKeys),
+    credentialsConfigured: status.credentialsConfigured,
+    smtpConfigured: status.smtpConfigured,
+    resendConfigured: status.resendConfigured,
     platformPool: { used: usage.sent, limit: 1000 as const },
     webhookUrl,
     webhookEndpointStale: staleSesWebhookEndpoint(stored, webhookUrl) !== null,

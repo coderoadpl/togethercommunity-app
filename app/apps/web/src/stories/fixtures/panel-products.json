@@ -82,6 +82,203 @@
         "issues": []
       }
     },
+    "listProductDownloadAssets:[\"product-download-workbook\"]": {
+      "ok": true,
+      "value": {
+        "assets": [
+          {
+            "contentType": "application/pdf",
+            "createdAt": "2026-06-19T12:00:00.000Z",
+            "fileName": "workbook-creator.pdf",
+            "id": "download-asset-workbook",
+            "lineageId": "download-asset-workbook",
+            "personalisationSizeExceeded": false,
+            "productId": "product-download-workbook",
+            "sizeBytes": 2416640,
+            "status": "ready",
+            "supersededAt": "2026-06-29T12:00:00.000Z",
+            "versionNote": null,
+            "versionNumber": 1
+          },
+          {
+            "contentType": "application/pdf",
+            "createdAt": "2026-06-29T12:00:00.000Z",
+            "fileName": "workbook-creator.pdf",
+            "id": "download-asset-workbook-v2",
+            "lineageId": "download-asset-workbook",
+            "personalisationSizeExceeded": false,
+            "productId": "product-download-workbook",
+            "sizeBytes": 2426880,
+            "status": "ready",
+            "supersededAt": null,
+            "versionNote": "Corrected the diagram in chapter 4.",
+            "versionNumber": 2
+          }
+        ],
+        "personalisationMaxBytes": 20971520
+      }
+    },
+    "listProductPrices:[\"product-club\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 4900,
+            "createdAt": "2026-07-01T12:01:04.000Z",
+            "currency": "PLN",
+            "id": "price-club-monthly",
+            "imported": false,
+            "interval": "month",
+            "intervalCount": 1,
+            "kind": "recurring",
+            "productId": "product-club",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          },
+          {
+            "active": true,
+            "amountCents": 49900,
+            "createdAt": "2026-07-01T12:01:05.000Z",
+            "currency": "PLN",
+            "id": "price-club-yearly",
+            "imported": false,
+            "interval": "year",
+            "intervalCount": 1,
+            "kind": "recurring",
+            "productId": "product-club",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-download-workbook\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 7900,
+            "createdAt": "2026-07-01T12:01:03.000Z",
+            "currency": "PLN",
+            "id": "price-product-download-workbook",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-download-workbook",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-free-preview\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 0,
+            "createdAt": "2026-07-01T12:01:01.000Z",
+            "currency": "PLN",
+            "id": "price-product-free-preview",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-free-preview",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-js-dom-module\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 9900,
+            "createdAt": "2026-07-01T12:01:00.000Z",
+            "currency": "PLN",
+            "id": "price-product-js-dom-module",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-js-dom-module",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-js-full\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 39900,
+            "createdAt": "2026-07-01T12:00:58.000Z",
+            "currency": "PLN",
+            "id": "price-product-js-full",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-js-full",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-react-full\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 49900,
+            "createdAt": "2026-07-01T12:00:59.000Z",
+            "currency": "PLN",
+            "id": "price-product-react-full",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-react-full",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listProductPrices:[\"product-studio-course-101\"]": {
+      "ok": true,
+      "value": {
+        "prices": [
+          {
+            "active": true,
+            "amountCents": 19900,
+            "createdAt": "2026-07-01T12:00:56.000Z",
+            "currency": "PLN",
+            "id": "price-product-studio-course-101",
+            "imported": false,
+            "interval": null,
+            "intervalCount": 1,
+            "kind": "one_time",
+            "productId": "product-studio-course-101",
+            "providerPriceId": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
     "listProductPrices:[\"product-studio-workshop\"]": {
       "ok": true,
       "value": {
@@ -520,6 +717,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "",
@@ -554,6 +754,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to every module in JavaScript from Scratch.",
@@ -588,6 +791,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to React in Practice.",
@@ -622,6 +828,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Access to the DOM module of the JavaScript course.",
@@ -656,6 +865,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Free sample lessons from every module in both courses, plus the video demo.",
@@ -690,6 +902,7 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
@@ -731,6 +944,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Exercises and checklists for independent practice after purchase.",

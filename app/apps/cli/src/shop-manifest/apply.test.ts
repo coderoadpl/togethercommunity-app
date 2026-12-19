@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { forbidden } from '#core/domain/index.js';
+import { shopManifestSchema } from '#core/domain/shop-manifest.js';
 import { applyManifest } from './apply.js';
 import { planManifest } from './plan.js';
 import { createManifestFake, existingPrice, existingProduct, existingStock, manifestFixture } from './fake-client.js';
@@ -11,6 +12,20 @@ const creationWrites = [
 ];
 
 describe('shop apply', () => {
+  it('round-trips coupon-gated rates through manifest apply, staff reads and an idempotent second apply', async () => {
+    const { api, state } = createManifestFake();
+    const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const manifest = shopManifestSchema.parse({ version: 1, shops: [{ workspace: 'acme', settings: { shippingRates: [rate] }, products: [] }] });
+    expect(await applyManifest(manifest, () => api)).toMatchObject({ ok: true });
+    const read = await api.getTenantSettings();
+    if (!read.ok) throw new Error('Expected staff settings');
+    expect(read.value.settings.shippingRates).toEqual([rate]);
+    const roundTrip = shopManifestSchema.parse({ version: 1, shops: [{ workspace: 'acme', settings: { shippingRates: read.value.settings.shippingRates }, products: [] }] });
+    state.requests.length = 0;
+    expect(await applyManifest(roundTrip, () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(writes(state.requests)).toEqual([]);
+  });
+
   it('performs the plan in order and makes the second run entirely unchanged', async () => {
     const { api, state } = createManifestFake();
     const plan = await planManifest(manifestFixture, () => api);
@@ -21,7 +36,7 @@ describe('shop apply', () => {
     expect(first.value.applied.map((entry) => entry.operation)).toEqual(['settings:update', 'product:create', 'price:add', 'stock:enable', 'cover:update', 'publication:publish']);
     expect(writes(state.requests)).toEqual(creationWrites);
     expect(state.settings.invoiceSellerName).toBe('Acme');
-    expect(state.products[0]).toMatchObject({ slug: 'paperback', type: 'physical', published: true, coverUrl: 'https://togethercommunity.app/cover.png' });
+    expect(state.products[0]).toMatchObject({ slug: 'paperback', type: 'physical', published: true, coverUrl: 'https://example.com/cover.png' });
     expect(state.prices).toHaveLength(1);
     expect(state.stock?.onHand).toBe(20);
     state.requests.length = 0;
@@ -31,10 +46,26 @@ describe('shop apply', () => {
     expect(state.prices).toHaveLength(1);
   });
 
+  it('applies every additional manifest currency price and leaves the second run unchanged', async () => {
+    const { api, state } = createManifestFake();
+    const shop = manifestFixture.shops[0];
+    const product = shop?.products[0];
+    if (shop === undefined || product === undefined) throw new Error('Missing manifest fixture');
+    const input = { ...manifestFixture, shops: [{ ...shop, products: [{ ...product, prices: [
+      { amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' },
+    ] }] }] };
+    const first = await applyManifest(input, () => api);
+    expect(first.ok).toBe(true);
+    expect(state.prices.map((price) => [price.amountCents, price.currency])).toEqual([[4900, 'PLN'], [1200, 'EUR'], [1300, 'USD']]);
+    state.requests.length = 0;
+    expect(await applyManifest(input, () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(writes(state.requests)).toEqual([]);
+  });
+
   it('updates by slug, replaces active prices, sets on-hand, clears cover and unpublishes', async () => {
     const { api, state } = createManifestFake();
     state.settings.invoiceSellerName = 'Acme';
-    state.products = [existingProduct({ title: 'Old title', published: true, coverUrl: 'https://togethercommunity.app/old.png' })];
+    state.products = [existingProduct({ title: 'Old title', published: true, coverUrl: 'https://example.com/old.png' })];
     state.prices = [existingPrice({ amountCents: 3900 })];
     state.stock = existingStock(30);
     const input = { ...manifestFixture, shops: [{ workspace: 'acme', products: [{ slug: 'paperback', title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: null, published: false }] }] };
@@ -89,12 +120,12 @@ describe('shop apply', () => {
 
   it('does not manage omitted stock and cover or remove unlisted products', async () => {
     const { api, state } = createManifestFake();
-    state.products = [existingProduct({ coverUrl: 'https://togethercommunity.app/keep.png' }), existingProduct({ id: 'p2', slug: 'keep' })];
+    state.products = [existingProduct({ coverUrl: 'https://example.com/keep.png' }), existingProduct({ id: 'p2', slug: 'keep' })];
     state.stock = existingStock(10);
     const input = { version: 1, shops: [{ workspace: 'acme', products: [{ slug: 'paperback', title: 'Paperback', price: { amountCents: 4900, currency: 'PLN' }, published: false }] }] };
     expect((await applyManifest(input, () => api)).ok).toBe(true);
     expect(state.products).toHaveLength(2);
-    expect(state.products[0]?.coverUrl).toBe('https://togethercommunity.app/keep.png');
+    expect(state.products[0]?.coverUrl).toBe('https://example.com/keep.png');
     expect(state.stock?.onHand).toBe(10);
     expect(writes(state.requests)).toEqual(['POST /api/products/prices']);
   });

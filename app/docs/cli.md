@@ -3,6 +3,45 @@
 Run commands from `app` with `pnpm --silent run cli`. Use `--help` at any command
 level to list its options.
 
+## Shipping destinations
+
+A manual address rate (`carrier: other`, `pickupPoint: none`) may carry
+`shipsTo: "all"` or an explicit distinct list of supported ISO alpha-2 codes.
+Omitting it keeps Poland-only behavior. Integrated carriers remain Poland-only.
+`tenant settings` prints the field and `tenant settings-set --shipping-rates`
+preserves it when the full list is read and written back. The flag replaces the
+whole list, so omitting `shipsTo` on a rate intentionally returns that rate to
+Poland only. One rate has one price in every country, and the existing maximum
+of five rates is enforced by the settings schema.
+
+## Coupon-gated shipping settings
+
+`tenant settings` in JSON mode returns each stored rate's optional
+`unlockedByCouponIds`. Pass that field unchanged in the JSON supplied to
+`tenant settings-set --shipping-rates` to preserve it. It is a list of 1–20
+unique nonempty ids of coupons in the selected workspace; the server rejects
+foreign or missing ids, even if the JSON is otherwise valid. Archived owned
+coupons may stay configured but cannot unlock delivery. The same applies to
+shop-key settings and manifest apply.
+
+A full `--shipping-rates` list replaces the old list: omitting
+`unlockedByCouponIds` from a rate makes it public. Omit the flag entirely on
+unrelated writes to preserve all stored rates. Anonymous public reads omit gated
+rates; a successful public coupon check returns `unlockedShippingRates` only
+for a selection with a shipped product and at least one matching active rate,
+and a checkout must send that same code again to apply its discount.
+
+Codes must have a positive discount (minimum fixed amount: one minor currency
+unit; minimum percentage: integer 1%, nonzero only from a 50-minor-unit subtotal).
+Stripe test mode cannot use coupons or gated rates; the development simulated
+route can use validated, applied coupons, not coupon-less simulation. Existing
+free-order restrictions and payment-time attribution behavior are unchanged.
+**Rollback limit:** the preceding release drops the new key on read, offers the
+rate publicly and erases its gate on a full shipping-settings write. Use a
+coordinated window and disable gated rates before rollback. Paid orders retain
+their snapshotted delivery even when coupon attribution later fails; see
+[delivery limits](shop.md#coupon-unlocked-delivery).
+
 ## Connection and authentication
 
 API origin selection resolves `--api-url`, then `TOGETHER_CLI_API_URL`, the
@@ -107,6 +146,23 @@ update error, processing stops and the error reports `failedLessonId` and
 `updatedLessonIds` in its details. Earlier updates remain applied; rerunning
 computes a fresh plan and only applies remaining differences.
 
+## Staff coupons
+
+`coupons create` accepts `--currency PLN|EUR|USD` for a fixed amount and
+`--mode whole_order|per_unit`. The value is in minor units. Omitting the mode
+keeps the existing whole-order behavior and omits the key from the stored scope.
+A percentage coupon refuses either mode. A per-unit coupon defaults to
+`--applies-to one_time`; other purchase kinds are refused.
+
+```bash
+pnpm --silent run cli --tenant studio --json coupons create --code EACH10 --kind amount --value 1000 --currency PLN --mode per_unit
+pnpm --silent run cli --tenant studio --json coupons list
+```
+
+This example takes 1000 minor units off each eligible unit, capped at its gross
+price. Human staff lists name the fixed-amount mode; JSON retains it in
+`scope.mode`. Use the shop commands below for a management key's proposal flow.
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and
@@ -115,10 +171,12 @@ endpoint for the selected tenant. A workspace with a terms or privacy URL
 refuses either request until the buyer accepts the terms: pass
 `--accept-terms` to send `termsAccepted: true`. Without the flag the request
 carries no terms field. For single-product, sales-link, cart and simulated
-checkout, pass `--shipping-rate` for products that ship and `--shipping-phone`
-for every InPost rate, including courier. The phone must be a Polish mobile
-number; `locker_phone_invalid` exits with code 33 (HTTP 400). A locker rate
-also needs `--pickup-point`.
+checkout, pass `--currency PLN`, `--currency EUR` or `--currency USD` to request
+an explicit fixed-price currency. Omit it to preserve the server's default
+selection rule. Pass `--shipping-rate` for products that ship and
+`--shipping-phone` for every InPost rate, including courier. The phone must be a
+Polish mobile number; `locker_phone_invalid` exits with code 33 (HTTP 400). A
+locker rate also needs `--pickup-point`.
 
 ```bash
 pnpm --silent run cli --tenant studio checkout session --product product-id \
@@ -557,13 +615,17 @@ unchanged. A cursor continues only the list with the same `--status`, and the
 ids `.` and `..` are refused before any request. With a propose-mode key
 holding `shop:coupons:write`, `shop coupons create --code <code> --kind
 percent|amount --value <integer> [--currency <code>] (--all-products |
---products <ids...>) --applies-to one_time|recurring|both
+--products <ids...>) --applies-to one_time|recurring|both [--mode whole_order|per_unit]
 [--recurring-duration first_invoice|forever] [--starts-at <iso>] [--ends-at
 <iso>] [--max-redemptions <n>] [--max-per-member <n>]` checks the input with
-the server's coupon rule and proposes the coupon; exactly one of
+the server's coupon rule and proposes the coupon. `--mode` is accepted for
+fixed amounts only; `per_unit` requires `--applies-to one_time`, discounts every
+eligible unit with a cap at that unit's gross price, and permits mixed carts
+when at least one eligible unit has a price above zero. Omitted mode means
+`whole_order`. The
+amount is in minor units, delivery is never discounted, and exactly one of
 `--all-products` and `--products` is required, `--products` does not accept
-a value starting with `-`, `--value` is the percent, or
-the amount in minor units, `--applies-to` has no default, a coupon proposal
+a value starting with `-`, `--applies-to` has no default, a coupon proposal
 takes no `--group`, and the command prints the receipt.
 `shop coupons archive <id>` proposes archiving an active coupon of the
 workspace ([Coupon archive](change-proposals.md#coupon-archive)); it refuses
@@ -997,17 +1059,19 @@ grant counts. The role is read on every request, so removing a member, changing
 their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
-`operator org` commands and `tenant organization unlink` keep working. No
-command changes an organization's status.
+`operator org` commands, `tenant organization unlink`, `tenant config-source
+set`, `tenant config-source invoicing-set` and `tenant email-source set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with three exceptions that need a direct owner
+workspace like a direct owner, with six exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, and `tenant organization unlink`; each is `forbidden` otherwise.
+`team remove`, `tenant organization unlink`, `tenant config-source set`,
+`tenant config-source invoicing-set` and `tenant email-source set`; each
+is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
 workspace of an active organization, a read-only `organization` section with
@@ -1090,8 +1154,12 @@ pnpm --silent run cli org secret set smtp.password --org holding < smtp-password
 pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
-The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-It refuses the Stripe keys and the telemetry connection. Stripe keys use the
+The generic setter accepts the iFirma, KSeF, SES, SMTP and Resend keys and the
+ShipX keys of each environment (`shipx.sandbox.organizationId`,
+`shipx.sandbox.token`, `shipx.production.organizationId`,
+`shipx.production.token`). It refuses the Stripe keys, the telemetry connection
+and the single-connection `shipx.organizationId` and `shipx.token`, which can
+only be deleted. Stripe keys use the
 dedicated organization flow below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
@@ -1138,6 +1206,191 @@ run `org stripe status` before repeating the command.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.
+
+### Payment source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source set --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source list
+```
+
+`org workspace source set` switches one payment mode (`payments_live` or
+`payments_test`) of a workspace linked to the organization; only organization
+owners may, and not while the organization is suspended. The workspace is named
+by its slug among the organization's workspaces. `tenant config-source set`
+switches a mode of the active workspace back to its own configuration; only a
+direct owner with a verified e-mail address may, also while the organization is suspended,
+and `--source` accepts only `workspace`. With `--json`, both return
+`{ "changed": true }` in `data` after a switch and `{ "changed": false }` when
+the source was already in force. In human output they print
+`payment source switched` or `payment source already in force`.
+Both require a session, never a key, and take no credential. Returning to the
+workspace needs no same-account proof when the fresh-switch check finds no
+provider objects of that mode and no recent session-less checkout. When only a
+recent session-less checkout exists, wait for it to finish or expire. Provider
+objects take precedence over a pending checkout in refusal answers: configure
+the workspace's own enabled endpoint on the same account and use the
+same-account proof, even if a checkout is also pending.
+
+A switch is refused with `conflict` and one of these reasons, printed on stderr
+in human mode and in `error.details.reason` in JSON mode:
+`organization_payments_unconfigured`, `workspace_payments_unconfigured`,
+`provider_objects_present` (the workspace already has payment objects of that
+mode and no same-account proof), `checkout_in_progress` (a recent checkout may
+still be creating a payment session; wait for it to finish or expire before retrying), `provider_account_mismatch`
+(the same-account proof failed) and `configuration_changed` (a concurrent
+change; retry). An unreachable payment provider, including a failed target
+endpoint read, is `integration_unavailable`; a completed read that finds an
+inaccessible organization endpoint is `organization_payments_unconfigured`.
+Neither changes the source or writes a switch audit.
+
+For ordinary checkout, starting markers serialize with a switch for the same
+workspace and mode; the marker commits before resolving the effective provider
+key. A lock timeout makes no provider call. Purchase smoke is the exception:
+its outer transaction holds the fixture lock across the provider call. The
+workspace webhook never fulfills while the mode inherits. Only the previous organization route can have less-than-one-hour
+grace after a same-account-proven return, with matching credentials and link.
+An unambiguous handled source refusal is saved before acknowledging delivery
+(or returns 500 if saving fails), without staff e-mail. On the organization
+route, only the previous source after a valid return to the workspace can create
+this row; if the workspace never returned from the organization source, that
+route writes nothing. A checkout session needs the workspace id in signed
+metadata, and a signed object naming another workspace is never recorded.
+Owners and admins can read open rows with `orders rejected-payments` or in the
+existing Studio Sales alert. The command lists payment events, not only paid
+checkouts; source refusals show the delivery mode through the same parser as the
+panel. Signed metadata naming exactly the workspace or one of its stored
+non-customer object references in this mode must positively identify it, with no
+foreign owner. A proper copy that processes or terminally consumes the event
+closes its row; a proper duplicate retries a failed resolution. The list omits
+rows whose checkout session already has a live order. Compare a refusal with
+the provider dashboard and resend it to the active source address if this was
+the only copy: the acknowledged delivery does not retry by itself, while a
+proper copy is the repair path that closes the row when processed. There is no
+manual dismiss or resolve command for an event that will never be processed.
+All refusal rows, even resolved or test-mode source refusals, conservatively
+count as live provider objects when switching. Returning live after a test
+refusal therefore needs an enabled workspace endpoint on the same account and
+the existing same-account proof; closing the row does not bypass this. See
+[Switching the payment source](payments.md#switching-the-payment-source) for
+the rules and resend guidance.
+
+`tenant config-source list` shows the linked organization and, for each mode,
+the source in force, whether the workspace's own configuration is usable and
+whether the configuration in force is usable; owners and admins can read it. In
+human output, `stripe configure` and `stripe test-mode configure` add the line
+`saved; the organization's configuration stays in force` when the configured
+mode is inherited; their JSON output is unchanged.
+
+### E-mail source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace email-source set acme --org holding --source organization
+pnpm --silent run cli --json org workspace email-source set acme --org holding --source workspace
+pnpm --silent run cli --json tenant email-source set --source workspace
+pnpm --silent run cli --json tenant email-source show
+```
+
+`org workspace email-source set` switches the `email_transport` group of a
+workspace linked to the organization between the workspace's own credentials and
+the organization's AWS SES credentials (shared organization SMTP and Resend
+remain unactivated); only an organization owner with a verified e-mail address
+may, and not while the organization is suspended. `tenant email-source set`
+takes the transport back to the workspace; only a direct owner with a verified
+e-mail address may, also while the organization is suspended, and `--source`
+accepts only `workspace`. Both require a session, never a key, and take no
+credential. With `--json`, both return `{ "changed": true|false, "transport": { ... } }`
+in `data`, where `transport` is the status in force after the call; human output
+prints `e-mail source switched` or `e-mail source already in force` followed by
+that status.
+
+Switching is refused with `conflict` and a reason in `error.details.reason`
+(printed on stderr in human mode): `sender_settings_required` (save a valid
+workspace sender display name and address first),
+`organization_email_unconfigured` (the organization has no complete AWS SES
+configuration this workspace can use, including when the sender identity does
+not cover the sender address, the sender domain is not a verified custom domain
+of this workspace in `tenant_domains`, or the sender domain overlaps another
+inheriting workspace's claimed identity or sender domain),
+`email_delivery_in_progress` (a marketing campaign is running or a marketing
+outbox row is pending, dispatching or retrying; wait for delivery to finish
+before switching in either direction) and `configuration_changed` (a concurrent
+change of the organization credentials, the sender, domain ownership or the
+source; retry). A suspended organization answers `forbidden`. Every switch
+resets the workspace's SES identity verification, configuration set,
+notification topic, webhook verification, quota and tracking state because they
+belong to the previous AWS account, then re-checks the sender identity with the
+credentials now in force; run [SES onboarding](ses-onboarding.md) again to
+restore broadcasts. See
+[Organization e-mail source](deliverability.md#organization-e-mail-source).
+
+`tenant email-source show` prints the linked organization and the transport in
+force: the source, whether complete organization SES credentials exist, whether
+SES credentials are usable by this workspace, whether SMTP and Resend are
+configured, and whether any sending transport is ready. Owners and admins can
+read it.
+
+### Invoicing source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source organization --series ACME
+pnpm --silent run cli --json org workspace source invoicing acme --org holding --source workspace
+pnpm --silent run cli --json tenant config-source invoicing-set --source workspace
+pnpm --silent run cli --json tenant config-source invoicing
+```
+
+`org workspace source invoicing` switches the `invoicing` configuration group
+(provider, legal seller details, KSeF and iFirma credentials, and KSeF invoice
+numbering) of a linked workspace between `organization` and `workspace`; only
+organization owners may, and not while the organization is suspended. On the
+workspace's first switch to `organization`, `--series` optionally selects the
+fixed 1–12 character uppercase alphanumeric KSeF series (defaulting to the
+workspace slug). `tenant config-source invoicing-set` switches the active
+workspace back to `workspace` invoicing while keeping any reserved KSeF series
+(`FV/<series>/<year>/<number>`) permanently in force; only a direct owner with
+a verified e-mail address may, also while the organization is suspended, and
+`--source` accepts only `workspace`.
+`tenant config-source invoicing` shows the linked organization, active source,
+workspace and effective readiness, and active KSeF numbering format for owners
+and admins. All three commands require a session, never a key, and print
+allow-listed `conflict` reasons (`organization_invoicing_unconfigured`,
+`ksef_submission_in_progress`, `ifirma_invoices_present`,
+`invoice_series_taken`, `invoice_series_fixed`, `configuration_changed`) on
+stderr in human mode and in `error.details.reason` in JSON mode. See
+[Organization invoicing and collision-free KSeF numbering](invoicing.md#organization-invoicing-and-collision-free-ksef-numbering).
+
+### Shipping source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_carrier --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group shipping_carrier --source workspace
+pnpm --silent run cli --json tenant config-source set --group shipping_carrier --source workspace
+```
+
+The same commands switch the `shipping_carrier` group, the InPost ShipX
+connection and sender of a linked workspace (see
+[Organization connection](shop.md#organization-connection)). Only organization
+owners switch with `org workspace source set`, and not while the organization
+is suspended; a direct owner with a verified e-mail address switches the
+active workspace back with `tenant config-source set --source workspace`, also
+while the organization is suspended. With `--json`, both return
+`{ "changed": true }` after a switch and `{ "changed": false }` when the source
+was already in force; human output prints `shipping source switched` or
+`shipping source already in force`. Both require a session, never a key, and
+each switch adds `config_source.changed` to the organization audit (group,
+from, to) and to the workspace audit.
+
+Switching to the organization is refused with `conflict` and the reason
+`organization_shipping_unconfigured` unless the organization is active, has a
+sender and has both `shipx.<environment>.organizationId` and
+`shipx.<environment>.token` for its `shipxEnvironment`. `configuration_changed`
+means the workspace moved to another organization meanwhile; retry. The reason
+is printed on stderr in human mode and in `error.details.reason` in JSON mode.
+Switching back needs nothing from the workspace: without its own connection,
+label creation then answers `credentials_missing`. `org workspace sources`
+shows the group with the other five.
 
 ## Buyer timeline
 

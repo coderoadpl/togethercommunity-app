@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { en } from '../../i18n/en.js';
 import { formatPrice } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
@@ -25,7 +25,7 @@ const renderOffer = () => {
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/offer/stand-offer'] }) });
   return renderWithProviders(<RouterProvider router={router} />);
 };
-const serve = (data = offer) => server.use(http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data })));
+const serve = (data: Record<string, unknown> = offer) => server.use(http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data })));
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/offer/stand-offer?utm_source=newsletter&checkout=together');
@@ -58,6 +58,55 @@ it('renders named navigation between the title and prices with current and disab
   expect(red).not.toHaveAttribute('href');
   expect(screen.getByTestId('checkout-summary').compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(nav.compareDocumentPosition(screen.getByTestId('checkout-pay-cta')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+});
+
+it('preserves the requested currency when navigating to a sibling', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&currency=EUR');
+  renderOffer();
+  const nav = await screen.findByRole('navigation', { name: 'Variant: Printed stand' });
+  expect(within(nav).getByRole('link', { name: 'White · PLA' })).toHaveAttribute('href', '/offer/stand-offer?checkout=together&currency=EUR&variant=black.white');
+});
+
+it('shows the common fixed currencies and sends EUR through a sales-link checkout', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&currency=EUR');
+  let requestedCurrency: string | null = null;
+  let payload: unknown;
+  server.use(
+    http.get('/api/public/sales-links/:slug', ({ request }) => {
+      requestedCurrency = new URL(request.url).searchParams.get('currency');
+      return HttpResponse.json({ ok: true, data: { ...offer, currency: 'EUR', totalCents: 1000,
+        currencies: ['PLN', 'EUR'], prices: [{ currency: 'PLN', totalCents: 2460 }, { currency: 'EUR', totalCents: 1000 }] } });
+    }),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      payload = await request.json();
+      return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Example refusal' } }, { status: 400 });
+    }),
+  );
+  renderOffer();
+  const currencies = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+  expect(within(currencies).getByRole('radio', { name: /EUR/u })).toBeChecked();
+  expect(within(currencies).getAllByRole('radio')).toHaveLength(2);
+  expect(requestedCurrency).toBe('EUR');
+  await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+  await waitFor(() => expect(payload).toMatchObject({ salesLinkSlug: 'stand-offer', currency: 'EUR' }));
+});
+
+it.each([
+  { count: 1, currency: 'PLN' }, { count: 2, currency: 'PLN' },
+  { count: 1, currency: 'EUR' }, { count: 2, currency: 'EUR' },
+])('shows currency-matched coupon history for a $count-line sales link in $currency', async ({ count, currency }) => {
+  window.history.replaceState(null, '', `/offer/stand-offer?checkout=together${currency === 'PLN' ? '' : '&currency=EUR'}`);
+  serve({ ...offer, lines: offer.lines.slice(0, count), currency, totalCents: 1230 * count });
+  server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+    breakdown: { couponId: 'coupon', code: 'SAVE', originalCents: 1230 * count, discountCents: 123 * count, finalCents: 1107 * count, lowestPriceLast30DaysCents: 1000 * count, currency }, recurringDuration: 'first_invoice',
+  } })));
+  renderOffer();
+  await userEvent.click(await screen.findByRole('button', { name: en.checkout.couponReveal }));
+  await userEvent.type(screen.getByLabelText(en.checkout.couponLabel), 'SAVE');
+  await userEvent.click(screen.getByRole('button', { name: en.checkout.couponApply }));
+  const expected = en.checkout.omnibusLowest({ price: formatPrice(1000 * count, currency, 'en') });
+  expect(await screen.findByText((text) => text.replace(/\s/gu, ' ') === expected.replace(/\s/gu, ' '))).toBeVisible();
 });
 
 it('marks a sibling already chosen by another line as unavailable before its stock reason', async () => {
@@ -124,6 +173,34 @@ it.each(['simulate', 'checkout', 'coupon', 'auto-coupon'] as const)('passes effe
   expect(await screen.findByRole('alert')).toBeVisible();
 });
 
+it('drops a product-scoped coupon unlock when equal-price bundle variants change', async () => {
+  const invited = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
+  let productId = 'black';
+  server.use(
+    http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: {
+      ...offer, lines: [{ ...line, productId, deliveryMethod: 'shipping' }], totalCents: 1230,
+    } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [] } })),
+    http.post('/api/public/checkout/coupon', async ({ request }) => {
+      expect(await request.json()).not.toHaveProperty('variantSelections');
+      return HttpResponse.json({ ok: true, data: {
+        breakdown: { couponId: 'black-only', code: 'BLACK', originalCents: 1230, discountCents: 1, finalCents: 1229, lowestPriceLast30DaysCents: 1230, currency: 'PLN' },
+        recurringDuration: 'first_invoice', unlockedShippingRates: [invited],
+      } });
+    }),
+  );
+  const view = renderOffer();
+  await userEvent.click(await screen.findByTestId('checkout-coupon-reveal'));
+  await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'BLACK');
+  await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+  expect(await screen.findByTestId('checkout-coupon-remove')).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /Invited collection/u })).toBeInTheDocument();
+  productId = 'white';
+  await act(async () => { await view.queryClient.invalidateQueries(); });
+  await waitFor(() => expect(screen.queryByRole('radio', { name: /Invited collection/u })).not.toBeInTheDocument());
+  expect(screen.queryByTestId('checkout-coupon-remove')).not.toBeInTheDocument();
+});
+
 it('omits the selection payload when no line was swapped', async () => {
   let payload: unknown;
   server.use(http.post('/api/dev/simulate-purchase', async ({ request }) => {
@@ -150,4 +227,31 @@ it('retains all variant parameters on both cancellation retry paths', async () =
   await userEvent.click(await screen.findByRole('button', { name: en.checkout.retry }));
   expect(window.location.search).toBe('?checkout=together&variant=black.white');
   expect(await screen.findByRole('navigation', { name: 'Variant: Printed stand' })).toBeVisible();
+});
+
+it.each(['currency=', 'currency=EUR&currency=PLN'])('refuses an invalid currency on the cancelled-payment return: %s', async (query) => {
+  window.history.replaceState(null, '', `/offer/stand-offer?status=cancelled&variant=black.white&${query}`);
+  renderOffer();
+  expect(await screen.findByText(en.checkout.invalidCurrency)).toBeVisible();
+  expect(screen.queryByRole('link', { name: en.checkout.retry })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: en.checkout.retry })).not.toBeInTheDocument();
+});
+
+it('carries only the effective variant pairs when the currency is switched', async () => {
+  window.history.replaceState(null, '', '/offer/stand-offer?checkout=together&variant=black.white&variant=guide.guide-v2');
+  serve({ ...offer, lines: [{ ...line, productId: 'white' }, offer.lines[1]], currencies: ['PLN', 'EUR'], prices: [{ currency: 'PLN', totalCents: 2460 }, { currency: 'EUR', totalCents: 1000 }] });
+  const location = window.location;
+  const assign = vi.fn();
+  const spy = vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
+  try {
+    renderOffer();
+    const currencies = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
+    await userEvent.click(within(currencies).getByRole('radio', { name: /EUR/u }));
+    expect(assign).toHaveBeenCalledOnce();
+    const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+    expect(url.searchParams.getAll('variant')).toEqual(['black.white']);
+    expect(url.searchParams.get('currency')).toBe('EUR');
+  } finally {
+    spy.mockRestore();
+  }
 });

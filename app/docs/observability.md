@@ -251,7 +251,9 @@ dedicated e-mail transport is skipped by those probes instead of failing them �
 the response cannot distinguish "nothing to check" from "checked and fine", and
 that is deliberate; the per-check subject counts stay internal (they are
 asserted in `core/server/usecases/deep-health.test.ts`, so an inert probe is
-caught by the suite rather than by reading production output). The public
+caught by the suite rather than by reading production output). A tenant whose
+inherited organization e-mail source has no usable transport is not skipped: it
+adds the `email-transport` warning without failing deep health. The public
 `storageCors` field is only an aggregate status: `ok`, `warning`, or
 `not-applicable`. Per-tenant CORS results, tenant counts, and origins stay in the
 server-side report available to operator-authenticated code paths.
@@ -266,7 +268,7 @@ server-side report available to operator-authenticated code paths.
 | `public-offer` | per tenant | Builds the public offer (products, prices, preview lessons, branding). |
 | `course-content` | per tenant | Loads a course and the first lesson it references: the first publicly visible course through the anonymous structure, or — when every course is members-only — the first course through its modules. |
 | `tenant-secret-decryption` | per tenant | Decrypts every stored secret with the master key. The operator report names keys with decryption failures or empty values; the public report exposes only a generic failure. Secret values are never returned or logged. |
-| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. |
+| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. A tenant whose inherited organization source has no usable transport adds a warning without failing deep health. |
 | `storage-presign` | per tenant | Signs a GET URL for the configured bucket. No request is sent to the bucket. |
 | `storage-cors` | per tenant | Sends a presigned `PUT` preflight for the platform origin and every verified custom domain. Database-backed results and rate limits are shared for ten minutes; blocked, unknown, and budget-limited origins add a warning without failing deep health. The public response exposes only the aggregate `storageCors` status, never origins or per-tenant entries. |
 | `deadline` | platform | Present only when the 20-second budget ran out; names the probes that did not finish. |
@@ -634,10 +636,11 @@ deployment without deployment protection.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
-| `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
+| `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Required: unset → the smoke stops before any request, the run fails and alerts as `unreachable`. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 Obtain the bypass secret in Vercel → Settings → Deployment Protection →
 Protection Bypass for Automation, then copy it into Settings → Secrets and

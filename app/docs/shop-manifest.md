@@ -8,6 +8,43 @@ the trusted operator route to provision missing workspaces. Only
 Stripe webhooks. The tool never uploads images, creates payments or purchases
 shipments.
 
+## Delivery destinations
+
+A manual address rate can set `shipsTo` to `"all"` or a distinct list of
+supported ISO alpha-2 codes. No field means Poland only; integrated carriers
+stay Poland only. The strict schema preserves this field through `shop plan`,
+`shop apply` and `shop drift`. A full replacement of `shippingRates` that omits
+it deliberately returns that rate to Poland only. There are at most five rates.
+
+## Coupon-gated delivery options
+
+The strict `settings.shippingRates` objects, both company defaults and workspace
+overrides, accept optional `unlockedByCouponIds`: 1–20 unique nonempty coupon ids.
+The server validates every id against the target workspace during settings
+apply. Reusing company defaults across workspaces therefore requires ids that
+belong to each target; otherwise the write fails. A code is not an id.
+
+Read settings, keep these lists in the manifest and apply again to preserve the
+gates. Rate arrays replace the entire list; a full-list write that deliberately
+omits the field from a rate makes it public. Omitting `shippingRates` entirely
+leaves the list unmanaged. Drift compares the lists, including their coupon ids.
+Archived owned codes remain valid configuration but unlock nothing.
+
+Public lists omit gated rates. Buyers validate a normal, positive-discount code
+and, for a selection with a shipped product and a matching active rate, receive
+public `unlockedShippingRates`, then send that same code with the checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
+percentage, requiring at least 50 minor units of products for a nonzero discount.
+Stripe test mode refuses coupons and gated rates; the development simulated
+route can apply coupons, while coupon-less simulation cannot unlock delivery.
+Existing free-order restrictions apply.
+
+**Known limits:** A preceding release strips the field when reading and exposes
+the rate publicly; a subsequent full shipping-settings write erases the gate.
+This needs a coordinated window, not mixed-version serving. Disable gated rates
+before rollback and keep their configuration. A paid order keeps its delivery
+snapshot even if payment-time coupon attribution fails; redemption is not claimed.
+See [complete rollback and attribution behavior](shop.md#coupon-unlocked-delivery).
+
 ## Sign in first
 
 Run commands from `app/`. Sign in with an account that owns every workspace whose
@@ -74,11 +111,11 @@ When the selected origin reports the `instance` object:
   the base domain. Any other origin, such as a custom workspace domain or an IP
   address, is refused before the first workspace request. `--base-domain` is not
   needed; when it is given, it must equal the reported base domain. For example
-  `https://acme.staging.togethercommunity.app`,
-  `https://start.staging.togethercommunity.app` and
-  `https://staging.togethercommunity.app` lead to
-  `https://studio.staging.togethercommunity.app` for the `studio` shop when that
-  instance reports the base domain `staging.togethercommunity.app`.
+  `https://acme.staging.example.com`,
+  `https://start.staging.example.com` and
+  `https://staging.example.com` lead to
+  `https://studio.staging.example.com` for the `studio` shop when that
+  instance reports the base domain `staging.example.com`.
 - Confirmation alone does not prove that a derived host belongs to the same
   instance: a provisioned slug, or a listed one, can equal a host label that a
   separate instance serves. Before the first request that carries the session
@@ -243,6 +280,10 @@ format, not a tax recommendation.
             "safetyWarnings": "Keep packaging away from children."
           },
           "price": { "amountCents": 4900, "currency": "PLN" },
+          "prices": [
+            { "amountCents": 1100, "currency": "EUR" },
+            { "amountCents": 1200, "currency": "USD" }
+          ],
           "stock": { "onHand": 20 },
           "published": true
         }
@@ -592,14 +633,33 @@ basis string explicitly; `"vatRate": "exempt"` with a `null` basis is rejected
 before any request, because the route stores the workspace basis instead of
 `null`.
 
-`price` describes one active, non-imported, one-time sellable price, with an
-integer nonnegative `amountCents` and an uppercase three-letter `currency`.
-Amounts are in minor currency units, not decimal major units. The tool creates a
-new price only when no active usable price has the desired amount and currency;
-it then deactivates other active prices so exactly one remains. The plan lists
-those price IDs under `deactivatePriceIds`. Inactive prices remain in history.
-Product base-price metadata is set on creation, but is not rewritten on existing
-products: the active sellable price is the authoritative managed value.
+`price` describes the required primary active, non-imported, one-time sellable
+price, with an integer nonnegative `amountCents` and an uppercase three-letter
+`currency`. `prices` is optional and contains up to two additional prices, so a
+manifest can publish one fixed price in each of `PLN`, `EUR` and `USD`:
+
+```json
+{
+  "price": { "amountCents": 4900, "currency": "PLN" },
+  "prices": [
+    { "amountCents": 1100, "currency": "EUR" },
+    { "amountCents": 1200, "currency": "USD" }
+  ]
+}
+```
+
+Amounts are in minor currency units, not decimal major units. Every currency may
+appear at most once across `price` and `prices`; duplicate currencies are
+rejected before any request. The tool reconciles each desired amount and
+currency independently: it creates a new active price only when no active usable
+price has that amount and currency, and deactivates active prices that are not
+represented by any desired entry. The plan lists the additions and deactivations
+for all entries, while the legacy single-price `price` status remains available
+for older consumers. Inactive prices remain in history. Product base-price
+metadata is set on creation, but is not rewritten on existing products: the
+active sellable prices are the authoritative managed values. Omitting `prices`
+keeps the legacy one-price manifest behavior and deactivates extra active prices
+not represented by the manifest.
 
 `stock` is optional. When provided, `onHand` is an integer from 0 to 1,000,000.
 The tool enables tracking if needed or applies a delta to reach that on-hand

@@ -5,7 +5,7 @@ import { newProductSchema, newProductPriceSchema, productPriceSchema, productSch
 export const manifestFixture = {
   version: 1,
   company: { settings: { invoiceSellerName: 'Acme' } },
-  shops: [{ workspace: 'acme', products: [{ slug: 'paperback', title: 'Paperback', type: 'physical', price: { amountCents: 4900, currency: 'PLN' }, stock: { onHand: 20 }, coverUrl: 'https://togethercommunity.app/cover.png', published: true }] }],
+  shops: [{ workspace: 'acme', products: [{ slug: 'paperback', title: 'Paperback', type: 'physical', price: { amountCents: 4900, currency: 'PLN' }, stock: { onHand: 20 }, coverUrl: 'https://example.com/cover.png', published: true }] }],
 };
 
 export const existingProduct = (overrides: Partial<Product> = {}): Product => productSchema.parse({
@@ -31,7 +31,7 @@ export const createManifestFake = (workspace = 'acme') => {
     exists: true, products: [], prices: [], stock: null, secretKeys: [], requests: [], failure: null,
   };
   const api = createApiClient({
-    baseUrl: 'https://togethercommunity.app',
+    baseUrl: 'https://example.com',
     fetchImpl: async (input, init) => {
       const path = new URL(String(input)).pathname;
       state.requests.push(`${init?.method ?? 'GET'} ${path}`);
@@ -90,12 +90,12 @@ export const createManifestFake = (workspace = 'acme') => {
         }
         throw new Error(`Unexpected fake mutation: ${path}`);
       }
-      if (path === '/api/me') return send({ userId: 'u1', email: 'owner@togethercommunity.app', name: 'Owner', emailVerified: true, tenant: { id: 't1', slug: workspace, name: 'Acme', staffRole: 'owner', memberId: null, banned: false } });
+      if (path === '/api/me') return send({ userId: 'u1', email: 'owner@example.com', name: 'Owner', emailVerified: true, tenant: { id: 't1', slug: workspace, name: 'Acme', staffRole: 'owner', memberId: null, banned: false } });
       if (path === '/api/tenant/settings') return send({ settings: state.settings });
       if (path === '/api/tenant-secrets') {
         return send({
           secrets: state.secretKeys.map((key) => ({ key, maskedPreview: '••••xxxx', updatedAt: '2026-01-01T00:00:00Z' })),
-          stripeMode: null, stripeWebhookUrl: `https://${workspace}.togethercommunity.app/api/webhooks/stripe/t1`,
+          stripeMode: null, stripeWebhookUrl: `https://${workspace}.example.com/api/webhooks/stripe/t1`,
         });
       }
       if (path === '/api/products') return send({ products: state.products });

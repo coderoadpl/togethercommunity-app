@@ -83,7 +83,7 @@ export const SignupFormsPanel = () => {
   const forms = useQuery(actions.directory.signupForms(tenant.id));
   const [editing, setEditing] = useState<MarketingSignupForm | null | undefined>();
   const [embed, setEmbed] = useState<MarketingSignupForm>();
-  return <PanelPage title={t.signupForms.title} description={t.signupForms.description} action={<Button variant="contained" onClick={() => { setEditing(null); setEmbed(undefined); }}>{t.signupForms.create}</Button>}>
+  return <PanelPage width="studio" title={t.signupForms.title} description={t.signupForms.description} action={<Button variant="contained" onClick={() => { setEditing(null); setEmbed(undefined); }}>{t.signupForms.create}</Button>}>
     <DirectoryError error={forms.error} />
     {editing !== undefined ? <SignupEditor key={editing?.id ?? 'new'} form={editing} onSaved={(form) => { setEditing(undefined); setEmbed(form); }} onCancel={() => setEditing(undefined)} /> : null}
     {embed === undefined ? null : <EmbedPanel form={embed} />}

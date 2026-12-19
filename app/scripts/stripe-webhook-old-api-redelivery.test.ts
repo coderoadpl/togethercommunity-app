@@ -23,8 +23,8 @@ const password = 'old-api-owner-password-15';
 const buyerEmail = 'test.buyer@example.com';
 const checkoutAt = '2026-11-15T10:00:00.000Z';
 const expiresAt = '2026-11-22T00:00:00.000Z';
-const termsUrl = 'https://acme.togethercommunity.app/terms';
-const privacyUrl = 'https://acme.togethercommunity.app/privacy';
+const termsUrl = 'https://acme.example.com/terms';
+const privacyUrl = 'https://acme.example.com/privacy';
 const locker = { id: 'locker', label: 'Parcel locker', amountCents: 0, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true } as const;
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;

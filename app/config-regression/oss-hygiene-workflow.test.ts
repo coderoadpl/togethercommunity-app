@@ -1,0 +1,300 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { z } from 'zod';
+
+import { renderOssHygieneWorkflow } from '../scripts/generate-oss-hygiene-workflow.js';
+import { aiDisposition, allPartsPassed, classifyVerdict, executionVerdict, INPUT_BYTE_CAP, partitionChange, safeVerdictReport } from '../scripts/oss-hygiene-review.js';
+import type { Change } from '../scripts/oss-hygiene.js';
+
+const root = join(import.meta.dirname, '..', '..');
+const source = readFileSync(join(root, '.github', 'workflows', 'oss-hygiene.yml'), 'utf8');
+const step = z.object({
+  id: z.string().optional(), name: z.string().optional(), uses: z.string().optional(),
+  run: z.string().optional(), if: z.string().optional(),
+  with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  env: z.record(z.string()).optional(), 'continue-on-error': z.boolean().optional(),
+});
+const workflow = z.object({
+  on: z.record(z.unknown()), permissions: z.record(z.string()),
+  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.string() }),
+  jobs: z.record(z.object({
+    name: z.string(), permissions: z.record(z.string()), 'timeout-minutes': z.number(), steps: z.array(step),
+    if: z.string().optional(), needs: z.union([z.string(), z.array(z.string())]).optional(),
+    outputs: z.record(z.string()).optional(),
+    strategy: z.object({ 'max-parallel': z.number(), 'fail-fast': z.boolean(), matrix: z.string() }).optional(),
+  })),
+}).parse(parse(source));
+const pass = JSON.stringify({ verdict: 'pass', findings: [] });
+const block = JSON.stringify({ verdict: 'block', findings: [{ path: 'example.txt', line: 1, kind: 'deployment', reason: 'Contains an operator endpoint.' }] });
+const event = (same = true, changes: Record<string, unknown> = {}, action = 'opened') => ({
+  action, changes, pull_request: { head: { repo: { full_name: same ? 'example/product' : 'example/fork' } }, base: { repo: { full_name: 'example/product' } } },
+});
+const tsxLoader = import.meta.resolve('tsx');
+const runShell = (script: string, env: Record<string, string>) => {
+  const directory = mkdtempSync(join(tmpdir(), 'hygiene-runtime-'));
+  try {
+    writeFileSync(join(directory, 'bun'), '#!/bin/sh\nexec "$OSS_HYGIENE_TEST_NODE" --import "$OSS_HYGIENE_TEST_TSX" "$@"\n', { mode: 0o755 });
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      cwd: root,
+      env: { ...process.env, ...env, PATH: `${directory}:${process.env.PATH ?? ''}`, OSS_HYGIENE_TEST_NODE: process.execPath, OSS_HYGIENE_TEST_TSX: tsxLoader },
+      encoding: 'utf8',
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+const changeFixture = (patches: Change['patches']): Change => ({
+  lines: [], patches, transient: [], messages: 'Generic contribution\n', pullRequest: 'Generic title\nGeneric body\n', skipped: [], paths: patches.map((patch) => patch.path),
+});
+
+describe('independent OSS hygiene workflow', () => {
+  it('matches its generator and separates required PR names from informational push names', () => {
+    expect(source).toBe(renderOssHygieneWorkflow());
+    expect(workflow.on).toEqual({ push: { branches: ['**'] }, pull_request_target: { types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'] } });
+    for (const suffix of ['deterministic', 'ai']) {
+      expect(workflow.jobs[`oss-hygiene-${suffix}`]?.name).toBe(`\${{ github.event_name == 'pull_request_target' && 'oss-hygiene-${suffix}' || 'oss-hygiene-push-${suffix}' }}`);
+    }
+    expect(workflow.concurrency.group).toContain('github.event.pull_request.number || github.run_id');
+    expect(workflow.concurrency['cancel-in-progress']).toBe("\${{ github.event_name == 'pull_request_target' }}");
+  });
+
+  it('enforces base-only executables, inert SHA fetches and least privilege', () => {
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    for (const job of Object.values(workflow.jobs)) {
+      expect(job.permissions).toEqual({ contents: 'read' });
+      for (const entry of job.steps.filter((entry) => entry.uses !== undefined)) expect(entry.uses).toMatch(/@[0-9a-f]{40}$/);
+      const checkout = job.steps.find((entry) => entry.uses?.startsWith('actions/checkout@'));
+      if (!checkout) continue;
+      expect(checkout.with).toEqual({ ref: '${{ steps.target.outputs.base }}', 'fetch-depth': 0, 'persist-credentials': false, submodules: false, lfs: false });
+      const range = job.steps.find((entry) => entry.id === 'range')?.run;
+      expect(range).toContain('git merge-base "$BASE_SHA" "$HEAD_SHA"');
+      expect(range).toContain('[ "$NEW_BRANCH" = true ]');
+      expect(range).toContain('fetch --no-tags --no-recurse-submodules origin "$HEAD_SHA"');
+      for (const entry of job.steps) {
+        expect(entry.run ?? '').not.toMatch(/(?:checkout|switch|reset|restore)\s+.*(?:HEAD_SHA|head\.sha|head\.ref)/i);
+        expect(entry.run ?? '').not.toMatch(/(?:source|import|require|eval|exec|install).*HEAD_SHA|git\s+show.*\|\s*(?:bash|sh|bun|node)/i);
+        expect(entry.run ?? '').not.toMatch(/pnpm install|npm install|bun install/);
+      }
+    }
+    expect(source).not.toContain('refs/pull/');
+    expect(source).not.toContain('pull_request.head.ref');
+    const parts = workflow.jobs['oss-hygiene-parts'];
+    expect(parts?.steps.find((entry) => entry.id === 'target')?.env?.PIN_BASE).toBe('${{ needs.oss-hygiene-plan.outputs.trusted-base }}');
+    expect(parts?.steps.find((entry) => entry.id === 'target')?.env?.PIN_HEAD).toBe('${{ needs.oss-hygiene-plan.outputs.head }}');
+  });
+
+  it('proves runtime execution with exact version, two canaries and positive scan completion', () => {
+    expect(source).not.toContain('--ignore-scripts');
+    for (const job of Object.values(workflow.jobs).filter((job) => job.steps.some((entry) => entry.id === 'target'))) {
+      const setup = job.steps.find((entry) => entry.uses?.startsWith('oven-sh/setup-bun@'));
+      expect(setup?.uses).toBe('oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76');
+      expect(setup?.with?.['bun-version']).toBe('1.3.6');
+      expect(job.steps.some((entry) => entry.run === 'test "$(bun --version)" = 1.3.6')).toBe(true);
+      const canary = job.steps.find((entry) => entry.name?.includes('canaries'))?.run ?? '';
+      expect(canary).toContain('test "$bad" = 1');
+      expect(canary).toContain('test "$good" = 0');
+      const result = runShell(canary, { GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), 'hygiene-canary-')), 'output') });
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const deterministic = workflow.jobs['oss-hygiene-deterministic'];
+    expect(deterministic?.steps.at(-1)?.env?.COMPLETED).toBe('${{ steps.scan.outputs.completed }}');
+    const completion = deterministic?.steps.at(-1)?.run ?? '';
+    expect(runShell(completion, { COMPLETED: '', FINDINGS: '0', LINES: '1' }).status).not.toBe(0);
+    expect(runShell(completion, { COMPLETED: 'true', FINDINGS: '0', LINES: '1' }).status).toBe(0);
+  });
+
+  it('keeps forks secret-free and red without a model call and suppresses redundant calls', () => {
+    const scan = workflow.jobs['oss-hygiene-deterministic']?.steps.find((entry) => entry.id === 'scan');
+    expect(scan?.env?.OSS_HYGIENE_PRIVATE_TERMS).toContain('github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name');
+    expect(aiDisposition(event(false), 'pull_request_target', 'example/product')).toBe('fork');
+    expect(aiDisposition(event(true, {}, 'edited'), 'pull_request_target', 'example/product')).toBe('evaluate');
+    for (const field of ['base', 'title', 'body']) expect(aiDisposition(event(true, { [field]: {} }, 'edited'), 'pull_request_target', 'example/product')).toBe('evaluate');
+    expect(aiDisposition({}, 'push', 'coderoadpl/togethercommunity-app', true)).toBe('open-pr');
+    expect(aiDisposition({}, 'push', 'coderoadpl/togethercommunity-app', false)).toBe('evaluate');
+    expect(aiDisposition({}, 'push', 'example/fork')).toBe('outside-repository');
+    expect(workflow.jobs['oss-hygiene-parts']?.if).toBe("needs.oss-hygiene-plan.outputs.mode == 'evaluate'");
+    const coverage = workflow.jobs['oss-hygiene-plan']?.steps.find((entry) => entry.id === 'coverage');
+    expect(coverage?.run).toContain('.head.sha == $sha and .head.repo.full_name == $repo');
+    expect(coverage?.run).toContain('.state == "open"');
+  });
+
+  it('partitions through a bounded matrix and gates on every successful positive part verdict', () => {
+    const parts = workflow.jobs['oss-hygiene-parts'];
+    expect(parts?.strategy).toEqual({ 'fail-fast': false, 'max-parallel': 2, matrix: '${{ fromJSON(needs.oss-hygiene-plan.outputs.matrix) }}' });
+    expect(parts?.steps.at(-1)?.run).toContain('test "$VERDICT" = pass');
+    const gate = workflow.jobs['oss-hygiene-ai']?.steps[0]?.run ?? '';
+    const env = { PLAN_RESULT: 'success', PLANNED: 'true', MODE: 'evaluate', COUNT: '5', PARTS_RESULT: 'success', EVENT_NAME: 'pull_request_target' };
+    expect(runShell(gate, env).status).toBe(0);
+    for (const state of ['failure', 'cancelled', 'skipped', '']) {
+      expect(runShell(gate, { ...env, PARTS_RESULT: state }).status).not.toBe(0);
+      expect(runShell(gate, { ...env, PLAN_RESULT: state }).status).not.toBe(0);
+      expect(runShell(gate, { ...env, MODE: 'metadata-only', PARTS_RESULT: 'skipped', PLAN_RESULT: state }).status).not.toBe(0);
+    }
+    expect(runShell(gate, { ...env, PLANNED: '' }).status).not.toBe(0);
+    expect(runShell(gate, { ...env, COUNT: '' }).status).not.toBe(0);
+    const fork = runShell(gate, { ...env, MODE: 'fork', PARTS_RESULT: 'skipped' });
+    expect(fork.status).toBe(1);
+    expect(fork.stdout.trim()).toBe('OSS hygiene AI: a maintainer must import this change onto a branch of this repository.');
+    expect(workflow.jobs['oss-hygiene-ai']?.steps[0]?.env?.EVENT_NAME).toBe('${{ github.event_name }}');
+    for (const mode of ['metadata-only', 'open-pr', 'outside-repository']) {
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'skipped' }).status).not.toBe(0);
+    }
+    for (const mode of ['open-pr', 'outside-repository']) {
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'skipped', EVENT_NAME: 'push' }).status).toBe(0);
+    }
+  });
+
+  it('requires evaluated replacement parts after synchronize is cancelled by an edited base', () => {
+    const gate = workflow.jobs['oss-hygiene-ai']?.steps[0]?.run ?? '';
+    const sequence = [event(true, {}, 'synchronize'), event(true, { base: {} }, 'edited')];
+    const env = { PLAN_RESULT: 'success', PLANNED: 'true', COUNT: '2', EVENT_NAME: 'pull_request_target' };
+    for (const delivery of sequence) {
+      const mode = aiDisposition(delivery, 'pull_request_target', 'example/product');
+      expect(mode).toBe('evaluate');
+      for (const state of ['cancelled', 'skipped', 'failure', '']) {
+        expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: state }).status).not.toBe(0);
+      }
+      expect(runShell(gate, { ...env, MODE: mode, PARTS_RESULT: 'success' }).status).toBe(0);
+    }
+  });
+
+  it('uses the seven-slot ladder in each part without publishing model text', () => {
+    const ai = workflow.jobs['oss-hygiene-parts'];
+    for (let slot = 1; slot <= 7; slot += 1) {
+      const attempt = ai?.steps.find((entry) => entry.id === `try${String(slot)}`);
+      expect(attempt?.with?.claude_code_oauth_token).toBe(`\${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_${String(slot)} }}`);
+      expect(attempt?.with?.claude_args).toContain('--model claude-sonnet-5-5');
+      expect(attempt?.with?.claude_args).toContain('--effort high');
+      expect(attempt?.with?.claude_args).toContain('--tools "Read,Grep,Glob"');
+      expect(attempt?.with?.claude_args).toContain('--strict-mcp-config');
+      expect(attempt?.with?.claude_args).toContain('--setting-sources ""');
+      expect(attempt?.with?.show_full_output).toBe(false);
+      expect(attempt?.env?.AI_REVIEW_INPUT_ROOT).toBe('${{ runner.temp }}/oss-hygiene-input');
+      expect(attempt?.env?.GH_TOKEN).toBeUndefined();
+      const classifier = ai?.steps.find((entry) => entry.id === `classify${String(slot)}`);
+      expect(classifier?.env?.EXECUTION_FILE).toBe(`\${{ steps.try${String(slot)}.outputs.execution_file }}`);
+      expect(classifier?.env?.RAW).toBeUndefined();
+      for (let prior = 1; prior < slot; prior += 1) {
+        expect(attempt?.if).toContain(`steps.classify${String(prior)}.outputs.outcome != 'pass'`);
+        expect(attempt?.if).toContain(`steps.classify${String(prior)}.outputs.outcome != 'block'`);
+      }
+    }
+    expect(source).not.toContain('outputs.structured_output');
+    expect(ai?.steps.find((entry) => entry.name === 'Revalidate pull request metadata')?.run).toContain('$now.title == $event.title');
+  });
+});
+
+describe('OSS hygiene policy configuration', () => {
+  it('ships explicit binary and registry lists, empty path rules and justified exceptions', () => {
+    const policy = z.object({
+      binaryExtensions: z.array(z.string().startsWith('.')).nonempty(),
+      registryHosts: z.array(z.string().min(1)).nonempty(),
+      pathRules: z.array(z.unknown()),
+      allowlist: z.array(z.object({ reason: z.string().trim().min(1) })),
+    }).parse(JSON.parse(readFileSync(join(root, '.github/oss-hygiene/policy.json'), 'utf8')));
+    expect(policy.pathRules).toEqual([]);
+    expect(policy.allowlist.length).toBeGreaterThan(0);
+  });
+});
+
+describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
+  it.each(['', ' ', '{}', '[]', 'not json', '{"verdict":"pass"}', '{"verdict":"pass","findings":[{}]}', '{"verdict":"block","findings":[]}', '{"verdict":"pass","findings":[],"extra":true}'])('rejects invalid output %s', (raw) => {
+    expect(classifyVerdict(raw, 'success')).toBe('infra');
+  });
+  it('requires an explicit terminal execution result and successful action', () => {
+    expect(classifyVerdict(pass, 'success')).toBe('pass');
+    for (const outcome of ['failure', 'skipped', '']) expect(classifyVerdict(pass, outcome)).toBe('infra');
+    expect(classifyVerdict(block, 'failure')).toBe('block');
+    expect(classifyVerdict(block, 'success')).toBe('block');
+    expect(classifyVerdict(block.replace('"line":1', '"line":0'), 'success')).toBe('infra');
+    expect(executionVerdict(JSON.stringify({ type: 'result', structured_output: JSON.parse(pass) }))).toBe(pass);
+    expect(executionVerdict(JSON.stringify({ type: 'assistant', structured_output: JSON.parse(pass) }))).toBe('');
+    expect(executionVerdict('')).toBe('');
+    expect(allPartsPassed(['pass', 'pass'], 2)).toBe(true);
+    expect(allPartsPassed(['pass', ''], 2)).toBe(false);
+    expect(allPartsPassed(['pass'], 2)).toBe(false);
+    expect(allPartsPassed([], 0)).toBe(false);
+  });
+
+  it('partitions a promotion-sized aggregate and blocks a last-part-only violation', () => {
+    const change = changeFixture(Array.from({ length: 10 }, (_, index) => ({ path: `docs/part-${String(index)}.txt`, content: `diff --git a b\n@@ -0,0 +1,1000 @@\n${'+generic content\n'.repeat(4063)}` })));
+    const last = change.patches.at(-1);
+    if (last === undefined) throw new Error('Missing fixture patch');
+    last.content += '+synthetic-private-marker\n';
+    const parts = partitionChange(change);
+    expect(parts.length).toBeGreaterThan(4);
+    expect(parts.length).toBeLessThanOrEqual(8);
+    for (const [index, part] of parts.entries()) {
+      expect(part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0)).toBeLessThanOrEqual(INPUT_BYTE_CAP);
+      expect(part.files[0]?.content).toContain(`Part ${String(index + 1)} of ${String(parts.length)}`);
+      expect(part.files[0]?.content).toContain('bytes');
+      expect(part.files.some((file) => file.name === 'transient-additions.patch')).toBe(true);
+    }
+    expect(parts[0]?.files.some((file) => file.name === 'commit-messages.txt')).toBe(true);
+    expect(parts[1]?.files.some((file) => file.name === 'commit-messages.txt')).toBe(false);
+    const outcomes = parts.map((part) => part.files.some((file) => file.content.includes('+synthetic-private-marker')) ? 'block' : 'pass');
+    expect(outcomes.at(-1)).toBe('block');
+    expect(allPartsPassed(outcomes, parts.length)).toBe(false);
+    expect(allPartsPassed(outcomes.slice(0, -1), parts.length)).toBe(false);
+    expect(partitionChange(change)).toEqual(parts);
+  });
+
+  it('charges real per-part indexes for 650 kB across 200 paths and keeps change path validation', () => {
+    const change = changeFixture(Array.from({ length: 200 }, (_, index) => ({
+      path: `docs/ordinary-contribution-file-${String(index).padStart(3, '0')}.txt`,
+      content: `diff --git a b\n@@ -0,0 +1,190 @@\n${'+generic content\n'.repeat(190)}`,
+    })));
+    expect(change.patches.reduce((sum, patch) => sum + Buffer.byteLength(patch.content), 0)).toBeGreaterThanOrEqual(650_000);
+    const parts = partitionChange(change);
+    expect(parts.length).toBeLessThanOrEqual(8);
+    expect(parts.flatMap((part) => part.files).filter((file) => file.name === 'change-paths.txt')).toHaveLength(1);
+    expect(parts[0]?.files.find((file) => file.name === 'change-paths.txt')?.content).toBe(change.paths.map((path) => JSON.stringify(path)).join('\n') + '\n');
+    for (const part of parts) {
+      expect(part.files.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0)).toBeLessThanOrEqual(INPUT_BYTE_CAP);
+      const index = part.files[0]?.content ?? '';
+      for (const path of change.paths) expect(index.includes(JSON.stringify(path))).toBe(part.paths.includes(path));
+      expect(part.paths.length).toBeLessThan(change.paths.length);
+    }
+    const valid = change.paths.at(-1) ?? '';
+    const verdict = JSON.stringify({ findings: [{ path: valid, kind: 'credential' }, { path: 'unrelated.txt', kind: 'credential' }] });
+    expect(safeVerdictReport(verdict, change.paths)).toBe(`credential: ${valid}\ncredential: &lt;unverified-path&gt;`);
+  });
+
+  it('splits oversized per-path hunks and fails closed above eight parts', () => {
+    const patch = { path: 'large.txt', content: `diff --git a b\n@@ -0,0 +1,40000 @@\n${'+ééé\n'.repeat(40_000)}` };
+    const parts = partitionChange(changeFixture([patch]));
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part.files.map((file) => file.content).join('\n')).toContain('large.txt');
+    const huge = changeFixture([{ path: 'huge.txt', content: '+generic\n'.repeat(150_000) }]);
+    expect(() => partitionChange(huge)).toThrow('exceeds eight parts');
+  });
+
+  it('keeps model prose and unverified paths out of both stdout and summaries', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'hygiene-output-'));
+    const marker = 'SYNTHETIC-NOT-PUBLIC-MARKER';
+    const raw = JSON.stringify({ verdict: 'block', findings: [
+      { path: 'example.txt', line: 1, kind: 'credential', reason: marker },
+      { path: marker, line: 2, kind: marker, reason: marker },
+    ] });
+    const report = safeVerdictReport(raw, ['example.txt']);
+    expect(report).toContain('credential: example.txt');
+    expect(report).not.toContain(marker);
+    const execution = join(directory, 'execution.json');
+    const summary = join(directory, 'summary');
+    const output = join(directory, 'output');
+    writeFileSync(join(directory, 'oss-hygiene-manifest.json'), JSON.stringify(['example.txt']));
+    writeFileSync(execution, JSON.stringify([{ type: 'result', subtype: 'success', structured_output: JSON.parse(raw) }]));
+    const result = spawnSync(process.execPath, ['--import', tsxLoader, join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
+      encoding: 'utf8', env: { ...process.env, RAW: marker, EXECUTION_FILE: execution, TRY_OUTCOME: 'success', RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr + readFileSync(summary, 'utf8')).not.toContain(marker);
+    expect(readFileSync(output, 'utf8')).toContain('block');
+  });
+});

@@ -1,0 +1,142 @@
+# Migration release classes
+
+`drizzle/release-classes.json` declares a release class for every SQL migration.
+`pnpm run migration-release-lint` checks these declarations with a conservative
+text detector. It also runs through `pnpm run migration-lint`, inside the existing
+`pnpm run check` aggregate.
+
+**A declared class is NOT a proof and NOT an authorisation.** This is validation
+and documentation only: the declaration does not approve execution, prove
+old-application compatibility, or measure locks, duration, or production data.
+The migration runner, transaction handling, release process, and deployment
+configuration do not consume these declarations and remain unchanged.
+
+## Classes
+
+- **additive-safe**: intended to run while the old application version still
+  serves. The detector recognizes only narrow nullable-column additions with
+  no default or constraint, and indexes on tables created earlier in the same
+  migration. Application compatibility still needs review.
+- **alone**: must be the only migration of its release. The detector assigns
+  new-table and enum-type migrations here, conservatively isolating schema
+  units and their references. Indexes on those newly created tables do not
+  themselves require a window. This lint does not inspect release membership
+  or enforce isolation at runtime.
+- **window**: needs a planned window because it blocks, rewrites, or drops.
+  Rules include table or column drops, type changes, renames, explicit locks,
+  procedural `DO` blocks, table rewrites, and non-concurrent indexes on existing
+  tables. All `UPDATE` and `DELETE` statements are classified this way: a
+  `WHERE` clause alone is not evidence of a bounded backfill. The detector also
+  conservatively requires a window for every `SET NOT NULL`, even when a
+  validated check might avoid a scan, and for column defaults or generated
+  columns. It does not attempt to prove those exceptions from SQL text.
+- **unknown-needs-review**: SQL outside the recognized rules, empty input, or
+  unsupported lexical syntax. It never silently becomes additive-safe. A
+  reviewer must resolve the uncertainty before scheduling execution; declaring
+  it unknown only records that uncertainty, not clearance to run.
+
+For validation the order is `additive-safe < alone < window < unknown-needs-review`.
+The highest detected class across all statements is the minimum declaration.
+Unknown is deliberately strongest so it cannot be hidden behind a window label.
+Concurrent indexes are classified at least `alone`, but the existing migration
+lint still rejects them because the current runner uses a transaction.
+Quoted or schema-qualified relation names must match exactly for the detector
+to recognize a newly created table. A plain `CREATE TABLE` must have one balanced,
+nonempty column-definition list and no trailing clauses; unsupported clauses
+remain unknown. Every top-level `CREATE TABLE ... AS` requires a window,
+regardless of the query spelling. `AS` inside a column definition is not a
+query marker. Nested block comments are unsupported and fall back to unknown.
+These conservative limits can over-classify migrations.
+
+## Application-only JSON compatibility
+
+Coupon-unlocked delivery adds `unlockedByCouponIds` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. Its application rollout is a
+**window** change, not additive-safe for mixed-version serving: the preceding
+application strips the unknown key on read and offers the rate to everyone;
+a full shipping-settings write by that application erases the gate. Disable
+gated rates before rollback and retain their configuration separately. The
+shipping rollback test records this limit. SQL class lint does not detect or
+certify application-only compatibility.
+
+International manual delivery adds `shipsTo` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. The preceding release strips
+`shipsTo` on read and treats those options as Poland-only, and a full
+shipping-settings write through that release erases the field permanently.
+Checkout snapshots created before rollback keep their `allowedCountries` array
+so in-flight payments still fulfil against it; record configured destinations
+before rolling back.
+
+## Add a migration
+
+1. Add the SQL migration and journal entry using the existing migration process.
+   Never change an already applied SQL file or historical journal entry to
+   satisfy a release-class declaration.
+2. Determine the detected minimum and review the SQL and application
+   compatibility independently. For unsupported SQL, either extend the detector
+   with a tested conservative rule or retain `unknown-needs-review`. A `window`
+   label cannot replace an unknown minimum.
+3. Add its exact filename to `drizzle/release-classes.json`. Choose the detected
+   minimum or a stronger class; for example, a nullable-column addition may be
+   conservatively declared `window` instead of `additive-safe`:
+
+   ```json
+   {
+     "0197_example.sql": { "class": "window" }
+   }
+   ```
+
+   If a new migration's minimum is unknown, declare
+   `{ "class": "unknown-needs-review" }` without `historical`. This passes
+   validation but only records unresolved uncertainty, not clearance to run.
+4. Run `pnpm run migration-release-lint` and `pnpm run migration-lint`. Missing
+   declarations, labels weaker than the detected minimum, invalid metadata,
+   and declarations naming nonexistent SQL files fail validation. A passing
+   lint is not permission to migrate or deploy.
+5. Update `config-regression/migration-release-classes.snapshot.json` with the
+   reviewed filename-to-minimum result, not a stronger declared class. Run
+   `pnpm exec vitest run config-regression/migration-release-classes.test.ts --maxWorkers=1`.
+   The snapshot covers every SQL file; exact declaration equality and required
+   historical markers are checked only through prefix `0196`. New declarations
+   may be stronger than their minima and must not carry a historical marker.
+   Do not automatically lower declarations to make validation pass.
+
+The initial declaration covers every migration through `0196`. Its labels are
+exactly the detector's minima, not retrospective safety claims. Historical
+unknowns carry `"historical": true`, explicitly recording that they predate this
+rule without inventing a safety class. The marker is required for those unknowns
+and rejected for new migration numbers or non-unknown declarations. It changes
+neither the detector nor the validation strength. `0177` detects as `window` and
+`0189` as `alone` from SQL alone; there are no filename-specific overrides.
+
+## Older-release rollback for fixed product prices
+
+The fixed product-price rollout is application-only and does not add or alter a
+SQL migration. An older release can therefore start against the same database
+without a migration rollback or journal change. That database compatibility does
+not mean that the older checkout understands the new currency choice.
+Pending price change proposals and shop manifests carrying a currency other than
+PLN, EUR or USD are refused when applied after rollout.
+
+Before serving an older application release, reduce every product used by a
+legacy standalone, cart or sales-link checkout to the price shape that release
+expects: one active, non-imported, one-time price per product, and one shared
+currency across every product in a sales link. Use the supported price
+management command or route to deactivate the extra active prices; do not edit
+SQL or delete price history. If the extra rows remain active, older cart and
+sales-link resolution can report an ambiguity or same-currency failure.
+
+Without an explicit `priceId`, the older standalone checkout ignores the new
+currency request and uses the product's legacy base `priceCents` and `currency`.
+An explicit active, non-imported `priceId` still selects that stored price and
+its currency, including EUR or USD. The older hosted page lists prices using
+its existing plan controls; it has no new currency switch. Verify both the
+legacy base values and any explicitly selectable price before rollback. Do not
+advertise the new `currency` request as a selection mechanism on the older release.
+
+When returning to the fixed-price release, re-check each product's active price
+list, restore only the intended one-per-currency rows, and verify the public
+offer and a hosted checkout in each advertised currency. Existing orders remain
+immutable in their recorded amount and currency; rollback changes only which
+new checkouts can be selected. Follow the normal release-class review and
+runtime smoke gates before switching traffic in either direction.

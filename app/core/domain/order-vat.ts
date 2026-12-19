@@ -1,7 +1,10 @@
 import type { Order } from './commerce.js';
 import { resolveInvoiceVat, type InvoiceVatResolution, type TenantSettings } from './tenant.js';
 
-export const resolveOrderVat = (order: Order, settings: TenantSettings | null): InvoiceVatResolution => {
+export const resolveOrderVat = (
+  order: Order,
+  settings: Pick<TenantSettings, 'invoiceVatMode' | 'invoiceVatRatePercent' | 'invoiceExemptionBasisKind' | 'invoiceExemptionBasis'> | null,
+): InvoiceVatResolution => {
   for (const line of order.lines ?? []) {
     if (line.vatRate !== 'exempt') continue;
     const resolution = resolveInvoiceVat({

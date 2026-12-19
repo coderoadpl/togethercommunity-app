@@ -28,7 +28,7 @@ import { inMemoryChangeSettings } from './tenant-settings-fake.js';
 import { workspaceOnlyPaymentSource } from './payment-source-fake.js';
 
 export const legacyNow = '2026-11-15T10:00:00.000Z';
-export const legacyBaseUrl = 'https://acme.togethercommunity.app';
+export const legacyBaseUrl = 'https://acme.example.com';
 export const legacyTenant: Tenant = { id: 'tenant-a', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 
 const productBase: Pick<Product, 'tenantId' | 'description' | 'coverUrl' | 'currency' | 'visibility' | 'salesChannel' | 'published' | 'accessItems' | 'legacyId' | 'createdAt'> = {
@@ -60,7 +60,7 @@ const legacySalesLink: SalesLink = {
 
 const legacySettings = tenantSettingsSchema.parse({
   name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, defaultLanguage: 'pl',
-  termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+  termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
   accentColor: '#112233',
   shippingRates: [
     { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: 'none', active: true, deliveryEstimateDays: { min: 1, max: 3 } },
@@ -81,6 +81,10 @@ export const createLegacyCheckoutHarness = (options: {
   const snapshotRows: CheckoutSnapshot[] = [];
   const checkoutSnapshots: CheckoutSnapshotRepository = options.checkoutSnapshots ?? {
     create: async (_tenantId, snapshot) => { snapshotRows.push(structuredClone(snapshot)); },
+    markProviderPending: async (tenantId, id, mode) => {
+      const row = snapshotRows.find((item) => item.tenantId === tenantId && item.id === id);
+      if (row !== undefined) row.mode = mode;
+    },
     attachProviderSession: async (tenantId, id, providerSessionId) => {
       const row = snapshotRows.find((item) => item.tenantId === tenantId && item.id === id);
       if (row !== undefined && row.providerSessionId == null) row.providerSessionId = providerSessionId;
@@ -325,7 +329,7 @@ export const createLegacyCheckoutHarness = (options: {
     clock,
     tenantDomains: createInMemoryTenantDomainRepository(),
     appBaseUrl: legacyBaseUrl,
-    baseDomain: 'togethercommunity.app',
+    baseDomain: 'example.com',
     singleTenantMode: false,
     exposeMagicLinks: false,
     logger: { warn: (message) => { warnings.push(message); }, error: (message) => { errors.push(message); } },

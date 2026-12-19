@@ -19,17 +19,26 @@ import {
 import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
 import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
-import type {
-  OrganizationAuditRepository,
-  OrganizationMemberRepository,
-  OrganizationRepository,
-  OrganizationSecretRepository,
-  OrganizationStripeRepository,
-  OrganizationStripeWebhookReader,
-  OrganizationWorkspaceRepository,
-  PaymentSourceReader,
-  TenantConfigSourceRepository,
-  WorkspaceTenantSecretResolver,
+import { createWorkspaceEmailSourceRepository } from '#adapters/db/workspace-email-source.js';
+import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-payment-source.js';
+import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
+import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
+import {
+  createEffectiveKsefCredentialResolver,
+  type OrganizationAuditRepository,
+  type OrganizationMemberRepository,
+  type OrganizationRepository,
+  type OrganizationSecretRepository,
+  type OrganizationStripeRepository,
+  type OrganizationStripeWebhookReader,
+  type OrganizationWorkspaceRepository,
+  type WorkspaceEmailSourceRepository,
+  type WorkspacePaymentSourceRepository,
+  type WorkspaceInvoicingSourceRepository,
+  type WorkspaceShippingSourceRepository,
+  type PaymentSourceReader,
+  type TenantConfigSourceRepository,
+  type WorkspaceTenantSecretResolver,
 } from '#core/server/index.js';
 import type { TenantTeamRepository } from '#core/server/index.js';
 import { createProductDraftRepository } from '#adapters/db/product-drafts.js';
@@ -136,6 +145,7 @@ import { createMemberCreationTransaction } from '#adapters/db/member-creation.js
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
+import { createStripeWebhookSourcePort } from '#adapters/db/stripe-webhook-source.js';
 import { createStripeWebhookOwnershipReader } from '#adapters/db/stripe-webhook-ownership.js';
 import { createMemberErasureRequestRepository } from '#adapters/db/member-erasure-requests.js';
 import { createActivityReportRepository } from '#adapters/db/activity-reports.js';
@@ -257,7 +267,6 @@ import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
 import { createContentHash } from '#adapters/crypto/content-hash.js';
-import { createKsefCredentialResolver } from '#adapters/crypto/ksef-credential-resolver.js';
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-codec.js';
 import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
@@ -294,6 +303,7 @@ import {
 } from '#adapters/email/transactional-resolvers.js';
 import { createSesMarketingSender, readSesQuota } from '#adapters/email/marketing-ses.js';
 import { createDevMarketingSender } from '#adapters/email/dev-marketing.js';
+import type { EffectiveEmailTransport, EffectiveTenantConfigReader } from '#core/server/index.js';
 import { createMarketingSesCredentialResolver } from '#adapters/email/marketing-credentials.js';
 import { createSesOnboardingControlPlane } from '#adapters/email/ses-onboarding.js';
 import { createSnsVerifier } from '#adapters/crypto/sns.js';
@@ -344,6 +354,7 @@ import type {
   EnrollmentTransactionPort,
   MemberCreationTransaction,
   PaymentTransactionPort,
+  StripeWebhookSourcePort,
   DevMagicLinkReader,
   DevSinkPurge,
   StorageProvider,
@@ -541,6 +552,7 @@ interface ShipxIntegrationDeps {
   shipx: ShipxClients;
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
+  shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
   shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
 }
@@ -658,7 +670,13 @@ export interface AppDeps extends SignInClientDeps {
   organizationSecrets: OrganizationSecretRepository;
   organizationStripe: OrganizationStripeRepository;
   organizationStripeWebhook: OrganizationStripeWebhookReader;
+  stripeWebhookSource: StripeWebhookSourcePort;
+  workspacePaymentSources: WorkspacePaymentSourceRepository;
+  workspaceEmailSources: WorkspaceEmailSourceRepository;
+  workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
+  workspaceShippingSources: WorkspaceShippingSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -716,6 +734,7 @@ export interface AppDeps extends SignInClientDeps {
   email: EmailPort;
   emailSender: TransactionalEmailSender;
   emailTransports: EmailIntegrationTransportResolver;
+  emailTransport: EffectiveEmailTransport;
   emailOutbox: EmailOutboxRepository;
   enrollmentTransaction: EnrollmentTransactionPort;
   memberCreation: MemberCreationTransaction;
@@ -795,6 +814,7 @@ export interface AppDeps extends SignInClientDeps {
 }
 
 export interface MarketingAppDeps {
+  emailTransport: EffectiveEmailTransport;
   confirmationTransaction: MarketingSignupTransaction;
   contactAudienceDeps?: MarketingContactAudienceDeps | undefined;
   htmlToText: HtmlToText;
@@ -1176,12 +1196,13 @@ export const createDeps = (
     hidesStatistics: env.TELEMETRY_FREE_PLAN_HIDES_STATS,
   };
   const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
+  const configSources = createEffectiveTenantConfigReader(db);
   const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
   const stock = createStockRepository(db);
   const autoInvoiceJobs = createAutoInvoiceJobRepository(db);
-  const ksefCredentials = createKsefCredentialResolver(secretResolver);
+  const ksefCredentials = createEffectiveKsefCredentialResolver(configSources, secretCrypto);
   const ksefNumbers = createKsefNumberRepository(db);
   const fiscalArtifacts = createFiscalArtifactRepository(db);
   const ksefJobs = createKsefSubmissionJobRepository(db);
@@ -1299,8 +1320,8 @@ export const createDeps = (
     tenants,
     routing: { appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode },
   });
-  const delivery = createMarketingDeliveryTransaction(db);
-  const deliveryRepos = createMarketingDeliveryRepos(db);
+  const delivery = createMarketingDeliveryTransaction(db, secretCrypto);
+  const deliveryRepos = createMarketingDeliveryRepos(db, secretCrypto);
   const waiter = createMarketingWaiter();
   const marketingThrottle = createMarketingThrottleRepository(db);
   const production = isProductionEnvironment(env);
@@ -1355,6 +1376,7 @@ export const createDeps = (
     tenants,
     tenantSecrets,
     secretCrypto,
+    configSources,
     ids,
     clock,
     ksef: {
@@ -1368,29 +1390,28 @@ export const createDeps = (
       client: ksefClient,
     },
   });
-  const tenantMarketingCredentials = createMarketingSesCredentialResolver(secretResolver);
+  const emailTransport = deliveryRepos.emailTransport;
+  const tenantMarketingCredentials = createMarketingSesCredentialResolver(emailTransport);
   const platformTransactionalPool = createPlatformTransactionalPool(db);
   const tenantSesTransactional = createTenantSesTransactionalResolver(
     sesSettings,
-    tenantMarketingCredentials,
+    emailTransport,
     { readiness: { ensure: (_tenantId, credentials, settings) => ensureTransactionalSesConfiguration(credentials, settings, sesOnboardingControlPlane) }, logger },
     production ? createSesEmailPort : () => email,
   );
   const smtpTransactional = createSmtpTransactionalResolver(
-    sesSettings,
-    secretResolver,
+    emailTransport,
     production ? createSmtpEmailPort : () => email,
   );
   const resendTransactional = createResendTransactionalResolver(
-    sesSettings,
-    secretResolver,
+    emailTransport,
     production ? createResendEmailPort : () => email,
   );
   const emailTransports = createEmailIntegrationTransportResolver({
     smtp: smtpTransactional,
     ses: tenantSesTransactional,
     resend: resendTransactional,
-  });
+  }, emailTransport);
   const transactionalEmail = createLayeredTransactionalEmailSender({
     transports: emailTransports,
     platform: email,
@@ -1480,7 +1501,7 @@ export const createDeps = (
     return campaignTick(schedulerContext(tenantId), { campaignId, workerId: randomUUID(), tickSeconds: Math.max(0, Math.min(env.MARKETING_SEND_SECONDS, (Date.parse(deadlineAt) - Date.parse(clock.nowIso())) / 1000)), trigger }, {
       contactAudience: contactAudienceDeps.contactAudience, contacts: marketingContacts.contacts,
       definitions, consents: marketingConsents, campaigns, layouts, sends: campaignSends, events: emailEvents, audience,
-      suppressions, unsubscribes, sesSettings, ses: marketingSes, credentials: marketingCredentials,
+      suppressions, unsubscribes, sesSettings, emailTransport, ses: marketingSes, credentials: marketingCredentials,
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,
       htmlToText: createHtmlToText(), batchCap: env.MARKETING_BATCH_CAP,
       quotaReader, throttle: marketingThrottle, hmac: emailHmac, tenants, ids, tokens, clock,
@@ -1536,6 +1557,7 @@ export const createDeps = (
           schedulerContext(tenantId),
           {
             settings: sesSettings,
+            emailTransport,
             credentials: tenantMarketingCredentials,
             controlPlane: sesOnboardingControlPlane,
             clock,
@@ -1855,6 +1877,7 @@ export const createDeps = (
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
+      shipxConfig: createEffectiveTenantConfigReader(db),
       shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     },
@@ -1879,7 +1902,12 @@ export const createDeps = (
     organizationSecrets: createOrganizationSecretRepository(db),
     organizationStripe: createOrganizationStripeRepository(db),
     organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
+    workspacePaymentSources: createWorkspacePaymentSourceRepository(db),
+    workspaceEmailSources: createWorkspaceEmailSourceRepository(db),
+    workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
+    workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
+    configSources,
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),
     secureCookies: env.SECURE_COOKIES,
@@ -1960,6 +1988,7 @@ export const createDeps = (
     email,
     emailSender: transactionalEmail,
     emailTransports,
+    emailTransport,
     emailOutbox,
     enrollmentTransaction: createEnrollmentTransactionPort(db),
     memberCreation: createMemberCreationTransaction(db, (tx) => ({
@@ -1967,6 +1996,7 @@ export const createDeps = (
     })),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
     paymentTransaction: createPaymentTransactionPort(db),
+    stripeWebhookSource: createStripeWebhookSourcePort(db),
     consentTokens: { nextToken: () => randomUUID().replaceAll('-', '') },
     dispatchEmails,
     drainNotificationFanout: async () => drainNotificationFanoutJobs(deps),
@@ -2046,6 +2076,7 @@ export const createDeps = (
     marketingDirectoryJobs: createMarketingDirectoryJobs(db),
     marketingImportCronSecret: env.CRON_SECRET,
     marketing: {
+      emailTransport,
       confirmationTransaction: createMarketingSignupTransaction(db, directoryDeps),
       contactAudienceDeps,
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,

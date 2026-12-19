@@ -352,7 +352,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
   const base = scheme === 'dark' ? SHADCN_DARK : SHADCN_LIGHT;
   const tokens: ShadcnTokens = {
     ...base,
-    borderInput: BORDER_INPUT[scheme],
+    borderInput: member ? BORDER_INPUT[scheme] : base.inkSoft,
     ...(member ? MEMBER_TOKENS(scheme) : {}),
   };
   const {
@@ -397,7 +397,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
   } = tokens;
   return createTheme({
     headerRule: `1px solid ${SHADCN_BORDER}`,
-    focusRing: accentOnSurface(SHADCN_RING, SHADCN_BG),
+    focusRing: member ? accentOnSurface(SHADCN_RING, SHADCN_BG) : scheme === 'dark' ? SHADCN_RING : SHADCN_EMBER_ACTIVE,
     borderInput: SHADCN_BORDER_INPUT,
     primaryActive: SHADCN_PRIMARY_ACTIVE,
     emberCta: {
@@ -516,8 +516,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             padding: member ? '0.7rem 1rem' : '0.5rem 1rem',
             boxShadow: 'none',
             '&:focus-visible': {
-              outline: 'none',
-              boxShadow: `0 0 0 3px ${alpha(theme.focusRing ?? SHADCN_RING, 0.5)}`,
+              outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
+              outlineOffset: 2,
             },
           }),
           contained: ({ theme }) => ({
@@ -634,7 +634,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             backgroundColor: SHADCN_INPUT,
             '& .MuiOutlinedInput-notchedOutline': { borderColor: SHADCN_BORDER_INPUT },
             '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: BORDER_INPUT_HOVER[scheme] },
-            '&.Mui-focused': { boxShadow: `0 0 0 3px ${alpha(theme.focusRing ?? SHADCN_RING, 0.35)}` },
+            '&.Mui-focused': { outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`, outlineOffset: 2 },
             '&.Mui-focused .MuiOutlinedInput-notchedOutline': {
               borderColor: theme.focusRing ?? SHADCN_RING,
               borderWidth: 1,
@@ -675,9 +675,9 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             '&:hover': { textDecorationColor: linkInk(theme) },
             '&[aria-current="true"]': { fontWeight: 600 },
             '&:focus-visible': {
-              outline: 'none',
+              outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
+              outlineOffset: 2,
               borderRadius: 4,
-              boxShadow: `0 0 0 3px ${alpha(theme.focusRing ?? SHADCN_RING, 0.5)}`,
             },
           }),
         },
@@ -746,8 +746,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
               '&:hover': { backgroundColor: SHADCN_TOGGLE_SELECTED },
             },
             '&:focus-visible': {
-              outline: 'none',
-              boxShadow: `0 0 0 3px ${alpha(theme.focusRing ?? SHADCN_RING, 0.5)}`,
+              outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
+              outlineOffset: 2,
             },
           }),
         },
@@ -760,7 +760,7 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
       },
       MuiTab: {
         styleOverrides: {
-          root: {
+          root: ({ theme }) => ({
             minHeight: 40,
             padding: '0.5rem 0.85rem',
             color: SHADCN_INK_SOFT,
@@ -768,7 +768,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             fontWeight: 500,
             textTransform: 'none',
             '&.Mui-selected': { color: SHADCN_INK },
-          },
+            '&.Mui-focusVisible': { outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`, outlineOffset: 2 },
+          }),
         },
       },
       MuiList: {
@@ -796,7 +797,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             color: SHADCN_INK,
             '&:hover': { backgroundColor: SHADCN_MUTED },
             '&:focus-visible': {
-              boxShadow: `inset 0 0 0 2px ${alpha(theme.focusRing ?? SHADCN_RING, 0.6)}`,
+              outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
+              outlineOffset: 2,
             },
             '& .MuiListItemText-secondary': { color: SHADCN_INK_SOFT },
           }),
@@ -808,8 +810,8 @@ const createShadcnTheme = (scheme: ResolvedColorScheme, surface: ThemeSurface = 
             minWidth: TOUCH_TARGET_MIN,
             minHeight: TOUCH_TARGET_MIN,
             '&:focus-visible': {
-              outline: 'none',
-              boxShadow: `0 0 0 3px ${alpha(theme.focusRing ?? SHADCN_RING, 0.5)}`,
+              outline: `2px solid ${theme.focusRing ?? SHADCN_RING}`,
+              outlineOffset: 2,
             },
           }),
         },
@@ -3381,7 +3383,24 @@ export const InvoicePreviewXml = styled('pre')(({ theme }) => ({
   overflowWrap: 'anywhere',
 }));
 
+export const CommandPaletteTrigger = styled(Button)(({ theme }) => ({
+  minWidth: 0,
+  gap: theme.spacing(2),
+  justifyContent: 'space-between',
+  color: theme.palette.text.secondary,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  whiteSpace: 'nowrap',
+}));
+
+export const CommandPaletteResults = styled(Box)({
+  maxHeight: '55dvh',
+  overflowY: 'auto',
+});
+
 export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
+  position: 'relative',
+  minHeight: 44,
   borderRadius: theme.shape.borderRadius,
   marginBottom: 2,
   paddingTop: 8,
@@ -3393,6 +3412,8 @@ export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
     color: theme.palette.text.primary,
     backgroundColor: theme.palette.action.selected,
     '& .MuiListItemIcon-root': { color: theme.palette.text.primary },
+    '&::before': { content: '""', position: 'absolute', left: 0, top: 8, bottom: 8, width: 3, borderRadius: 2, backgroundColor: theme.palette.mode === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive },
+    boxShadow: theme.shadows[1],
     '&:hover': { backgroundColor: theme.palette.action.hover },
   },
 }));
@@ -3794,20 +3815,6 @@ export const VersionDiffRow = styled(Stack, {
 export const BreakAnywhereText = styled(Typography)<AsElement>({ overflowWrap: 'anywhere' });
 
 export const UnbrokenSegment = styled('span')({ whiteSpace: 'nowrap' });
-
-export const ReorderDragHandle = styled('span', {
-  shouldForwardProp: (prop) => prop !== 'pending',
-})<{ pending?: boolean }>(({ theme, pending }) => ({
-  alignItems: 'center',
-  color: theme.palette.text.secondary,
-  cursor: pending === true ? 'default' : 'grab',
-  display: 'inline-flex',
-  justifyContent: 'center',
-  minHeight: '2rem',
-  minWidth: '2rem',
-  opacity: pending === true ? 0.38 : 1,
-  userSelect: 'none',
-}));
 
 export const TreeCaret = styled(SvgIcon)(({ theme }) => ({
   fontSize: '1.15rem',

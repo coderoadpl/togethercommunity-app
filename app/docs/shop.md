@@ -36,18 +36,22 @@ one Checkout Session) and the InPost parcel locker map token.
 | `carrier` | `inpost`, `other` or `furgonetka` |
 | `pickupPoint` | `none` (delivery to an address), `inpost_locker` or `furgonetka_point` |
 | `active` | inactive options stay configured but are not offered |
+| `unlockedByCouponIds` | optional list of 1–20 distinct nonempty coupon ids belonging to this workspace; absent means public |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
+| `shipsTo` | optional `"all"` or a distinct list of supported ISO alpha-2 codes; only manual `other` options with `pickupPoint: "none"` may set it |
 
-Options carry no currency: the fee is charged in the checkout currency. The
-allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
-(`['PL']`) in `core/domain/shipping.ts`; they are not configurable yet.
+Options carry no currency: the fee is charged in the checkout currency. A rate
+without `shipsTo` ships to Poland only. `"all"` means every code in
+`SUPPORTED_SHIPPING_COUNTRIES`; an explicit list names the countries. Integrated
+carriers, including legacy DPD, remain Poland only. The list is checked against
+Stripe's supported shipping-country type before checkout creation.
 
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
-public offer and payment configuration responses together with the active
+public offer and payment configuration responses together with active ungated
 options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
-`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
-inactive options are not public.
+`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate,
+unlocking coupon lists and inactive options are not public.
 
 Staff settings reads (`GET /api/tenant/settings`) and shop-key settings reads
 (`GET /api/m2m/shop/settings`) can still return stored rates with
@@ -62,6 +66,106 @@ or convert every unsupported rate; marking one inactive does not make it valid
 input. Omit `shippingRates` on unrelated settings writes to leave the stored
 list intact. Studio does this when saving only the Geowidget token.
 
+## Coupon-unlocked delivery
+
+Create a normal discount code in **Studio → Coupons → Create coupon**. Choose a
+fixed-amount discount of one minor currency unit (enter `1` in **Value in cents**,
+for example 0.01 PLN), or an integer percentage of at least 1%. A 1% code needs a product subtotal of at least
+50 minor units to round to a nonzero discount. There is no unlock-only coupon
+kind: every working code always discounts products by more than zero.
+
+Open **Studio → Settings → Shipping**, find the delivery option and pick codes
+in **Available only with a discount code**, then **Save**. Empty means public;
+selecting one or more codes hides the option from buyers without a valid matching
+code. Archived selections stay visible, marked archived, and can be removed.
+If all selected codes are archived, nobody can currently choose that option.
+Other coupon restrictions can also make an active code unusable.
+
+Anonymous offer and payment-configuration lists omit gated rates completely.
+`POST /api/public/checkout/coupon` additionally returns `unlockedShippingRates`
+only after validating a code for the requested buyer, products and currency.
+The rates have the public shape, never the unlocking ids or codes, and retain
+active/carrier/Furgonetka-connection filters. A valid-code holder can now discover
+the names, prices and public carrier details of matching hidden options. This is
+not a list of other codes. Delivery-provider map eligibility is computed from
+public options only, so a Furgonetka point option offered only through a code
+uses a typed point code and has no map. The route keeps the existing public-write rate limits
+(production defaults: 30 requests per minute per IP, 300 per workspace, shared
+with other public writes; deployments may override them). A per-member limit
+requires an email; an email-required answer unlocks nothing. Email is supplied
+by the caller, not proof of mailbox ownership.
+
+On hosted single-product, sales-link and cart pages, an accepted typed or `code`
+URL parameter adds options labelled **Available with the code** and a notice near
+the code. Removing, changing or invalidating the code removes the options and
+clears a selected hidden option with a notice. An open page learns about server-side
+expiry, archival or exhaustion on its next validation or submit; it does not poll
+coupons. Checkout revalidates the same code and applies its discount; immediately before
+calling the payment provider, while the stock hold is active, it re-reads the
+current delivery option terms and coupon validity and releases the hold on a
+mismatch. The terms comparison applies to every shipped selection, including
+public options; a preselected shipped checkout without captured rate terms is
+refused. This is the authorization cutoff: changes made after the check do not
+affect a session already created from that accepted selection. A missing, invalid or
+nonmatching code gets the same delivery error as an unknown rate id. Stripe test mode refuses coupons and gated
+rates. The development simulated-payment route supports validated, applied
+coupons, including delivery gates, using sandbox carrier bindings; the standalone
+simulation use-case without coupon input cannot select a gated rate. Orders made
+free by a coupon retain the existing delivery restrictions.
+
+Staff settings, CLI `tenant settings-set`, shop-key settings (including proposals)
+and strict shop manifests preserve the list on reads and writes and validate
+coupon ownership on the server. A full `shippingRates` replacement that omits
+`unlockedByCouponIds` deliberately makes that rate public; omit the entire
+`shippingRates` field to leave the stored list unchanged.
+
+**Known limits:** The preceding release strips `unlockedByCouponIds` when reading
+a stored rate, so rollback offers that rate to everyone; a subsequent full
+shipping-settings write by that release erases the gate permanently. This
+application-only JSON change needs a coordinated **window**, not an additive-safe
+mixed-version rollout; there is no SQL migration or release-class registry entry.
+Disable gated rates before rollback and retain their configuration separately.
+The anonymous parcel-locker lookup is unavailable when all active locker rates are
+coupon-gated, so it returns the same not-found answer and does not call the
+carrier directory; after entering a valid unlock code, the buyer can still type
+a locker code and checkout validates the chosen point at the final selection
+check, but the public lookup does not receive the applied code and therefore
+does not provide carrier lookup details for that gated-only case.
+
+Payment-time attribution is unchanged: `couponStillAttributable` checks validity
+again using the checkout start time for dates and current status/redemption
+limits. If attribution fails after a paid checkout, the ordinary paid-order path
+still records the provider-paid amount, discount and snapshotted delivery and
+fulfils the order without a successful coupon redemption. It does not hide or
+cancel the chosen delivery. Normally the fallback has no coupon id; if the code
+covered all product cost but paid delivery remains, it retains the coupon id and
+logs the over-redemption warning. When coupon context is present, a zero-total
+checkout whose full-cover coupon cannot be attributed is refused with
+`Coupon redemption limit reached`. Missing coupon context uses the ordinary
+fallback instead.
+
+## Coupon discounts
+
+Coupon amounts are integer minor units. A fixed coupon without `scope.mode`, or
+with `scope.mode: "whole_order"`, discounts the eligible order subtotal once;
+a percentage coupon keeps its existing whole-order calculation. A fixed
+`scope.mode: "per_unit"` coupon is one-time only and discounts each eligible
+unit separately, capped at that unit's gross price including tax. Quantity is
+included in the calculation. An unrestricted coupon covers every product line;
+a restricted per-unit coupon permits other products to remain at full price,
+while restricted whole-order and percentage coupons remain all-or-nothing. No
+coupon discounts delivery. The cart preview shows the computed discount for
+the actual cart in the buyer's language.
+
+Staff can choose **Whole order** or **Every unit** when creating a fixed coupon.
+The Studio form explains the cap, mixed-cart behavior and one-time restriction.
+The same mode is preserved in internal reads, shop-key proposals, owner review
+sentences and CLI JSON. The shop CLI uses `--mode whole_order|per_unit`; its
+`--applies-to` remains required and must be `one_time` for per-unit mode. Coupon
+limits, per-member limits, checkout sessions and redemption claims remain the
+same counters and records for both modes. A full or partial refund does not
+remove the recorded coupon use or change the stored original discount.
+
 ## Checkout
 
 A selection that contains a shipped product cannot use the automatic
@@ -75,9 +179,13 @@ The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
 pay button. When the checkout offers exactly one delivery option, that option
-is selected when the section renders; with two or more options none is
-selected until the buyer chooses one, and a choice the buyer already made stays
-selected while it is still offered. Preselecting a parcel locker option opens
+is selected when the section renders; with two or more options none is selected
+until the buyer chooses one. If a valid code adds another option, the previously
+effective public option remains selected while it is still offered. When the
+selected option was unlocked by the code and that unlock is lost, automatic
+selection of another delivery option is switched off and the buyer must choose
+again; losing an unlocked option that was not selected leaves the selection as
+it is. Preselecting a parcel locker option opens
 nothing and loads no vendor code: the map still loads only when the buyer opens
 the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
@@ -224,7 +332,14 @@ step before Stripe with what Together needs before payment:
    during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (Together collects the invoice data
    on this page, not in Stripe) and **I have a discount code** (the coupon rules
-   and the lowest price in the last 30 days are shown before payment).
+   and the lowest price in the last 30 days are shown before payment). The lookup
+   associates history with its price row and compares the selected currency;
+   unlinked legacy history is considered only for the base currency. Historical
+   rows do not snapshot currency changes or a deleted price's currency. Hosted
+   product, sales-link (including bundle) and cart pages show the line when the
+   server preview's currency matches the displayed currency, including non-base
+   currencies. A preview with a different currency or original amount is dropped
+   until the code is validated again.
 5. The workspace purchase consents, the staff test-mode switch for staff, and
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
@@ -232,18 +347,33 @@ step before Stripe with what Together needs before payment:
    delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
+For fixed one-time prices, the page reads the active prices exposed by the
+public offer. It replaces the normal price list with a **Choose currency**
+switch only when the product has at most one active one-time price in each of
+multiple currencies. A selected value is kept in the `currency` query parameter
+and sent to checkout; without that parameter, legacy one-price requests keep
+their original request shape. The cart shows the switch only when every line
+has an unambiguous price in each of at least two common currencies. An
+unavailable requested currency names the affected product. A duplicate active
+price suppresses the standalone switch; the cart excludes that ambiguous
+currency from its choices and can still offer other common currencies.
+Supported new prices are PLN, EUR and USD; stored legacy three-letter currency
+codes remain readable. Invoices currently support PLN order amounts only, and
+delivery fees are one shared configuration charged in the selected checkout
+currency.
+
 The email and the terms acceptance move to Stripe when the workspace has both a
 terms URL and a privacy URL (see
 [Payments](payments.md#terms-acceptance-on-the-together-checkout-page)). The page
 asks for the email only for a discount code with a per-person limit (the field
 appears inside the code row after the server asks for it, with a line saying that
 without it the buyer pays the full price), and for the email and the terms for
-an order with nothing to pay, which never reaches Stripe. A code from the
-checkout link keeps its discount while the address in the code row is edited and
-is validated again for the new complete address; once that address is cleared
-or no longer complete, the discount is dropped, the pay button shows the full
-amount and sends no code, and the code is validated again by itself when the
-address is complete. A
+an order with nothing to pay, which never reaches Stripe. A discount that was
+validated together with an email belongs to that address: as soon as the address
+in the code row differs from it, the discount and any delivery option the code
+unlocked are dropped, the pay button shows the full amount and sends no code,
+and a code from the checkout link is validated again by itself once the address
+is complete. A
 signed-in buyer is never asked for the email: the account email is sent with the
 request. A workspace without both legal URLs, and the development simulated
 payment, keep the email field and, when a URL is set, the terms checkbox on the
@@ -260,7 +390,7 @@ and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
 the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
 for its summary above the pay button, so its coupon panel (`breakdown="discount"`
 on `CouponField`) shows only the discount and the lowest price of the last 30
-days, and otherwise keeps its own layout, a
+days from the currency-matched preview described above, and otherwise keeps its own layout, a
 plain list of delivery options with the parcel locker block (**Choose a parcel
 locker** or the chosen locker, and **I know the code**) directly under the
 locker option, before the next option.
@@ -387,8 +517,9 @@ payment when the locker cannot be verified.
 The page uses `GET /api/public/parcel-lockers/<code>`: it resolves the workspace
 like the other public checkout routes, refuses a code that does not match the
 pattern with `validation` before any carrier call, answers `not_found` without
-a carrier call when the workspace has no active parcel locker option, and
-otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
+a carrier call when the workspace has no active parcel locker option that is
+offered without a discount code (a locker option available only with a code
+does not open the anonymous lookup), and otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
 `{ status: 'not_found' }` or `{ status: 'unavailable' }` with
 `Cache-Control: no-store`. It never forwards a query string or another path. It
 is same-origin only (no open CORS) and limited per client address (30 per
@@ -424,7 +555,8 @@ products free.
 When Stripe reports the completed session, the webhook requires a shipping fee
 reported by the event (`shipping_cost.amount_total`, or
 `total_details.amount_shipping` in older API versions) to equal the shipping line,
-and a delivery address in an allowed country; otherwise the event is rejected as
+and a delivery address in an allowed country (integrated carriers also require
+`PL` regardless of the snapshot list); otherwise the event is rejected as
 a validation failure. When the event reports no fee, the session is accepted only
 when its total matches every snapshot line, and a session without `amount_total`
 is rejected (see [Webhook API version](payments.md#webhook-api-version)). The
@@ -437,6 +569,10 @@ snapshot lines, shipping included. The paid order stores:
   delivery address (`name`, `line1`, `line2`, `postalCode`, `city`, `country`)
   and the canonical phone from the checkout snapshot, falling back to the
   Stripe phone for older snapshots without a stored phone and for other carriers;
+  for a foreign address (country other than `PL`) that carries a non-empty
+  state or province from Stripe, the state is appended to `city` as
+  `city, state` (truncated to the `city` field limit) without adding a schema
+  column;
 - `orders.fulfilment_status = 'to_pack'`. Orders without shipping keep `null`.
 
 Existing `checkout_snapshots.shipping` and `orders.shipping` may have
@@ -458,16 +594,31 @@ ignores these extra fields and continues to use the phone collected by Stripe
 when fulfilling a snapshot. E-mail payloads carry neither the pickup point's
 verification mark nor the correction history.
 `core/domain/shipping-rollback.test.ts` holds a literal copy of the previous
-release's shipping schemas and proves they parse what this release writes.
+release's shipping schemas and proves they parse what this release writes. The
+previous release drops the unknown `shipsTo` key when it reads a rate, and a
+full settings write through that release erases it, so the option becomes
+Poland-only. A checkout snapshot made by this release keeps its foreign
+`allowedCountries` array; if payment arrives after rollback, the previous
+release reads the array and fulfils the address check against it. Rollback does
+not add support for creating new foreign snapshots or for the setting itself.
+This is a backward-compatible stored-data extension with a rollback limit: the
+new setting is lost on an older settings write.
 
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
 lines only, as in Stripe, so the paid total minus the shipping fee is spread
-over the product lines with the cumulative rounding used before, while the
-shipping line keeps its face value (`allocatePaidOrderLineGross` in
-`core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
+over the product lines, weighted by each line's gross minus any per-unit
+discount recorded on the line (`discountCents`), with the cumulative rounding
+used before, while the shipping line keeps its face value
+(`allocatePaidOrderLineGross` in `core/domain/commerce.ts`). Invoices, purchase confirmation amounts and the
 uninvoiced consumer sales summary use that allocation. The shipping line becomes
-an invoice position named after the option with its own VAT rate.
+an invoice position named after the option with its own VAT rate. Invoice
+handling is unchanged for foreign delivery: `billingDataSchema` accepts a
+foreign billing country and the optional tax number rules are unchanged;
+`checkoutNip` copies only a Stripe tax id with the existing validation. The
+FA(3) generator and iFirma adapter require PLN, while the shipping invoice line
+uses the option's `vatRatePercent`. These paths do not apply a delivery-country
+VAT calculation.
 
 The purchase confirmation e-mail lists the shipping line in its table and adds
 a **Delivery** paragraph with the option label and either the locker code, name
@@ -476,7 +627,10 @@ details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order
 receives the shipping data when the test session completes. Simulated
-purchases accept the same `shipping` input and use a fixed Polish address.
+purchases accept the same `shipping` input and use Poland with the fixed Polish
+example address and phone whenever Poland is allowed; a manual option that
+excludes Poland uses its first configured destination country with neutral
+non-Polish example address values and an international example phone.
 They use the required checkout phone for InPost rates and a fixed phone for
 other carriers.
 
@@ -524,7 +678,11 @@ An owner or admin with `order:write` can correct the phone, recipient name,
 address or existing parcel locker in the **Delivery** card before dispatch.
 The delivery option, price, country and member e-mail cannot be changed here.
 The replacement locker must be verified by InPost, and a replacement InPost
-phone follows the [checkout format](#checkout). Delivery correction refuses
+phone follows the [checkout format](#checkout); manual address delivery
+requires `+` or `00` followed by 6–15 digits (normalising spaces, dashes and a
+leading `00` to `+`), and for an order delivered in Poland also accepts a
+9-digit Polish number stored with `+48`. A non-Polish postal code is free text
+within the length limit. Delivery correction refuses
 an order whose shipping carrier or pickup-point provider is `dpd`, with
 `400 validation`; the stored point is not looked up as an InPost locker.
 
@@ -559,7 +717,7 @@ correction; saving does not replace it.
 | Non-canceled shipment exists or creation is active or unresolved | `delivery_correction_shipment_exists` | 409 | 36 |
 | Member erased | `delivery_correction_member_erased` | 409 | 37 |
 | Stored details differ from `expected`; reload the order before retrying | `delivery_correction_conflict` | 409 | 38 |
-| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
+| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), an integrated-carrier order has a non-Polish country (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
 
 An order that is not paid, has nothing to pack or has no delivery details is a
 `validation` error (400, exit 2).
@@ -629,13 +787,14 @@ confirmation.
 
 ### Packing list
 
-With the **To pack** filter selected, the orders page offers **Download packing
-list (CSV)**: `GET /api/orders/packing-list?format=csv` (optionally
+With the **To pack** filter selected, the **Export** menu of the orders page
+offers **Download packing list (CSV)** (the item is disabled under any other
+filter): `GET /api/orders/packing-list?format=csv` (optionally
 `fulfilmentStatus=to_pack|shipped`, default `to_pack`, and `mode=live|test`,
 default `live`) needs `order:export` and returns the orders of that payment
 mode, oldest payment first. Studio sends the payment mode selected on the
 orders page; with the **All** payment-mode filter it sends `live` and shows
-"Live orders only" next to the button. The CLI takes `--mode live|test`
+"Live orders only" in that menu item. The CLI takes `--mode live|test`
 (default `live`). The columns are `order_number`,
 `paid_at` (Europe/Warsaw, `YYYY-MM-DD HH:mm`), `buyer_name`, `email`, `phone`,
 `delivery`, `pickup_point_code`, `pickup_point_address`, `shipping_name`,
@@ -680,7 +839,7 @@ works as before.
    at `https://sandbox-manager.paczkomaty.pl`; sandbox credentials do not work in
    production and the other way round. Locker shipments need funds on the
    account; the sandbox account is topped up virtually under **Payments**.
-2. In **Studio → Settings → Shipping → InPost ShipX** the owner fills in two
+2. In **Studio → Integrations → Carriers → InPost ShipX** the owner fills in two
    connections, each with its own organization id and token: **Production**
    serves paid orders, **Sandbox** serves test-mode orders, the way Stripe keeps
    a live and a test key. Each connection shows **Connected** once its
@@ -768,14 +927,77 @@ a direct-mode key with `shop:integrations:write` saves it live, and a
 propose-mode key with that scope proposes it as `shipx.set-sender`, which only
 the owner's approval stores. That route's input is stricter (single-line
 values, the phone stored as its nine digits). Label creation reads the
-workspace settings, the sender with both sending methods, once, after it has
-loaded the order and before it resolves the credentials, so an approved or
-saved sender is used by every label creation that reads the workspace settings
-afterwards, and a request that has already read them keeps its sender. An
+ShipX configuration in force, the sender with both sending methods and the
+credentials, once, in one database read after it has loaded the order, so an
+approved or saved sender is used by every label creation that reads the
+configuration afterwards, and a request that has already read it keeps its
+sender. An
 unconfirmed attempt that is adopted later and a shipment already created at the
 carrier are not rewritten. If the carrier refuses the sender, that label
 creation fails; the sender has to be corrected for label creation to succeed
 ([Integration data](change-proposals.md#integration-data)).
+
+### Organization connection
+
+Workspaces of one [organization](cli.md#organizations) that ship through one
+InPost contract can take the ShipX connection from the organization instead of
+saving it in each workspace. The organization keeps the connection:
+
+- the credentials per environment, as organization secrets
+  `shipx.sandbox.organizationId`, `shipx.sandbox.token`,
+  `shipx.production.organizationId` and `shipx.production.token`
+  (`org secret set`);
+- the sender (`org update --shipx-sender`), which an inheriting workspace
+  needs, because the organization's ShipX account would otherwise put its own
+  address on every label;
+- `shipxEnvironment` (`org update --shipx-environment`), the environment whose
+  connection must be complete before a workspace may take it.
+
+The organization accepts no single-connection `shipx.organizationId` or
+`shipx.token`: the generic setter refuses both with `validation`, and a row
+stored earlier is ignored by every reader and can only be deleted.
+
+The `shipping_carrier` configuration source decides, per workspace, where all
+of it comes from: with `workspace` (the default) the workspace's own
+connections, sender and single-connection rows apply as described above; with
+`organization` the organization's credentials and sender apply and no
+workspace credential, workspace sender or workspace single-connection row is
+read, field by field or otherwise. The order's payment mode still picks the
+sandbox or production connection, now the organization's. The two sending
+methods stay workspace settings in both cases. Furgonetka is not part of the
+group and always stays per workspace.
+
+The source and everything it selects are read together in one database read,
+so a switch never makes one shipment mix an organization value with a
+workspace value. While a workspace inherits, a missing piece fails closed and
+never falls back to the workspace's retained values: the order view reports
+`organization_suspended`, `organization_sender_missing` or
+`organization_credentials_missing` instead of `credentials_missing`, and label
+creation answers `integration_not_configured` with the same reason in
+`details.reason`. A shipment created through one source and continued through
+the other still answers the existing `organization_mismatch` conflict unless
+both use the same ShipX organization id.
+
+An organization owner switches a linked workspace, and a direct owner of the
+workspace can switch it back (see
+[Shipping source of a linked workspace](cli.md#shipping-source-of-a-linked-workspace)).
+Switching to the organization is refused while the organization is suspended,
+has no sender, or lacks the organization id or token of its `shipxEnvironment`;
+the check runs in the switch transaction, under the organization row lock that
+also serializes deleting those secrets and clearing the sender. While any
+workspace inherits, deleting an organization ShipX secret and clearing the
+organization sender are refused with `conflict`.
+
+While a workspace inherits, the ShipX settings view (`GET
+/api/integrations/shipx`, and the shop management route) shows the connection
+in force with `source: "organization"`: the organization's masked credentials
+and sender with the workspace's sending methods. Saving a sender or
+credentials through the ShipX configuration, or saving the sender alone on its
+direct route, is refused with `conflict` and
+`details.reason: "config_inherited"`; changing only the sending methods still
+works. The generic workspace secret routes and an approved `shipx.set-sender`
+proposal still store the workspace's own values. The workspace's own values are
+kept, are not in force while it inherits, and apply again after switching back.
 
 ### Parcel size
 
@@ -818,7 +1040,8 @@ connection affects only the orders of its mode: the order view answers
 `environment` naming the connection, and create answers
 `integration_not_configured` with `details.state: 'setup_missing'` and the same
 `environment`. The order page then says which connection to save, for a
-test-mode order: connect the sandbox in **Settings → Shipping**.
+test-mode order: connect the sandbox in **Integrations → Carriers → InPost ShipX**;
+for a live order, connect the production account in the same section.
 
 `composition.ts` passes no real client in deployments with
 `PAYMENT_PROVIDER=fake` (local development, the smoke gate and the end-to-end
@@ -1024,8 +1247,10 @@ request holds its creation claim; such a shipment blocks a
 `order shipx refresh <orderId>`) returns the same view after reading the live
 ShipX status once for a stored shipment that is not bought yet and storing it.
 When staff who may ship open the order, Studio loads the view through the
-refresh; clicking **Create InPost shipment** again continues from that status
-and never creates a second shipment.
+refresh. While a stored shipment awaits payment or an attempt is unconfirmed,
+the button reads **Continue**: it continues from that status and never creates
+a second shipment. While payment is pending, **Refresh status** reads the
+live ShipX status again.
 
 ### Indeterminate outcomes
 
@@ -1219,7 +1444,7 @@ delivery option available for live orders.
 
 ### Connect the workspace
 
-1. Open **Studio → Settings → Shipping → Furgonetka** on the verified
+1. Open **Studio → Integrations → Carriers → Furgonetka** on the verified
    workspace address, as a workspace owner with a verified email. Copy the
    **OAuth redirect URI for both apps** exactly; it ends in
    `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
@@ -1268,7 +1493,7 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 ### Set up tracking notifications
 
 1. After connecting the account, setting parcel defaults and adding delivery
-   rates, open **Studio → Settings → Shipping → Furgonetka → Tracking
+   rates, open **Studio → Integrations → Carriers → Furgonetka → Tracking
    notifications** on the verified workspace address. Select the matching
    slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
    full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
@@ -1945,7 +2170,10 @@ Payment and expiry).
    minutes (passed as `expires_at`; one minute above the Stripe minimum of 30,
    so the clock read and the request time never take it below the minimum) and
    the reservation after 36 minutes. Untracked-only checkouts keep the Stripe
-   default.
+   default, except a per-unit coupon checkout, which expires at the coupon's
+   one-hour redemption deadline (see [Payments](payments.md)). A per-unit
+   coupon checkout that holds stock expires at the earlier of the two
+   deadlines, normally the 31-minute stock expiry.
 4. A failed Stripe session creation, a failure to record the direct handoff
    snapshot, or any other checkout failure after the reservation releases it
    immediately, also when expiring the Stripe session fails as well. A cleanup

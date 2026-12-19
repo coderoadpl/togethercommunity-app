@@ -43,6 +43,22 @@ const lockerSelection: CheckoutShippingSelection = {
 };
 
 describe('parcel locker lookup', () => {
+  it('answers exactly like a workspace without lockers for a hidden-only locker and never calls the directory', async () => {
+    const hidden = harness([{ ...lockerRate, unlockedByCouponIds: ['coupon-a'] }]);
+    const absent = harness([]);
+    expect(await lookupParcelLocker('tenant-a', { code: 'WAW01M' }, hidden.deps))
+      .toEqual(await lookupParcelLocker('tenant-a', { code: 'WAW01M' }, absent.deps));
+    expect(hidden.pickupPoints.lookups).toEqual([]);
+    expect(hidden.buckets.claims).toEqual([]);
+    expect(await verifyCheckoutPickupPoint(lockerSelection, hidden.deps.pickupPoints)).toMatchObject({ ok: true });
+  });
+
+  it('keeps public locker lookup available beside a hidden option', async () => {
+    const h = harness([lockerRate, { ...lockerRate, id: 'hidden', unlockedByCouponIds: ['coupon-a'] }]);
+    expect(await lookupParcelLocker('tenant-a', { code: 'WAW01M' }, h.deps)).toMatchObject({ ok: true, value: { status: 'found' } });
+    expect(h.pickupPoints.lookups).toEqual(['WAW01M']);
+  });
+
   it('answers with the canonical code, name and address of a usable locker', async () => {
     const h = harness();
     expect(await lookupParcelLocker('tenant-a', { code: ' waw01m ' }, h.deps)).toEqual({ ok: true, value: {

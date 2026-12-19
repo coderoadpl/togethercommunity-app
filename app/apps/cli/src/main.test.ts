@@ -88,6 +88,7 @@ interface Hoisted {
   loadError: Error | null;
   saved: CliConfig[];
   createProduct: ReturnType<typeof vi.fn>;
+  createCoupon: ReturnType<typeof vi.fn>;
   updateProduct: ReturnType<typeof vi.fn>;
   uploadProductImage: ReturnType<typeof vi.fn>;
   archiveCourse: ReturnType<typeof vi.fn>;
@@ -116,6 +117,7 @@ interface Hoisted {
   verifyTotp: ReturnType<typeof vi.fn>;
   verifyBackupCode: ReturnType<typeof vi.fn>;
   configureStripe: ReturnType<typeof vi.fn>;
+  getWorkspacePaymentSources: ReturnType<typeof vi.fn>;
   probeStripePermissions: ReturnType<typeof vi.fn>;
   listTenantTeam: ReturnType<typeof vi.fn>;
   addTenantAdmin: ReturnType<typeof vi.fn>;
@@ -130,6 +132,8 @@ interface Hoisted {
   deleteOrganizationSecret: ReturnType<typeof vi.fn>;
   listOrganizationWorkspaces: ReturnType<typeof vi.fn>;
   getWorkspaceConfigSources: ReturnType<typeof vi.fn>;
+  switchOrganizationWorkspaceShippingSource: ReturnType<typeof vi.fn>;
+  restoreWorkspaceShippingSource: ReturnType<typeof vi.fn>;
   unlinkTenantFromOrganization: ReturnType<typeof vi.fn>;
   getTenantSettings: ReturnType<typeof vi.fn>;
   updateTenantSettings: ReturnType<typeof vi.fn>;
@@ -221,6 +225,7 @@ const h = vi.hoisted(
     loadError: null,
     saved: [],
     createProduct: vi.fn(),
+    createCoupon: vi.fn(),
     uploadProductImage: vi.fn(),
     updateProduct: vi.fn(),
     archiveCourse: vi.fn(),
@@ -249,6 +254,7 @@ const h = vi.hoisted(
     verifyTotp: vi.fn(),
     verifyBackupCode: vi.fn(),
     configureStripe: vi.fn(),
+    getWorkspacePaymentSources: vi.fn(),
     probeStripePermissions: vi.fn(),
     listTenantTeam: vi.fn(),
     addTenantAdmin: vi.fn(),
@@ -263,6 +269,8 @@ const h = vi.hoisted(
     deleteOrganizationSecret: vi.fn(),
     listOrganizationWorkspaces: vi.fn(),
     getWorkspaceConfigSources: vi.fn(),
+    switchOrganizationWorkspaceShippingSource: vi.fn(),
+    restoreWorkspaceShippingSource: vi.fn(),
     unlinkTenantFromOrganization: vi.fn(),
     getTenantSettings: vi.fn(),
     updateTenantSettings: vi.fn(),
@@ -389,6 +397,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     getMarketingSignupForm: h.getMarketingSignupForm,
     createMarketingSignupForm: h.createMarketingSignupForm,
     createProduct: h.createProduct,
+    createCoupon: h.createCoupon,
     uploadProductImage: h.uploadProductImage,
     updateProduct: h.updateProduct,
     archiveCourse: h.archiveCourse,
@@ -418,6 +427,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     deleteOrganizationSecret: h.deleteOrganizationSecret,
     listOrganizationWorkspaces: h.listOrganizationWorkspaces,
     getWorkspaceConfigSources: h.getWorkspaceConfigSources,
+    switchOrganizationWorkspaceShippingSource: h.switchOrganizationWorkspaceShippingSource,
+    restoreWorkspaceShippingSource: h.restoreWorkspaceShippingSource,
     unlinkTenantFromOrganization: h.unlinkTenantFromOrganization,
     getTenantSettings: h.getTenantSettings,
     updateTenantSettings: h.updateTenantSettings,
@@ -425,6 +436,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     configureStripe: h.configureStripe,
+    getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
     getTenantRouting: h.getTenantRouting,
     getTenantRedirects: h.getTenantRedirects,
@@ -524,8 +536,9 @@ beforeEach(() => {
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
   const unconnected = { organizationId: null, token: null, configured: false };
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
   h.shipxConfigure.mockReset().mockResolvedValue(ok({
+    source: 'workspace',
     sender: null,
     lockerSendingMethod: 'parcel_locker',
     courierSendingMethod: 'pop',
@@ -539,6 +552,7 @@ beforeEach(() => {
   h.getMarketingSignupForm.mockReset().mockResolvedValue(err(appError('not_found', 'Signup form was not found')));
   h.createMarketingSignupForm.mockReset().mockResolvedValue(ok({ form: { id: 'form-newsletter' } }));
   h.createProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
+  h.createCoupon.mockReset().mockResolvedValue(ok({ coupon: { id: 'coupon-1', code: 'PERUNIT' } }));
   h.updateProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
   h.uploadProductImage.mockReset().mockResolvedValue(ok({ url: '/api/public/assets/product-image/1.png' }));
   h.archiveCourse.mockReset().mockResolvedValue(ok({ course: { id: 'course-1', name: 'Course' } }));
@@ -591,6 +605,8 @@ beforeEach(() => {
     mode: 'test',
     webhookUrl: 'https://app.example.test/base/api/webhooks/stripe/tenant-1',
   }));
+  h.getWorkspacePaymentSources.mockReset();
+  h.getWorkspacePaymentSources.mockResolvedValue(ok({ organization: null, payments: [] }));
   h.getTenantRedirects.mockReset();
   h.getTenantRedirects.mockResolvedValue(ok({ redirects: [redirectFixture], total: 1 }));
   h.createTenantRedirect.mockReset();
@@ -612,6 +628,25 @@ afterEach(() => {
 
 afterAll(() => {
   process.argv = originalArgv;
+});
+
+describe('fixed-amount coupon creation CLI', () => {
+  it('sends the currency and nested per-unit mode with a one-time default', async () => {
+    await run('--tenant', 'studio', '--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ code: 'EACH10', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' }));
+    expect(soleJson()).toMatchObject({ ok: true, data: { coupon: { code: 'PERUNIT' } } });
+  });
+
+  it('refuses an unknown coupon mode before sending a request', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'EACH10', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'unknown');
+    expect(process.exitCode).toBe(2);
+    expect(h.createCoupon).not.toHaveBeenCalled();
+  });
+
+  it('keeps an omitted mode absent from the legacy payload', async () => {
+    await run('--json', 'coupons', 'create', '--code', 'PERUNIT', '--kind', 'amount', '--value', '1000', '--currency', 'PLN');
+    expect(h.createCoupon).toHaveBeenCalledWith(expect.objectContaining({ currency: 'PLN', scope: { kind: 'all' }, appliesTo: 'both' }));
+  });
 });
 
 describe('checkout session-status CLI', () => {
@@ -690,6 +725,20 @@ describe('terms acceptance flag', () => {
     });
     expect(soleJson()).toMatchObject({ ok: true, data: { orderId: 'order-1' } });
     expect(process.exitCode).toBe(0);
+  });
+
+  it('passes an explicit currency through single, cart and simulated checkout', async () => {
+    await run('--json', 'checkout', 'session', '--product', 'product-1', '--currency', 'EUR');
+    expect(h.createCheckoutSession).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', currency: 'EUR' });
+
+    h.createCartCheckoutSession.mockClear();
+    const cartProduct = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+    await run('--json', 'checkout', 'session', '--line', `${cartProduct}:1`, '--currency', 'USD');
+    expect(h.createCartCheckoutSession).toHaveBeenCalledExactlyOnceWith({ lines: [{ productId: cartProduct, quantity: 1 }], currency: 'USD' });
+
+    h.simulatePurchase.mockClear();
+    await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test', '--currency', 'EUR');
+    expect(h.simulatePurchase).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', email: 'buyer@example.test', currency: 'EUR' });
   });
 });
 
@@ -775,7 +824,7 @@ it.each([['activate', true], ['deactivate', false]] as const)('%s resends every 
   const editable = {
     id: 'link-1', slug: 'offer-one', title: 'Offer', heading: 'One offer', description: '<p>Two products</p>',
     productIds: ['product-1', 'product-2'], listed: true, validFrom: '2026-11-01T10:00:00.000Z', validTo: '2026-12-01T10:00:00.000Z',
-    cancelReturnUrl: 'https://togethercommunity.app/offer',
+    cancelReturnUrl: 'https://example.com/offer',
     variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png',
   };
   h.getSalesLink.mockResolvedValue(ok({ salesLink: {
@@ -2280,9 +2329,29 @@ describe('orders rejected-payments command', () => {
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_1\tcs_1');
   });
 
-  it('says so when every payment was recorded', async () => {
+  it('labels source refusals by mode without describing them as paid orders', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'conflict',
+      reasonMessage: 'Payment event in test mode arrived on a route that is not the active payment source' }] }));
     await run('orders', 'rejected-payments');
-    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no payments that could not be recorded');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tEvent received at an inactive payment source (test mode)\tevt_1\tcs_1');
+  });
+
+  it('prints control-bearing event and session identifiers on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, eventId: 'evt_line\nbreak', checkoutSessionId: 'cs_control\u001b' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_line\\u000abreak\tcs_control\\u001b');
+  });
+
+  it('prints control-bearing rejection reasons on exactly one terminal-safe line', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [{ ...rejection, reasonCode: 'validation\n', reasonMessage: 'Invalid\u001b checkout' }] }));
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation\\u000a: Invalid\\u001b checkout\tevt_1\tcs_1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toHaveLength(1);
+  });
+
+  it('says so when no rejected event remains open', async () => {
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no rejected payment events');
   });
 
   it('rejects a limit that is not a positive integer before calling the API', async () => {
@@ -2630,6 +2699,8 @@ describe('organization settings, secrets and sources CLI', () => {
     h.deleteOrganizationSecret.mockReset().mockResolvedValue(ok({ key: 'smtp.password' }));
     h.listOrganizationWorkspaces.mockReset().mockResolvedValue(ok({ workspaces: [{ id: 'tenant-acme', slug: 'acme', name: 'Acme', status: 'active' }] }));
     h.getWorkspaceConfigSources.mockReset().mockResolvedValue(ok({ workspace: { id: 'tenant-acme' }, sources: [] }));
+    h.switchOrganizationWorkspaceShippingSource.mockReset().mockResolvedValue(ok({ changed: true }));
+    h.restoreWorkspaceShippingSource.mockReset().mockResolvedValue(ok({ changed: true }));
   });
   afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -2643,6 +2714,8 @@ describe('organization settings, secrets and sources CLI', () => {
   it.each([
     ['stripe.restrictedKey', '--value-env', 'ORG_SMTP_PASSWORD'],
     ['s3.accessKeyId', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['shipx.organizationId', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['shipx.token', '--value-env', 'ORG_SMTP_PASSWORD'],
     ['smtp.password', '--value-env', 'ORG_UNSET_VARIABLE'],
   ])('refuses secret set %s with %s before calling the API', async (...args) => {
     vi.stubEnv('ORG_SMTP_PASSWORD', 'smtp-secret-1234');
@@ -2676,6 +2749,38 @@ describe('organization settings, secrets and sources CLI', () => {
     await run('--json', 'org', 'update', '--org', 'holding', '--shipx-sender', '{not json');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.updateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('switches and restores shipping_carrier source in JSON and human modes and appends the refusal reason', async () => {
+    await run('--json', 'org', 'workspace', 'source', 'set', 'ACME', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(h.switchOrganizationWorkspaceShippingSource).toHaveBeenCalledExactlyOnceWith({
+      organizationId: 'org-1', tenantId: 'tenant-acme', group: 'shipping_carrier', source: 'organization',
+    });
+    expect(soleJson()).toEqual({ ok: true, data: { changed: true } });
+
+    logSpy.mockClear();
+    h.switchOrganizationWorkspaceShippingSource.mockResolvedValueOnce(ok({ changed: false }));
+    await run('org', 'workspace', 'source', 'set', 'acme', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'workspace');
+    expect(logSpy).toHaveBeenCalledWith('shipping source already in force');
+
+    errorSpy.mockClear();
+    h.switchOrganizationWorkspaceShippingSource.mockResolvedValueOnce(err(appError('conflict', 'Not usable', { reason: 'organization_shipping_unconfigured' })));
+    await run('org', 'workspace', 'source', 'set', 'acme', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('organization_shipping_unconfigured'));
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+
+    logSpy.mockClear();
+    process.exitCode = 0;
+    await run('tenant', 'config-source', 'set', '--group', 'shipping_carrier', '--source', 'workspace');
+    expect(h.restoreWorkspaceShippingSource).toHaveBeenCalledExactlyOnceWith({ group: 'shipping_carrier', source: 'workspace' });
+    expect(logSpy).toHaveBeenCalledWith('shipping source switched');
+
+    logSpy.mockClear();
+    h.restoreWorkspaceShippingSource.mockClear();
+    await run('--json', 'tenant', 'config-source', 'set', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(h.restoreWorkspaceShippingSource).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
   });
 });
 
@@ -2856,6 +2961,19 @@ describe('shipping CLI', () => {
     expect(h.listOrders).toHaveBeenCalledExactlyOnceWith({ fulfilmentStatus: 'to_pack' });
     await run('--json', 'orders', 'export', '--format', 'csv', '--fulfilment', 'to_pack');
     expect(h.exportOrders).toHaveBeenCalledExactlyOnceWith({ format: 'csv', fulfilmentStatus: 'to_pack' });
+  });
+
+  it('round-trips coupon gates from settings JSON into a full shipping-rate write', async () => {
+    const rates = [{ id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] }];
+    h.getTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: rates } }));
+    await run('--json', 'tenant', 'settings');
+    const printed = logSpy.mock.calls.at(-1)?.[0];
+    if (typeof printed !== 'string') throw new Error('Expected JSON settings');
+    const envelope = JSON.parse(printed);
+    expect(envelope.data.settings.shippingRates).toEqual(rates);
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: rates } }));
+    await run('--json', 'tenant', 'settings-set', '--shipping-rates', JSON.stringify(envelope.data.settings.shippingRates));
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ shippingRates: rates });
   });
 
   it('sets shipping rates from inline JSON and the parcel locker map token', async () => {

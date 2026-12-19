@@ -1,11 +1,20 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 
-import { billingDataSchema, err, invoiceEventSchema, invoiceSchema, orderBillingDataSchema, type AppError } from '#core/domain/index.js';
+import {
+  billingDataSchema,
+  err,
+  invoiceEventSchema,
+  invoiceSchema,
+  orderBillingDataSchema,
+  type AppError,
+  type InvoicingSource,
+} from '#core/domain/index.js';
 import type { InvoiceRepository, KsefSubmissionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { fiscalArtifacts, invoiceEvents, invoices, ksefSubmissionJobs, orders } from './app-schema.js';
-import { createKsefNumberRepository } from './ksef-repositories.js';
+import { fiscalArtifacts, invoiceEvents, invoices, ksefSubmissionJobs, orders, tenantConfigSources, tenants } from './app-schema.js';
+import { createKsefNumberRepository, lockWorkspaceInvoicing } from './ksef-repositories.js';
+import { organizations } from './organization-schema.js';
 
 class InvoiceTransactionRejected extends Error {
   constructor(readonly error: AppError) {
@@ -39,6 +48,29 @@ export const createInvoiceRepository = (
           writeBillingCorrection: async (scopedTenantId, billingCorrection) => {
             if (scopedTenantId !== tenantId) throw new Error('Invoice order lock tenant mismatch');
             await tx.update(orders).set({ billingCorrection }).where(orderFilter);
+          },
+          lockInvoicingSource: async (scopedTenantId, expectedSource) => {
+            if (scopedTenantId !== tenantId) throw new Error('Invoice order lock tenant mismatch');
+            if (!await lockWorkspaceInvoicing(tx, scopedTenantId, 'shared')) return 'configuration_changed';
+            const [sourceRow] = await tx.select({
+              source: tenantConfigSources.source,
+              organizationStatus: organizations.status,
+            }).from(tenants)
+              .leftJoin(
+                tenantConfigSources,
+                and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, 'invoicing')),
+              )
+              .leftJoin(organizations, eq(organizations.id, tenants.organizationId))
+              .where(eq(tenants.id, scopedTenantId));
+            if (sourceRow === undefined) return 'configuration_changed';
+            const currentSource: InvoicingSource = sourceRow.source === 'organization' ? 'organization' : 'workspace';
+            if (currentSource === 'organization' && sourceRow.organizationStatus === 'suspended') {
+              return 'organization_suspended';
+            }
+            if (currentSource !== expectedSource || (currentSource === 'organization' && sourceRow.organizationStatus !== 'active')) {
+              return 'configuration_changed';
+            }
+            return 'ok';
           },
         });
         if (!result.ok) throw new InvoiceTransactionRejected(result.error);

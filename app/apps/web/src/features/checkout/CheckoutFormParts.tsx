@@ -18,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { localizeError, useTranslations } from '../../i18n/index.js';
@@ -180,13 +180,13 @@ export const StripeTestModeControls = ({ testConfigured, testEnabled, disabled, 
 
 type CouponValidation = {
   isPending: boolean;
-  data: { breakdown: CouponCheckoutBreakdown; recurringDuration: 'first_invoice' | 'forever' } | undefined;
+  data: { breakdown: CouponCheckoutBreakdown; recurringDuration: 'first_invoice' | 'forever'; unlockedShippingRates?: PublicShippingRate[] | undefined } | undefined;
   error: unknown;
 };
 
 type CouponBreakdown = 'full' | 'discount';
 
-export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, onCodeChange, onApply, validation, currency, language, recurring, breakdown = 'full' }: {
+export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, onCodeChange, onApply, validation, currency, language, recurring, showLowestPrice = true, breakdown = 'full' }: {
   visible: boolean;
   testEnabled: boolean;
   code: string;
@@ -197,6 +197,7 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
   currency: string;
   language: 'pl' | 'en';
   recurring: boolean;
+  showLowestPrice?: boolean;
   breakdown?: CouponBreakdown;
 }) => {
   const t = useTranslations();
@@ -219,7 +220,7 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
       {testEnabled ? <CouponTestModeNote /> : null}
       {visible && !testEnabled ? (
         <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
-          breakdown={breakdown} />
+          showLowestPrice={showLowestPrice} breakdown={breakdown} />
       ) : null}
     </>
   );
@@ -236,7 +237,7 @@ export const CouponTestModeNote = () => {
 
 type CouponRowProps = { variant?: 'standalone' } | { variant: 'row'; onRemove: () => void };
 
-export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency, language, recurring, breakdown = 'full', children, ...rowProps }: {
+export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency, language, recurring, showLowestPrice = true, breakdown = 'full', children, ...rowProps }: {
   code: string;
   onCodeChange: (code: string) => void;
   onApply: () => void;
@@ -244,6 +245,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
   currency: string;
   language: 'pl' | 'en';
   recurring: boolean;
+  showLowestPrice?: boolean;
   breakdown?: CouponBreakdown;
   children?: ReactNode;
 } & CouponRowProps) => {
@@ -294,6 +296,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
         </FormControl>
       ) : null}
       {children}
+      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {row !== null && applied !== undefined ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', columnGap: '0.75rem' }}>
           <Typography role="status" data-testid="checkout-coupon-applied" sx={{ overflowWrap: 'anywhere' }}>
@@ -352,7 +355,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
                   : t.checkout.couponFirstInvoice}
               </Typography>
             )}
-            <FinePrint component="p" variant="caption">
+            {!showLowestPrice ? null : <FinePrint component="p" variant="caption">
               {t.checkout.omnibusLowest({
                 price: formatPrice(
                   validation.data.breakdown.lowestPriceLast30DaysCents,
@@ -360,7 +363,7 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
                   language,
                 ),
               })}
-            </FinePrint>
+            </FinePrint>}
           </Stack>
         </Paper>
       )}

@@ -21,7 +21,7 @@ jobs:
       packages: write
     env:
       APP_IMAGE: ghcr.io/coderoadpl/togethercommunity-app-staging
-      APP_BASE_DOMAIN: together.51-91-58-195.sslip.io
+      APP_BASE_DOMAIN: ${{ vars.STAGING_APP_BASE_DOMAIN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,6 +32,11 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          : "${APP_BASE_DOMAIN:?STAGING_APP_BASE_DOMAIN is required}"
+          if [[ ! "$APP_BASE_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+            printf '%s\n' 'STAGING_APP_BASE_DOMAIN must be a plain lowercase DNS name with at least two labels' >&2
+            exit 1
+          fi
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
           tag="staging-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"

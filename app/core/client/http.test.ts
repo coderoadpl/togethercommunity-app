@@ -18,6 +18,18 @@ const jsonResponse = (body: unknown, status = 200): Response =>
   });
 
 describe('createApiClient', () => {
+  it('preserves public coupon-unlocked shipping rates while stripping private ids from the SDK response', async () => {
+    const breakdown = { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 100, discountCents: 1, finalCents: 99, lowestPriceLast30DaysCents: 100, currency: 'PLN' };
+    const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
+    const api = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async () => jsonResponse({ ok: true, data: {
+      breakdown, recurringDuration: 'first_invoice', unlockedShippingRates: [{ ...rate, unlockedByCouponIds: ['private-coupon'], code: 'private-code' }],
+    } }) });
+    const result = await api.validateCouponForCheckout({ productId: 'product-1', couponCode: 'EXAMPLE' });
+    expect(result).toEqual(ok({ breakdown, recurringDuration: 'first_invoice', unlockedShippingRates: [rate] }));
+    if (!result.ok) throw new Error('Expected coupon validation');
+    expect(result.value.unlockedShippingRates?.[0]?.id).toBe('invited');
+  });
+
   it('passes application key pagination and preserves the existing optional abort signal', async () => {
     const requests: Array<{ url: string; signal?: AbortSignal | null }> = [];
     const signal = new AbortController().signal;
@@ -206,7 +218,7 @@ describe('createApiClient', () => {
         schemaCurrent: true, schemaFingerprint: 'c087b16a6bb6', schemaFingerprintMatch: true, ksefValidator: 'ok', instance,
       },
     });
-    const instance = { baseDomain: 'togethercommunity.app', singleTenant: false, databaseIdentity: '0123456789abcdef' };
+    const instance = { baseDomain: 'example.com', singleTenant: false, databaseIdentity: '0123456789abcdef' };
     await expect(createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: answer(instance) }).health())
       .resolves.toMatchObject({ ok: true, value: { instance } });
     await expect(createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: answer({ ...instance, databaseIdentity: 'postgres://db' }) }).health())

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
@@ -16,6 +16,7 @@ import {
   type ProductStock,
   type ProductDownloadAssetMetadata,
   type StaffSpace,
+  type ConsentDefinition,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -27,6 +28,8 @@ import { PanelProductDetailRoute } from '../panel-routes.js';
 import { ProductCreatePage } from './ProductCreatePage.js';
 import { ProductEditorPage } from './ProductEditorPage.js';
 import { ProductsPanel } from './ProductsPanel.js';
+import { SalesLinksPanel } from '../sales-links/SalesLinksPanel.js';
+import { PanelContextProvider } from '../panel-context.js';
 
 const initialProducts: Product[] = [
   {
@@ -69,6 +72,7 @@ const renderProductsPanel = async (
   seededAssets: ProductDownloadAssetMetadata[] = [],
   seededSpaces: StaffSpace[] = [],
   seededStock: ProductStock[] = [],
+  seededConsents: ConsentDefinition[] = [],
 ) => {
   let products = [...seededProducts];
   let prices = [...seededPrices];
@@ -222,7 +226,7 @@ const renderProductsPanel = async (
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/marketing/consent-definitions', () =>
-      HttpResponse.json({ ok: true, data: { definitions: [] } }),
+      HttpResponse.json({ ok: true, data: { definitions: seededConsents } }),
     ),
     http.post('/api/products/publish', () => {
       const draft = products.find((candidate) => !candidate.published);
@@ -266,8 +270,13 @@ const renderProductsPanel = async (
     path: '/panel/products/queried/$productId',
     component: PanelProductDetailRoute,
   });
+  const salesLinksRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/products/sales-links',
+    component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><SalesLinksPanel /></PanelContextProvider>,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute]),
+    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute, salesLinksRoute]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
@@ -285,9 +294,218 @@ const renderProductsPanel = async (
   };
 };
 
-describe('ProductsPanel', () => {
+describe('ProductsPanel', { timeout: 30000 }, () => {
+  it('retains the access draft until the refreshed product arrives', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/queried/draft-1');
+    const editor = await screen.findByTestId('access-editor-draft-1');
+    await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let fetching = false;
+    let posts = 0;
+    server.use(
+      http.post('/api/products/access-items', () => { posts += 1; return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } }); }),
+      http.get('/api/products', async () => { fetching = true; await held; return HttpResponse.json({ ok: true, data: { products: [{ ...base, accessItems: [] }], stock: [] } }); }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(fetching).toBe(true));
+    const itemsDuringRefetch = within(editor).queryAllByTestId('access-item').length;
+    const saveDuringRefetch = within(screen.getByTestId('editor-save-bar')).getByRole('button', { name: (label) => label === en.studioEditor.save || label === en.common.loading });
+    const discardDuringRefetch = screen.getByRole('button', { name: en.studioEditor.discard });
+    const saveDisabled = saveDuringRefetch.hasAttribute('disabled');
+    const discardDisabled = discardDuringRefetch.hasAttribute('disabled');
+    fireEvent.click(saveDuringRefetch);
+    release();
+    await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+    expect(saveDisabled).toBe(true);
+    expect(discardDisabled).toBe(true);
+    expect(posts).toBe(1);
+    expect(itemsDuringRefetch).toBe(0);
+    expect(within(editor).queryByTestId('access-item')).not.toBeInTheDocument();
+  });
+
+  it('guards a consent selection undone while its saved product is refreshing', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/queried/draft-1', initialProducts, initialPrices, [], [], [], [{
+      id: 'newsletter', tenantId: 't1', key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active', createdAt: base.createdAt, updatedAt: base.createdAt,
+    }]);
+    const consents = await screen.findByRole('combobox', { name: en.products.checkoutConsentsLabel });
+    await waitFor(() => expect(consents).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(consents);
+    await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+    await userEvent.keyboard('{Escape}');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let refreshing = false;
+    const requests: unknown[] = [];
+    server.use(
+      http.post('/api/products/access-items', async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { product: { ...base, checkoutConsentDefinitionIds: ['newsletter'] } } });
+      }),
+      http.get('/api/products', async () => { refreshing = true; await held; return HttpResponse.json({ ok: true, data: { products: [{ ...base, checkoutConsentDefinitionIds: ['newsletter'] }], stock: [] } }); }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(refreshing).toBe(true));
+    await userEvent.click(consents);
+    await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('link', { name: en.products.allProducts }));
+    const protectedDuringRefresh = screen.queryByRole('dialog') !== null;
+    const stayedDuringRefresh = rendered.router.state.location.pathname;
+    release();
+    await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+    expect(protectedDuringRefresh).toBe(true);
+    expect(stayedDuringRefresh).toBe('/panel/products/queried/draft-1');
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.stay }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(consents).not.toHaveTextContent('newsletter');
+    expect(screen.getByTestId('editor-save-bar')).toBeVisible();
+    expect(rendered.updateInputs).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(requests).toEqual([
+      { id: base.id, accessItems: base.accessItems, checkoutConsentDefinitionIds: ['newsletter'] },
+      { id: base.id, accessItems: base.accessItems, checkoutConsentDefinitionIds: [] },
+    ]));
+    await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+  });
+
+  it('sends no checkout consents in an access-only save', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1');
+    const editor = await screen.findByTestId('access-editor-draft-1');
+    await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
+    const requests: unknown[] = [];
+    server.use(http.post('/api/products/access-items', async ({ request }) => {
+      requests.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [] } } });
+    }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toEqual({ id: base.id, accessItems: [] });
+  });
+
+  it.each(['discard', 'retry'])('clears a rejected access-only save from both sections on %s', async (choice) => {
+    await renderProductsPanel([], '/panel/products/draft-1');
+    const editor = await screen.findByTestId('access-editor-draft-1');
+    await userEvent.click(await within(editor).findByRole('button', { name: en.common.remove }));
+    server.use(http.post('/api/products/access-items', () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Access denied' } }, { status: 403 })));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    const section = editor.parentElement;
+    if (section === null) throw new Error('Missing access section');
+    expect(await within(section).findByRole('alert')).toHaveTextContent(en.studioEditor.partial({ done: 0, total: 1, section: en.access.heading }));
+    expect(within(section).getByRole('alert')).toHaveTextContent(en.errors.messageForbidden);
+    const consents = screen.getByRole('heading', { name: en.products.checkoutConsentsHeading }).parentElement;
+    if (consents === null) throw new Error('Missing consent section');
+    expect(within(consents).queryByRole('alert')).not.toBeInTheDocument();
+    if (choice === 'discard') {
+      await userEvent.click(screen.getByRole('button', { name: en.studioEditor.discard }));
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.discard }));
+      await waitFor(() => expect(screen.queryByTestId('editor-save-bar')).not.toBeInTheDocument());
+    } else {
+      fireEvent.change(screen.getByLabelText(en.products.titleLabel), { target: { value: 'Changed title' } });
+      server.use(http.post('/api/products/update', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 })));
+      await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+      await screen.findByText(en.studioEditor.partial({ done: 0, total: 2, section: en.products.detailsHeading }));
+    }
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(consents).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('does not make VAT a publication prerequisite or show published-product blockers: %s', async (published) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, vatRate: null, published, accessItems: published ? [] : base.accessItems }], published ? [] : initialPrices);
+    expect(screen.queryByText(en.studioEditor.vatMissing)).not.toBeInTheDocument();
+    if (published) {
+      expect(screen.queryByText(en.products.publishNeedsDelivery)).not.toBeInTheDocument();
+      expect(screen.queryByText(en.products.publishNeedsActivePrice)).not.toBeInTheDocument();
+    } else await waitFor(() => expect(screen.getByRole('button', { name: en.products.publish })).toBeEnabled());
+  });
+  it.each(['save', 'discard'])('guards access changes before publishing or leaving: %s', async (choice) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/draft-1');
+    const course = { id: 'c2', tenantId: 't1', name: 'Course B', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false, legacyId: null, createdAt: base.createdAt };
+    server.use(http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course] } })));
+    await screen.findByRole('combobox', { name: en.access.courseLabel });
+    await act(() => rendered.queryClient.invalidateQueries(actions.courses));
+    await userEvent.click(await screen.findByRole('button', { name: en.common.remove }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.access.courseLabel }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Course B' }));
+    await userEvent.click(screen.getByRole('button', { name: en.access.addFullCourse }));
+    expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
+    const requests: unknown[] = [];
+    server.use(http.post('/api/products/access-items', async ({ request }) => {
+      requests.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { product: { ...base, accessItems: [{ level: 'course', courseId: 'c2' }] } } });
+    }));
+    await userEvent.click(screen.getByRole('link', { name: en.products.allProducts }));
+    const dialog = await screen.findByRole('dialog');
+    expect(rendered.router.state.location.pathname).toBe('/panel/products/draft-1');
+    await userEvent.click(within(dialog).getByRole('button', { name: choice === 'save' ? en.studioEditor.saveAndLeave : en.studioEditor.discard }));
+    await waitFor(() => expect(rendered.router.state.location.pathname).toBe('/panel/products'));
+    expect(requests).toEqual(choice === 'save' ? [expect.objectContaining({ accessItems: [{ level: 'course', courseId: 'c2' }] })] : []);
+  });
+
+  it('hands a clean product-prefilled URL to the sales-link editor and clears both query fields on cancel', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    server.use(http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [] } })));
+    const { router } = await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, published: true, salesChannel: 'sales_links_only' }]);
+    const link = await screen.findByRole('link', { name: en.studioEditor.createSalesLink });
+    expect(link).toHaveAttribute('href', '/panel/products/sales-links?new=1&product=draft-1');
+    await userEvent.click(link);
+    const editor = await screen.findByTestId('sales-link-editor');
+    expect(within(editor).getByText('1. Draft Course')).toBeInTheDocument();
+    await userEvent.click(within(editor).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByTestId('sales-link-editor')).not.toBeInTheDocument());
+    expect(router.state.location.searchStr).toBe('');
+  });
+
+  it.each(['any', 'sales_links_only'] as const)('uses the saved %s sales channel for the next step while a channel edit is unsaved', async (salesChannel) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, published: true, salesChannel }]);
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: salesChannel === 'any' ? en.products.salesChannelSalesLinksOnly : en.products.salesChannelAny }));
+    if (salesChannel === 'sales_links_only') expect(screen.getByRole('link', { name: en.studioEditor.createSalesLink })).toHaveAttribute('href', '/panel/products/sales-links?new=1&product=draft-1');
+    else {
+      expect(screen.queryByRole('link', { name: en.studioEditor.createSalesLink })).not.toBeInTheDocument();
+      expect(screen.getByRole('group', { name: en.studioEditor.share })).toHaveTextContent(`${window.location.origin}/checkout/draft-1`);
+    }
+  });
+
+  it.each(['search', 'filter', 'page', 'delete', 'refresh'] as const)('drops hidden or removed product selections after %s changes', async (change) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    const products = [base, ...Array.from({ length: 25 }, (_, index) => ({ ...base, id: `other-${index}`, slug: `other-${index}`, title: `Other ${index}` }))];
+    const { queryClient } = await renderProductsPanel([], '/panel/products', products);
+    await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` }));
+    expect(screen.getByTestId('product-bulk-actions')).toHaveTextContent(en.studioEditor.selected({ count: 1 }));
+    if (change === 'search') await userEvent.type(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }), 'Other');
+    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: en.products.filterPublished }));
+    else if (change === 'page') await userEvent.click(screen.getByRole('button', { name: en.pagination.nextPage }));
+    else if (change === 'delete') {
+      await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
+      await waitFor(() => expect(screen.queryByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeInTheDocument());
+    } else act(() => { queryClient.setQueryData(actions.products.queryKey, { products: products.slice(1), stock: [] }); });
+    await waitFor(() => expect(screen.queryByTestId('product-bulk-actions')).not.toBeInTheDocument());
+    if (change === 'search') {
+      await userEvent.clear(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }));
+      expect(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeChecked();
+    }
+  });
   it.each(['/panel/products', '/panel/products/draft-1'])('deletes a draft after confirmation from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
+    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
     expect(screen.getByText(en.products.deleteDraftBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
@@ -301,6 +519,7 @@ describe('ProductsPanel', () => {
 
   it.each(['/panel/products', '/panel/products/draft-1'])('shows an order-reference refusal from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
+    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     server.use(http.post('/api/products/delete', () => HttpResponse.json({
       ok: false,
       error: { code: 'validation', message: 'This product has orders and cannot be deleted', details: { productDraftRefusal: 'orders' } },
@@ -311,19 +530,19 @@ describe('ProductsPanel', () => {
 
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
     expect(router.state.location.pathname).toBe(entry);
-    expect(screen.getByText('Draft Course')).toBeInTheDocument();
+    expect(screen.getAllByText('Draft Course').length).toBeGreaterThan(0);
   });
 
   it.each(['/panel/products', '/panel/products/draft-1'])('does not offer draft deletion for a published product from %s', async (entry) => {
     await renderProductsPanel([], entry, initialProducts.map((product) => ({ ...product, published: true })));
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: en.products.deleteDraft })).not.toBeInTheDocument();
   });
 
   it('lists products and publishes a draft after confirmation', async () => {
     await renderProductsPanel();
 
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
 
     const publish = screen.getByRole('button', { name: en.products.publish });
     await waitFor(() => expect(publish).toBeEnabled());
@@ -332,7 +551,7 @@ describe('ProductsPanel', () => {
     expect(screen.getByRole('group', { name: en.products.publishPublicUrl })).toHaveTextContent(
       `${window.location.origin}/checkout/draft-1`,
     );
-    expect(screen.getByText(/25\.00/u)).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByText(/25\.00/u)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.products.publishConfirm }));
 
     await waitFor(() => {
@@ -495,6 +714,24 @@ describe('ProductsPanel', () => {
     expect(screen.getByRole('combobox', { name: en.products.intervalLabel })).toBeInTheDocument();
   });
 
+  it('lists a price row per currency with currency hints and warns only about a duplicate active currency', async () => {
+    const pln: ProductPrice = { id: 'price-pln', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    const eur: ProductPrice = { ...pln, id: 'price-eur', amountCents: 600, currency: 'EUR' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [pln, eur]);
+    const section = await screen.findByTestId('prices-section');
+    expect(await within(section).findAllByTestId('price-row')).toHaveLength(2);
+    expect(within(section).getByText(en.products.multiCurrencyPricesDescription)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.invoiceCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.deliveryFeeCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).queryByText(en.products.duplicateCurrencyPriceWarning)).not.toBeInTheDocument();
+  });
+
+  it('warns when two active one-time prices share a currency', async () => {
+    const eur: ProductPrice = { id: 'price-eur', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 600, currency: 'EUR', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [eur, { ...eur, id: 'price-eur-2', amountCents: 700 }, { ...eur, id: 'price-eur-old', active: false }]);
+    expect(await screen.findByText(en.products.duplicateCurrencyPriceWarning)).toBeInTheDocument();
+  });
+
   it('uploads an asset directly from a digital-download product editor', async () => {
     const baseProduct = initialProducts[0];
     if (baseProduct === undefined) throw new Error('Expected the base product fixture');
@@ -513,7 +750,7 @@ describe('ProductsPanel', () => {
     await waitFor(() => expect(rendered.directUploadCalled()).toBe(true));
     expect(await screen.findByText('workbook.pdf')).toBeInTheDocument();
     expect(screen.getByText(en.products.downloadStatusReady)).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: en.access.heading, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: en.studioEditor.gives, level: 2 })).toBeInTheDocument();
   });
 
   it('confirms before deleting a digital download asset', async () => {
@@ -721,7 +958,7 @@ describe('ProductsPanel', () => {
     expect(screen.getByLabelText(en.products.slugLabel)).toHaveAccessibleDescription(
       en.products.slugImmutableHint,
     );
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updatedProduct()).toMatchObject({
@@ -742,10 +979,59 @@ describe('ProductsPanel', () => {
     expect(channel).toHaveAccessibleDescription(en.products.salesChannelHelper);
     await user.click(channel);
     await user.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updatedProduct()).toMatchObject({ visibility: 'listed', salesChannel: 'sales_links_only' });
+  });
+
+  it('clears saved channel and visibility drafts before a later title-only save', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    const rendered = await renderProductsPanel([], '/panel/products/draft-1');
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.unlisted }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await screen.findByText(en.products.detailsSaved);
+    rendered.changeEditedProductElsewhere({ ...base, salesChannel: 'any', visibility: 'listed' });
+    expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelAny);
+    expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.listed);
+    await userEvent.type(screen.getByLabelText(en.products.titleLabel), ' revised');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
+    expect(rendered.updateInputs[1]).not.toHaveProperty('salesChannel');
+    expect(rendered.updateInputs[1]).not.toHaveProperty('visibility');
+  });
+
+  it('retains channel and visibility edits made while the preceding save is pending', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing fixture');
+    await renderProductsPanel([], '/panel/products/draft-1');
+    let release: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    let received = false;
+    server.use(http.post('/api/products/update', async () => {
+      received = true;
+      await response;
+      return HttpResponse.json({ ok: true, data: { product: { ...base, visibility: 'unlisted', salesChannel: 'sales_links_only' } } });
+    }));
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelSalesLinksOnly }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.unlisted }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(received).toBe(true));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.salesChannelAny }));
+    await userEvent.click(screen.getByRole('combobox', { name: en.products.visibilityLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.products.listed }));
+    release();
+    await screen.findByText(en.products.detailsSaved);
+    expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelAny);
+    expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.listed);
+    expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled();
   });
 
   it('saves a title edit without writing back a sales channel or visibility changed elsewhere after the editor opened', async () => {
@@ -758,9 +1044,10 @@ describe('ProductsPanel', () => {
     rendered.changeEditedProductElsewhere({ ...baseProduct, salesChannel: 'sales_links_only', visibility: 'unlisted' });
     expect(screen.getByRole('combobox', { name: en.products.salesChannelLabel })).toHaveTextContent(en.products.salesChannelSalesLinksOnly);
     expect(screen.getByRole('combobox', { name: en.products.visibilityLabel })).toHaveTextContent(en.products.unlisted);
+    expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument();
     await user.clear(title);
     await user.type(title, 'Renamed course');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.objectContaining({ title: 'Renamed course' })]);
@@ -777,7 +1064,8 @@ describe('ProductsPanel', () => {
 
     await screen.findByRole('combobox', { name: en.products.visibilityLabel });
     expect(screen.queryByRole('combobox', { name: en.products.salesChannelLabel })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.not.objectContaining({ salesChannel: expect.anything() })]);
@@ -804,7 +1092,7 @@ describe('ProductsPanel', () => {
     await user.click(within(screen.getByTestId('product-compliance')).getByRole('button'));
     await user.click(await screen.findByLabelText(en.productSafety.manufacturerName));
     await user.paste('Example Workshop');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.productSafety.incomplete);
     expect(bodies).toEqual([]);
     await user.click(screen.getByLabelText(en.productSafety.manufacturerAddress));
@@ -815,7 +1103,7 @@ describe('ProductsPanel', () => {
     await user.paste('STAND-1');
     await user.click(screen.getByLabelText(en.productSafety.safetyWarnings));
     await user.paste('Keep away from open flame.');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({
       id: 'draft-1',
@@ -858,14 +1146,14 @@ describe('ProductsPanel', () => {
     await user.click(outside);
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonName));
     await user.paste('Example EU Representative');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
     expect(bodies).toEqual([]);
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonAddress));
     await user.paste('Example Street 1, Warsaw');
     await user.click(screen.getByLabelText(en.productSafety.responsiblePersonEmail));
     await user.paste('eu-rep@example.com');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({
       compliance: expect.objectContaining({
@@ -937,7 +1225,7 @@ describe('ProductsPanel', () => {
         await user.click(field);
         await user.paste(text);
       }
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
       expect(alert).not.toHaveTextContent(en.productSafety.incomplete);
@@ -953,7 +1241,7 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const bodies = await renderLamp({ ...manufacturer, modelIdentifier: '' });
       await user.click(await screen.findByRole('switch', { name: en.productSafety.manufacturerOutsideEu }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent(en.productSafety.incomplete);
       expect(alert).toHaveTextContent(en.productSafety.responsiblePersonIncomplete);
@@ -976,7 +1264,7 @@ describe('ProductsPanel', () => {
       for (const label of [en.productSafety.manufacturerName, en.productSafety.manufacturerAddress, en.productSafety.manufacturerEmail, en.productSafety.modelIdentifier, en.productSafety.safetyWarnings]) {
         await user.clear(screen.getByLabelText(label));
       }
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(within(screen.getByTestId('product-compliance')).queryByRole('alert')).not.toBeInTheDocument();
       expect(bodies).toEqual([expect.objectContaining({ compliance: null })]);
@@ -997,7 +1285,7 @@ describe('ProductsPanel', () => {
     }));
     await userEvent.click(await screen.findByRole('combobox', { name: en.shipx.parcelTemplateLabel }));
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
-    await userEvent.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(bodies).toEqual([expect.objectContaining({ id: 'draft-1', deliveryMethod: 'shipping', parcelTemplate: 'large' })]);
   });
@@ -1028,7 +1316,7 @@ describe('ProductsPanel', () => {
     await user.click(await screen.findByRole('switch', { name: en.personalization.enable }));
     await user.click(screen.getByLabelText(en.personalization.label));
     await user.paste('Add an engraving');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.personalization.incomplete);
     expect(rendered.updateInputs).toEqual([]);
     await user.click(screen.getByLabelText(en.personalization.inputLabel));
@@ -1040,7 +1328,7 @@ describe('ProductsPanel', () => {
     await user.click(screen.getByRole('switch', { name: en.personalization.requireCondition }));
     await user.click(screen.getByLabelText(en.personalization.condition));
     await user.paste('I understand a personalised item is made to my order.');
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.objectContaining({
       id: 'draft-1',
@@ -1060,14 +1348,16 @@ describe('ProductsPanel', () => {
     if (baseProduct === undefined) throw new Error('Expected the base product fixture');
     const personalised: Product = { ...baseProduct, personalization: { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 200, condition: null } };
     const rendered = await renderProductsPanel([], '/panel/products/draft-1', [personalised]);
-    await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+    await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toEqual([expect.not.objectContaining({ personalization: expect.anything() })]);
     await user.click(screen.getByRole('switch', { name: en.personalization.enable }));
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
     expect(rendered.updateInputs[1]).toMatchObject({ personalization: null });
-    await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+    await user.type(screen.getByLabelText(en.products.titleLabel), ' again');
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(rendered.updateInputs).toHaveLength(3));
     expect(rendered.updateInputs[2]).not.toHaveProperty('personalization');
   });
@@ -1081,7 +1371,8 @@ describe('ProductsPanel', () => {
       images: [{ url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000001.webp', alt: 'Front view' }],
     };
     const rendered = await renderProductsPanel([], '/panel/products/draft-1', [withGallery]);
-    await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+    await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toHaveLength(1);
     expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1137,9 +1428,9 @@ describe('ProductsPanel', () => {
 
       await waitFor(() => expect(galleryItems()).toHaveLength(1));
       expect(screen.getByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 1, max: 12 }));
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
       await user.type(screen.getByLabelText(en.productGalleryField.altFor({ position: 1 })), '  Front view  ');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(1);
@@ -1155,7 +1446,7 @@ describe('ProductsPanel', () => {
       await user.click(moveLater);
       expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 2 }))).toHaveValue('First');
       expect(screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) })).toHaveFocus();
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
 
       await user.keyboard('{Enter}');
       expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 3 }))).toHaveValue('First');
@@ -1164,12 +1455,12 @@ describe('ProductsPanel', () => {
       await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       expect(galleryItems()).toHaveLength(2);
       expect(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) })).toHaveFocus();
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
 
       const alt = screen.getByLabelText(en.productGalleryField.altFor({ position: 1 }));
       await user.clear(alt);
       await user.type(alt, 'Third, moved up');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({
@@ -1183,7 +1474,8 @@ describe('ProductsPanel', () => {
 
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1200,7 +1492,7 @@ describe('ProductsPanel', () => {
       await waitFor(() => expect(galleryItems()).toHaveLength(3));
       expect(galleryAlt(3)).toHaveValue('Added elsewhere');
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ title: 'Draft Course updated' });
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1213,13 +1505,13 @@ describe('ProductsPanel', () => {
       server.use(http.post('/api/products/update', async () => { await update.hold; }, { once: true }));
 
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
       update.release();
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(galleryAlt(1)).toHaveValue('First');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('b', 'Second'), galleryImage('a', 'First')] });
       expect(rendered.updateInputs[1]).toMatchObject({ images: [galleryImage('a', 'First'), galleryImage('b', 'Second')] });
@@ -1229,14 +1521,14 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a')]);
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Saved alt');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
 
       rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('b', 'Changed outside the editor')]));
       expect(galleryAlt(1)).toHaveValue('Changed outside the editor');
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
     });
@@ -1253,7 +1545,7 @@ describe('ProductsPanel', () => {
 
       await user.clear(alt);
       await user.type(alt, 'Saved alt');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
       expect(rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalUpdatedAt);
@@ -1261,7 +1553,7 @@ describe('ProductsPanel', () => {
       expect(galleryAlt(1)).toHaveValue('Original alt');
 
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
@@ -1277,10 +1569,11 @@ describe('ProductsPanel', () => {
       await user.type(alt, 'Unsaved alt');
 
       act(() => { rendered.router.history.push('/panel/products/queried/draft-2'); });
-
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.discard }));
       expect(await screen.findByDisplayValue('Second alt')).toBeInTheDocument();
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
       expect(screen.queryByDisplayValue('Unsaved alt')).not.toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ id: 'draft-2' });
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1294,14 +1587,14 @@ describe('ProductsPanel', () => {
       await user.type(alt, '  Saved alt  ');
       onlineManager.setOnline(false);
       try {
-        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
         expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
         expect(rendered.queryClient.getQueryState(actions.products.queryKey)?.fetchStatus).toBe('paused');
         expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
         expect(galleryAlt(1)).toHaveValue('Saved alt');
 
         await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
-        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
         expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
         expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
         expect(rendered.updateInputs[1]).not.toHaveProperty('images');
@@ -1327,8 +1620,8 @@ describe('ProductsPanel', () => {
       }));
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), ' saved');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
-      expect(await screen.findByRole('button', { name: en.products.savingDetails })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
+      expect(await screen.findByRole('button', { name: en.common.loading })).toBeDisabled();
       await user.type(galleryAlt(1), ' then edited');
       release();
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
@@ -1340,7 +1633,7 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a', 'First')]);
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), '  ');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
@@ -1464,8 +1757,8 @@ describe('ProductsPanel', () => {
       await waitFor(() => expect(galleryItems()).toHaveLength(3));
       expect(galleryAlt(1)).toHaveValue('New image');
       expect(galleryAlt(2)).toHaveValue('Another image');
-      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 3, max: 12 }));
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(within(screen.getByTestId('product-gallery')).getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 3, max: 12 }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [...latest, uploaded] });
     });
@@ -1487,7 +1780,8 @@ describe('ProductsPanel', () => {
         reason === 'duplicate' ? en.productGalleryField.duplicate : en.productGalleryField.full({ max: 12 }),
       );
       expect(galleryItems()).toHaveLength(latest.length);
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
     });
@@ -1529,10 +1823,11 @@ describe('ProductsPanel', () => {
       await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
 
       expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeDisabled();
+      expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeDisabled();
+      expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
       release();
       await waitFor(() => expect(galleryItems()).toHaveLength(1));
-      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeEnabled();
+      expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled();
     });
 
     it('locks add, move and remove controls until an upload finishes', async () => {
@@ -1573,7 +1868,7 @@ describe('ProductsPanel', () => {
       await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
       expect(screen.getByTestId('product-gallery-empty')).toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(1);
@@ -1587,7 +1882,8 @@ describe('ProductsPanel', () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([...images]);
 
-      await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+      await user.type(await screen.findByLabelText(en.products.titleLabel), ' updated');
+    await user.click(await screen.findByRole('button', { name: en.studioEditor.save }));
 
       expect(screen.getByTestId('product-gallery-error')).toHaveTextContent(message);
       expect(rendered.updateInputs).toHaveLength(0);
@@ -1598,7 +1894,7 @@ describe('ProductsPanel', () => {
       const rendered = await renderWithGallery([{ url: 'not a url', alt: '' }]);
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(within(screen.getByTestId('product-gallery')).getByText(en.productGalleryField.invalidUrlAt({ position: 1 }))).toBeInTheDocument();
       expect(rendered.updateInputs).toHaveLength(0);
@@ -1613,7 +1909,7 @@ describe('ProductsPanel', () => {
       }, { status: 400 })));
 
       await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
       expect(await within(screen.getByTestId('product-gallery')).findByText(en.productGalleryField.serverInvalid)).toBeInTheDocument();
     });
@@ -1632,7 +1928,8 @@ describe('ProductsPanel', () => {
     if (product === undefined) throw new Error('Expected the base product fixture');
     await renderProductsPanel([], '/panel/products', [{ ...product, published: true }]);
 
-    await userEvent.click(await screen.findByRole('button', { name: en.products.unpublish }));
+    await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.products.unpublish }));
     expect(await screen.findByText(en.products.unpublishConfirmBody)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.products.unpublishConfirm }));
 
@@ -1652,7 +1949,7 @@ describe('ProductsPanel', () => {
       },
     ]);
 
-    expect(await screen.findByText('Draft Course')).toBeInTheDocument();
+    expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
     expect(await screen.findByText(en.products.accessIssuesChip)).toBeInTheDocument();
     expect(screen.getByText(`${en.products.missingCoursesLabel}: ghost-course`)).toBeInTheDocument();
     expect(screen.getByText(`${en.products.missingLessonsLabel}: ghost-lesson`)).toBeInTheDocument();
@@ -1741,4 +2038,106 @@ it('reuses the upload control with replacement details and hides earlier version
   await user.upload(screen.getByLabelText(en.products.downloadFileInput), new File(['content'], 'corrected.pdf', { type: 'application/pdf' }));
   await waitFor(() => expect(completeBody).toEqual({ replacesAssetId: 'asset-2', versionNote: 'Corrected diagram' }));
   expect(beginBody).toMatchObject({ replacesAssetId: 'asset-2', fileName: 'corrected.pdf' });
+});
+
+it('stops the old publish queue after leaving and returning to the list', async () => {
+  const base = initialProducts[0];
+  if (base === undefined) throw new Error('Missing fixture');
+  let products = ['first', 'second'].map((id) => ({ ...base, id, title: id, slug: id }));
+  const rendered = await renderProductsPanel([], '/panel/products', products);
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const calls: string[] = [];
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products, stock: [] } })),
+    http.post('/api/products/publish', async ({ request }) => {
+      const input = updateProductInputSchema.parse(await request.json());
+      calls.push(input.id);
+      await held;
+      products = products.map((product) => product.id === input.id ? { ...product, published: true } : product);
+      return HttpResponse.json({ ok: true, data: { product: products.find((product) => product.id === input.id) } });
+    }),
+  );
+  for (const id of ['first', 'second']) await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: ${id}` }));
+  await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await waitFor(() => expect(calls).toEqual(['first']));
+  const manage = (await screen.findAllByRole('link', { name: en.products.manage }))[0];
+  if (manage === undefined) throw new Error('Missing product link');
+  await userEvent.click(manage);
+  await userEvent.click(await screen.findByRole('link', { name: en.products.allProducts }));
+  await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: second` });
+  release();
+  await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+  expect(calls).toEqual(['first']);
+  await waitFor(() => expect(screen.getAllByTestId('product-row')[0]).toHaveTextContent(en.products.published));
+});
+
+it('publishes selected products sequentially, stops on the first failure and retries only the remaining selection', async () => {
+  const base = initialProducts[0];
+  if (base === undefined) throw new Error('Missing fixture');
+  let products = ['first', 'second', 'third'].map((id) => ({ ...base, id, title: id, slug: id }));
+  await renderProductsPanel([], '/panel/products', products);
+  const calls: string[] = [];
+  let fail = true;
+  let activeRequests = 0;
+  let maximumRequests = 0;
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products, stock: [] } })),
+    http.post('/api/products/publish', async ({ request }) => {
+      const input = updateProductInputSchema.parse(await request.json());
+      calls.push(input.id); activeRequests += 1; maximumRequests = Math.max(maximumRequests, activeRequests);
+      await Promise.resolve();
+      activeRequests -= 1;
+      if (input.id === 'second' && fail) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Publication failed' } }, { status: 500 });
+      products = products.map((product) => product.id === input.id ? { ...product, published: true } : product);
+      return HttpResponse.json({ ok: true, data: { product: products.find((product) => product.id === input.id) } });
+    }),
+  );
+  for (const id of ['first', 'second', 'third']) await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: ${id}` }));
+  await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await screen.findByText(`second: ${en.errors.messageInternal}`);
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(calls).toEqual(['first', 'second']);
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: first` })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: second` })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: `${en.studioEditor.select}: third` })).toBeChecked();
+  fail = false;
+  const retry = within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await userEvent.click(retry);
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
+  await waitFor(() => expect(screen.queryByTestId('product-bulk-actions')).not.toBeInTheDocument());
+  expect(calls).toEqual(['first', 'second', 'second', 'third']);
+  expect(maximumRequests).toBe(1);
+});
+
+it('keeps only checkout consents dirty after a partial product save and never resends successful details', async () => {
+  const rendered = await renderProductsPanel([], '/panel/products/draft-1', initialProducts, initialPrices, [], [], [], [{
+    id: 'newsletter', tenantId: 't1', key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+    documentRef: { mode: 'url', url: 'https://example.test/privacy' }, status: 'active', createdAt: '2026-07-12T10:00:00.000Z', updatedAt: '2026-07-12T10:00:00.000Z',
+  }]);
+  let consentSaves = 0;
+  server.use(http.post('/api/products/access-items', () => {
+    consentSaves += 1;
+    if (consentSaves === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Consent save failed' } }, { status: 500 });
+    const product = rendered.updatedProduct();
+    return HttpResponse.json({ ok: true, data: { product: { ...product, checkoutConsentDefinitionIds: ['newsletter'] } } });
+  }));
+  await userEvent.type(await screen.findByLabelText(en.products.titleLabel), ' revised');
+  const consents = await screen.findByRole('combobox', { name: en.products.checkoutConsentsLabel });
+  await waitFor(() => expect(consents).not.toHaveAttribute('aria-disabled', 'true'));
+  await userEvent.click(consents);
+  await userEvent.click(await screen.findByRole('option', { name: 'newsletter' }));
+  await userEvent.keyboard('{Escape}');
+  expect(screen.getByRole('button', { name: en.products.publish })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+  await screen.findByText(en.studioEditor.partial({ done: 1, total: 2, section: en.products.checkoutConsentsHeading }));
+  expect(rendered.updateInputs).toHaveLength(1);
+  expect(consentSaves).toBe(1);
+  await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
+  expect(rendered.updateInputs).toHaveLength(1);
+  expect(consentSaves).toBe(2);
 });

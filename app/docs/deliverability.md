@@ -83,6 +83,87 @@ Transactional sends pick the first configured transport in the order tenant SES,
 Resend, platform pool. The panel tests each transport with the same diagnostic and delivers a test
 message to the signed-in creator's address.
 
+Transport selection reads the `email_transport` source, all nine credential keys and
+workspace sender settings in one database statement. Without a source row it reads
+only workspace credentials, preserving local readiness and secret-listing behaviour.
+An organization source reads only that organization's credentials, including its SES
+access key, secret key and region: missing or unreadable values never fall back to
+dormant workspace rows, and a suspended organization yields no credentials at all. An
+organization source with no usable transport fails with `integration_not_configured`,
+never using the ordinary platform pool. Forced platform authentication mail and smoke
+sinks retain their priority. The masked secret list remains a private workspace
+inventory, not shared credentials.
+
+### Organization e-mail source
+
+`email_transport` inheritance currently activates organization AWS SES only;
+shared organization SMTP and Resend activation remains disabled pending its own
+rollout and is withheld whenever a workspace inherits `email_transport`. An
+organization owner with a verified e-mail address switches a linked workspace
+with `org workspace email-source set`, and a direct workspace owner takes it
+back with `tenant email-source set` (see
+[CLI](cli.md#e-mail-source-of-a-linked-workspace)). Each switch writes a
+`config_source.changed` audit event, with group `email_transport`, to both the
+organization and the workspace log, and is refused with
+`email_delivery_in_progress` while a marketing campaign is running or a
+marketing outbox row is pending, dispatching or retrying.
+
+The sender stays per workspace. Each workspace keeps its own `fromName`
+(trimmed, 1 to 120 characters, no CR/LF, control characters, `<`, `>` or `@`),
+`fromAddress`, reply-to address and SES identity in its sender settings, and a
+switch to the organization is refused until the sender settings are valid and
+the organization has complete AWS SES credentials (`ses.accessKeyId`,
+`ses.secretAccessKey`, `ses.region`) this workspace can use. Inherited SES
+enforces four checks on every switch, sender write and runtime read, so a
+workspace cannot send as a sender it does not own through the shared AWS
+account:
+
+- the sender address must be the SES identity itself (an e-mail identity) or lie in
+  the identity domain or one of its subdomains;
+- both the SES identity domain and the sender address domain must match or be a
+  subdomain of a verified custom domain owned by this workspace in
+  `tenant_domains`;
+- neither the SES identity nor the sender address domain may overlap the claimed
+  SES identity or sender address domain of any sibling workspace in the same
+  organization that inherits `email_transport` (whether already verified or
+  still pending);
+- the SES path sends only after the identity is verified, with DKIM, through the
+  credentials in force.
+
+When a check fails or the organization is suspended, the organization SES
+credentials are reported as unusable for that workspace (`ses_not_configured`),
+organization SMTP and Resend stay disabled, and transactional mail fails closed
+without falling back to dormant workspace credentials or the platform pool.
+Workspace sources keep the earlier transport-selection behaviour; in every
+workspace, marketing outbox dispatch compares each queued row's enqueued sender
+address (`payload.from.address`) against the workspace's current SES
+`fromAddress` (ignoring case and surrounding whitespace) and marks drifted rows
+`failed` (`Sender address changed after enqueue`) rather than sending them.
+
+SES state that belongs to an AWS account (identity verification, configuration set,
+notification topic and subscription, webhook verification, sending quota, sandbox
+state, tracking and broadcasts) is reset on every switch in the same transaction that
+changes the source. The platform then re-checks the identity with the new credentials,
+so a sender already verified in the organization account keeps transactional sending,
+and SES onboarding recreates the per-workspace configuration set and topic, whose
+names are derived from the workspace id and never shared. While a workspace inherits
+the transport, changing protected sender or resource fields (`fromAddress`,
+`identity`, `configurationSet`, `snsTopicArn`) and running AWS control-plane
+mutating or simulator operations require `organization:config-source:write`
+through `authorizeOrganization` (active organization, verified organization
+owner, no impersonation, no machine key). Every production write that persists
+inherited sender or verification state guards the update in the transaction with
+the CAS SES state fingerprint (`upsertIfSesStateMatches`), and protected-field
+updates in `POST /api/marketing/ses-settings` also re-check active organization
+status and organization ownership under the organization-then-workspace row lock.
+Sender settings accept only
+workspace-owned resource names, the SES identity list shows only identities
+overlapping the workspace's own, stored provider check and repair errors are
+sanitized before persistence, deleting any organization `ses.*` secret is refused
+while a linked workspace inherits `email_transport`, and rotating an organization
+SES secret clears inherited verification until the scheduled or manual re-check
+completes.
+
 ## Marketing message bodies and replies
 
 Campaigns have an optional plaintext editor field (`bodyText`). Leaving it unset generates text

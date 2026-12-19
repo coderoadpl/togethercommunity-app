@@ -2916,6 +2916,7 @@ export interface TenantSesVerificationExpectation {
   fromAddress: string | null;
   configurationSet?: string | null;
   snsTopicArn?: string | null;
+  requireOrganizationOwnerUserId?: string;
 }
 
 export interface TenantSesSettingsRepository {

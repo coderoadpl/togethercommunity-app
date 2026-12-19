@@ -72,6 +72,7 @@ import {
   marketingIdempotencyKeys,
   marketingThrottleBuckets,
   members,
+  organizationMembers,
   organizations,
   organizationSecrets,
   productGrants,
@@ -846,9 +847,28 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
     return parseSesSettings(row);
   },
   upsertIfSesStateMatches: async (tenantId, settings, expected) => db.transaction(async (tx) => {
-    const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
-      .where(eq(tenants.id, tenantId)).for('no key update');
-    if (tenant === undefined) return null;
+    if (expected.requireOrganizationOwnerUserId !== undefined) {
+      const [tenantLink] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)
+        .where(eq(tenants.id, tenantId)).limit(1);
+      if (tenantLink?.organizationId == null) return null;
+      const [organization] = await tx.select({ id: organizations.id, status: organizations.status }).from(organizations)
+        .where(eq(organizations.id, tenantLink.organizationId)).for('no key update');
+      if (organization === undefined || organization.status !== 'active') return null;
+      const [tenant] = await tx.select({ id: tenants.id, organizationId: tenants.organizationId }).from(tenants)
+        .where(eq(tenants.id, tenantId)).for('no key update');
+      if (tenant === undefined || tenant.organizationId !== organization.id) return null;
+      const [ownerMember] = await tx.select({ role: organizationMembers.role }).from(organizationMembers)
+        .where(and(
+          eq(organizationMembers.organizationId, organization.id),
+          eq(organizationMembers.userId, expected.requireOrganizationOwnerUserId),
+          eq(organizationMembers.role, 'owner'),
+        )).limit(1);
+      if (ownerMember === undefined) return null;
+    } else {
+      const [tenant] = await tx.select({ id: tenants.id }).from(tenants)
+        .where(eq(tenants.id, tenantId)).for('no key update');
+      if (tenant === undefined) return null;
+    }
     const [locked] = await tx.select({
       fromAddress: tenantSesSettings.fromAddress,
       identity: tenantSesSettings.identity,

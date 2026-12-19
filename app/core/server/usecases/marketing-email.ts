@@ -1188,6 +1188,8 @@ export const sendMarketingMessages = async (
           sesStateFingerprint: bundle.sesStateFingerprint,
           identity: settings.identity,
           fromAddress: settings.fromAddress,
+          configurationSet: latest.settings.configurationSet,
+          snsTopicArn: latest.settings.snsTopicArn,
         });
         if (saved === null) {
           return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));

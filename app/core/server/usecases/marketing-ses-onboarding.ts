@@ -123,6 +123,8 @@ const storeVerified = async (
       sesStateFingerprint: before.sesStateFingerprint,
       identity: before.settings?.identity ?? fallbackSettings.identity,
       fromAddress: before.settings?.fromAddress ?? fallbackSettings.fromAddress,
+      configurationSet: base.configurationSet,
+      snsTopicArn: base.snsTopicArn,
     });
     return saved === null
       ? { stored: false, latest: await deps.settings.findByTenant(tenantId) }

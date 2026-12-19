@@ -279,8 +279,13 @@ describe('workspace e-mail source repository', () => {
     const scheduled = await campaignRepo.findById(h.tenantId, `${h.tenantId}-camp-race`);
     if (scheduled === null) throw new Error('Expected scheduled campaign');
 
-    const lockAcquired = Promise.withResolvers<void>();
-    const lockReleased = Promise.withResolvers<void>();
+    const createDeferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((res) => { resolve = res; });
+      return { promise, resolve };
+    };
+    const lockAcquired = createDeferred();
+    const lockReleased = createDeferred();
     const holdLock = database.db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, h.tenantId)).for('no key update');
       lockAcquired.resolve();
@@ -301,8 +306,8 @@ describe('workspace e-mail source repository', () => {
 
     await database.db.update(campaigns).set({ status: 'finished' }).where(eq(campaigns.id, `${h.tenantId}-camp-race`));
     const delivery = createMarketingDeliveryTransaction(database.db, crypto);
-    const deliveryLockAcquired = Promise.withResolvers<void>();
-    const deliveryLockReleased = Promise.withResolvers<void>();
+    const deliveryLockAcquired = createDeferred();
+    const deliveryLockReleased = createDeferred();
     const holdDeliveryLock = database.db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, h.tenantId)).for('no key update');
       deliveryLockAcquired.resolve();

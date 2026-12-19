@@ -426,12 +426,12 @@ export const updateTenantSesMarketingSettings = async (
     deps.snsDeliveries.findByTenant(tenantId.value),
   ]);
   const current = bundle.settings;
+  const organizationProtectedChanged = bundle.source === 'organization' && (current === null
+    || current.fromAddress.trim().toLowerCase() !== input.fromAddress.trim().toLowerCase()
+    || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase()
+    || current.configurationSet !== input.configurationSet
+    || current.snsTopicArn !== input.snsTopicArn);
   if (bundle.source === 'organization') {
-    const organizationProtectedChanged = current === null
-      || current.fromAddress.trim().toLowerCase() !== input.fromAddress.trim().toLowerCase()
-      || current.identity.trim().toLowerCase() !== input.identity.trim().toLowerCase()
-      || current.configurationSet !== input.configurationSet
-      || current.snsTopicArn !== input.snsTopicArn;
     if (organizationProtectedChanged) {
       const access = deps.organizationSenderAccess;
       if (access === undefined || ctx.machineActor !== undefined) {
@@ -503,6 +503,7 @@ export const updateTenantSesMarketingSettings = async (
         configurationSet: current.configurationSet,
         snsTopicArn: current.snsTopicArn,
       }),
+      ...(organizationProtectedChanged ? { requireOrganizationOwnerUserId: ctx.identity.userId } : {}),
     })
     : await deps.settings.upsert(tenantId.value, settings);
   if (persisted === null) {

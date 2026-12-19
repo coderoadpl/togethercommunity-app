@@ -337,7 +337,7 @@ describe('order shipping from collected details', () => {
 
   it('keeps the collected state of a foreign address in the stored city', () => {
     const foreign = { ...snapshot, carrier: 'other' as const, pickupPoint: null, allowedCountries: ['US', 'PL'] };
-    const city = (details: typeof collected) => {
+    const city = (details: Parameters<typeof orderShippingFrom>[1]) => {
       const result = orderShippingFrom(foreign, details);
       if (!result.ok) throw new Error('Expected collected shipping to be accepted');
       return result.value.address.city;

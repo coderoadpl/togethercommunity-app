@@ -79,11 +79,17 @@ const isFurgonetkaPath = (path: string): boolean =>
   || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path, API_ROUTES.organizationFurgonetkaSettings.path]
     .some((base) => routePathMatches(base, path) || routePathMatches(`${base}/*`, path));
 
+const sensitiveCarrier = (path: string): 'ShipX' | 'Furgonetka' | null => {
+  if (path.startsWith(SHIPX_WEBHOOK_PREFIX) || path === API_ROUTES.shipxWebhook.path) return 'ShipX';
+  return isFurgonetkaPath(path) ? 'Furgonetka' : null;
+};
+
 export const buildApp = (deps: AppDeps) => {
   const app = new Hono<AppVars>();
 
   app.use('*', async (c, next) => {
-    if (isFurgonetkaPath(c.req.path)) c.header('cache-control', 'private, no-store');
+    const privateResponse = sensitiveCarrier(c.req.path) !== null;
+    if (privateResponse) c.header('cache-control', 'private, no-store');
     if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path
       || routePathMatches(API_ROUTES.organizationFurgonetkaOAuthCallback.path, c.req.path)) c.set('noReferrer', true);
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
@@ -106,7 +112,7 @@ export const buildApp = (deps: AppDeps) => {
       },
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
-    if (isFurgonetkaPath(c.req.path)) c.res.headers.set('cache-control', 'private, no-store');
+    if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');
@@ -167,7 +173,8 @@ export const buildApp = (deps: AppDeps) => {
   app.use('*', impersonationGuard(deps));
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
-    recordException(isFurgonetkaPath(c.req.path) ? new Error('Furgonetka request failed') : error);
+    const carrier = sensitiveCarrier(c.req.path);
+    recordException(carrier === null ? error : new Error(`${carrier} request failed`));
     return respond(err(internal()));
   });
 

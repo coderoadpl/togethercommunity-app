@@ -17,7 +17,6 @@ import {
   SHIPX_OPERATION_LEASE_MS,
   SHIPX_POLL_ATTEMPTS,
   SHIPX_POLL_INTERVAL_MS,
-  SHIPX_LEGACY_WEBHOOK_SECRET_KEY,
   SHIPX_SLOT_SECRET_KEYS,
   SHIPX_WEBHOOK_SECRET_KEYS,
   SHIPX_STATUS_CANCELED,
@@ -203,8 +202,7 @@ const webhookSecretOf = (
   environment: ShipxEnvironment,
   deps: Pick<ShipxConfigDeps, 'secretCrypto'>,
 ): Result<string | null, AppError> => {
-  const row = config.secrets[SHIPX_WEBHOOK_SECRET_KEYS[environment]]
-    ?? (config.legacyEnvironment === environment ? config.secrets[SHIPX_LEGACY_WEBHOOK_SECRET_KEY] : undefined);
+  const row = config.secrets[SHIPX_WEBHOOK_SECRET_KEYS[environment]];
   if (row === undefined) return ok(null);
   const decrypted = deps.secretCrypto.decrypt(row);
   return decrypted.ok ? decrypted : err(appError('integration_not_configured', 'The InPost ShipX webhook signing secret could not be read'));

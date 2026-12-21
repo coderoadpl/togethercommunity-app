@@ -77,11 +77,8 @@ export const SHIPX_WEBHOOK_SECRET_KEYS: Readonly<Record<ShipxEnvironment, Tenant
   production: 'shipx.production.webhookSecret',
 };
 
-export const SHIPX_LEGACY_WEBHOOK_SECRET_KEY: TenantSecretKey = 'shipx.webhookSecret';
-
 export const SHIPX_ORGANIZATION_KEYS = [
   ...SHIPX_SLOT_KEYS,
-  SHIPX_LEGACY_WEBHOOK_SECRET_KEY,
   ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
 ] as const satisfies readonly TenantSecretKey[];
 
@@ -89,7 +86,6 @@ export const SHIPX_WORKSPACE_CREDENTIAL_KEYS = [
   ...SHIPX_SLOT_KEYS,
   SHIPX_LEGACY_SECRET_KEYS.organizationId,
   SHIPX_LEGACY_SECRET_KEYS.token,
-  SHIPX_LEGACY_WEBHOOK_SECRET_KEY,
   ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
 ] as const satisfies readonly TenantSecretKey[];
 

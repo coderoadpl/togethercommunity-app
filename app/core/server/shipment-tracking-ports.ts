@@ -1,7 +1,9 @@
 import type { ShipmentTrackingEvent } from '#core/domain/index.js';
 
-export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id' | 'shipped' | 'emailQueued'> & {
+export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id' | 'shipped' | 'emailQueued' | 'details'> & {
   id?: string;
+  providerEventId: string;
+  details: Record<string, string | number | boolean | null>;
   tenantId: string;
   orderId: string;
   environment: 'sandbox' | 'production';

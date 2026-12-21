@@ -55,6 +55,20 @@ describe('shipment tracking storage', () => {
     await expect(repository.record({ ...event('workspace', 'order-sandbox', 'event-concurrent', now), environment: 'sandbox' })).resolves.toBe(true);
   });
 
+  it.each(['inpost_shipx', 'furgonetka'] as const)('keeps %s observation keys out of staff history', async (provider) => {
+    const repository = createShipmentTrackingRepository(database.db);
+    const orderId = `private-key-${provider}`;
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const key = JSON.stringify([provider, accountId, 'shipment-1', 'transit', now]);
+    const input = { ...event('workspace', orderId, key, now), provider };
+    expect(await repository.record(input)).toBe(true);
+    expect(await repository.record(input)).toBe(false);
+    const history = await repository.list('workspace', orderId);
+    expect(history).toMatchObject([{ provider, trackingNumber: 'TRACK-1' }]);
+    expect(history[0]).not.toHaveProperty('providerEventId');
+    expect(JSON.stringify(history)).not.toContain(accountId);
+  });
+
   it('reads each tenant history chronologically and keeps tenant-scoped shipment lookup', async () => {
     const repository = createShipmentTrackingRepository(database.db);
     await repository.record(event('workspace', 'order-history', 'event-later', '2026-12-21T10:02:00.000Z'));

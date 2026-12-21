@@ -20,7 +20,6 @@ export const shipmentTrackingEventSchema = z.object({
   id: z.string().min(1),
   provider: shipmentProviderSchema,
   providerShipmentId: z.string().min(1).nullable(),
-  providerEventId: z.string().min(1),
   rawStatus: z.string().min(1),
   status: shipmentTrackingStatusSchema,
   occurredAt: z.string().datetime({ offset: true }),
@@ -29,7 +28,7 @@ export const shipmentTrackingEventSchema = z.object({
   trackingNumber: z.string().nullable(),
   shipped: z.boolean(),
   emailQueued: z.boolean(),
-  details: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
+  details: z.object({ event: z.string().nullable().optional() }).default({}),
 });
 export type ShipmentTrackingEvent = z.infer<typeof shipmentTrackingEventSchema>;
 

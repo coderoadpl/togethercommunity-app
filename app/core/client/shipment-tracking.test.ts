@@ -22,7 +22,7 @@ describe('shipment tracking client', () => {
               status: 'in_transit',
               occurredAt: '2026-12-21T10:00:00.000Z',
               receivedAt: '2026-12-21T10:01:00.000Z',
-              details: { location: 'Warsaw', retry: false },
+              details: { event: 'status_changed', companyId: 'internal' },
             }],
           },
         });
@@ -37,12 +37,11 @@ describe('shipment tracking client', () => {
           provider: 'inpost_shipx',
           providerShipmentId: 'shipment-1',
           source: 'poll', trackingNumber: 'PL123', shipped: false, emailQueued: false,
-          providerEventId: 'event-1',
           rawStatus: 'transit',
           status: 'in_transit',
           occurredAt: '2026-12-21T10:00:00.000Z',
           receivedAt: '2026-12-21T10:01:00.000Z',
-          details: { location: 'Warsaw', retry: false },
+          details: { event: 'status_changed' },
         }],
       },
     });

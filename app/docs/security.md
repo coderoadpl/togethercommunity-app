@@ -2343,7 +2343,11 @@ when staff or a shop management key initiated the refresh. Scheduling and
 observation timestamps alone do not create shipment lifecycle events.
 Polling covers missed notifications. The history key includes tenant,
 environment, provider and provider event id, so an event cannot suppress one
-in another tenant or environment.
+in another tenant or environment. The provider event key is internal: it can
+contain a ShipX organization id or Furgonetka company id. Staff history and
+CLI JSON expose the local event id and shipment reference instead. Only the
+carrier event name is included from the stored details. Both workspace and
+organization signing secrets are specific to sandbox or production.
 
 ## Organization Furgonetka inheritance
 

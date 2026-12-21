@@ -1,4 +1,4 @@
-import { err, notFound, ok, shipxOrderInputSchema, validation, type AppError, type Result, type ShipmentTrackingHistoryOutput } from '#core/domain/index.js';
+import { err, notFound, ok, shipmentTrackingHistoryOutputSchema, shipxOrderInputSchema, validation, type AppError, type Result, type ShipmentTrackingHistoryOutput } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
@@ -21,5 +21,6 @@ export const getShipmentTrackingHistory = async (
   if (!parsed.success) return err(validation('Invalid order', parsed.error.flatten()));
   const order = await deps.orderDetails.findById(tenant.value, parsed.data.orderId);
   if (order === null) return err(notFound('Order was not found'));
-  return ok({ events: await deps.tracking.list(tenant.value, order.id) });
+  const events = await deps.tracking.list(tenant.value, order.id);
+  return ok(shipmentTrackingHistoryOutputSchema.parse({ events }));
 };

@@ -80,6 +80,7 @@ describe('organization secret allow-list', () => {
       'telemetry.mongodb',
       'shipx.organizationId',
       'shipx.token',
+      'shipx.webhookSecret',
       'furgonetka.sandbox.clientId',
       'furgonetka.sandbox.clientSecret',
       'furgonetka.production.clientId',
@@ -101,7 +102,7 @@ describe('organization secret allow-list', () => {
         expect(setOrganizationSecretInputSchema.safeParse({ key, value: bad }).success, `${key}:${bad}`).toBe(false);
       }
     }
-    for (const key of ['shipx.sandbox.token', 'shipx.production.token'] as const) {
+    for (const key of ['shipx.sandbox.token', 'shipx.production.token', 'shipx.sandbox.webhookSecret', 'shipx.production.webhookSecret'] as const) {
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4000) }).success, key).toBe(true);
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4001) }).success, key).toBe(false);
     }
@@ -151,7 +152,6 @@ describe('configuration group policy', () => {
     'shipx.sandbox.token': 'shipping_carrier',
     'shipx.production.organizationId': 'shipping_carrier',
     'shipx.production.token': 'shipping_carrier',
-    'shipx.webhookSecret': 'shipping_carrier',
     'shipx.sandbox.webhookSecret': 'shipping_carrier',
     'shipx.production.webhookSecret': 'shipping_carrier',
     'furgonetka.production.clientId': 'shipping_furgonetka',

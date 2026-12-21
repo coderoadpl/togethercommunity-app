@@ -3337,13 +3337,33 @@ describe('InPost ShipX CLI', () => {
 
   it('shows carrier history with the tracking number and automatic dispatch outcome', async () => {
     h.shipmentTrackingHistory.mockResolvedValueOnce(ok({ events: [{
-      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123', providerEventId: 'carrier-event',
+      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123',
       source: 'poll', trackingNumber: 'PARCEL123', status: 'dispatched', rawStatus: 'collected_from_sender',
       occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true, details: {},
     }] }));
     await run('orders', 'tracking', 'order-number');
     expect(h.shipmentTrackingHistory).toHaveBeenCalledWith({ orderId: 'order-number' });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('poll inpost_shipx dispatched (collected_from_sender) PARCEL123 shipped email-queued'));
+  });
+
+  it.each(['inpost_shipx', 'furgonetka'] as const)('filters internal %s identifiers from tracking JSON', async (provider) => {
+    const { createApiClient } = await vi.importActual<typeof ClientModule>('#core/client/index.js');
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const api = createApiClient({
+      baseUrl: 'https://api.example.org',
+      fetchImpl: async () => Response.json({ ok: true, data: { events: [{
+        id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+        source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+        occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+        details: { accountId },
+      }] } }),
+    });
+    h.shipmentTrackingHistory.mockResolvedValueOnce(await api.shipmentTrackingHistory({ orderId: 'order-number' }));
+    await run('--json', 'orders', 'tracking', 'order-number');
+    const output = soleJson();
+    expect(output).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, trackingNumber: 'PARCEL123' }] } });
+    expect(JSON.stringify(output)).not.toContain('providerEventId');
+    expect(JSON.stringify(output)).not.toContain(accountId);
   });
 
   it('shows the order readiness and configures the integration with a parsed sender', async () => {

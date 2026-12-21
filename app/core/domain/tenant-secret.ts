@@ -36,7 +36,6 @@ export const tenantSecretKeySchema = z.enum([
   'shipx.sandbox.token',
   'shipx.production.organizationId',
   'shipx.production.token',
-  'shipx.webhookSecret',
   'shipx.sandbox.webhookSecret',
   'shipx.production.webhookSecret',
   'furgonetka.sandbox.clientId',

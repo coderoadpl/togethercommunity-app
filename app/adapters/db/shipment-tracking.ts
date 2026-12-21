@@ -13,7 +13,6 @@ const toEvent = (row: EventRow, dispatch: typeof orderFulfilmentEvents.$inferSel
   id: row.id,
   provider: row.provider,
   providerShipmentId: row.providerShipmentId,
-  providerEventId: row.providerEventId,
   rawStatus: row.rawStatus,
   status: row.status,
   occurredAt: new Date(row.occurredAt).toISOString(),

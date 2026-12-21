@@ -191,7 +191,6 @@ export const organizationSecretKeySchema = tenantSecretKeySchema.extract([
   'shipx.sandbox.token',
   'shipx.production.organizationId',
   'shipx.production.token',
-  'shipx.webhookSecret',
   'shipx.sandbox.webhookSecret',
   'shipx.production.webhookSecret',
   'furgonetka.sandbox.clientId',
@@ -227,7 +226,6 @@ export const ORGANIZATION_SECRET_GROUP: Readonly<Record<OrganizationSecretKey, C
   'shipx.sandbox.token': 'shipping_carrier',
   'shipx.production.organizationId': 'shipping_carrier',
   'shipx.production.token': 'shipping_carrier',
-  'shipx.webhookSecret': 'shipping_carrier',
   'shipx.sandbox.webhookSecret': 'shipping_carrier',
   'shipx.production.webhookSecret': 'shipping_carrier',
   'furgonetka.sandbox.clientId': 'shipping_furgonetka',
@@ -272,7 +270,6 @@ const ORGANIZATION_SECRET_VALUE_SCHEMAS: Readonly<Partial<Record<OrganizationSec
   'shipx.production.organizationId': shipxOrganizationIdSchema,
   'shipx.sandbox.token': shipxTokenSchema,
   'shipx.production.token': shipxTokenSchema,
-  'shipx.webhookSecret': shipxTokenSchema,
   'shipx.sandbox.webhookSecret': shipxTokenSchema,
   'shipx.production.webhookSecret': shipxTokenSchema,
 };

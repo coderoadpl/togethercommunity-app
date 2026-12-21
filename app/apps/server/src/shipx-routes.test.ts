@@ -384,6 +384,24 @@ describe('InPost ShipX HTTP routes', () => {
     },
   );
 
+  it.each(['inpost_shipx', 'furgonetka'] as const)('omits internal %s account data from the admin history response', async (provider) => {
+    const h = harness({ staffRole: 'admin' });
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const observation = {
+      id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+      details: { event: 'status_changed', accountId },
+    } as const;
+    vi.mocked(h.tracking.list).mockResolvedValueOnce([observation]);
+    const response = await h.app.request('/api/orders/order-1/shipment-tracking');
+    expect(response.status).toBe(200);
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, shipped: true, emailQueued: true }] } });
+    expect(JSON.stringify(body)).not.toContain('providerEventId');
+    expect(JSON.stringify(body)).not.toContain(accountId);
+  });
+
   it('only reads shipment history after finding the order in the staff workspace', async () => {
     const h = harness({ staffRole: 'admin' });
     const foreign = await h.app.request('/api/orders/other-tenant-order/shipment-tracking');

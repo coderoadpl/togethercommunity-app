@@ -86,6 +86,7 @@ describe('organization storage and the workspace storage source', () => {
 
     const listings: StorageListInput[] = [];
     const objects = new Set<string>();
+    const hooks = { whileListing: async (): Promise<void> => {} };
     let next = 0;
     const effective = createEffectiveTenantSecretResolver(
       createTenantSecretResolver(createTenantSecretRepository(database.db), crypto),
@@ -101,6 +102,7 @@ describe('organization storage and the workspace storage source', () => {
         probe: async () => ok(diagnostic),
         list: async (input: StorageListInput) => {
           listings.push(input);
+          await hooks.whileListing();
           const location = `${input.configuration.bucket}/${input.configuration.keyPrefix ?? ''}/${input.prefix}`;
           return ok({
             objects: objects.has(location) ? [{ key: `${input.prefix}object`, sizeBytes: 1, lastModified: at }] : [],
@@ -151,7 +153,7 @@ describe('organization storage and the workspace storage source', () => {
       const effectiveStorage = () => resolveStorageConfiguration(tenantId, effective);
       return { tenantId, owner, ctx, inherit, effectiveStorage };
     };
-    return { n, org, orgOwner, octx, deps, listings, objects, workspace };
+    return { n, org, orgOwner, octx, deps, listings, objects, hooks, workspace };
   };
 
   it('serves a new workspace without storage of its own from the organization storage under its subfolder', async () => {
@@ -242,6 +244,56 @@ describe('organization storage and the workspace storage source', () => {
     expect(await shop.effectiveStorage()).toMatchObject({ ok: true, value: { keyPrefix: `shops/acme-shop/workspaces/${shop.tenantId}` } });
   });
 
+  it('holds storage resolution back for everyone else while a switch checks the stored objects', async () => {
+    const w = await world();
+    const shop = await w.workspace({ ownStorage: true });
+    const resolvedMeanwhile: Array<Awaited<ReturnType<typeof shop.effectiveStorage>>> = [];
+    w.hooks.whileListing = async () => {
+      resolvedMeanwhile.push(await shop.effectiveStorage());
+    };
+    expect(await shop.inherit('acme-shop')).toEqual(ok({ changed: true }));
+    expect(resolvedMeanwhile).toHaveLength(4);
+    for (const resolved of resolvedMeanwhile) expect(resolved).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
+    for (const listing of w.listings) expect(listing.configuration).toEqual(workspaceConnection(shop.tenantId));
+
+    w.hooks.whileListing = async () => {};
+    expect(await shop.effectiveStorage()).toMatchObject({ ok: true, value: { keyPrefix: `shops/acme-shop/workspaces/${shop.tenantId}` } });
+  });
+
+  it('sees an upload that lands after the switch was requested and before storage resolution is held back', async () => {
+    const w = await world();
+    const shop = await w.workspace({ ownStorage: true });
+    const sources = w.deps.workspaceStorageSources;
+    const uploadLandsFirst: typeof sources = {
+      read: sources.read,
+      change: async (tenantId, input) => {
+        w.objects.add(`${tenantId}-bucket//image-asset-candidates/${tenantId}/`);
+        return sources.change(tenantId, input);
+      },
+    };
+    expect(await switchOrganizationWorkspaceStorageSource(w.octx, {
+      organizationId: w.org, tenantId: shop.tenantId, group: STORAGE_CONFIG_GROUP, source: 'organization', subfolder: null,
+    }, { ...w.deps, workspaceStorageSources: uploadLandsFirst }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'stored_objects_present' } } });
+    expect(await database.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, shop.tenantId))).toEqual([]);
+    expect(await shop.effectiveStorage()).toEqual(ok(workspaceConnection(shop.tenantId)));
+  });
+
+  it('answers busy instead of switching under a transaction that already resolved the storage', async () => {
+    const w = await world();
+    const shop = await w.workspace({ ownStorage: true });
+    const impatient = { ...w.deps, workspaceStorageSources: createWorkspaceStorageSourceRepository(database.db, crypto, { fenceWaitMs: 200 }) };
+    const inherit = () => switchOrganizationWorkspaceStorageSource(w.octx, {
+      organizationId: w.org, tenantId: shop.tenantId, group: STORAGE_CONFIG_GROUP, source: 'organization', subfolder: null,
+    }, impatient);
+    await database.db.transaction(async (tx) => {
+      expect(await createEffectiveTenantConfigReader(tx).findStorageInEffect(shop.tenantId)).toEqual({ source: 'workspace' });
+      expect(await inherit()).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
+      expect(await database.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, shop.tenantId))).toEqual([]);
+    });
+    expect(await inherit()).toEqual(ok({ changed: true }));
+  });
+
   it('refuses the organization source without a usable organization storage', async () => {
     const unconfigured = await world({ configured: false });
     const shop = await unconfigured.workspace();
@@ -270,6 +322,7 @@ describe('organization storage and the workspace storage source', () => {
         organizationId: mine.org,
         expected: { source: 'workspace', subfolder: null },
         target: { source: 'organization', subfolder: null },
+        storedObjectsCheck: null,
         actor: { side: 'organization', userId: mine.orgOwner },
         organizationAudit: { id: `${tenantId}-o`, kind: 'config_source.changed', actorUserId: mine.orgOwner, actorEmail: 'owner@example.test', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null, at },
         tenantAudit: { id: `${tenantId}-t`, kind: 'config_source.changed', actorUserId: mine.orgOwner, actorEmail: 'owner@example.test', subjectMemberId: null, at },
@@ -288,6 +341,7 @@ describe('organization storage and the workspace storage source', () => {
         organizationId: overrides.side === 'workspace' ? null : w.org,
         expected: { source: overrides.expected ?? 'workspace', subfolder: null },
         target: overrides.side === 'workspace' ? { source: 'workspace', subfolder: null } : { source: 'organization', subfolder: null },
+        storedObjectsCheck: null,
         actor: { side: overrides.side ?? 'organization', userId: overrides.userId ?? w.orgOwner },
         organizationAudit: { id: `${overrides.id}-o`, kind: 'config_source.changed', actorUserId: w.orgOwner, actorEmail: 'owner@example.test', actorKeyId: null, subjectTenantId: shop.tenantId, subjectUserId: null, at },
         tenantAudit: { id: `${overrides.id}-t`, kind: 'config_source.changed', actorUserId: w.orgOwner, actorEmail: 'owner@example.test', subjectMemberId: null, at },

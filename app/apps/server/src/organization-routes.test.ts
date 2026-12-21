@@ -314,7 +314,7 @@ describe('organization session routes', () => {
     expect(sources.ok && sources.data.sources.map(({ group, source }) => `${group}:${source}`)).toEqual([
       'payments_live:workspace', 'payments_test:workspace', 'invoicing:organization',
       'email_transport:workspace', 'telemetry:workspace', 'shipping_carrier:workspace',
-      'shipping_furgonetka:workspace',
+      'shipping_furgonetka:workspace', 'storage:workspace',
     ]);
     expect((await h.read(sourcesPath('studio'), 'admin-1')).status).toBe(404);
     expect((await h.read(sourcesPath('acme'), 'other-1')).status).toBe(404);

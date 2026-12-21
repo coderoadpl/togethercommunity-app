@@ -17,6 +17,7 @@ import {
 
 import type { Ctx, OrganizationCtx } from '../context.js';
 import type {
+  TenantSecretResolver,
   WorkspaceStorageSourceChange,
   WorkspaceStorageSourceRefusal,
   WorkspaceStorageSourceRepository,
@@ -97,12 +98,20 @@ const harness = (scenario: Scenario = {}) => {
   const listings: StorageListInput[] = [];
   const resolved: Array<{ tenantId: string; key: string }> = [];
   let next = 0;
+  const secretResolver: TenantSecretResolver = {
+    resolve: async (tenantId, key) => {
+      resolved.push({ tenantId, key });
+      return stored.ok ? ok(JSON.stringify(stored.value)) : stored;
+    },
+  };
   const repository: WorkspaceStorageSourceRepository = {
     read: async (tenantId) => {
       reads.push(tenantId);
       return snapshot;
     },
     change: async (tenantId, input) => {
+      const blocked = input.storedObjectsCheck === null ? null : await input.storedObjectsCheck(secretResolver);
+      if (blocked !== null) return { status: blocked };
       changes.push({ tenantId, input });
       return scenario.result ?? { status: 'changed' };
     },
@@ -120,12 +129,7 @@ const harness = (scenario: Scenario = {}) => {
         });
       },
     },
-    secretResolver: {
-      resolve: async (tenantId, key) => {
-        resolved.push({ tenantId, key });
-        return stored.ok ? ok(JSON.stringify(stored.value)) : stored;
-      },
-    },
+    secretResolver,
     clock: { nowIso: () => at },
     ids: { nextId: () => `id-${String(++next)}` },
   };
@@ -194,6 +198,7 @@ describe('switchOrganizationWorkspaceStorageSource', () => {
         organizationId: 'org-1',
         expected: { source: 'workspace', subfolder: null },
         target: { source: 'organization', subfolder: 'acme-shop' },
+        storedObjectsCheck: expect.any(Function),
         actor: { side: 'organization', userId: 'org-owner' },
         ...audits('org-owner', 'org-owner@example.test'),
       },
@@ -237,7 +242,7 @@ describe('switchOrganizationWorkspaceStorageSource', () => {
     const h = harness({ objectsUnder: ['workspace-1/'], listing: 'fails' });
     expect(await switchOrganizationWorkspaceStorageSource(octx(), input({ objectsCopied: true }), h.deps)).toEqual(ok({ changed: true }));
     expect(h.listings).toEqual([]);
-    expect(h.changes).toHaveLength(1);
+    expect(h.changes.map((change) => change.input.storedObjectsCheck)).toEqual([null]);
   });
 
   it('checks the storage in force when the subfolder of an inheriting workspace changes', async () => {
@@ -259,11 +264,15 @@ describe('switchOrganizationWorkspaceStorageSource', () => {
     });
     expect(await switchOrganizationWorkspaceStorageSource(octx(), input(), h.deps)).toEqual(ok({ changed: false }));
     expect(h.listings).toEqual([]);
+    expect(h.changes.map((change) => change.input.storedObjectsCheck)).toEqual([null]);
   });
 
   const repositoryRefusals: ReadonlyArray<readonly [WorkspaceStorageSourceRefusal, string, string | undefined]> = [
     [{ status: 'organization_storage_unconfigured' }, 'conflict', 'organization_storage_unconfigured'],
     [{ status: 'configuration_changed' }, 'conflict', 'configuration_changed'],
+    [{ status: 'stored_objects_present' }, 'conflict', 'stored_objects_present'],
+    [{ status: 'stored_objects_unverified' }, 'conflict', 'stored_objects_unverified'],
+    [{ status: 'storage_busy' }, 'integration_unavailable', undefined],
     [{ status: 'not_in_organization' }, 'not_found', undefined],
     [{ status: 'organization_owner_required' }, 'forbidden', undefined],
     [{ status: 'workspace_owner_required' }, 'forbidden', undefined],
@@ -325,6 +334,7 @@ describe('restoreWorkspaceStorageSource', () => {
         organizationId: null,
         expected: { source: 'organization', subfolder: 'acme-shop' },
         target: { source: 'workspace', subfolder: null },
+        storedObjectsCheck: expect.any(Function),
         actor: { side: 'workspace', userId: 'workspace-owner' },
         ...audits('workspace-owner', 'workspace-owner@example.test'),
       },

@@ -31,19 +31,25 @@ const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together
 const at = '2026-11-15T10:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 7).toString('base64'));
 
+const storageConnection = (owner: string) => ({
+  provider: 'minio', endpoint: 'https://storage.example.test', region: 'us-east-1', bucket: `bucket-${owner}`,
+  accessKeyId: `${owner}-s3-access`, secretAccessKey: `${owner}-s3-secret`,
+});
+
 const plaintext = (owner: string, key: string): string => key === 's3.configuration'
-  ? JSON.stringify({
-    provider: 'minio', endpoint: 'https://storage.example.test', region: 'us-east-1', bucket: `bucket-${owner}`,
-    accessKeyId: `${owner}-s3-access`, secretAccessKey: `${owner}-s3-secret`,
-  })
+  ? JSON.stringify(storageConnection(owner))
   : `${owner}:${key}`;
+
+const organizationPlaintext = (organizationId: string, key: string): string => key === 's3.configuration'
+  ? JSON.stringify({ ...storageConnection(organizationId), rootPrefix: 'shared' })
+  : plaintext(organizationId, key);
 
 const tenantSecretRows = (tenantId: string, keys: readonly TenantSecretKey[]) => keys.map((key) => ({
   id: `tenant-secret-${tenantId}-${key}`, tenantId, key, ...crypto.encrypt(plaintext(tenantId, key)), maskedPreview: '***', updatedAt: at,
 }));
 
 const organizationSecretRows = (organizationId: string, keys: readonly string[]) => keys.map((key) => ({
-  id: `org-secret-${organizationId}-${key}`, organizationId, key, ...crypto.encrypt(plaintext(organizationId, key)), maskedPreview: '***', updatedAt: at,
+  id: `org-secret-${organizationId}-${key}`, organizationId, key, ...crypto.encrypt(organizationPlaintext(organizationId, key)), maskedPreview: '***', updatedAt: at,
 }));
 
 const sourceRows = (tenantId: string, groups: readonly ConfigGroup[]) => groups.map((group) => ({
@@ -130,7 +136,9 @@ describe('effective tenant secret resolver over the database', () => {
             ? err(notFound('Inherited single-connection ShipX secret is not available'))
             : key.startsWith('furgonetka.')
               ? err(notFound('Inherited Furgonetka secret is not available'))
-              : ok(plaintext('org-full', key));
+              : key === 's3.configuration'
+                ? ok(JSON.stringify({ ...storageConnection('org-full'), keyPrefix: 'shared/workspaces/akademia' }))
+                : ok(plaintext('org-full', key));
       expect({ key, result: await effective.resolve('akademia', key) }).toEqual({ key, result: expected });
     }
     expect(await effective.resolve('akademia', 'stripe.webhookSecret')).toEqual(ok('akademia:stripe.webhookSecret'));

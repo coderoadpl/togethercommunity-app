@@ -13,7 +13,7 @@ import {
   type OrganizationSecretKey,
   type OrganizationStorageConfiguration,
 } from '#core/domain/index.js';
-import type { EffectiveTenantConfigReader, InheritedStorage, SecretCrypto, TenantSecretResolver } from '#core/server/index.js';
+import type { EffectiveTenantConfigReader, InheritedStorage, SecretCrypto, StorageInEffect, TenantSecretResolver } from '#core/server/index.js';
 
 import { createEffectiveTenantSecretResolver } from './effective-tenant-secret-resolver.js';
 
@@ -35,8 +35,8 @@ const readerFor = (
   sources: ReadonlySet<ConfigGroup>,
   secrets: ReadonlySet<OrganizationSecretKey>,
   calls: OrganizationSecretKey[] = [],
-): Pick<EffectiveTenantConfigReader, 'findInheritedSecret' | 'findInheritedStorage'> => ({
-  findInheritedStorage: async () => ({ source: 'workspace' }),
+): Pick<EffectiveTenantConfigReader, 'findInheritedSecret' | 'findStorageInEffect'> => ({
+  findStorageInEffect: async () => ({ source: 'workspace' }),
   findInheritedSecret: async (_tenantId, key) => {
     calls.push(key);
     const group = CONFIG_GROUP_POLICY[key];
@@ -117,11 +117,11 @@ const plainCrypto: SecretCrypto = {
   decrypt: ({ ciphertext }) => ok(ciphertext),
 };
 
-const storageResolver = (storageOf: (tenantId: string) => InheritedStorage, secretLookups: OrganizationSecretKey[] = []) =>
+const storageResolver = (storageOf: (tenantId: string) => StorageInEffect, secretLookups: OrganizationSecretKey[] = []) =>
   createEffectiveTenantSecretResolver(
     workspaceSecrets,
     {
-      findInheritedStorage: async (tenantId) => storageOf(tenantId),
+      findStorageInEffect: async (tenantId) => storageOf(tenantId),
       findInheritedSecret: async (_tenantId, key) => {
         secretLookups.push(key);
         return { source: 'organization', value: storageSecret(JSON.stringify(organizationStorage)) };
@@ -196,7 +196,7 @@ describe('createEffectiveTenantSecretResolver storage', () => {
     const failure = err(notFound('undecryptable'));
     const resolver = createEffectiveTenantSecretResolver(
       workspaceSecrets,
-      { findInheritedStorage: async () => inheriting(null), findInheritedSecret: async () => ({ source: 'workspace' }) },
+      { findStorageInEffect: async () => inheriting(null), findInheritedSecret: async () => ({ source: 'workspace' }) },
       { ...plainCrypto, decrypt: () => failure },
     );
     expect(await resolver.resolve('tenant-acme', 's3.configuration')).toEqual(failure);

@@ -2,6 +2,7 @@ import {
   err,
   inheritedStorageConfiguration,
   inheritedStorageUsable,
+  integrationUnavailable,
   NEVER_INHERIT_SECRET_KEYS,
   notFound,
   ok,
@@ -16,14 +17,16 @@ import type { EffectiveTenantConfigReader, SecretCrypto, TenantSecretResolver } 
 const neverInherited: ReadonlySet<TenantSecretKey> = new Set(NEVER_INHERIT_SECRET_KEYS);
 
 const STORAGE_UNAVAILABLE = "No usable storage is configured for this tenant's organization";
+const STORAGE_SWITCHING = "This tenant's storage is being switched; retry in a moment";
 
 const resolveStorage = async (
   tenantId: string,
   workspaceSecrets: TenantSecretResolver,
-  config: Pick<EffectiveTenantConfigReader, 'findInheritedStorage'>,
+  config: Pick<EffectiveTenantConfigReader, 'findStorageInEffect'>,
   crypto: SecretCrypto,
 ): Promise<Result<string, AppError>> => {
-  const inherited = await config.findInheritedStorage(tenantId);
+  const inherited = await config.findStorageInEffect(tenantId);
+  if (inherited.source === 'switching') return err(integrationUnavailable(STORAGE_SWITCHING));
   if (inherited.source === 'workspace') return workspaceSecrets.resolve(tenantId, 's3.configuration');
   if (inherited.secret === null) return err(notFound(STORAGE_UNAVAILABLE));
   const { ciphertext, iv, authTag } = inherited.secret;
@@ -37,7 +40,7 @@ const resolveStorage = async (
 
 export const createEffectiveTenantSecretResolver = (
   workspaceSecrets: TenantSecretResolver,
-  config: Pick<EffectiveTenantConfigReader, 'findInheritedSecret' | 'findInheritedStorage'>,
+  config: Pick<EffectiveTenantConfigReader, 'findInheritedSecret' | 'findStorageInEffect'>,
   crypto: SecretCrypto,
 ): TenantSecretResolver => ({
   resolve: async (tenantId, key): Promise<Result<string, AppError>> => {

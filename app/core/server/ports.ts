@@ -3408,6 +3408,8 @@ export type InheritedStorage =
   | { source: 'workspace' }
   | { source: 'organization'; subfolder: string | null; switchedAt: string; secret: OrganizationSecret | null };
 
+export type StorageInEffect = InheritedStorage | { source: 'switching' };
+
 export interface EmailTransportSnapshot {
   source: EmailTransportSource;
   settings: TenantSesSettings | null;
@@ -3471,6 +3473,11 @@ export interface EffectiveTenantConfigReader {
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
   findInheritedStorage(tenantId: string): Promise<InheritedStorage>;
+  /**
+   * Answers `switching` while the workspace's storage source is being changed, so nothing is read from or
+   * written to a storage that the change is about to replace.
+   */
+  findStorageInEffect(tenantId: string): Promise<StorageInEffect>;
 }
 
 export interface OrganizationPaymentConfig {
@@ -3671,12 +3678,25 @@ export type WorkspaceStorageSourceRefusal =
   | { status: 'organization_owner_required' }
   | { status: 'workspace_owner_required' }
   | { status: 'organization_storage_unconfigured' }
+  | { status: 'stored_objects_present' }
+  | { status: 'stored_objects_unverified' }
+  | { status: 'storage_busy' }
   | OrganizationSuspended;
+
+export type StoredObjectsCheck = (
+  secretResolver: TenantSecretResolver,
+) => Promise<'stored_objects_present' | 'stored_objects_unverified' | null>;
 
 export interface WorkspaceStorageSourceChange {
   organizationId: string | null;
   expected: WorkspaceStorageSource;
   target: WorkspaceStorageSource;
+  /**
+   * Runs inside the change, after storage resolution for the workspace has been held back for everyone else,
+   * with a resolver that still answers, so no upload can be completed against the storage being left between
+   * the check and the change.
+   */
+  storedObjectsCheck: StoredObjectsCheck | null;
   actor: { side: 'organization' | 'workspace'; userId: string };
   organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
   tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;

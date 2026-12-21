@@ -2,6 +2,7 @@ import {
   appError,
   err,
   forbidden,
+  integrationUnavailable,
   notFound,
   ok,
   organizationWorkspaceSelectionSchema,
@@ -26,6 +27,7 @@ import type {
   Clock,
   IdGenerator,
   StorageProvider,
+  StoredObjectsCheck,
   TenantSecretResolver,
   WorkspaceStorageSourceRefusal,
   WorkspaceStorageSourceRepository,
@@ -59,6 +61,9 @@ const refusalError = (result: WorkspaceStorageSourceRefusal): AppError => {
   switch (result.status) {
     case 'organization_storage_unconfigured': return refusal('organization_storage_unconfigured');
     case 'configuration_changed': return refusal('configuration_changed');
+    case 'stored_objects_present': return refusal('stored_objects_present');
+    case 'stored_objects_unverified': return refusal('stored_objects_unverified');
+    case 'storage_busy': return integrationUnavailable("This workspace's storage is in use by another operation; retry the change in a moment");
     case 'not_in_organization': return notFound('Workspace not found in this organization');
     case 'organization_owner_required': return forbidden('Organization ownership is required');
     case 'workspace_owner_required': return forbidden(DIRECT_OWNER_REQUIRED);
@@ -73,14 +78,11 @@ const workspaceObjectPrefixes = (tenantId: string): string[] => [
   `${tenantId}/`,
 ];
 
-const storedObjectsRefusal = async (
-  deps: Pick<WorkspaceStorageSourceDeps, 'storage' | 'secretResolver'>,
-  tenantId: string,
-): Promise<StorageSourceRefusalReason | null> => {
-  const configuration = await resolveStorageConfiguration(tenantId, deps.secretResolver);
+const storedObjectsCheck = (storage: Pick<StorageProvider, 'list'>, tenantId: string): StoredObjectsCheck => async (secretResolver) => {
+  const configuration = await resolveStorageConfiguration(tenantId, secretResolver);
   if (!configuration.ok) return configuration.error.code === 'integration_not_configured' ? null : 'stored_objects_unverified';
   for (const prefix of workspaceObjectPrefixes(tenantId)) {
-    const listed = await deps.storage.list({ configuration: configuration.value, prefix, continuationToken: null, limit: 1 });
+    const listed = await storage.list({ configuration: configuration.value, prefix, continuationToken: null, limit: 1 });
     if (!listed.ok) return 'stored_objects_unverified';
     if (listed.value.objects.length > 0) return 'stored_objects_present';
   }
@@ -90,7 +92,7 @@ const storedObjectsRefusal = async (
 const sourceOf = ({ source, subfolder }: WorkspaceStorageSourceSnapshot): WorkspaceStorageSource => ({ source, subfolder });
 
 const changeSource = async (
-  deps: WorkspaceStorageSourceDeps,
+  deps: Omit<WorkspaceStorageSourceDeps, 'secretResolver'>,
   tenantId: string,
   snapshot: WorkspaceStorageSourceSnapshot,
   input: {
@@ -101,16 +103,13 @@ const changeSource = async (
   },
 ): Promise<Result<StorageSourceChange, AppError>> => {
   const expected = sourceOf(snapshot);
-  if (!input.objectsCopied && !sameWorkspaceStorageSource(expected, input.target)) {
-    const blocked = await storedObjectsRefusal(deps, tenantId);
-    if (blocked !== null) return err(refusal(blocked));
-  }
   const at = deps.clock.nowIso();
   const actor = { actorUserId: input.actor.userId, actorEmail: input.actor.email, at };
   const result = await deps.workspaceStorageSources.change(tenantId, {
     organizationId: input.organizationId,
     expected,
     target: input.target,
+    storedObjectsCheck: input.objectsCopied || sameWorkspaceStorageSource(expected, input.target) ? null : storedObjectsCheck(deps.storage, tenantId),
     actor: { side: input.actor.side, userId: input.actor.userId },
     organizationAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null },
     tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null },

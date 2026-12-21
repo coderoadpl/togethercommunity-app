@@ -31,6 +31,7 @@ import {
 } from '#core/domain/index.js';
 import type {
   EffectiveTenantConfigReader,
+  InheritedStorage,
   OrganizationAuditRepository,
   OrganizationMemberRepository,
   OrganizationRepository,
@@ -43,6 +44,7 @@ import type {
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
 import { parseSesSettings, sesStateFingerprintOf } from './marketing-repositories.js';
+import { passStorageFence } from './storage-source-fence.js';
 import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets, tenantSesSettings } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 
@@ -265,6 +267,29 @@ export const workspaceVerifiedDomains = sql<unknown>`coalesce((
     and td.verified = true
 ), '{}'::text[])`.as('verified_workspace_domains');
 
+const readInheritedStorage = async (db: Db, tenantId: string): Promise<InheritedStorage> => {
+  const rows = await db.select({
+    subfolder: tenantConfigSources.subfolder,
+    switchedAt: tenantConfigSources.updatedAt,
+    secret: organizationSecrets,
+  }).from(tenantConfigSources)
+    .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+    .leftJoin(organizationSecrets, and(
+      eq(organizationSecrets.organizationId, tenants.organizationId),
+      eq(organizationSecrets.key, 's3.configuration'),
+    ))
+    .where(sourceRow(tenantId, 'storage'))
+    .limit(1);
+  const row = rows[0];
+  if (row === undefined) return { source: 'workspace' };
+  return {
+    source: 'organization',
+    subfolder: row.subfolder,
+    switchedAt: row.switchedAt,
+    secret: row.secret === null ? null : organizationSecretSchema.parse(row.secret),
+  };
+};
+
 export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfigReader => ({
   readEmailTransport: async (tenantId) => {
     const rows = await db.select({
@@ -448,28 +473,12 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
     }
     return { source: 'organization', value: settingsOf(row.organization) };
   },
-  findInheritedStorage: async (tenantId) => {
-    const rows = await db.select({
-      subfolder: tenantConfigSources.subfolder,
-      switchedAt: tenantConfigSources.updatedAt,
-      secret: organizationSecrets,
-    }).from(tenantConfigSources)
-      .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
-      .leftJoin(organizationSecrets, and(
-        eq(organizationSecrets.organizationId, tenants.organizationId),
-        eq(organizationSecrets.key, 's3.configuration'),
-      ))
-      .where(sourceRow(tenantId, 'storage'))
-      .limit(1);
-    const row = rows[0];
-    if (row === undefined) return { source: 'workspace' };
-    return {
-      source: 'organization',
-      subfolder: row.subfolder,
-      switchedAt: row.switchedAt,
-      secret: row.secret === null ? null : organizationSecretSchema.parse(row.secret),
-    };
-  },
+  findInheritedStorage: (tenantId) => readInheritedStorage(db, tenantId),
+  findStorageInEffect: (tenantId) => db.transaction(async (tx) => {
+    // The source is read in a statement of its own, so its snapshot is taken after a switch that held the fence has committed.
+    if (!await passStorageFence(tx, tenantId)) return { source: 'switching' } as const;
+    return readInheritedStorage(tx, tenantId);
+  }),
 });
 
 const memberAccountColumns = {

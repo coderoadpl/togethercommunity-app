@@ -2444,6 +2444,23 @@ location and never the access key id or the secret access key.
   organization's provider, endpoint, bucket or root prefix is refused the same
   way while a workspace inherits. Deleting the organization connection is
   refused while a workspace inherits.
+- **Switch fence:** the stored-object check runs inside the switch
+  transaction under an exclusive per-workspace advisory lock
+  (`storage-source-switch:<workspace id>`). Every storage resolution of that
+  workspace first takes the same lock shared, without waiting, in a short
+  transaction and reads the source in a later statement; when the lock is not
+  free it answers `503 integration_unavailable`. Between the check and the
+  commit no object address is therefore resolved for the storage being left,
+  and a resolution after the commit reads the new source. A transaction that
+  resolved the storage (the change-proposal transaction) holds the shared lock
+  to its end; the switch waits for it up to five seconds and otherwise answers
+  `503` without writing. Limits: the lock covers resolution, not the provider.
+  An upload address signed before the switch stays usable until it expires;
+  an object sent to it later is an unrecorded upload candidate in the storage
+  that was left, because its completion is answered from the new storage. A
+  request that resolved the storage immediately before the lock closed can
+  still finish a write there. The objects-copied confirmation skips the check
+  and relies on the caller having paused uploads for the copy.
 - **Shared credential:** every inheriting workspace is served with one access
   key pair. The key prefix is enforced by the platform, not by the storage
   provider, so the pair must be limited to the bucket (and, where the provider

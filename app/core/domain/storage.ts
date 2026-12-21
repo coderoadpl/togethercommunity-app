@@ -120,9 +120,8 @@ export const organizationRootStorageConfiguration = (
 });
 
 /**
- * Every workspace gets `[rootPrefix/][subfolder/]workspaces/<workspaceId>`. Folders cannot contain the `workspaces`
- * segment, so its first occurrence fixes where the workspace id sits and two workspaces can never share a prefix,
- * whatever subfolders they were given.
+ * Folders cannot contain the `workspaces` segment, so its first occurrence fixes where the workspace id sits and two
+ * workspaces can never share a prefix, whatever subfolders they were given.
  */
 export const inheritedStorageConfiguration = (
   organization: OrganizationStorageConfiguration,

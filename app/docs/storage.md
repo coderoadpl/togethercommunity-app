@@ -440,6 +440,22 @@ aws s3 sync s3://workspace-bucket/ s3://organization-bucket/shops/acme-shop/work
   --endpoint-url https://storage.example.test
 ```
 
+The check runs inside the switch itself. While it runs, every storage request
+of that workspace (upload, download, public asset) answers `503`
+(`integration_unavailable`) and succeeds when repeated a moment later, so
+nothing is signed for the storage the workspace is about to leave. A request
+that already resolved the storage inside a database transaction makes the
+switch wait for up to five seconds; after that the switch answers `503` and
+changes nothing, so repeat it.
+
+Two things stay outside the check. An upload address issued before the switch
+remains valid until it expires: a file sent to it afterwards lands in the
+storage the workspace left, is never recorded, and the upload has to be
+repeated. A request that resolved the storage an instant before the switch can
+still finish its write there. Switch while the workspace is quiet, and pause
+uploads for the time of a copy: the objects-copied confirmation skips the check
+and trusts that the copy is complete.
+
 The check does not see keys written before keys carried the workspace id; copy
 the whole bucket as above when in doubt. Changing the subfolder, or the
 organization's provider, endpoint, bucket or root prefix, needs the same copy

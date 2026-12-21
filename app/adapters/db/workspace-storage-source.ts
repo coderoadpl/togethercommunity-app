@@ -11,6 +11,7 @@ import {
 import type { SecretCrypto, WorkspaceStorageSourceRepository } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
+import { effectiveSecretResolverOver } from './effective-secret-resolver.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
 import {
   organizationAuditEvents,
@@ -20,6 +21,7 @@ import {
   tenantConfigSources,
   tenants,
 } from './schema.js';
+import { closeStorageFence } from './storage-source-fence.js';
 
 const storageSourceRow = (tenantId: string) =>
   and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, STORAGE_CONFIG_GROUP));
@@ -51,7 +53,8 @@ const describe = ({ source, subfolder }: WorkspaceStorageSource): string => subf
 
 export const createWorkspaceStorageSourceRepository = (
   db: Db,
-  secretCrypto: Pick<SecretCrypto, 'decrypt'>,
+  secretCrypto: SecretCrypto,
+  options: { fenceWaitMs?: number } = {},
 ): WorkspaceStorageSourceRepository => ({
   read: async (tenantId) => {
     const [[workspace], source] = await Promise.all([
@@ -67,6 +70,9 @@ export const createWorkspaceStorageSourceRepository = (
     const linked = read?.organizationId ?? null;
     if (input.actor.side === 'organization' && (linked === null || linked !== input.organizationId)) return { status: 'not_in_organization' } as const;
     if (linked === null) return { status: 'unchanged' } as const;
+    if (!await closeStorageFence(tx, tenantId, options.fenceWaitMs)) return { status: 'storage_busy' } as const;
+    const blocked = input.storedObjectsCheck === null ? null : await input.storedObjectsCheck(effectiveSecretResolverOver(secretCrypto)(tx));
+    if (blocked !== null) return { status: blocked } as const;
     const [organization] = await tx.select({ status: organizations.status })
       .from(organizations).where(eq(organizations.id, linked)).for('no key update');
     const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)

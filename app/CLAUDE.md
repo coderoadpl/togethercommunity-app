@@ -15,6 +15,11 @@ invoicing/VAT wording. Tests, fixtures, stories, scripts, and seed content use E
 no tool or session attribution (no generated-by footers, no session links); the
 provenance trail lives in the private notes.
 
+## Shop scope boundary
+
+Before proposing or adding a shop or e-commerce feature, read
+[`app/docs/decisions/2026-12-21-shop-scope-boundary.md`](docs/decisions/2026-12-21-shop-scope-boundary.md), the canonical dated owner decision for the built-in shop's scope and non-goals.
+
 ## The two gates
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +

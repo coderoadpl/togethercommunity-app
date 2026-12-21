@@ -428,6 +428,7 @@ export const products = pgTable(
     personalization: jsonb('personalization').$type<ProductPersonalization>(),
     variantGroup: text('variant_group'),
     variantLabel: text('variant_label'),
+    variantPosition: integer('variant_position'),
     accessItems: jsonb('access_items').$type<AccessItem[]>().notNull().default([]),
     checkoutConsentDefinitionIds: jsonb('checkout_consent_definition_ids').$type<string[]>().notNull().default([]),
     legacyId: text('legacy_id'),
@@ -442,6 +443,7 @@ export const products = pgTable(
     check('products_sales_channel_check', sql`${table.salesChannel} in ('any', 'sales_links_only')`),
     check('products_delivery_method_check', sql`${table.deliveryMethod} in ('pickup', 'shipping')`),
     check('products_parcel_template_check', sql`${table.parcelTemplate} in ('small', 'medium', 'large')`),
+    check('products_variant_position_check', sql`${table.variantPosition} is null or ${table.variantPosition} between 0 and 9999`),
     uniqueIndex('products_tenant_slug_uidx').on(table.tenantId, table.slug),
     uniqueIndex('products_tenant_legacy_uidx')
       .on(table.tenantId, table.legacyId)

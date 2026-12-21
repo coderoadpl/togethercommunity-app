@@ -2080,6 +2080,8 @@ export const pl: Messages = {
     groupHint: 'Małe litery, cyfry i myślniki, na przykład podstawka-druk.',
     label: 'Nazwa wariantu',
     labelHint: 'Widoczna na przycisku wariantu, na przykład Czarny · ASA.',
+    position: 'Pozycja wariantu',
+    positionHint: 'Opcjonalny nieujemny numer kolejności od 0 do 9999. Warianty bez pozycji są za wariantami z pozycją.',
     offerLabel: 'Wariant',
     soldOut: 'Wyprzedane',
   },

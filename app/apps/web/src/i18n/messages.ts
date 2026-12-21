@@ -1662,6 +1662,8 @@ export interface Messages {
     groupHint: string;
     label: string;
     labelHint: string;
+    position: string;
+    positionHint: string;
     offerLabel: string;
     soldOut: string;
   };

@@ -56,21 +56,29 @@ restoring a version saved before galleries existed clears the gallery. The
 version preview lists the gallery in order, so a version that differs only in
 its gallery or in the order of its images shows the gallery as changed.
 
-Rollback: migration 0171 adds `products.images` with the default `[]`. The
-previous release ignores the column, so its product writes keep the stored
-gallery and its public offer omits `images`; storefronts then fall back to
-`coverUrl`. Product content versions written by this release are snapshot
-version 12; that release refuses to open or restore them as newer than its
-version 11 and leaves the rows intact.
+Gallery rollout history: migration 0171 added `products.images` with the
+default `[]`. The release before galleries ignored the column, so its product
+writes kept the stored gallery and its public offer omitted `images`;
+storefronts fell back to `coverUrl`. The gallery release wrote product snapshot
+version 12, which the older version 11 reader refused to open or restore,
+leaving the rows intact.
 
-Pending change proposals survive the release in both directions. A product
-without gallery images has no `images` entry in a proposal's effect, so a
-product creation or draft deletion proposed before this release still applies
-after it, and a product creation proposed without `images` stores no `images`
-key in its input, so the previous release can still apply it after a rollback.
-The previous release marks a proposal that sends `images`, or the draft
-deletion of a product with gallery images, stale on approval and changes
-nothing.
+Current rollback: migration 0201 adds nullable `products.variant_position`
+with a `0..9999` constraint. Keep the column and constraint in place when
+rolling the application back. The previous application ignores the position,
+preserves it in stored product rows, and uses the original sibling order in
+public variant lists. The current application writes product snapshot version
+13, including for edits that do not set a position. The previous version 12
+reader refuses to open or restore those newer snapshots and leaves them intact.
+
+Pending change proposals survive the gallery rollout in both directions. A
+product without gallery images has no `images` entry in a proposal's effect,
+so a product creation or draft deletion proposed before the gallery release
+still applies after it, and a product creation proposed without `images`
+stores no `images` key in its input, so the application before galleries can
+still apply it after a rollback. That older application marks a proposal that
+sends `images`, or the draft deletion of a product with gallery images, stale
+on approval and changes nothing.
 
 ## History retention
 

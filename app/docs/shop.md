@@ -1822,14 +1822,21 @@ them as newer than its version 10 and leaves the rows intact.
 Variants are separate products, each with its own price, stock, slug and
 checkout. `variantGroup` (1–60 lowercase letters, digits and hyphens) links
 products of one workspace; `variantLabel` (1–60 characters, for example
-`Black · ASA`) names the variant. Studio shows both under **Variants** in the
-editor of physical products; the API, the CLI and the import API accept them on
-every product.
+`Black · ASA`) names the variant. Optional `variantPosition` is an integer from
+`0` to `9999`, or `null` for no configured position. Studio shows these fields
+under **Variants** in the editor of physical products; the API, the CLI and the
+import API accept them on every product. Both `product create/update` and
+`shop products create/update` accept `--variant-position <number>`.
+`--clear-variant` clears the group, label and position.
 
 The public offer returns `variants: [{ productId, slug, label, soldOut, available }]` for a
 product whose group has at least two published products, including the product
-itself, in creation order; otherwise the list is empty. A variant without a
-label uses its title. The checkout page renders the variants as chips under the
+itself; otherwise the list is empty. Positioned variants come first in ascending
+`variantPosition` order. Equal positions and unset positions retain their original
+creation order, with unset positions last. Sold-out variants keep their configured
+place. This affects only each product's `variants` array, never the top-level
+public-offer product order; when no positions are set, the response is unchanged.
+A variant without a label uses its title. The checkout page renders the variants as chips under the
 order summary row: the current product is selected, the others link to their own checkout
 page (campaign parameters are kept), and a sold-out variant is disabled with
 "Sold out". The sold-out flag and the `available` count are the public stock

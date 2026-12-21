@@ -1,4 +1,7 @@
 {
+  "0201_product_variant_position.sql": {
+    "class": "unknown-needs-review"
+  },
   "0200_shipment_tracking_event_scope.sql": {
     "class": "unknown-needs-review"
   },

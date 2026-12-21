@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { productPersonalizationSchema } from './personalization.js';
-import { productComplianceSchema, variantGroupSchema, variantLabelSchema } from './product-compliance.js';
+import { productComplianceSchema, variantGroupSchema, variantLabelSchema, variantPositionSchema } from './product-compliance.js';
 import { productVatFields } from './product-vat.js';
 import { deliveryMethodSchema } from './shipping.js';
 import { DEFAULT_PARCEL_TEMPLATE, parcelTemplateSchema } from './shipx.js';
@@ -207,6 +207,7 @@ export const productContentSchema = z.object({
   compliance: productComplianceSchema.nullable().optional(),
   variantGroup: variantGroupSchema.nullable().optional(),
   variantLabel: variantLabelSchema.nullable().optional(),
+  variantPosition: variantPositionSchema.nullable().optional(),
   accessItems: z.array(accessItemSchema),
   checkoutConsentDefinitionIds: z.array(z.string().min(1)).optional(),
   legacyId: z.string().nullable(),
@@ -241,6 +242,7 @@ export const newProductSchema = z.object({
   personalization: productPersonalizationSchema.nullable().default(null),
   variantGroup: variantGroupSchema.nullable().optional(),
   variantLabel: variantLabelSchema.nullable().optional(),
+  variantPosition: variantPositionSchema.nullable().optional(),
   slug: productSlugSchema.optional(),
   title: z.string().trim().min(1, 'Title must not be empty').max(200, 'Title too long'),
   description: newProductDescriptionSchema.default(''),
@@ -263,6 +265,7 @@ export const updateProductInputSchema = z.object({
   personalization: productPersonalizationSchema.nullable().optional(),
   variantGroup: variantGroupSchema.nullable().optional(),
   variantLabel: variantLabelSchema.nullable().optional(),
+  variantPosition: variantPositionSchema.nullable().optional(),
   id: z.string().min(1),
   title: z.string().trim().min(1, 'Title must not be empty').max(200, 'Title too long').optional(),
   description: newProductDescriptionSchema.optional(),

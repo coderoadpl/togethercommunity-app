@@ -1,6 +1,6 @@
 {
-  "hash": "5cbbb86e79ca54a5684d4b72b28cc43f5919488dc1ce3c5f3b9415393f6a1137",
-  "shortId": "5cbbb86e79ca",
+  "hash": "ada236543adcb7693c1d0afdef45feda93038467ac38405d2a139dbb14536683",
+  "shortId": "ada236543adc",
   "schema": {
     "constraints": [
       {
@@ -332,6 +332,11 @@
         "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
         "name": "sales_links_variant_pair_check",
         "table": "sales_links"
+      },
+      {
+        "definition": "CHECK (((variant_position IS NULL) OR ((variant_position >= 0) AND (variant_position <= 9999))))",
+        "name": "products_variant_position_check",
+        "table": "products"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -5331,6 +5336,14 @@
             "name": "variant_label",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_position",
+            "notNull": false,
+            "type": "integer"
           },
           {
             "default": null,

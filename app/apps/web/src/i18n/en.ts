@@ -2039,6 +2039,8 @@ export const en: Messages = {
     groupHint: 'Lowercase letters, digits and hyphens, for example printed-stand.',
     label: 'Variant label',
     labelHint: 'Shown on the variant chip, for example Black · ASA.',
+    position: 'Variant position',
+    positionHint: 'Optional non-negative order number from 0 to 9999. Unset variants follow positioned variants.',
     offerLabel: 'Variant',
     soldOut: 'Sold out',
   },

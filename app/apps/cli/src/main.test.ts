@@ -44,6 +44,7 @@ interface Hoisted {
   ordersPackingList: ReturnType<typeof vi.fn>;
   listPaymentEventRejections: ReturnType<typeof vi.fn>;
   shipxShipment: ReturnType<typeof vi.fn>;
+  shipmentTrackingHistory: ReturnType<typeof vi.fn>;
   shipxRefresh: ReturnType<typeof vi.fn>;
   shipxCreate: ReturnType<typeof vi.fn>;
   shipxDiscard: ReturnType<typeof vi.fn>;
@@ -174,6 +175,7 @@ const h = vi.hoisted(
     ordersPackingList: vi.fn(),
     listPaymentEventRejections: vi.fn(),
     shipxShipment: vi.fn(),
+    shipmentTrackingHistory: vi.fn(),
     shipxRefresh: vi.fn(),
     shipxCreate: vi.fn(),
     shipxDiscard: vi.fn(),
@@ -352,6 +354,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     ordersPackingList: h.ordersPackingList,
     listPaymentEventRejections: h.listPaymentEventRejections,
     shipxShipment: h.shipxShipment,
+    shipmentTrackingHistory: h.shipmentTrackingHistory,
     shipxRefresh: h.shipxRefresh,
     shipxCreate: h.shipxCreate,
     shipxDiscard: h.shipxDiscard,
@@ -531,6 +534,7 @@ beforeEach(() => {
   h.listPaymentEventRejections.mockReset().mockResolvedValue(ok({ rejections: [] }));
   h.ordersPackingList.mockReset().mockResolvedValue(ok({ filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number,paid_at' }));
   h.shipxShipment.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipmentTrackingHistory.mockReset().mockResolvedValue(ok({ events: [] }));
   h.shipxRefresh.mockReset().mockResolvedValue(ok(shipxOrderView));
   h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: '520000011395200025754311' } }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
@@ -3329,6 +3333,37 @@ describe('InPost ShipX CLI', () => {
     h.shipxRefresh.mockResolvedValue(err(appError('forbidden', 'order:write is not permitted')));
     await run('--json', 'order', 'shipx', 'refresh', 'order-number');
     expect(process.exitCode).toBe(4);
+  });
+
+  it('shows carrier history with the tracking number and automatic dispatch outcome', async () => {
+    h.shipmentTrackingHistory.mockResolvedValueOnce(ok({ events: [{
+      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123',
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'dispatched', rawStatus: 'collected_from_sender',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true, details: {},
+    }] }));
+    await run('orders', 'tracking', 'order-number');
+    expect(h.shipmentTrackingHistory).toHaveBeenCalledWith({ orderId: 'order-number' });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('poll inpost_shipx dispatched (collected_from_sender) PARCEL123 shipped email-queued'));
+  });
+
+  it.each(['inpost_shipx', 'furgonetka'] as const)('filters internal %s identifiers from tracking JSON', async (provider) => {
+    const { createApiClient } = await vi.importActual<typeof ClientModule>('#core/client/index.js');
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const api = createApiClient({
+      baseUrl: 'https://api.example.org',
+      fetchImpl: async () => Response.json({ ok: true, data: { events: [{
+        id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+        source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+        occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+        details: { accountId },
+      }] } }),
+    });
+    h.shipmentTrackingHistory.mockResolvedValueOnce(await api.shipmentTrackingHistory({ orderId: 'order-number' }));
+    await run('--json', 'orders', 'tracking', 'order-number');
+    const output = soleJson();
+    expect(output).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, trackingNumber: 'PARCEL123' }] } });
+    expect(JSON.stringify(output)).not.toContain('providerEventId');
+    expect(JSON.stringify(output)).not.toContain(accountId);
   });
 
   it('shows the order readiness and configures the integration with a parsed sender', async () => {

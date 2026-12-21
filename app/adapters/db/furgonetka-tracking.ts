@@ -1,11 +1,11 @@
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
-import { FURGONETKA_CONFIG_GROUP } from '#core/domain/index.js';
+import { FURGONETKA_CONFIG_GROUP, mapShipmentTrackingStatus } from '#core/domain/index.js';
 import type { FurgonetkaTrackingBinding, FurgonetkaTrackingJob, FurgonetkaTrackingRepository } from '#core/server/furgonetka-tracking-ports.js';
 import { tenantConfigSources, tenants } from './app-schema.js';
 import type { Db } from './client.js';
 import { furgonetkaSlots as slots, organizationFurgonetkaSlots as orgSlots } from './furgonetka-schema.js';
 import { organizationAuditEvents, organizations } from './organization-schema.js';
-import { orderShipments as shipments } from './shipx-schema.js';
+import { orderShipmentTrackingEvents, orderShipments as shipments } from './shipx-schema.js';
 
 const active = and(isNotNull(slots.companyId), isNotNull(slots.grant), eq(slots.reconnectRequired, false));
 const activeWebhook = and(active, eq(slots.generation, slots.webhookGeneration));
@@ -123,7 +123,17 @@ export const createFurgonetkaTrackingRepository = (
     }
     return null;
   },
-  enqueue: (target, hash, packageId, now) => db.transaction(async (tx) => {
+  enqueue: (target, hash, packageId, now, notification) => db.transaction(async (tx) => {
+    const fields = { tenantId: shipments.tenantId, orderId: shipments.orderId, trackingNumber: shipments.trackingNumber };
+    const record = async (row: { tenantId: string; orderId: string; trackingNumber: string | null } | undefined) => {
+      if (row === undefined || notification === undefined || packageId === null) return;
+      await tx.insert(orderShipmentTrackingEvents).values({
+        tenantId: row.tenantId, orderId: row.orderId, provider: 'furgonetka', environment: target.binding.slot,
+        providerShipmentId: packageId, providerEventId: notification.providerEventId, rawStatus: notification.rawStatus,
+        status: mapShipmentTrackingStatus('furgonetka', notification.rawStatus), occurredAt: notification.occurredAt, receivedAt: now,
+        details: { source: 'webhook', trackingNumber: row.trackingNumber, event: notification.event },
+      }).onConflictDoNothing();
+    };
     if (target.scope === 'workspace') {
       const [slot] = await tx.select({ companyId: slots.companyId }).from(slots)
         .where(and(activeWebhook, byBinding(target.tenantId, target.binding), eq(slots.webhookHash, hash), notInheritedSql(slots.tenantId))).for('share');
@@ -133,8 +143,9 @@ export const createFurgonetkaTrackingRepository = (
       const targets = tx.select({ id: shipments.id }).from(shipments).where(and(scope, eligible))
         .orderBy(sql`${shipments.trackingRefreshDueAt} ASC NULLS FIRST`, asc(shipments.updatedAt), asc(shipments.boughtAt), asc(shipments.id))
         .limit(packageId === null ? 12 : 1);
-      await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
-        .where(and(scope, sql`${shipments.id} IN (${targets})`));
+      const [updated] = await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
+        .where(and(scope, sql`${shipments.id} IN (${targets})`)).returning(fields);
+      await record(updated);
       return;
     }
     const [org] = await tx.select({ status: organizations.status }).from(organizations)
@@ -170,8 +181,9 @@ export const createFurgonetkaTrackingRepository = (
       }
       const [single] = matched;
       if (single === undefined) return;
-      await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
-        .where(and(eq(shipments.tenantId, single.tenantId), eq(shipments.id, single.id)));
+      const [updated] = await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
+        .where(and(orgScope, eq(shipments.tenantId, single.tenantId), eq(shipments.providerShipmentId, packageId), eq(shipments.id, single.id))).returning(fields);
+      await record(updated);
       return;
     }
     const ids = matched.map((row) => row.id);

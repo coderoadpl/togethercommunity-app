@@ -28,6 +28,29 @@ export const shipxEnvironmentSchema = z.enum(SHIPX_ENVIRONMENTS);
 
 export type ShipxEnvironment = z.infer<typeof shipxEnvironmentSchema>;
 
+export const shipxWebhookCapabilitySchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+const shipxWebhookIdentifierSchema = z.union([
+  z.string().trim().min(1).max(128),
+  z.number().int().safe().positive().transform(String),
+]);
+
+const shipxWebhookPayloadDataSchema = z.object({
+  shipment_id: shipxWebhookIdentifierSchema,
+  status: z.string().trim().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional(),
+  tracking_number: z.string().trim().min(1).max(128).optional(),
+  return_tracking_number: z.string().trim().min(1).max(128).optional(),
+}).passthrough();
+
+export const shipxWebhookPayloadSchema = z.object({
+  event_ts: z.string().trim().min(1).max(64),
+  event: z.string().trim().min(1).max(128),
+  organization_id: shipxWebhookIdentifierSchema,
+  payload: shipxWebhookPayloadDataSchema,
+}).passthrough();
+
+export type ShipxWebhookPayload = z.infer<typeof shipxWebhookPayloadSchema>;
+
 export const shipxEnvironmentForMode = (mode: StripeMode): ShipxEnvironment => (mode === 'live' ? 'production' : 'sandbox');
 
 export interface ShipxSlotSecretKeys {
@@ -49,7 +72,22 @@ export const SHIPX_SLOT_KEYS = [
   'shipx.production.token',
 ] as const satisfies readonly TenantSecretKey[];
 
-export const SHIPX_WORKSPACE_CREDENTIAL_KEYS = [...SHIPX_SLOT_KEYS, 'shipx.organizationId', 'shipx.token'] as const satisfies readonly TenantSecretKey[];
+export const SHIPX_WEBHOOK_SECRET_KEYS: Readonly<Record<ShipxEnvironment, TenantSecretKey>> = {
+  sandbox: 'shipx.sandbox.webhookSecret',
+  production: 'shipx.production.webhookSecret',
+};
+
+export const SHIPX_ORGANIZATION_KEYS = [
+  ...SHIPX_SLOT_KEYS,
+  ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
+] as const satisfies readonly TenantSecretKey[];
+
+export const SHIPX_WORKSPACE_CREDENTIAL_KEYS = [
+  ...SHIPX_SLOT_KEYS,
+  SHIPX_LEGACY_SECRET_KEYS.organizationId,
+  SHIPX_LEGACY_SECRET_KEYS.token,
+  ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
+] as const satisfies readonly TenantSecretKey[];
 
 export type ShipxSlot<T> = Record<keyof ShipxSlotSecretKeys, T | null>;
 
@@ -319,6 +357,7 @@ interface ShipxOffer {
 }
 
 export interface ShipxRemoteShipment {
+  updatedAt?: string;
   id: string;
   status: string;
   trackingNumber: string | null;

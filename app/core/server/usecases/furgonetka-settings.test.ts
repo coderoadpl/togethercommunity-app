@@ -356,8 +356,9 @@ const setupPurchase = async () => {
     return ok(currentOrder);
   }) };
   const dispatchEmail = vi.fn();
+  const tenants = { findById: async () => ({ id: 'tenant-one', slug: 'tenant-one', name: 'Tenant', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
   const purchase: FurgonetkaPurchaseDeps = {
-    ...deps, provider, shipments, orderDetails, ids: { nextId: () => uuid }, settings: { ...deps.settings, randomState: () => remote.reference ?? '' },
+    ...deps, provider, shipments, orderDetails, tenants, ids: { nextId: () => uuid }, settings: { ...deps.settings, randomState: () => remote.reference ?? '' },
     ship: { orderDetails, fulfilment, tenants: { findSettings: async () => null }, members: { findById: async () => null },
       tenantDomains: createInMemoryTenantDomainRepository(), appBaseUrl: browser.origin, baseDomain: browser.host, singleTenantMode: true,
       ids: h.deps.ids, clock: deps.clock, dispatchEmail },
@@ -424,7 +425,7 @@ describe('Furgonetka purchase reconciliation', () => {
   });
 });
 
-it('refreshes after purchase, ignores out-of-order REST events and never dispatches through a tracking refresh', async () => {
+it('refreshes after purchase, ignores out-of-order REST events and retries dispatch fulfilment', async () => {
   const h = await setupPurchase();
   h.provider.orderResult.mockImplementation(async () => {
     h.remote.state = 'ordered';
@@ -435,7 +436,10 @@ it('refreshes after purchase, ignores out-of-order REST events and never dispatc
   expect(value(await h.buy())).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001', trackingState: 'transit' });
   h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'collected', trackingObservedAt: '2025-11-30T08:00:00.000Z' }));
   expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).trackingState).toBe('transit');
-  expect(h.fulfilment.ship).not.toHaveBeenCalled();
+  expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
+    orderId: h.input.orderId,
+    shipment: expect.objectContaining({ carrier: 'furgonetka', trackingNumber: 'TRACK001' }),
+  }));
   expect(h.dispatchEmail).not.toHaveBeenCalled();
   expect(h.provider.order).toHaveBeenCalledTimes(1);
 });
@@ -477,7 +481,7 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(value(await receiveFurgonetkaWebhook(getToken(first.url), 'example-client', body, deps))).toBe(false);
   expect(body).not.toHaveBeenCalled();
   expect(value(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))).toBe(true);
-  expect(enqueue).toHaveBeenCalledExactlyOnceWith({ scope: 'workspace', tenantId, binding }, expect.any(String), '47001', h.purchase.clock.nowIso());
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith({ scope: 'workspace', tenantId, binding }, expect.any(String), '47001', h.purchase.clock.nowIso(), expect.objectContaining({ rawStatus: 'shipped' }));
   expect(h.provider.tracking).not.toHaveBeenCalled();
   h.provider.orderResult.mockResolvedValue(ok('bought'));
   await h.buy();

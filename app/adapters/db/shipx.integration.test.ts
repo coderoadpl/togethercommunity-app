@@ -212,6 +212,24 @@ describe('ShipX shipment repository', () => {
     expect((await repository.listEvents('workspace', 'order-tracked')).filter((event) => event.actorUserId === 'viewer')).toEqual([]);
   });
 
+  it('refreshes a bought shipment after dispatch without changing its purchase state', async () => {
+    const repository = createShipxShipmentRepository(database.db);
+    await repository.acquire('workspace', { id: 'tracked-refresh-1', orderId: 'order-tracked-refresh', token: 'tracked-refresh', ...context, now, leaseExpiredBefore });
+    const boughtAt = '2026-11-08T10:01:00.000Z';
+    await repository.update('workspace', 'order-tracked-refresh', 'tracked-refresh', {
+      shipxShipmentId: '9101', status: 'confirmed', trackingNumber: '6002', boughtAt, updatedAt: boughtAt,
+    }, synced);
+    await repository.finishOperation('workspace', 'order-tracked-refresh', 'tracked-refresh', { ...finished, at: boughtAt, outcome: 'bought' });
+    const before = await readRow(repository, 'order-tracked-refresh');
+    const dispatchedAt = '2026-11-08T10:05:00.000Z';
+    expect(await repository.refreshTracked('workspace', 'order-tracked-refresh', leaseExpiredBefore, before, {
+      status: 'dispatched', trackingNumber: '6002', updatedAt: dispatchedAt,
+    }, 'poller')).toMatchObject({ status: 'dispatched', trackingNumber: '6002', boughtAt });
+    expect((await repository.listEvents('workspace', 'order-tracked-refresh')).at(-1)).toMatchObject({
+      type: 'status_refreshed', actorUserId: 'poller', details: { from: 'confirmed', to: 'dispatched', trackingNumber: '6002' }, createdAt: dispatchedAt,
+    });
+  });
+
   it('records a changed ShipX status as status_refreshed and writes nothing when the status is the same', async () => {
     const repository = createShipxShipmentRepository(database.db);
     const polled = '2026-11-08T10:00:10.000Z';

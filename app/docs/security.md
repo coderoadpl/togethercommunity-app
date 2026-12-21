@@ -431,11 +431,12 @@ bypass path, which loads Meta Pixel in full. When the rule does not pass, Meta
 consent is revoked without loading or initializing the Pixel. The owner is
 responsible for applicable consent rules when enabling the bypass. Each configured
 library sends page-view and purchase events independently. See [checkout analytics](payments.md#checkout-analytics).
-Ordinary API request bodies
-are limited to 100KB. Public HTML mutations and Furgonetka webhooks
-(`FURGONETKA_WEBHOOK_BODY_LIMIT`) are limited to 16KB,
-Stripe and SES provider webhooks to 512KB, and bounded layout, document, and lesson authoring
-payloads to 2MB. JSON errors and authenticated successes are always `no-store`;
+
+Ordinary API request bodies are limited to 100 KiB. Public HTML mutations and
+Furgonetka webhooks (`FURGONETKA_WEBHOOK_BODY_LIMIT`) are limited to 16 KiB,
+ShipX webhooks (`SHIPX_WEBHOOK_BODY_LIMIT`) to 64 KiB, Stripe and SES webhooks
+to 512 KiB, and layout, document and lesson authoring payloads to 2 MiB.
+JSON errors and authenticated successes are always `no-store`;
 only successful public-offer responses opt into revalidated shared caching.
 
 Exception (owner decision 2026-10-14, approved, implemented and recorded in
@@ -526,16 +527,18 @@ The audit allowlist contains these reviewed advisories:
   array schema without a length constraint accumulates one validation issue per
   failing element with no cap, so an attacker can drive the process out of
   memory. The fix exists only in zod 4.6.6; Together runs zod 3 and nested zod 4
-  copies are overridden to 4.6.7. Every schema parse of attacker-controlled
-  input in Together runs on a request body, and bodies are capped before
-  parsing by `apps/server/src/body-limits.ts` (16 KiB on public forms and
-  Furgonetka webhooks via `FURGONETKA_WEBHOOK_BODY_LIMIT`, 100 KiB
-  on API bodies, 512 KiB on Stripe and SES webhooks and transactional M2M calls, 1 MiB on
-  contact-import row pages, 2 MiB on content and M2M import bodies, 4 MiB on
-  the contact-import upload, 10 MiB on the authenticated M2M import validation,
-  the largest cap), which bounds the array length and therefore the issue
-  list. Webhook bodies are also signature-verified before any schema runs,
-  provider responses come from the tenant's own configured integrations, and
+  copies are overridden to 4.6.7. `apps/server/src/body-limits.ts` caps request
+  bodies before parsing: 16 KiB on public forms and Furgonetka webhooks
+  (`FURGONETKA_WEBHOOK_BODY_LIMIT`), 64 KiB on ShipX webhooks
+  (`SHIPX_WEBHOOK_BODY_LIMIT`), 100 KiB on ordinary API bodies, 512 KiB on
+  Stripe and SES webhooks and transactional M2M calls, 1 MiB on contact-import
+  row pages, 2 MiB on content and M2M import bodies, 4 MiB on the contact-import
+  upload and 10 MiB on authenticated M2M import validation. These caps bound
+  the array length and therefore the issue list independently of signatures.
+  Furgonetka and direct ShipX webhooks authenticate by capability and parse
+  bounded payloads without a signature. With a custom signing secret, ShipX
+  additionally verifies the timestamp and signature before parsing the payload.
+  Provider responses come from the tenant's own configured integrations, and
   browser-side parsing can only exhaust the visitor's own tab. A zod 3 `.max()`
   on the array schema is not a mitigation: it records one `too_big` issue and
   still validates every element. Revisit with the zod 4 migration; until then a
@@ -2243,10 +2246,11 @@ address (`tenant:config-source:write`, `POST /api/tenant/config-sources`). Both 
 row lock and audit both sides; switching to `organization` decrypts the
 organization's ShipX secrets inside the switch transaction solely to verify
 that the organization's configured environment is ready before activating
-inheritance. Outside that switch check, the server decrypts ShipX credentials
-only for a ShipX call and only for the connection of the order's mode: a
-test-mode order never resolves the production credentials or the production
-URL, and a live order never resolves the sandbox ones. The readiness check on
+inheritance. Webhook setup and receipt also resolve the selected connection's
+credentials to check its organization binding. For order operations the server
+uses only the connection of the order's mode: a test-mode order never resolves
+the production credentials or the production URL, and a live order never
+resolves the sandbox ones. The readiness check on
 the order page inspects the effective `readShipx` snapshot (key presence,
 organization status and sender) without decrypting credentials. While a workspace inherits `shipping_carrier`, `configureShipx` and
 `saveShipxSender` re-check the source under the workspace row lock and refuse
@@ -2268,12 +2272,12 @@ characters removed and the field keys of the validation details, never the raw
 body or the token. The adapter refuses redirects, so the bearer token is only
 sent to the configured ShipX host.
 
-Only POST routes call ShipX or write shipment state: creating the shipment
-(`POST /api/orders/<orderId>/shipx`), refreshing a stored shipment that is not
-bought yet (`POST /api/orders/<orderId>/shipx/refresh`), fetching the label
+Among staff order routes, only POST routes call ShipX or write shipment state:
+creating the shipment (`POST /api/orders/<orderId>/shipx`), refreshing a stored
+shipment before or after purchase (`POST /api/orders/<orderId>/shipx/refresh`), fetching the label
 (`POST /api/orders/<orderId>/shipx/label`) and discarding an unconfirmed attempt
 (`POST /api/orders/<orderId>/shipx/discard`). Each requires `order:write`, records
-an `order_shipment_events` row with the staff user for every change it stores,
+an `order_shipment_events` row with the staff user for each lifecycle change,
 and is classified `session` in `apps/server/src/request-origin-policy.ts`, so a
 cookie-authenticated request from a foreign origin is refused before the handler
 runs. `GET /api/orders/<orderId>/shipx` (`order:read`) is read-only: it returns
@@ -2288,7 +2292,7 @@ and `/discard`) and require `shop:fulfilment:write`, which grants only
 `order:write`. They are classified `api-key` in
 `apps/server/src/request-origin-policy.ts`, refuse any request that carries a
 cookie or an `Authorization` header, run the same use-cases with the same lease
-rules, and act as the key's issuer: each stored change records
+rules, and act as the key's issuer: each shipment lifecycle change records
 an `order_shipment_events` row with the issuing owner as the staff user, and
 the key history records the key id, the route and the order id of every call
 that passed the key checks, before the use-case runs, so a call the use-case
@@ -2310,6 +2314,40 @@ fake client for every order and never call InPost; with `PAYMENT_PROVIDER=stripe
 the real client serves every order, against the sandbox for test-mode orders and
 against production for paid orders, and a missing connection refuses the
 order. See [Which ShipX client answers](shop.md#which-shipx-client-answers).
+
+## ShipX tracking webhook
+
+`POST /api/webhooks/shipx/:capability` accepts a nested ShipX notification.
+The receiver reads at most 64 KiB of UTF-8 JSON, then applies IP and workspace
+rate limits and checks the capability against the active connection before
+parsing the payload. The stored hash binds the URL to one workspace, ShipX
+environment and organization. Manager Paczek verifies the same URL with a
+rate-limited `GET`. A valid probe returns an empty `200` without recording an
+event or scheduling a refresh.
+
+Direct ShipX notifications use the capability without a signature. Only set a
+signing secret for a [custom signing relay](shop.md#tracking-webhooks-and-history).
+Every `POST` for that environment must then include a fresh timestamp and an
+HMAC-SHA256 signature over `${timestamp}.${body}`. Missing, stale or invalid
+signatures are rejected, as are signature headers when no secret is configured.
+
+Treat the URL as a bearer credential. Redact the capability path in proxy and
+hosting access logs. The public receiver never returns it. Reading or rotating
+it requires a verified owner browser session, a session cookie and the canonical
+workspace origin; admins and API keys cannot read it.
+
+A matched notification appears in the append-only history and schedules a
+ShipX REST refresh. Only the authoritative observation can trigger automatic
+dispatch. The fulfilment event names `shipment-tracking` as the actor even
+when staff or a shop management key initiated the refresh. Scheduling and
+observation timestamps alone do not create shipment lifecycle events.
+Polling covers missed notifications. The history key includes tenant,
+environment, provider and provider event id, so an event cannot suppress one
+in another tenant or environment. The provider event key is internal: it can
+contain a ShipX organization id or Furgonetka company id. Staff history and
+CLI JSON expose the local event id and shipment reference instead. Only the
+carrier event name is included from the stored details. Both workspace and
+organization signing secrets are specific to sandbox or production.
 
 ## Organization Furgonetka inheritance
 

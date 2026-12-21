@@ -72,7 +72,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
   const refresh = (markShipped = false) => run(async () => {
     setQuote(null);
     setShipment(await actions.furgonetka.refresh({ orderId, markShipped }));
-    if (markShipped) await queryClient.invalidateQueries(actions.ordersInvalidates());
+    await queryClient.invalidateQueries(actions.ordersInvalidates());
   });
   const reconcile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

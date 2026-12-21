@@ -194,6 +194,8 @@ export * from './usecases/order-changes.js';
 export * from './usecases/order-fulfilment.js';
 export * from './usecases/order-delivery.js';
 export * from './shipx-ports.js';
+export * from './shipment-tracking-ports.js';
+export * from './usecases/shipment-tracking.js';
 export * from './pickup-point-ports.js';
 export * from './usecases/pickup-points.js';
 export * from './usecases/shipx.js';

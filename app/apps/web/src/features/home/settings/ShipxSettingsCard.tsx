@@ -19,6 +19,7 @@ import {
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
@@ -59,6 +60,31 @@ const slotInput = (slot: SlotDraft): ConfigureShipxSlotInput | undefined => {
 };
 
 const slotStored = (view: ShipxSlotView | undefined): boolean => view?.organizationId != null || view?.token != null;
+
+const TrackingWebhook = ({ environment }: { environment: ShipxEnvironment }) => {
+  const t = useTranslations();
+  const m = t.furgonetka;
+  const [confirm, setConfirm] = useState(false);
+  const webhook = useMutation({ ...actions.shipxWebhook, gcTime: 0, retry: false });
+  const url = webhook.data?.url;
+  const request = (rotate: boolean) => webhook.mutate({ environment, rotate });
+  return (
+    <Stack spacing="0.5rem">
+      <Typography variant="body2">{t.shipx.webhookHelp}</Typography>
+      {webhook.isError ? <Alert severity="error">{localizePanelError(webhook.error, t)}</Alert> : null}
+      {url == null ? null : <TextField label={m.webhookUrl} value={url} slotProps={{ htmlInput: { readOnly: true } }} />}
+      <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {url == null ? null : <Button onClick={() => void navigator.clipboard?.writeText(url)}>{m.copyWebhook}</Button>}
+        <Button disabled={webhook.isPending} onClick={() => url == null ? request(url === null) : setConfirm(true)}>
+          {url === undefined ? m.webhookHeading : url === null ? m.generateWebhook : m.rotateWebhook}
+        </Button>
+      </Stack>
+      <ConfirmDialog open={confirm} title={m.rotateWebhook} body={t.shipx.rotateWebhookWarning} cancelLabel={t.common.cancel}
+        confirmLabel={m.rotateWebhook} pending={webhook.isPending} onClose={() => setConfirm(false)}
+        onConfirm={() => { setConfirm(false); request(true); }} />
+    </Stack>
+  );
+};
 
 export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
@@ -166,6 +192,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
                 sx={{ flex: 2 }}
               />
             </Stack>
+            {canEdit && stored?.configured === true ? <TrackingWebhook key={stored.organizationId?.updatedAt} environment={slot} /> : null}
             {canEdit && !inherited && slotStored(stored) ? (
               <Stack direction="row">
                 <Button color="error" variant="outlined" disabled={disabled} onClick={() => clearSlot(slot)} data-testid={`shipx-${slot}-clear-credentials`}>

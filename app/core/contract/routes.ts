@@ -2469,6 +2469,7 @@ export const API_PATHS = {
   orderNoteAdd: API_ROUTES.orderNoteAdd.path,
   contactNoteAdd: API_ROUTES.contactNoteAdd.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
+  shipmentTrackingHistory: API_ROUTES.shipmentTrackingHistory.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
   shipxCreate: API_ROUTES.shipxCreate.path,
   shipxDiscard: API_ROUTES.shipxDiscard.path,

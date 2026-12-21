@@ -67,6 +67,7 @@ const deliveryStory = (state: 'to_pack' | 'label_ready' | 'shipped'): Story => {
           address: { name: 'Alex Example', line1: 'Sample Street 1', line2: null, postalCode: '00-001', city: 'Warsaw', country: 'PL' }, phone: '+48500000000',
         },
       } } },
+      'shipmentTrackingHistory:[{"orderId":"order-studio-active-js"}]': { ok: true, value: { events: [] } },
       'shipxRefresh:[{"orderId":"order-studio-active-js"}]': { ok: true, value: shipx },
       'shipxShipment:[{"orderId":"order-studio-active-js"}]': { ok: true, value: shipx },
     } } },

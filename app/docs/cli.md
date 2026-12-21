@@ -299,7 +299,13 @@ Plain `shop orders list` keeps its existing fulfilment column. Both show
 `--fulfilment to_pack` to include these orders; the stored status is still
 `to_pack`.
 
-Without the `--mark-shipped` flag, dispatch the parcel later with
+`orders tracking <orderId>` shows the chronological InPost ShipX or Furgonetka
+history, including the source, raw and normalized status, tracking number and
+which observation marked the order shipped or queued its e-mail. Use `--json`
+for the typed event list. The session needs `order:read`.
+
+Without `--mark-shipped`, a carrier refresh that confirms physical dispatch
+can mark the order shipped automatically. To do it manually before that, use
 `order ship <orderId> --carrier inpost --tracking <storedTrackingNumber>`
 (or `shop orders ship` with a key). Only dispatch writes the fulfilment event
 and queues the buyer's shipment e-mail; test orders never send it. Repeating

@@ -162,6 +162,18 @@ export const createShipxShipmentRepositoryFake = () => {
       recordBought(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
       return shipment;
     },
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => {
+      const existing = rows.get(key(tenantId, orderId));
+      if (existing === undefined || !free(existing, leaseExpiredBefore)) return null;
+      const moved = storedChange(existing, { ...existing, ...readBefore }) || existing.boughtAt !== readBefore.boughtAt || existing.updatedAt !== readBefore.updatedAt;
+      const regresses = existing.trackingNumber !== null && patch.trackingNumber === null;
+      if (moved || regresses) return null;
+      const shipment = applyPatch(existing, patch);
+      if (unchanged(existing, shipment)) return existing;
+      rows.set(key(tenantId, orderId), shipment);
+      recordRefresh(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
+      return shipment;
+    },
     markLabelFetched: async (tenantId, orderId, audit) => {
       const existing = rows.get(key(tenantId, orderId));
       if (existing === undefined) return;

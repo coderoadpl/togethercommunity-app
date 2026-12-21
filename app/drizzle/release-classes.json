@@ -1,4 +1,10 @@
 {
+  "0200_shipment_tracking_event_scope.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0199_shipment_tracking_history.sql": {
+    "class": "unknown-needs-review"
+  },
   "0000_spicy_agent_zero.sql": {
     "class": "unknown-needs-review",
     "historical": true

@@ -10,6 +10,7 @@ import {
   getShipxSettings,
   inpostShipmentLabel,
   refreshInpostShipment,
+  getShipmentTrackingHistory,
   type InpostLabelFile,
   type ProductBatchReader,
   type ShipOrderDeps,
@@ -38,6 +39,8 @@ export const shipxOrderDeps = (deps: ShipxRouteDeps) => {
     secretCrypto: deps.secretCrypto,
     shipx: deps.shipxIntegration.shipx,
     clock: deps.clock,
+    tracking: deps.shipxIntegration.tracking,
+    dispatchCarrier: deps.shipxIntegration.dispatchCarrier,
   };
 };
 
@@ -74,6 +77,13 @@ export const registerShipxRoutes = (app: Hono<AppVars>, deps: ShipxRouteDeps): v
     const shipxDeps = orderDeps();
     if (shipxDeps === null) return unavailable();
     return respond(await getInpostShipment(ctxOf(c), { orderId: c.req.param('orderId') ?? '' }, shipxDeps));
+  });
+  app.get(API_PATHS.shipmentTrackingHistory, async (c) => {
+    if (deps.orderDetails === undefined || deps.shipxIntegration === undefined) return unavailable();
+    return respond(await getShipmentTrackingHistory(ctxOf(c), { orderId: c.req.param('orderId') ?? '' }, {
+      orderDetails: deps.orderDetails,
+      tracking: deps.shipxIntegration.tracking,
+    }));
   });
   app.post(API_PATHS.shipxRefresh, async (c) => {
     const shipxDeps = orderDeps();

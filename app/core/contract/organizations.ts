@@ -37,8 +37,6 @@ export {
   storageSourceGroupSchema,
   workspaceStorageSourceInputSchema,
   workspaceStorageSourceStatusSchema,
-  organizationStorageConfigureInputSchema,
-  organizationStorageConfigurationInputSchema,
   organizationStorageStatusSchema,
   paymentSourceChangeSchema,
   workspacePaymentSourceInputSchema,

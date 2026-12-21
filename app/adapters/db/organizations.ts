@@ -475,7 +475,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
   },
   findInheritedStorage: (tenantId) => readInheritedStorage(db, tenantId),
   findStorageInEffect: (tenantId) => db.transaction(async (tx) => {
-    // The source is read in a statement of its own, so its snapshot is taken after a switch that held the fence has committed.
+    // Keep the lock and the read in separate statements: one combined statement would read a snapshot taken before a switch that held the fence committed.
     if (!await passStorageFence(tx, tenantId)) return { source: 'switching' } as const;
     return readInheritedStorage(tx, tenantId);
   }),

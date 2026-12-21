@@ -446,7 +446,10 @@ of that workspace (upload, download, public asset) answers `503`
 nothing is signed for the storage the workspace is about to leave. A request
 that already resolved the storage inside a database transaction makes the
 switch wait for up to five seconds; after that the switch answers `503` and
-changes nothing, so repeat it.
+changes nothing, so repeat it. Storage requests answer `503` during that wait
+too. The check lists the workspace's objects at the provider, so a provider
+that does not answer keeps the workspace's storage unavailable until the
+listing times out (30 seconds per listing, four listings at most).
 
 Two things stay outside the check. An upload address issued before the switch
 remains valid until it expires: a file sent to it afterwards lands in the

@@ -11,10 +11,12 @@ import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
+import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
 import { registerFurgonetkaRoutes } from './furgonetka-routes.js';
 import { registerFurgonetkaOrderRoutes } from './furgonetka-order-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
+import { registerShipxWebhookSettings } from './shipx-webhook-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
 import { registerListLayoutRoutes } from './list-layout-routes.js';
@@ -935,6 +937,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         deps.logger.warn('Furgonetka tracking dispatch could not be completed');
       }
     }
+    if (deps.shipxIntegration !== undefined && deps.orderDetails !== undefined && Date.parse(deps.clock.nowIso()) - tickStartedAt < 30_000) {
+      try {
+        const failures = await dispatchQueuedShipxTracking({ ...deps.shipxIntegration, orderDetails: deps.orderDetails, clock: deps.clock });
+        if (failures > 0) deps.logger.warn('InPost ShipX tracking jobs could not be completed');
+      } catch {
+        deps.logger.warn('InPost ShipX tracking dispatch could not be completed');
+      }
+    }
     return respond(emails);
   });
 
@@ -1498,6 +1508,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrderChangeRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
+  registerShipxWebhookSettings(app, deps.shipxWebhook);
   registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
   registerFurgonetkaRoutes(app, deps.furgonetka);
   registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);

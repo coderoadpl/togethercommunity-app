@@ -19,6 +19,7 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipmentTrackingStatus,
   ShipxLockerSendingMethod,
   ShipxSenderField,
   ShipxSenderFieldChange,
@@ -1753,6 +1754,14 @@ export interface Messages {
     exportHeldUnavailable: string;
     confirmShipmentPurchase: (values: { price: string }) => string;
     discardLocalShipment: string;
+    shipmentTracking: {
+      heading: string;
+      loading: string;
+      empty: string;
+      retry: string;
+      provider: string;
+      statuses: Record<ShipmentTrackingStatus, string>;
+    };
     source: string;
     noSource: string;
     utmSource: string;

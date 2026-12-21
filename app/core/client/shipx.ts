@@ -5,6 +5,7 @@ import { unwrap, type ApiClient } from './http.js';
 const shipxScopes = {
   orders: () => ['sales', 'shipx'] as const,
   order: (orderId: string) => [...shipxScopes.orders(), orderId] as const,
+  tracking: (orderId: string) => [...shipxScopes.order(orderId), 'tracking'] as const,
   settings: () => ['shipx-settings'] as const,
 };
 
@@ -16,6 +17,11 @@ export const shipxShipmentQuery = (api: ApiClient, orderId: string) => ({
 export const refreshedShipxShipmentQuery = (api: ApiClient, orderId: string) => ({
   queryKey: shipxScopes.order(orderId),
   queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.shipxRefresh({ orderId }, signal)),
+});
+
+export const shipmentTrackingHistoryQuery = (api: ApiClient, orderId: string) => ({
+  queryKey: shipxScopes.tracking(orderId),
+  queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.shipmentTrackingHistory({ orderId }, signal)),
 });
 
 export const createShipxShipmentMutation = (api: ApiClient) => ({

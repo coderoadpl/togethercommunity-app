@@ -32,8 +32,42 @@ export const orderShipments = pgTable('order_shipments', {
     .where(sql`${table.provider} = 'furgonetka' AND ${table.providerShipmentId} IS NOT NULL`),
   index('order_shipments_furgonetka_due_idx').on(table.trackingRefreshDueAt)
     .where(sql`${table.provider} = 'furgonetka' AND ${table.trackingRefreshDueAt} IS NOT NULL`),
+  index('order_shipments_shipx_due_idx').on(table.trackingRefreshDueAt)
+    .where(sql`${table.provider} = 'inpost_shipx' AND ${table.trackingRefreshDueAt} IS NOT NULL AND ${table.boughtAt} IS NOT NULL`),
   check('order_shipments_provider_check', sql`${table.provider} IN ('inpost_shipx', 'furgonetka')`),
   check('order_shipments_environment_check', sql`${table.environment} IN ('sandbox', 'production')`),
+]);
+
+export const orderShipmentTrackingEvents = pgTable('order_shipment_tracking_events', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()::text`),
+  sequence: bigserial('sequence', { mode: 'number' }).notNull(),
+  tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  orderId: text('order_id').notNull(),
+  provider: text('provider', { enum: shipmentProviderSchema.options }).notNull(),
+  providerShipmentId: text('provider_shipment_id'),
+  providerEventId: text('provider_event_id').notNull(),
+  rawStatus: text('raw_status').notNull(),
+  status: text('status').notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }).notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true, mode: 'string' }).notNull(),
+  details: jsonb('details').$type<Record<string, string | number | boolean | null>>().notNull().default({}),
+}, (table) => [
+  uniqueIndex('order_shipment_tracking_events_provider_event_uidx').on(table.provider, table.providerEventId),
+  index('order_shipment_tracking_events_tenant_order_occurred_idx').on(table.tenantId, table.orderId, table.occurredAt, table.sequence),
+  check('order_shipment_tracking_events_provider_check', sql`${table.provider} IN ('inpost_shipx', 'furgonetka')`),
+]);
+
+export const shipxTrackingWebhooks = pgTable('shipx_tracking_webhooks', {
+  tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  environment: text('environment', { enum: ['sandbox', 'production'] }).notNull(),
+  organizationId: text('organization_id').notNull(),
+  nonce: text('nonce').notNull(),
+  hash: text('hash').notNull(),
+  generation: text('generation').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
+}, (table) => [
+  uniqueIndex('shipx_tracking_webhooks_tenant_slot_uidx').on(table.tenantId, table.environment),
+  uniqueIndex('shipx_tracking_webhooks_hash_uidx').on(table.hash),
 ]);
 
 export const orderShipmentEvents = pgTable('order_shipment_events', {

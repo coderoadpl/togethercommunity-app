@@ -17,6 +17,7 @@ import {
   organizationWorkspaceSchema,
   SHIPPING_CONFIG_GROUP,
   SHIPX_SLOT_KEYS,
+  SHIPX_ORGANIZATION_KEYS,
   SHIPX_WORKSPACE_CREDENTIAL_KEYS,
   shipxCourierSendingMethodSchema,
   shipxEnvironmentSchema,
@@ -398,14 +399,14 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP)))
       .leftJoin(organizations, and(isNotNull(tenantConfigSources.source), eq(organizations.id, tenants.organizationId)))
       .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, SHIPX_WORKSPACE_CREDENTIAL_KEYS)))
-      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_ORGANIZATION_KEYS)))
       .where(eq(tenants.id, tenantId));
     const first = rows[0];
     const source = first?.source ?? 'workspace';
     const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readShipx']>>['secrets'] = {};
     for (const row of rows) {
       const secret = source === 'organization' ? row.organizationSecret : row.workspaceSecret;
-      const key = (source === 'organization' ? SHIPX_SLOT_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
+      const key = (source === 'organization' ? SHIPX_ORGANIZATION_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
       if (secret === null || key === undefined) continue;
       secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag, maskedPreview: secret.maskedPreview, updatedAt: secret.updatedAt };
     }

@@ -1,4 +1,5 @@
 import {
+  appError,
   correctOrderPersonalizationInputSchema,
   emailBrandingFrom,
   err,
@@ -81,6 +82,34 @@ const shipmentEmail = async (
   });
 };
 
+const shipOrderForTenant = async (
+  tenantId: string,
+  tenantIdentity: Pick<Ctx['identity'], 'userId' | 'tenantSlug' | 'tenantName'>,
+  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string },
+  deps: ShipOrderDeps,
+): Promise<Result<{ order: OrderListItem }, AppError>> => {
+  const order = await deps.orderDetails.findById(tenantId, input.orderId);
+  if (order === null) return err(notFound('Order was not found'));
+  if (order.fulfilmentStatus === 'shipped') {
+    return order.shipment?.carrier === input.carrier && order.shipment.trackingNumber === input.trackingNumber
+      ? ok({ order })
+      : err(appError('fulfilment_conflict', 'This order was already dispatched with different tracking details.'));
+  }
+  const allowed = orderShipmentAllowed(order);
+  if (!allowed.ok) return allowed;
+  const shipment = { carrier: input.carrier, trackingNumber: input.trackingNumber, shippedAt: deps.clock.nowIso(), shippedBy: tenantIdentity.userId };
+  const email = await shipmentEmail({ identity: {
+    userId: tenantIdentity.userId, email: '', name: '', emailVerified: true, image: null, tenantAccess: 'staff', tenantId,
+    tenantSlug: tenantIdentity.tenantSlug, tenantName: tenantIdentity.tenantName, staffRole: 'owner', memberId: null,
+    memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+  } }, tenantId, order, shipment, deps);
+  if (!email.ok) return email;
+  const shipped = await deps.fulfilment.ship(tenantId, { orderId: order.id, eventId: deps.ids.nextId(), shipment, email: email.value });
+  if (!shipped.ok) return shipped;
+  if (email.value !== null) deps.dispatchEmail();
+  return ok({ order: shipped.value });
+};
+
 export const shipOrder = async (
   ctx: Ctx,
   input: unknown,
@@ -90,27 +119,17 @@ export const shipOrder = async (
   if (!tenant.ok) return tenant;
   const parsed = shipOrderInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid shipment', parsed.error.flatten()));
-  const order = await deps.orderDetails.findById(tenant.value, parsed.data.orderId);
-  if (order === null) return err(notFound('Order was not found'));
-  const allowed = orderShipmentAllowed(order);
-  if (!allowed.ok) return allowed;
-  const shipment = {
-    carrier: parsed.data.carrier,
-    trackingNumber: parsed.data.trackingNumber,
-    shippedAt: deps.clock.nowIso(),
-    shippedBy: ctx.identity.userId,
-  };
-  const email = await shipmentEmail(ctx, tenant.value, order, shipment, deps);
-  if (!email.ok) return email;
-  const shipped = await deps.fulfilment.ship(tenant.value, {
-    orderId: order.id,
-    eventId: deps.ids.nextId(),
-    shipment,
-    email: email.value,
-  });
-  if (!shipped.ok) return shipped;
-  if (email.value !== null) deps.dispatchEmail();
-  return ok({ order: shipped.value });
+  return shipOrderForTenant(tenant.value, ctx.identity, parsed.data, deps);
+};
+
+export const shipOrderFromCarrier = async (
+  tenantId: string,
+  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string },
+  deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'> },
+): Promise<Result<{ order: OrderListItem }, AppError>> => {
+  const tenant = await deps.tenantLookup.findById(tenantId);
+  if (tenant === null) return err(notFound('Tenant was not found'));
+  return shipOrderForTenant(tenantId, { userId: 'shipment-tracking', tenantSlug: tenant.slug, tenantName: tenant.name }, input, deps);
 };
 
 export const correctOrderPersonalization = async (

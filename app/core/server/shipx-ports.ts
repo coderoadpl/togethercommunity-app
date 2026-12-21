@@ -121,6 +121,14 @@ export interface ShipxShipmentRepository {
     patch: ShipxShipmentPatch,
     actorUserId: string | null,
   ): Promise<ShipxShipmentRecord | null>;
+  refreshTracked(
+    tenantId: string,
+    orderId: string,
+    leaseExpiredBefore: string,
+    readBefore: ShipxShipmentVersion,
+    patch: ShipxShipmentPatch,
+    actorUserId: string | null,
+  ): Promise<ShipxShipmentRecord | null>;
   markLabelFetched(tenantId: string, orderId: string, audit: ShipxShipmentAudit): Promise<void>;
   discardUnconfirmed(tenantId: string, orderId: string, leaseExpiredBefore: string, audit: ShipxShipmentAudit): Promise<boolean>;
   listEvents(tenantId: string, orderId: string): Promise<ShipxShipmentEvent[]>;

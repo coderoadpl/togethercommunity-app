@@ -151,6 +151,9 @@ describe('configuration group policy', () => {
     'shipx.sandbox.token': 'shipping_carrier',
     'shipx.production.organizationId': 'shipping_carrier',
     'shipx.production.token': 'shipping_carrier',
+    'shipx.webhookSecret': 'shipping_carrier',
+    'shipx.sandbox.webhookSecret': 'shipping_carrier',
+    'shipx.production.webhookSecret': 'shipping_carrier',
     'furgonetka.production.clientId': 'shipping_furgonetka',
     'furgonetka.production.clientSecret': 'shipping_furgonetka',
     'furgonetka.sandbox.clientId': 'shipping_furgonetka',
@@ -182,7 +185,7 @@ describe('configuration group policy', () => {
     expect(CONFIG_GROUP_POLICY).toEqual(expectedPolicy);
   });
 
-  it('never inherits the webhook signing secrets, endpoint IDs and delivery evidence', () => {
+  it('keeps payment webhook secrets, endpoint IDs and delivery evidence at the workspace', () => {
     expect(NEVER_INHERIT_SECRET_KEYS).toEqual(expect.arrayContaining([
       'stripe.webhookSecret',
       'stripe.webhookEndpointId',

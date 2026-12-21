@@ -86,7 +86,7 @@ import { registerReportCommands } from './report-commands.js';
 import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
-import { shipxCreateLine } from './shipx-output.js';
+import { shipmentTrackingHistoryLines, shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerBuyerNoteCommand, registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
@@ -2114,6 +2114,11 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
       emit(await ctx.api.issueOrderLine({ orderId, productId, ...(options.count === undefined ? {} : { count: options.count }) }), ctx.json, (data) => JSON.stringify(data.order, null, 2));
     }),
   );
+ordersCommand.command('tracking <orderId>').description('Show the complete carrier tracking history for an order').action(
+  withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
+    emit(await ctx.api.shipmentTrackingHistory({ orderId }), ctx.json, shipmentTrackingHistoryLines);
+  }),
+);
 ordersCommand
   .command('ship <orderId>')
   .description('Mark a paid, refunded or partially refunded order that is to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')

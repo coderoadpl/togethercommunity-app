@@ -106,6 +106,7 @@ export * from './shipping.js';
 export { storableText } from './storable-text.js';
 export * from './delivery-correction.js';
 export * from './fulfilment.js';
+export * from './shipment-tracking.js';
 export * from './order-change.js';
 export * from './shipx.js';
 export * from './shipx-sender-proposal.js';

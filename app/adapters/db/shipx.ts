@@ -231,6 +231,18 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       })));
       return toShipment(row);
     }),
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
+      const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
+      const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
+      if (before === undefined) return null;
+      if (!sameVersion(before, readBefore) || !patchChanges(before, patch)) return toShipment(before);
+      const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
+      if (row === undefined) return null;
+      await record(tx, tenantId, orderId, statusRefresh(before, row).map((event) => ({
+        ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
+      })));
+      return toShipment(row);
+    }),
     markLabelFetched: async (tenantId, orderId, audit) => {
       await db.transaction(async (tx) => {
         const [row] = await tx.update(orderShipments).set({ labelFetchedAt: audit.at, updatedAt: audit.at }).where(byOrder(tenantId, orderId)).returning();

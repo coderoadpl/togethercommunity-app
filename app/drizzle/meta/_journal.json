@@ -1394,6 +1394,13 @@
       "when": 1797400000000,
       "tag": "0198_organization_furgonetka",
       "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1797851210437,
+      "tag": "0199_shipment_tracking_history",
+      "breakpoints": true
     }
   ]
 }

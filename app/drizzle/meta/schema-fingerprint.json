@@ -1,6 +1,6 @@
 {
-  "hash": "7cd5088d6a756d3789fcaa2702be6dc6516f345747cf71c4681adf2d029d7db3",
-  "shortId": "7cd5088d6a75",
+  "hash": "755e051229cf79e48ad49ee7bfdde7b0ac533644d7a24fc0760d9e00bdd9efcb",
+  "shortId": "755e051229cf",
   "schema": {
     "constraints": [
       {
@@ -514,6 +514,11 @@
         "table": "order_shipments"
       },
       {
+        "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "shipx_tracking_webhooks_environment_check",
+        "table": "shipx_tracking_webhooks"
+      },
+      {
         "definition": "CHECK ((epoch ~ '^[0-9a-f]{32}$'::text))",
         "name": "order_feed_epoch_epoch_check",
         "table": "order_feed_epoch"
@@ -727,6 +732,11 @@
         "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipment_events_provider_check",
         "table": "order_shipment_events"
+      },
+      {
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
+        "name": "order_shipment_tracking_events_provider_check",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
@@ -1680,6 +1690,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "order_shipment_tracking_events_tenant_id_fkey",
+        "table": "order_shipment_tracking_events"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "order_shipments_tenant_id_fkey",
         "table": "order_shipments"
       },
@@ -1782,6 +1797,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "scheduler_run_tenants_tenant_id_tenants_id_fk",
         "table": "scheduler_run_tenants"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "shipx_tracking_webhooks_tenant_id_fkey",
+        "table": "shipx_tracking_webhooks"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2622,6 +2642,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "order_shipment_events_pkey",
         "table": "order_shipment_events"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "order_shipment_tracking_events_pkey",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3898,8 +3923,18 @@
         "table": "order_shipment_events"
       },
       {
+        "definition": "CREATE INDEX order_shipment_tracking_events_tenant_order_occurred_idx ON order_shipment_tracking_events USING btree (tenant_id, order_id, occurred_at, sequence)",
+        "name": "order_shipment_tracking_events_tenant_order_occurred_idx",
+        "table": "order_shipment_tracking_events"
+      },
+      {
         "definition": "CREATE INDEX order_shipments_furgonetka_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'furgonetka'::text) AND (tracking_refresh_due_at IS NOT NULL))",
         "name": "order_shipments_furgonetka_due_idx",
+        "table": "order_shipments"
+      },
+      {
+        "definition": "CREATE INDEX order_shipments_shipx_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'inpost_shipx'::text) AND (tracking_refresh_due_at IS NOT NULL) AND (bought_at IS NOT NULL))",
+        "name": "order_shipments_shipx_due_idx",
         "table": "order_shipments"
       },
       {
@@ -4493,6 +4528,11 @@
         "table": "order_refund_jobs"
       },
       {
+        "definition": "CREATE UNIQUE INDEX order_shipment_tracking_events_provider_event_uidx ON order_shipment_tracking_events USING btree (provider, provider_event_id)",
+        "name": "order_shipment_tracking_events_provider_event_uidx",
+        "table": "order_shipment_tracking_events"
+      },
+      {
         "definition": "CREATE UNIQUE INDEX order_shipments_furgonetka_package_uidx ON order_shipments USING btree (tenant_id, environment, organization_id, provider_shipment_id) WHERE ((provider = 'furgonetka'::text) AND (provider_shipment_id IS NOT NULL))",
         "name": "order_shipments_furgonetka_package_uidx",
         "table": "order_shipments"
@@ -4631,6 +4671,16 @@
         "definition": "CREATE UNIQUE INDEX scheduler_run_tenants_run_tenant_uidx ON scheduler_run_tenants USING btree (run_id, tenant_id)",
         "name": "scheduler_run_tenants_run_tenant_uidx",
         "table": "scheduler_run_tenants"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX shipx_tracking_webhooks_hash_uidx ON shipx_tracking_webhooks USING btree (hash)",
+        "name": "shipx_tracking_webhooks_hash_uidx",
+        "table": "shipx_tracking_webhooks"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX shipx_tracking_webhooks_tenant_slot_uidx ON shipx_tracking_webhooks USING btree (tenant_id, environment)",
+        "name": "shipx_tracking_webhooks_tenant_slot_uidx",
+        "table": "shipx_tracking_webhooks"
       },
       {
         "definition": "CREATE UNIQUE INDEX shop_management_keys_key_hash_uidx ON shop_management_keys USING btree (key_hash)",
@@ -4814,6 +4864,15 @@
         "maximum": "9223372036854775807",
         "minimum": "1",
         "name": "order_shipment_events_sequence_seq",
+        "start": "1"
+      },
+      {
+        "cycle": false,
+        "dataType": "bigint",
+        "increment": "1",
+        "maximum": "9223372036854775807",
+        "minimum": "1",
+        "name": "order_shipment_tracking_events_sequence_seq",
         "start": "1"
       },
       {
@@ -9002,6 +9061,107 @@
           }
         ],
         "name": "organization_audit_events"
+      },
+      {
+        "columns": [
+          {
+            "default": "'{}'::jsonb",
+            "generated": "",
+            "identity": "",
+            "name": "details",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": "(gen_random_uuid())::text",
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "nextval('order_shipment_tracking_events_sequence_seq'::regclass)",
+            "generated": "",
+            "identity": "",
+            "name": "sequence",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "occurred_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_shipment_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "raw_status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "received_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "order_shipment_tracking_events"
       },
       {
         "columns": [
@@ -19530,6 +19690,67 @@
           }
         ],
         "name": "erased_member_imports"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "nonce",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "shipx_tracking_webhooks"
       },
       {
         "columns": [

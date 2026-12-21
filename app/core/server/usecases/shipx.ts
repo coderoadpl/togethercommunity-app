@@ -17,7 +17,9 @@ import {
   SHIPX_OPERATION_LEASE_MS,
   SHIPX_POLL_ATTEMPTS,
   SHIPX_POLL_INTERVAL_MS,
+  SHIPX_LEGACY_WEBHOOK_SECRET_KEY,
   SHIPX_SLOT_SECRET_KEYS,
+  SHIPX_WEBHOOK_SECRET_KEYS,
   SHIPX_STATUS_CANCELED,
   SHIPX_STATUS_UNCONFIRMED,
   shipxAttemptUnconfirmed,
@@ -35,6 +37,10 @@ import {
   shipxShipmentBought,
   shipxSlotOf,
   shipxStateError,
+  shipxWebhookCapabilitySchema,
+  shipxWebhookPayloadSchema,
+  mapShipmentTrackingStatus,
+  shipmentTrackingConfirmsDispatch,
   validation,
   type AppError,
   type OrderListItem,
@@ -69,6 +75,7 @@ import type {
   ShipxConfigSnapshot,
   StoredShipxSecret,
 } from '../ports.js';
+import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
 import type {
   ShipxClient,
   ShipxClients,
@@ -81,6 +88,7 @@ import type {
   ShipxShipmentStep,
 } from '../shipx-ports.js';
 import { shipOrder, type ShipOrderDeps } from './order-fulfilment.js';
+import { claimRateLimitWindow, type PublicRateLimitDeps } from './public-rate-limit.js';
 import { buildTenantSecret } from './tenant-secrets.js';
 
 export interface ShipxConfigDeps {
@@ -186,12 +194,82 @@ export const configureShipx = async (
   return ok(settingsView(await deps.shipxConfig.readShipx(tenant.value)));
 };
 
+const shipxWebhookToken = (tenantId: string, environment: ShipxEnvironment, organizationId: string, nonce: string, deps: ShipxWebhookSettingsDeps): string =>
+  deps.signer.fingerprint(JSON.stringify(['shipx-tracking-webhook-v1', tenantId, environment, organizationId, nonce]));
+
+const webhookSecretOf = (
+  config: ShipxConfigSnapshot,
+  environment: ShipxEnvironment,
+  deps: Pick<ShipxConfigDeps, 'secretCrypto'>,
+): Result<string, AppError> => {
+  const row = config.secrets[SHIPX_WEBHOOK_SECRET_KEYS[environment]]
+    ?? (config.legacyEnvironment === environment ? config.secrets[SHIPX_LEGACY_WEBHOOK_SECRET_KEY] : undefined);
+  if (row === undefined) {
+    return err(appError('integration_not_configured', `Save the InPost ShipX ${environment} webhook signing secret before enabling tracking notifications`));
+  }
+  const decrypted = deps.secretCrypto.decrypt(row);
+  return decrypted.ok ? decrypted : err(appError('integration_not_configured', 'The InPost ShipX webhook signing secret could not be read'));
+};
+
+const shipxWebhookUrl = async (
+  tenantId: string,
+  environment: ShipxEnvironment,
+  origin: string,
+  rotate: boolean,
+  deps: ShipxWebhookSettingsDeps,
+): Promise<Result<{ url: string | null }, AppError>> => {
+  const config = await deps.shipxConfig.readShipx(tenantId);
+  const credentials = credentialsOf(config, environment, deps);
+  if (!credentials.ok) return credentials;
+  const current = await deps.tracking.readShipxWebhook(tenantId, environment, credentials.value.organizationId);
+  if (!rotate && current === null) return ok({ url: null });
+  const nonce = rotate ? deps.randomState() : current?.nonce;
+  if (nonce === undefined) return ok({ url: null });
+  const token = shipxWebhookToken(tenantId, environment, credentials.value.organizationId, nonce, deps);
+  const hash = deps.hashCapability(token);
+  if (rotate) {
+    const rotated = await deps.tracking.rotateShipxWebhook(tenantId, environment, credentials.value.organizationId, nonce, hash);
+    if (!rotated) return err(appError('conflict', 'The InPost ShipX tracking webhook changed. Try again.'));
+  } else if (current?.hash !== hash) {
+    return ok({ url: null });
+  }
+  return ok({ url: `${origin}/api/webhooks/shipx/${token}` });
+};
+
+export const readShipxWebhook = async (
+  ctx: Ctx,
+  environment: ShipxEnvironment,
+  deps: ShipxWebhookSettingsDeps,
+): Promise<Result<{ url: string | null }, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'tenant:secret:read');
+  return tenant.ok ? shipxWebhookUrl(tenant.value, environment, await deps.origin(tenant.value), false, deps) : tenant;
+};
+
+export const rotateShipxWebhook = async (
+  ctx: Ctx,
+  environment: ShipxEnvironment,
+  deps: ShipxWebhookSettingsDeps,
+): Promise<Result<{ url: string | null }, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'tenant:secret:write');
+  return tenant.ok ? shipxWebhookUrl(tenant.value, environment, await deps.origin(tenant.value), true, deps) : tenant;
+};
+
+export type ShipxWebhookSettingsDeps = Pick<ShipxConfigDeps, 'shipxConfig' | 'secretCrypto'> & {
+  origin(tenantId: string): Promise<string>;
+  tracking: ShipmentTrackingRepository;
+  signer: { fingerprint(value: string): string };
+  hashCapability: (capability: string) => string;
+  randomState: () => string;
+};
+
 export interface ShipxOrderDeps extends ShipxConfigDeps {
   orderDetails: OrderDetailRepository;
   products: ProductBatchReader;
   shipxShipments: ShipxShipmentRepository;
   shipx: ShipxClients;
   clock: Clock;
+  tracking?: ShipmentTrackingRepository;
+  dispatchCarrier?: (tenantId: string, input: { orderId: string; carrier: 'inpost'; trackingNumber: string }) => Promise<Result<{ order: OrderListItem }, AppError>>;
 }
 
 export interface CreateInpostShipmentDeps extends ShipxOrderDeps {
@@ -298,25 +376,152 @@ const remotePatch = (remote: ShipxRemoteShipment, now: string): ShipxShipmentPat
 });
 
 const leaseExpiredBefore = (now: string): string => new Date(Date.parse(now) - SHIPX_OPERATION_LEASE_MS).toISOString();
+const SHIPX_TRACKING_RETRY_MS = 5 * 60 * 1000;
+const SHIPX_TRACKING_POLL_MS = 15 * 60 * 1000;
+const trackingDueAt = (now: string, delayMs: number): string => new Date(Date.parse(now) + delayMs).toISOString();
+
+type ShipxRefreshDeps = Pick<ShipxOrderDeps, 'shipxConfig' | 'secretCrypto' | 'shipx' | 'clock' | 'shipxShipments' | 'tracking' | 'dispatchCarrier'>;
 
 const refreshedShipment = async (
   tenantId: string,
   actorUserId: string,
   order: OrderListItem,
   shipment: ShipxShipmentRecord,
-  deps: ShipxOrderDeps,
+  deps: ShipxRefreshDeps,
 ): Promise<ShipxShipmentRecord> => {
-  if (shipment.shipxShipmentId === null || shipxShipmentBought(shipment)) return shipment;
-  const current = await resolveCredentials(tenantId, orderEnvironment(order), deps);
-  const credentials = current.ok ? storedCredentials(shipment, current.value) : current;
+  if (shipment.shipxShipmentId === null) return shipment;
+  const resolved = await resolveCredentials(tenantId, orderEnvironment(order), deps);
+  const credentials = resolved.ok ? storedCredentials(shipment, resolved.value) : resolved;
   if (!credentials.ok) return shipment;
   const remote = await clientOf(deps.shipx).getShipment(credentials.value, shipment.shipxShipmentId);
   if (!remote.ok) return shipment;
   const now = deps.clock.nowIso();
-  return await deps.shipxShipments.refreshUnclaimed(tenantId, order.id, leaseExpiredBefore(now), shipment, remotePatch(remote.value, now), actorUserId) ?? shipment;
+  const patch = remotePatch(remote.value, now);
+  const refreshed = shipxShipmentBought(shipment)
+    ? await deps.shipxShipments.refreshTracked(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId)
+    : await deps.shipxShipments.refreshUnclaimed(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId);
+  const updated = refreshed ?? shipment;
+  const normalized = mapShipmentTrackingStatus('inpost_shipx', remote.value.status);
+  if (deps.tracking !== undefined) {
+    await deps.tracking.record({
+      tenantId, orderId: order.id, provider: 'inpost_shipx', providerShipmentId: remote.value.id,
+      providerEventId: `${remote.value.id}:${remote.value.status}:${remote.value.trackingNumber ?? ''}`,
+      rawStatus: remote.value.status, status: normalized, occurredAt: now, receivedAt: now,
+      details: { status: remote.value.status, trackingNumber: remote.value.trackingNumber },
+    });
+  }
+  if (deps.dispatchCarrier !== undefined && shipmentTrackingConfirmsDispatch(normalized) && remote.value.trackingNumber !== null) {
+    await deps.dispatchCarrier(tenantId, { orderId: order.id, carrier: 'inpost', trackingNumber: remote.value.trackingNumber });
+  }
+  if (deps.tracking !== undefined) await deps.tracking.scheduleShipx(tenantId, order.id, trackingDueAt(now, SHIPX_TRACKING_POLL_MS));
+  return updated;
+};
+
+export type ShipxTrackingRefreshDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'shipxShipments' | 'shipxConfig' | 'secretCrypto' | 'shipx' | 'clock' | 'tracking' | 'dispatchCarrier'> & { tracking: ShipmentTrackingRepository };
+
+export type ShipxWebhookDeps = ShipxTrackingRefreshDeps & ShipxWebhookSettingsDeps & {
+  limiter: PublicRateLimitDeps;
+  verifySignature: (input: { body: string; timestamp: string; signature: string; secret: string }) => boolean;
 };
 
 type ShipxViewDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'products' | 'shipxShipments' | 'shipxConfig'>;
+
+const terminalTrackingStatus = (status: ReturnType<typeof mapShipmentTrackingStatus>): boolean =>
+  status === 'delivered' || status === 'returned' || status === 'canceled';
+
+export const refreshQueuedShipxShipment = async (
+  job: { tenantId: string; orderId: string; environment: ShipxEnvironment; shipmentId: string },
+  deps: ShipxTrackingRefreshDeps,
+): Promise<void> => {
+  const order = await deps.orderDetails.findById(job.tenantId, job.orderId);
+  const shipment = order === null ? null : await deps.shipxShipments.findByOrder(job.tenantId, job.orderId);
+  if (order === null || shipment === null || shipment.shipxShipmentId !== job.shipmentId || shipment.environment !== job.environment || shipment.boughtAt === null) {
+    await deps.tracking.settleShipx(job.tenantId, job.orderId, null, null, 'unknown');
+    return;
+  }
+  const refreshed = await refreshedShipment(job.tenantId, 'shipment-tracking', order, shipment, deps);
+  const status = mapShipmentTrackingStatus('inpost_shipx', refreshed.status);
+  await deps.tracking.settleShipx(
+    job.tenantId,
+    job.orderId,
+    terminalTrackingStatus(status) ? null : trackingDueAt(deps.clock.nowIso(), SHIPX_TRACKING_POLL_MS),
+    refreshed.updatedAt,
+    status,
+  );
+};
+
+export const dispatchQueuedShipxTracking = async (deps: ShipxTrackingRefreshDeps): Promise<number> => {
+  const now = deps.clock.nowIso();
+  const jobs = await deps.tracking.listDueShipx(now, 50);
+  const results = await Promise.allSettled(jobs.map((job) => refreshQueuedShipxShipment(job, deps)));
+  await Promise.all(results.map(async (result, index) => {
+    if (result.status !== 'rejected') return;
+    const job = jobs[index];
+    if (job === undefined) return;
+    await deps.tracking.settleShipx(job.tenantId, job.orderId, trackingDueAt(now, SHIPX_TRACKING_RETRY_MS), null, 'unknown');
+  }));
+  return results.filter((result) => result.status === 'rejected').length;
+};
+
+const SHIPX_WEBHOOK_WINDOW_MS = 15 * 60 * 1000;
+
+const parsedWebhookBody = (body: string): unknown => {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+export const receiveShipxWebhook = async (
+  capability: string,
+  clientKey: string,
+  input: {
+    body: string;
+    topic?: string;
+    eventId?: string;
+    timestamp?: string;
+    signature?: string;
+  },
+  deps: ShipxWebhookDeps,
+): Promise<Result<boolean, AppError>> => {
+  const window = { windowMs: 60_000, limit: 240 };
+  const ingressLimit = await claimRateLimitWindow({ scope: 'shipx-webhook:ip', key: clientKey, window }, deps.limiter);
+  if (!ingressLimit.ok) return ingressLimit;
+  const parsedCapability = shipxWebhookCapabilitySchema.safeParse(capability);
+  if (!parsedCapability.success) return ok(false);
+  const target = await deps.tracking.findShipxWebhook(deps.hashCapability(parsedCapability.data));
+  if (target === null) return ok(false);
+  const targetLimit = await claimRateLimitWindow({
+    scope: 'shipx-webhook:workspace', key: target.tenantId, window: { windowMs: 60_000, limit: 60 },
+  }, deps.limiter);
+  if (!targetLimit.ok) return targetLimit;
+  const config = await deps.shipxConfig.readShipx(target.tenantId);
+  const credentials = credentialsOf(config, target.environment, deps);
+  if (!credentials.ok || credentials.value.organizationId !== target.organizationId) return ok(false);
+  if (input.signature !== undefined || input.timestamp !== undefined) {
+    const webhookSecret = webhookSecretOf(config, target.environment, deps);
+    if (!webhookSecret.ok || input.signature === undefined || input.timestamp === undefined) return ok(false);
+    const sentAt = Date.parse(input.timestamp);
+    const now = Date.parse(deps.limiter.clock.nowIso());
+    if (!Number.isFinite(sentAt) || Math.abs(now - sentAt) > SHIPX_WEBHOOK_WINDOW_MS
+      || !deps.verifySignature({ body: input.body, timestamp: input.timestamp, signature: input.signature, secret: webhookSecret.value })) return ok(false);
+  }
+  const payload = shipxWebhookPayloadSchema.safeParse(parsedWebhookBody(input.body));
+  if (!payload.success || payload.data.organization_id !== target.organizationId) return ok(true);
+  if (!['shipment_confirmed', 'shipment_status_changed', 'offers_prepared'].includes(payload.data.event)) return ok(true);
+  const shipment = await deps.tracking.findShipxShipment({
+    tenantId: target.tenantId,
+    environment: target.environment,
+    organizationId: target.organizationId,
+    shipmentId: payload.data.payload.shipment_id,
+    ...(payload.data.payload.tracking_number === undefined ? {} : { trackingNumber: payload.data.payload.tracking_number }),
+  });
+  if (shipment === null) return ok(true);
+  await deps.tracking.scheduleShipx(target.tenantId, shipment.orderId, deps.limiter.clock.nowIso());
+  return ok(true);
+};
 
 interface OrderShipmentState {
   order: OrderListItem;
@@ -605,6 +810,7 @@ const runShipment = async (
   if (!order.ok) return order;
   const shipment = await deps.shipxShipments.findByOrder(run.tenantId, run.order.id);
   if (shipment === null) return err(notFound('The InPost shipment was not found'));
+  if (deps.tracking !== undefined) await deps.tracking.scheduleShipx(run.tenantId, run.order.id, trackingDueAt(deps.clock.nowIso(), SHIPX_TRACKING_POLL_MS));
   return ok({ order: { ...order.value.order, label: orderLabel(shipment) }, shipment: publicShipment(shipment) });
 };
 

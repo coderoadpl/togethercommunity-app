@@ -1,4 +1,5 @@
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
+import { registerShipxWebhookReceiver } from './shipx-webhook-routes.js';
 import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
@@ -315,6 +316,7 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   registerDomainRoutingCheck(app, deps.domainProvisioner.provider === 'dns' ? deps.domainRoutingCheckSecret : undefined, deps.authTrustedProxyHeader);
   registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
+  registerShipxWebhookReceiver(app, deps.shipxWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };

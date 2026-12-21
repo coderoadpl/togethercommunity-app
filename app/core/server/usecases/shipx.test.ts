@@ -1271,7 +1271,7 @@ describe('InPost shipment view and label', () => {
     expect(h.real.calls.get).toEqual(['1001']);
     expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING });
     expect(await refreshInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
-    expect(h.real.calls.get).toEqual(['1001']);
+    expect(h.real.calls.get).toEqual(['1001', '1001']);
     expect(await h.eventTypes()).toEqual(['status_refreshed', 'offer_bought']);
   });
 

@@ -44,6 +44,7 @@ import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
 import { OrderShipx } from './OrderShipx.js';
+import { OrderShipmentTracking } from './OrderShipmentTracking.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
@@ -127,6 +128,10 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
   const inpostOrder = shipping != null && shipxServiceFor(shipping) !== null;
   const shipx = useQuery({ ...actions[canShip ? 'shipxRefreshedShipment' : 'shipxShipment'](orderId), enabled: inpostOrder });
   const furgonetka = useQuery({ ...actions.furgonetka.shipment(orderId), enabled: shipping?.carrier === 'furgonetka' });
+  const trackingHistory = useQuery({
+    ...actions.shipmentTrackingHistory(orderId),
+    enabled: detail.data !== undefined && detail.data.order.shipping !== null,
+  });
   const integratedDispatch = canShip && !impersonating && detail.data !== undefined && orderShipmentAllowed(detail.data.order).ok
     && furgonetka.data?.state === 'bought' && furgonetka.data.trackingNumber != null && furgonetka.data.trackingState !== 'canceled';
   const shipxShipment = shipx.data?.shipment;
@@ -532,6 +537,12 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                     pending={shipOrder.isPending}
                     error={shipOrder.isError ? localizePanelError(shipOrder.error, t) : null}
                     onShip={(input) => shipOrder.mutate({ orderId: order.id, ...input })}
+                  />
+                  <OrderShipmentTracking
+                    events={trackingHistory.data?.events ?? []}
+                    isPending={trackingHistory.isPending}
+                    error={trackingHistory.isError ? localizePanelError(trackingHistory.error, t) : null}
+                    onRetry={() => void trackingHistory.refetch()}
                   />
                   {offPackingRefund === null ? null : (
                     <OffPackingListNote

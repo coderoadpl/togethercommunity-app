@@ -44,6 +44,7 @@ interface Hoisted {
   ordersPackingList: ReturnType<typeof vi.fn>;
   listPaymentEventRejections: ReturnType<typeof vi.fn>;
   shipxShipment: ReturnType<typeof vi.fn>;
+  shipmentTrackingHistory: ReturnType<typeof vi.fn>;
   shipxRefresh: ReturnType<typeof vi.fn>;
   shipxCreate: ReturnType<typeof vi.fn>;
   shipxDiscard: ReturnType<typeof vi.fn>;
@@ -174,6 +175,7 @@ const h = vi.hoisted(
     ordersPackingList: vi.fn(),
     listPaymentEventRejections: vi.fn(),
     shipxShipment: vi.fn(),
+    shipmentTrackingHistory: vi.fn(),
     shipxRefresh: vi.fn(),
     shipxCreate: vi.fn(),
     shipxDiscard: vi.fn(),
@@ -352,6 +354,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     ordersPackingList: h.ordersPackingList,
     listPaymentEventRejections: h.listPaymentEventRejections,
     shipxShipment: h.shipxShipment,
+    shipmentTrackingHistory: h.shipmentTrackingHistory,
     shipxRefresh: h.shipxRefresh,
     shipxCreate: h.shipxCreate,
     shipxDiscard: h.shipxDiscard,
@@ -531,6 +534,7 @@ beforeEach(() => {
   h.listPaymentEventRejections.mockReset().mockResolvedValue(ok({ rejections: [] }));
   h.ordersPackingList.mockReset().mockResolvedValue(ok({ filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number,paid_at' }));
   h.shipxShipment.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipmentTrackingHistory.mockReset().mockResolvedValue(ok({ events: [] }));
   h.shipxRefresh.mockReset().mockResolvedValue(ok(shipxOrderView));
   h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: '520000011395200025754311' } }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));

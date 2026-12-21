@@ -121,10 +121,16 @@ at all.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
   order row and writes the physical line counter and append-only issue event in
   one commit.
-- Fulfilment: `OrderFulfilmentRepository.ship` serializes on the order row and
-  writes the `shipped` status, the shipment projection, the append-only
-  `order_fulfilment_events` row and the buyer e-mail in the outbox in one
-  commit.
+- Fulfilment: `OrderFulfilmentRepository.ship` locks the order `FOR UPDATE`
+  and rechecks eligibility, so only one manual or automatic dispatch can win.
+  For automatic dispatch it also locks the bought shipment and a matching
+  `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
+  provider, environment, shipment id and status must match, and the label must
+  still carry the requested tracking number. A notification alone cannot
+  authorize dispatch. The `shipped` status, shipment projection, append-only
+  `order_fulfilment_events` row and any buyer e-mail outbox entry commit
+  together. The automatic event includes `trackingEventId` and `emailQueued`;
+  a failed enqueue rolls back the whole transition.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -133,9 +139,9 @@ at all.
   shipment. `update`, `release` and `finishOperation` are conditional on the
   request's `operation_token` and report `lost_lock` without changing anything
   when another request holds the row, so a finished request never clears the
-  next one's claim. Every `order_shipments` write pairs with its append-only
-  `order_shipment_events` rows (the step, the staff user and the request's
-  `operation_token`) in one transaction: `acquire`, `update`, `finishOperation`,
+  next one's claim. Each purchase lifecycle change to `order_shipments` and
+  its append-only `order_shipment_events` rows (step, actor and operation token
+  where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
   `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
@@ -144,9 +150,22 @@ at all.
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
   only when the locked row still matches the version read before the ShipX
   call, never clears a tracking number and never changes a bought row. A
-  failed event insert rolls the projection change back. The shipment is then
-  marked as shipped through
-  `OrderFulfilmentRepository.ship` above.
+  failed event insert rolls the projection change back.
+- InPost tracking: `ShipxShipmentRepository.refreshTracked` locks the bought
+  shipment `FOR UPDATE`, checks the version read before the carrier call and
+  rejects older observations or a cleared tracking number. A status or tracking
+  number change commits with its `status_refreshed` event. Advancing only the
+  observation timestamp creates no purchase lifecycle event. Carrier history
+  in `order_shipment_tracking_events` and fulfilment are separate writes.
+  `ShipmentTrackingRepository.scheduleShipx` and
+  `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
+  one statement without a purchase event. Settlement requires the original
+  due time so it cannot overwrite a newer webhook reschedule.
+- Furgonetka tracking: `FurgonetkaTrackingRepository.enqueue` rechecks the
+  workspace or inherited organization binding under a shared lock. For a
+  matched package it commits the refresh schedule and any new notification
+  history row together. Duplicate notifications do not duplicate history;
+  a callback without a package id can only schedule a bounded batch.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the

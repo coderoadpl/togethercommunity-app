@@ -896,8 +896,9 @@ The organization ids and the tokens are stored like the Stripe keys: encrypted
 tenant secrets (`shipx.production.organizationId`, `shipx.production.token`,
 `shipx.sandbox.organizationId`, `shipx.sandbox.token`) that are write-only in
 Studio and the CLI, which only show a masked preview. They never appear in the
-public payment configuration or in tenant settings, and the server decrypts
-them only for the ShipX call. The sender block is stored on the workspace
+public payment configuration or in tenant settings. The server decrypts them
+for carrier calls, connection checks and webhook binding checks. The sender
+block is stored on the workspace
 (`tenants.shipx_sender`), as are the sending methods
 (`tenants.shipx_locker_sending_method` and `tenants.shipx_courier_sending_method`).
 These settings are read through `GET /api/integrations/shipx`,
@@ -986,9 +987,13 @@ unmodified request body). An unsigned POST is rejected in this mode.
 In Studio, open the ShipX integration, select the connected environment and
 show or generate its webhook URL. In Manager Paczek, paste it into **My account
 → API → Organization settings → Webhook address** and save. Use the matching
-sandbox or production account. [ShipX checks the URL](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153494/Webhooks)
-with a `GET` that must return HTTP 200. Allow both `GET` and `POST` through
-the proxy. Rotation invalidates the old URL immediately.
+sandbox or production account. As described in the
+[official InPost webhook documentation](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153494/Webhooks),
+ShipX checks the URL with a `GET` that must return HTTP 200. Allow both `GET`
+and `POST` through the proxy. Before enabling notifications, verify that proxy
+and hosting access logs omit the capability path for both methods. If the URL
+is exposed, rotate it and update Manager Paczek. Rotation invalidates the old
+URL immediately.
 Even with inherited credentials, each URL covers only its own workspace.
 If the organization already has a destination, do not overwrite it. Use a
 relay or rely on polling for the other workspaces.
@@ -1399,11 +1404,11 @@ The `bought` operation outcome means the carrier label is paid, not that the
 order was dispatched. It stays `bought` for both label-only creation and the
 explicit one-step flow; no history enum or stored status changed.
 
-Every ShipX attempt step is recorded with the staff user who caused it in the
-append-only `order_shipment_events` table, written in the same transaction as
-the `order_shipments` change, so the row can be deleted on release or discard
-without losing what happened. Each event stores the workspace, the order, the
-ShipX shipment id known at that moment, the staff user, the request's
+Each ShipX purchase lifecycle change and its `order_shipment_events` entry
+commit together, so releasing or discarding an attempt can delete the
+`order_shipments` row without losing its history. Each event stores the
+workspace, the order, the ShipX shipment id known at that moment, the actor
+(the staff user or `shipment-tracking` for a scheduled refresh), the request's
 `operation_token` (when the step belongs to a claimed request) and a small
 `details` object:
 
@@ -1422,19 +1427,19 @@ ShipX shipment id known at that moment, the staff user, the request's
 | `status_refreshed` | a ShipX read (a request's poll or the refresh) changes the stored status or tracking number | `from`, `to` (statuses), `trackingNumber` |
 | `operation_finished` | a request clears its own claim at the end | `outcome`: `bought`, `pending`, `unconfirmed`, `released`, `lost_lock` or `failed` |
 
-Every purchase lifecycle change writes an event in the same transaction.
-Repeated status and tracking number values do not create another purchase
-lifecycle event. Tracking observations and polling times are kept separately. A request whose claim was taken over,
+A refresh with unchanged status and tracking number does not create another
+`status_refreshed` event. Carrier observations have their own [tracking
+history](#tracking-webhooks-and-history). A request whose claim was taken over,
 or whose attempt was already released, finds no row to clear and writes no
 `operation_finished`. Events are never updated or deleted; they go only with
 their workspace.
 
-The shipment row stores only identifiers (the ShipX shipment id and the ShipX
-organization id), the environment, the ShipX status, the tracking number and
-the attempt, claim, purchase and label times; no personal data, so member
-erasure does not touch it. The events add only staff user ids. The receiver data sent to InPost stays in the
-workspace's Manager Paczek account, outside Together's erasure. The optional
-ShipX webhook records a status notification and schedules a REST refresh.
+The shipment row stores the ShipX shipment and organization ids, environment,
+status, tracking number, attempt and claim metadata, purchase and label times,
+last observation time and next refresh time. It does not store the recipient's
+contact details. Member erasure does not touch it. The receiver data sent to
+InPost stays in the workspace's Manager Paczek account, outside Together's
+erasure.
 
 ### Label
 

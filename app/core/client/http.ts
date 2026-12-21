@@ -35,6 +35,11 @@ import {
   paymentSourceChangeSchema,
   shippingSourceChangeSchema,
   furgonetkaSourceChangeSchema,
+  organizationStorageConfigureOutputSchema,
+  organizationStorageProbeOutputSchema,
+  organizationStorageStatusSchema,
+  storageSourceChangeSchema,
+  workspaceStorageSourceStatusSchema,
   workspacePaymentSourcesSchema,
   emailSourceChangeSchema,
   workspaceEmailSourceSchema,
@@ -46,6 +51,10 @@ import {
   type OrganizationWorkspacePaymentSourceInput,
   type OrganizationWorkspaceShippingSourceInput,
   type OrganizationWorkspaceFurgonetkaSourceInput,
+  type OrganizationStorageConfigurationInput,
+  type OrganizationStorageConfigureInput,
+  type OrganizationWorkspaceStorageSourceInput,
+  type WorkspaceStorageSourceInput,
   type WorkspacePaymentSourceInput,
   type OrganizationWorkspaceEmailSourceInput,
   type WorkspaceEmailSourceInput,
@@ -822,6 +831,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.withdrawMetaCapiConsent.method, API_ROUTES.withdrawMetaCapiConsent.path, metaCapiStateSchema, input, signal),
   verifyOrder: (input: z.input<typeof orderVerificationContracts.verifyOrder.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.verifyOrder.path.replace(':reference', encodeURIComponent(input.reference)), orderVerificationContracts.verifyOrder.output, undefined, signal),
   shipxShipment: (input: z.input<typeof shipxContracts.shipxShipment.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxShipment.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxShipment.output, undefined, signal),
+  shipmentTrackingHistory: (input: z.input<typeof shipxContracts.shipmentTrackingHistory.input>, signal?: AbortSignal) => request(options, API_ROUTES.shipmentTrackingHistory.method, API_ROUTES.shipmentTrackingHistory.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipmentTrackingHistory.output, undefined, signal),
   shipxRefresh: (input: z.input<typeof shipxContracts.shipxRefresh.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxRefresh.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxRefresh.output, {}, signal),
   shipxCreate: (input: z.input<typeof shipxContracts.shipxCreate.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxCreate.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxCreate.output, input, signal),
   shipxDiscard: (input: z.input<typeof shipxContracts.shipxDiscard.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxDiscard.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxDiscard.output, {}, signal),
@@ -835,6 +845,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
   furgonetkaWebhookRotate: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaWebhookRotate.method, API_ROUTES.furgonetkaWebhookRotate.path, furgonetkaContracts.webhook.output, input),
   furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaMapClient.method, API_ROUTES.furgonetkaMapClient.path, furgonetkaContracts.mapClient.output, input),
 
+  shipxWebhook: (input: z.input<typeof shipxContracts.shipxWebhook.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.shipxWebhook.path}?${new URLSearchParams(input).toString()}`, shipxContracts.shipxWebhook.output, undefined, signal),
+  shipxWebhookRotate: (input: z.input<typeof shipxContracts.shipxWebhook.input>) => request(options, 'POST', API_ROUTES.shipxWebhookRotate.path, shipxContracts.shipxWebhook.output, input),
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),
@@ -1053,6 +1065,36 @@ export const createApiClient = (options: ApiClientOptions) => ({
   restoreWorkspaceFurgonetkaSource: (input: WorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
       furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  switchOrganizationWorkspaceStorageSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceStorageSourceInput, signal?: AbortSignal) => {
+    const { organizationId, tenantId, ...change } = input;
+    return request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(organizationId))
+        .replace(':tenantId', encodeURIComponent(tenantId)),
+      storageSourceChangeSchema, change, signal);
+  },
+  restoreWorkspaceStorageSource: (input: WorkspaceStorageSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      storageSourceChangeSchema, input, signal),
+  getWorkspaceStorageSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantStorageSource.method, API_ROUTES.tenantStorageSource.path,
+      workspaceStorageSourceStatusSchema, undefined, signal),
+  getOrganizationStorage: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStorage.method,
+      API_ROUTES.organizationStorage.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStorageStatusSchema, undefined, signal),
+  probeOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigurationInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageProbe.method,
+      API_ROUTES.organizationStorageProbe.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageProbeOutputSchema, configuration, signal);
+  },
+  configureOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigureInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageConfigure.method,
+      API_ROUTES.organizationStorageConfigure.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageConfigureOutputSchema, configuration, signal);
+  },
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

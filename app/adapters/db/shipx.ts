@@ -60,7 +60,11 @@ const patchValues = (patch: ShipxShipmentPatch) => ({
   ...(patch.status === undefined ? {} : { status: patch.status }),
   ...(patch.trackingNumber === undefined ? {} : { trackingNumber: patch.trackingNumber }),
   ...(patch.createAttemptedAt === undefined ? {} : { createAttemptedAt: patch.createAttemptedAt }),
-  ...(patch.boughtAt === undefined ? {} : { boughtAt: sql`coalesce(${orderShipments.boughtAt}, ${patch.boughtAt}::timestamptz)` }),
+  ...(patch.trackingObservedAt === undefined ? {} : { trackingObservedAt: patch.trackingObservedAt }),
+  ...(patch.boughtAt == null ? {} : {
+    boughtAt: sql`coalesce(${orderShipments.boughtAt}, ${patch.boughtAt}::timestamptz)`,
+    trackingRefreshDueAt: sql`case when ${orderShipments.boughtAt} is null then ${patch.boughtAt}::timestamptz + interval '15 minutes' else ${orderShipments.trackingRefreshDueAt} end`,
+  }),
   updatedAt: patch.updatedAt,
 });
 
@@ -227,6 +231,21 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
       if (row === undefined) return null;
       await record(tx, tenantId, orderId, [...statusRefresh(before, row), ...boughtTransition(before, row)].map((event) => ({
+        ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
+      })));
+      return toShipment(row);
+    }),
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
+      const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
+      const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
+      if (before === undefined) return null;
+      if (!sameVersion(before, readBefore) || (before.trackingNumber !== null && patch.trackingNumber === null)) return null;
+      if (patch.trackingObservedAt !== undefined && before.trackingObservedAt !== null
+        && Date.parse(patch.trackingObservedAt) < Date.parse(before.trackingObservedAt)) return null;
+      if (!patchChanges(before, patch) && (patch.trackingObservedAt === undefined || sameInstant(before.trackingObservedAt, patch.trackingObservedAt))) return toShipment(before);
+      const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
+      if (row === undefined) return null;
+      await record(tx, tenantId, orderId, statusRefresh(before, row).map((event) => ({
         ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
       })));
       return toShipment(row);

@@ -43,7 +43,8 @@ import {
   shipmentRecord,
   workspaceShipxConfig,
 } from '../testing/shipx-fakes.js';
-import { shipOrder } from './order-fulfilment.js';
+import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
+import { shipOrder, shipOrderFromCarrier } from './order-fulfilment.js';
 import {
   configureShipx,
   createInpostShipment,
@@ -52,6 +53,7 @@ import {
   getShipxSettings,
   inpostShipmentLabel,
   refreshInpostShipment,
+  refreshQueuedShipxShipment,
   type CreateInpostShipmentDeps,
 } from './shipx.js';
 
@@ -1271,7 +1273,7 @@ describe('InPost shipment view and label', () => {
     expect(h.real.calls.get).toEqual(['1001']);
     expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING });
     expect(await refreshInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
-    expect(h.real.calls.get).toEqual(['1001']);
+    expect(h.real.calls.get).toEqual(['1001', '1001']);
     expect(await h.eventTypes()).toEqual(['status_refreshed', 'offer_bought']);
   });
 
@@ -1996,5 +1998,77 @@ describe('organization-inherited ShipX configuration', () => {
       expect(gap.real.calls).toEqual(noCalls);
       expect(gap.fake.calls).toEqual(noCalls);
     }
+  });
+});
+
+const pollJob = { tenantId: 'workspace', orderId: 'order-1', shipmentId: '1001', environment: 'production' as const, trackingRefreshDueAt: NOW };
+
+const trackingHarness = (status: string, order = baseOrder) => {
+  const real = createScriptedShipxClient({ polls: [(id) => ok(remoteShipment(id, { trackingNumber: TRACKING, status, updatedAt: NOW }))] });
+  const h = harness({ real, order });
+  h.seed({ shipxShipmentId: '1001', status: 'confirmed', trackingNumber: TRACKING, boughtAt: NOW });
+  const tracking: ShipmentTrackingRepository = {
+    record: vi.fn(async () => true), list: async () => [], listDueShipx: async () => [],
+    scheduleShipx: vi.fn(), settleShipx: vi.fn(), findShipxWebhook: async () => null,
+    findShipxShipment: async () => null, readShipxWebhook: async () => null, rotateShipxWebhook: async () => false,
+  };
+  const dispatchCarrier = vi.fn<NonNullable<CreateInpostShipmentDeps['dispatchCarrier']>>((tenantId, input) =>
+    shipOrderFromCarrier(tenantId, input, { ...h.deps.ship, tenantLookup: { findById: async () => ({
+      id: tenantId, slug: 'workspace', name: 'Workspace', status: 'active', plan: 'hosted', contentVersion: 1,
+    }) } }));
+  return { ...h, deps: { ...h.deps, tracking, dispatchCarrier }, tracking, dispatchCarrier };
+};
+
+describe('ShipX carrier dispatch', () => {
+  it.each(['dispatched_by_sender', 'collected_from_sender', 'taken_by_courier', 'adopted_at_source_branch',
+    'sent_from_source_branch', 'out_for_delivery', 'ready_to_pickup', 'delivered'])('ships a bought label on %s', async (status) => {
+    const h = trackingHarness(status);
+    expect(await refreshQueuedShipxShipment(pollJob, h.deps)).toBe(true);
+    expect(h.row()).toMatchObject({ status, trackingNumber: TRACKING });
+    expect(h.tracking.record).toHaveBeenCalledWith(expect.objectContaining({ source: 'poll', rawStatus: status, occurredAt: NOW }));
+    expect(h.ship).toHaveBeenCalledWith('workspace', expect.objectContaining({
+      trackingEventId: expect.any(String), shipment: expect.objectContaining({ shippedBy: 'shipment-tracking', trackingNumber: TRACKING }),
+      email: expect.objectContaining({ to: 'buyer@example.org', payload: expect.objectContaining({ kind: 'order-shipped' }) }),
+    }));
+    expect(h.deps.ship.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['confirmed', 'returned_to_sender', 'undelivered', 'delay_in_delivery', 'canceled', 'not_delivered'])('only logs %s', async (status) => {
+    const h = trackingHarness(status);
+    await refreshInpostShipment(write, { orderId: 'order-1' }, h.deps);
+    expect(h.tracking.record).toHaveBeenCalledWith(expect.objectContaining({ source: 'manual_refresh', rawStatus: status }));
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original manual dispatch even after delivery', async () => {
+    const h = trackingHarness('delivered', { ...baseOrder, fulfilmentStatus: 'shipped' });
+    await refreshQueuedShipxShipment(pollJob, h.deps);
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
+    expect(h.tracking.settleShipx).toHaveBeenCalledWith('workspace', 'order-1', null, NOW, NOW);
+  });
+
+  it('retries a terminal observation after a failed transaction even when the observation is a duplicate', async () => {
+    const h = trackingHarness('delivered');
+    h.ship.mockResolvedValueOnce(err(internal('Temporary email outbox failure')));
+    expect(await refreshQueuedShipxShipment(pollJob, h.deps)).toBe(false);
+    expect(h.tracking.settleShipx).toHaveBeenCalledWith('workspace', 'order-1', '2026-11-08T10:05:00.000Z', NOW, NOW);
+    expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
+    vi.mocked(h.tracking.record).mockResolvedValue(false);
+    h.advance(300_000);
+    expect(await refreshQueuedShipxShipment({ ...pollJob, trackingRefreshDueAt: h.deps.clock.nowIso() }, h.deps)).toBe(true);
+    expect(h.ship.mock.calls[0]?.[1].trackingEventId).toBe(h.ship.mock.calls[1]?.[1].trackingEventId);
+    expect(h.deps.ship.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a poll that lost the projection race to a cancellation', async () => {
+    const h = trackingHarness('delivered');
+    h.deps.shipx.real = createScriptedShipxClient({ polls: [(id) => {
+      h.seed({ shipxShipmentId: id, status: 'canceled', trackingNumber: TRACKING, boughtAt: NOW, updatedAt: NOW });
+      return ok(remoteShipment(id, { trackingNumber: TRACKING, status: 'delivered' }));
+    }] }).client;
+    await refreshQueuedShipxShipment(pollJob, h.deps);
+    expect(h.row()?.status).toBe('canceled');
+    expect(h.tracking.record).not.toHaveBeenCalled();
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
   });
 });

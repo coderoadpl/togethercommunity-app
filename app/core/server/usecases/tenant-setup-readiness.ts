@@ -29,7 +29,7 @@ export interface TenantSetupReadinessDeps {
   paymentSource: PaymentSourceReader;
   spaces: Pick<SpaceRepository, 'list'>;
   emailTransport: EffectiveEmailTransport;
-  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedStorage'>;
 }
 
 export const getTenantSetupReadiness = async (
@@ -40,13 +40,14 @@ export const getTenantSetupReadiness = async (
   if (!tenant.ok) return tenant;
   const tenantId = tenant.value;
 
-  const [settings, secrets, livePaymentSource, spaces, emailStatus, invoicingConfigured] = await Promise.all([
+  const [settings, secrets, livePaymentSource, spaces, emailStatus, invoicingConfigured, inheritedStorage] = await Promise.all([
     deps.tenants.findSettings(tenantId),
     deps.tenantSecrets.listByTenant(tenantId),
     deps.paymentSource.read(tenantId, 'live'),
     deps.spaces.list(tenantId),
     deps.emailTransport.status(tenantId),
     effectiveInvoicingConfigured(deps, tenantId),
+    deps.configSources.findInheritedStorage(tenantId),
   ]);
 
   const stored = new Set(secrets.map((secret: TenantSecret) => secret.key));
@@ -58,7 +59,7 @@ export const getTenantSetupReadiness = async (
         ? has('stripe.restrictedKey') && has('stripe.webhookSecret')
         : organizationPaymentsReady(livePaymentSource),
       emailSendingConfigured: emailStatus.emailSendingConfigured,
-      storageConfigured: has('s3.configuration'),
+      storageConfigured: inheritedStorage.source === 'workspace' ? has('s3.configuration') : inheritedStorage.secret !== null,
       legalTermsConfigured: tenantLegalUrls(settings) !== null,
       publicHomeConfigured: spaces.some((space) => space.publicReadOnly),
       billingPortalConfigured: (settings?.billingPortalUrl ?? null) !== null,

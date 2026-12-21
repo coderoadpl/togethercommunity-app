@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-import { storageConfigurationSchema } from './storage.js';
+import { resolvedStorageConfigurationSchema } from './storage.js';
 
 export const storageListInputSchema = z.object({
-  configuration: storageConfigurationSchema,
+  configuration: resolvedStorageConfigurationSchema,
   prefix: z.string().min(1),
   continuationToken: z.string().min(1).nullable(),
   limit: z.number().int().min(1).max(1000),

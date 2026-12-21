@@ -62,6 +62,7 @@ export interface ShipxShipmentPatch {
   shipxShipmentId?: string;
   status?: string;
   trackingNumber?: string | null;
+  trackingObservedAt?: string;
   createAttemptedAt?: string;
   boughtAt?: string | null;
   updatedAt: string;
@@ -114,6 +115,14 @@ export interface ShipxShipmentRepository {
   finishOperation(tenantId: string, orderId: string, token: string, end: ShipxOperationEnd): Promise<{ kind: 'finished' } | ShipxClaimLost>;
   release(tenantId: string, orderId: string, token: string, audit: ShipxShipmentAudit): Promise<{ kind: 'released' } | ShipxClaimLost>;
   refreshUnclaimed(
+    tenantId: string,
+    orderId: string,
+    leaseExpiredBefore: string,
+    readBefore: ShipxShipmentVersion,
+    patch: ShipxShipmentPatch,
+    actorUserId: string | null,
+  ): Promise<ShipxShipmentRecord | null>;
+  refreshTracked(
     tenantId: string,
     orderId: string,
     leaseExpiredBefore: string,

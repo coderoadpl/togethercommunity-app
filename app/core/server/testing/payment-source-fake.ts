@@ -16,16 +16,18 @@ const emptyInvoicingSnapshot: InvoicingConfigSnapshot = {
   secrets: {},
 };
 
-export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings'> = {
+export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings' | 'findInheritedStorage' | 'findStorageInEffect'> = {
   readInvoicing: async () => emptyInvoicingSnapshot,
   findInheritedSecret: async () => ({ source: 'workspace' }),
   findInheritedSettings: async () => ({ source: 'workspace' }),
+  findInheritedStorage: async () => ({ source: 'workspace' }),
+  findStorageInEffect: async () => ({ source: 'workspace' }),
 };
 
 export const workspaceInvoicingConfigReader = (deps: {
   tenants: Pick<TenantRepository, 'findSettings'>;
   tenantSecrets: Pick<TenantSecretRepository, 'findByKey'>;
-}): Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings'> => ({
+}): Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSecret' | 'findInheritedSettings' | 'findInheritedStorage' | 'findStorageInEffect'> => ({
   ...workspaceOnlyConfigSources,
   readInvoicing: async (tenantId) => {
     const settings = await deps.tenants.findSettings(tenantId);

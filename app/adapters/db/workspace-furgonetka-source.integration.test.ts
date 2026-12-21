@@ -55,6 +55,7 @@ import {
 import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from './furgonetka-settings.js';
 import { createFurgonetkaShipmentRepository } from './furgonetka-shipments.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
+import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import {
   createEffectiveTenantConfigReader,
@@ -72,6 +73,7 @@ import {
   furgonetkaSlots,
   members,
   orders,
+  emailOutbox,
   orderShipments,
   organizationAuditEvents,
   organizationFurgonetkaOAuthStates,
@@ -254,7 +256,9 @@ const buildHarness = () => {
     orderDetails: orderRepo,
     clock,
     signer,
+    tenants: createTenantRepository(db),
     shipments: shipmentRepo,
+    tracking: createShipmentTrackingRepository(db),
     ids,
     ship: {
       appBaseUrl,
@@ -648,7 +652,16 @@ describe('organization Furgonetka inheritance integration', () => {
       },
     ]);
 
-    expect(await receiveFurgonetkaWebhook(orgWebhookToken, '127.0.0.1', async () => ({ package_id: ws1PackageId }), h.webhookDeps)).toEqual(ok(true));
+    const notify = () => receiveFurgonetkaWebhook(orgWebhookToken, '198.51.100.10', async () => ({
+      package_id: ws1PackageId, tracking_state: 'collected', event_id: 'event-1', event_ts: nowIso,
+    }), h.webhookDeps);
+    expect(await Promise.all([notify(), notify()])).toEqual([ok(true), ok(true)]);
+    const history = createShipmentTrackingRepository(h.db);
+    const notifications = (await history.list('ws-1', 'ord-ws1')).filter((event) => event.source === 'webhook');
+    expect(notifications).toMatchObject([{ rawStatus: 'collected', shipped: false, emailQueued: false }]);
+    expect(await history.list('ws-org2', 'ord-org2')).toEqual([]);
+    expect(await history.list('ws-non-inheriting', 'ord-non-inheriting')).toEqual([]);
+    expect((await h.purchaseDeps.orderDetails.findById('ws-1', 'ord-ws1'))?.fulfilmentStatus).toBe('to_pack');
     nowIso = '2026-12-19T12:00:05.000Z';
     const due = await h.trackingRepo.listDue(nowIso);
     expect(due).toHaveLength(1);
@@ -658,8 +671,16 @@ describe('organization Furgonetka inheritance integration', () => {
       .where(eq(orderShipments.providerShipmentId, ws1PackageId));
     expect(isolatedRowsAfterTargeted.find((r) => r.id === 'isolated-non-inheriting')?.dueAt).toBeNull();
     expect(isolatedRowsAfterTargeted.find((r) => r.id === 'isolated-org2')?.dueAt).toBeNull();
+    vi.spyOn(h.provider, 'tracking').mockResolvedValue(ok({ trackingState: 'transit', trackingObservedAt: nowIso }));
     expect(await dispatchFurgonetkaTracking(h.webhookDeps)).toBe(0);
     expect(await h.trackingRepo.listDue(nowIso)).toEqual([]);
+    expect((await h.purchaseDeps.orderDetails.findById('ws-1', 'ord-ws1'))?.fulfilmentStatus).toBe('shipped');
+    expect(await history.list('ws-1', 'ord-ws1')).toContainEqual(expect.objectContaining({
+      source: 'poll', rawStatus: 'transit', shipped: true, emailQueued: true,
+    }));
+    expect(await h.db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
+      eq(emailOutbox.tenantId, 'ws-1'), eq(emailOutbox.kind, 'order-shipped'),
+    ))).toHaveLength(1);
 
     await h.db.update(orderShipments)
       .set({ trackingRefreshDueAt: nowIso })

@@ -8,6 +8,25 @@ product variants, product photos, the content security policy for the parcel
 locker map, and the CLI. The last section covers stock tracking with checkout
 reservations.
 
+## Scope and deliberate non-goals
+
+Together's built-in shop is intentionally for creators, craft makers, and
+personal brands selling 1–10 physical products alongside digital products,
+courses, and community. It shares one Organization layer for Stripe, KSeF 2.0
+with per-workspace invoice series, InPost ShipX, Furgonetka, and a single
+buyer account/cart, without per-store SaaS fees. The canonical boundary is in
+[the dated shop scope decision](decisions/2026-12-21-shop-scope-boundary.md).
+
+InPost ShipX and Furgonetka [tracking webhooks](#tracking-webhooks-and-history)
+feed each order's chronological history. When the carrier confirms dispatch,
+Together marks eligible orders `shipped` and queues one `order-shipped` e-mail.
+Collecting the full buyer billing and residential address alongside parcel-locker
+delivery remains in scope. The shop deliberately does not become a large catalog,
+ERP, multi-warehouse or wholesale system, or a marketplace and multi-channel
+order hub. Brands that outgrow 1–10 physical SKUs or need high-volume
+multi-channel fulfilment should integrate a dedicated external store or
+fulfilment hub.
+
 ## Delivery methods
 
 Every product has `deliveryMethod`: `pickup` (the default) or `shipping`.
@@ -726,8 +745,8 @@ An order that is not paid, has nothing to pack or has no delivery details is a
 
 `orders.fulfilment_status` is `null` for orders with nothing to ship, `to_pack`
 for paid orders with shipping (set when the payment completes) and `shipped`
-once staff mark the order as shipped. The only transition is `to_pack` →
-`shipped`:
+once a manual action or a carrier observation confirms dispatch. The only
+transition is `to_pack` → `shipped`:
 
 | Situation | Result |
 |---|---|
@@ -752,8 +771,14 @@ order. Two concurrent requests serialize on the order row: one ships the
 order, the other returns `fulfilment_conflict` and queues nothing.
 
 A bought InPost label leaves the stored status `to_pack`; its derived
-**Label ready** display changes no fulfilment event. Use the same ship route
-with the label's stored tracking number when the parcel is dispatched.
+**Label ready** display changes no fulfilment event. ShipX polling and
+capability-authenticated webhook notifications refresh the authoritative carrier
+state. A dispatch-confirming state (`dispatched`, `in_transit`,
+`out_for_delivery` or `delivered`) with a tracking number automatically reuses
+the fulfilment transaction. The first successful transition changes the order
+to `shipped` and queues its e-mail; repeated observations are idempotent, while
+a different tracking number remains a `fulfilment_conflict`. Manual dispatch
+with the label's stored tracking number remains available.
 
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
@@ -764,9 +789,10 @@ is URL-encoded. `other` and `furgonetka` have no generated link in this map.
 
 ### Shipment e-mail
 
-Creating or refreshing a label sends no buyer e-mail. The message below is
-queued only by **Mark as shipped**, including the explicit `markShipped`
-opt-in during label creation.
+Buying a label alone sends no buyer e-mail. The message below is
+queued by the same exact-once fulfilment transaction for **Mark as shipped** and
+for a carrier-driven transition. A retry after a successful transition does not
+queue a second fulfilment event or e-mail.
 
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
 "Order shipped — <workspace> (#<reference>)", where the reference is the first
@@ -827,9 +853,11 @@ all come from the newest order. A line of that order above one unit is named
 ## InPost ShipX
 
 Staff create the InPost shipment, pay for it and store the tracking number from
-the order page in one action, then print the A6 label. Manual dispatch in
-Manager Paczek stays available: **Mark as shipped** with a typed tracking number
-works as before.
+the order page in one action, then print the A6 label. Dispatch can be
+confirmed later by ShipX polling or a ShipX webhook refresh. Tracking
+history distinguishes the notification from the authoritative REST observation.
+Only the latter can trigger automatic dispatch. Manual dispatch in Manager Paczek stays available: **Mark as shipped**
+with a typed tracking number works as before.
 
 ### Setup
 
@@ -868,8 +896,9 @@ The organization ids and the tokens are stored like the Stripe keys: encrypted
 tenant secrets (`shipx.production.organizationId`, `shipx.production.token`,
 `shipx.sandbox.organizationId`, `shipx.sandbox.token`) that are write-only in
 Studio and the CLI, which only show a masked preview. They never appear in the
-public payment configuration or in tenant settings, and the server decrypts
-them only for the ShipX call. The sender block is stored on the workspace
+public payment configuration or in tenant settings. The server decrypts them
+for carrier calls, connection checks and webhook binding checks. The sender
+block is stored on the workspace
 (`tenants.shipx_sender`), as are the sending methods
 (`tenants.shipx_locker_sending_method` and `tenants.shipx_courier_sending_method`).
 These settings are read through `GET /api/integrations/shipx`,
@@ -936,6 +965,52 @@ unconfirmed attempt that is adopted later and a shipment already created at the
 carrier are not rewritten. If the carrier refuses the sender, that label
 creation fails; the sender has to be corrected for label creation to succeed
 ([Integration data](change-proposals.md#integration-data)).
+
+### Tracking webhooks and history
+
+Each connected environment can have a rotated capability URL for
+`POST /api/webhooks/shipx/:capability`. The URL is bearer-like and must be kept
+private. `GET` and `POST /api/integrations/shipx/webhook` expose or rotate it
+only to a verified owner browser on the canonical workspace origin. Official
+InPost ShipX notifications use the documented nested payload and capability
+authentication. Leave the signing secret unset for direct, unsigned ShipX
+notifications. The URL verification GET does not test POST signatures.
+
+For a custom signing relay, set `shipx.sandbox.webhookSecret` or
+`shipx.production.webhookSecret` on the active credential source (for a
+workspace connection, use `POST /api/tenant-secrets` as the owner). Every
+POST must then include `X-InPost-Timestamp` (an ISO timestamp within 15
+minutes of server time) and `X-InPost-Signature` (the Base64-encoded
+HMAC-SHA256 of `${timestamp}.${body}` using the exact timestamp header and
+unmodified request body). An unsigned POST is rejected in this mode.
+
+In Studio, open the ShipX integration, select the connected environment and
+show or generate its webhook URL. In Manager Paczek, paste it into **My account
+→ API → Organization settings → Webhook address** and save. Use the matching
+sandbox or production account. As described in the
+[official InPost webhook documentation](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153494/Webhooks),
+ShipX checks the URL with a `GET` that must return HTTP 200. Allow both `GET`
+and `POST` through the proxy. Before enabling notifications, verify that proxy
+and hosting access logs omit the capability path for both methods. If the URL
+is exposed, rotate it and update Manager Paczek. Rotation invalidates the old
+URL immediately.
+Even with inherited credentials, each URL covers only its own workspace.
+If the organization already has a destination, do not overwrite it. Use a
+relay or rely on polling for the other workspaces.
+
+Each matched notification schedules an authoritative `GET /v1/shipments/{id}`
+refresh. Active bought shipments, including those bought before setup, are
+polled every 15 minutes until delivered, returned or canceled. Transient
+failures are retried after five minutes. The first refresh after rollout can
+mark an older `to_pack` order as shipped and queue its one shipment e-mail
+if ShipX already reports dispatch or delivery. Test-mode orders use the sandbox
+and never queue a shipment e-mail. Orders already marked shipped do not
+generate another e-mail.
+
+Carrier observations are appended once per tenant, environment, provider and provider
+event id, and the typed API exposes them at
+`GET /api/orders/:orderId/shipment-tracking`. Studio renders the chronological
+history in the order details page; the CLI command is `orders tracking <orderId>`.
 
 ### Organization connection
 
@@ -1248,7 +1323,8 @@ creating a new shipment after the discard. The stored shipment carries
 request holds its creation claim; such a shipment blocks a
 [delivery correction](#correct-delivery-details). `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
 `order shipx refresh <orderId>`) returns the same view after reading the live
-ShipX status once for a stored shipment that is not bought yet and storing it.
+ShipX status once for a stored shipment and storing it. After purchase this
+also records tracking history and can confirm dispatch.
 When staff who may ship open the order, Studio loads the view through the
 refresh. While a stored shipment awaits payment or an attempt is unconfirmed,
 the button reads **Continue**: it continues from that status and never creates
@@ -1318,9 +1394,9 @@ when it crashed before recording the attempt, neither (the next click creates;
 the page also offers **discard** for it, which clears it when the settings
 changed meanwhile). The refresh stores the live ShipX status only while no
 request holds the claim and only when the row is unchanged since it was read
-before the ShipX call; it never clears a stored tracking number and never
-changes a bought row, so a slow read cannot overwrite a purchase that a
-concurrent click confirmed.
+before the ShipX call. Once bought, the row can still receive tracking
+updates without clearing its tracking number or changing the purchase time.
+An older carrier timestamp cannot overwrite a newer observation.
 
 ### Shipment history
 
@@ -1328,11 +1404,11 @@ The `bought` operation outcome means the carrier label is paid, not that the
 order was dispatched. It stays `bought` for both label-only creation and the
 explicit one-step flow; no history enum or stored status changed.
 
-Every ShipX attempt step is recorded with the staff user who caused it in the
-append-only `order_shipment_events` table, written in the same transaction as
-the `order_shipments` change, so the row can be deleted on release or discard
-without losing what happened. Each event stores the workspace, the order, the
-ShipX shipment id known at that moment, the staff user, the request's
+Each ShipX purchase lifecycle change and its `order_shipment_events` entry
+commit together, so releasing or discarding an attempt can delete the
+`order_shipments` row without losing its history. Each event stores the
+workspace, the order, the ShipX shipment id known at that moment, the actor
+(the staff user or `shipment-tracking` for a scheduled refresh), the request's
 `operation_token` (when the step belongs to a claimed request) and a small
 `details` object:
 
@@ -1351,19 +1427,19 @@ ShipX shipment id known at that moment, the staff user, the request's
 | `status_refreshed` | a ShipX read (a request's poll or the refresh) changes the stored status or tracking number | `from`, `to` (statuses), `trackingNumber` |
 | `operation_finished` | a request clears its own claim at the end | `outcome`: `bought`, `pending`, `unconfirmed`, `released`, `lost_lock` or `failed` |
 
-Every `order_shipments` change writes at least one event in the same
-transaction. A ShipX read that reports the stored status and tracking number
-again changes nothing and writes nothing. A request whose claim was taken over,
+A refresh with unchanged status and tracking number does not create another
+`status_refreshed` event. Carrier observations have their own [tracking
+history](#tracking-webhooks-and-history). A request whose claim was taken over,
 or whose attempt was already released, finds no row to clear and writes no
 `operation_finished`. Events are never updated or deleted; they go only with
 their workspace.
 
-The shipment row stores only identifiers (the ShipX shipment id and the ShipX
-organization id), the environment, the ShipX status, the tracking number and
-the attempt, claim, purchase and label times; no personal data, so member
-erasure does not touch it. The events add only staff user ids. The receiver data sent to InPost stays in the
-workspace's Manager Paczek account, outside Together's erasure. There are no
-ShipX webhooks.
+The shipment row stores the ShipX shipment and organization ids, environment,
+status, tracking number, attempt and claim metadata, purchase and label times,
+last observation time and next refresh time. It does not store the recipient's
+contact details. Member erasure does not touch it. The receiver data sent to
+InPost stays in the workspace's Manager Paczek account, outside Together's
+erasure.
 
 ### Label
 
@@ -1513,15 +1589,15 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
    status. If the URL is exposed, replace it in Studio and update the
    provider configuration; the old URL stops working immediately.
 
-The webhook only schedules a refresh. It ignores state, tracking number,
-order reference and timestamps from the notification. Without a usable package
+The webhook records sanitized status metadata for a matched package and
+schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
 ID, it schedules a bounded batch of recent active packages for that workspace,
 slot and company. The scheduled job reads current status from authenticated
 Furgonetka REST and ignores stale observations. **Refresh tracking** in
-Studio reads the same endpoint on demand. Carrier status appears on the
-order, but does not mark it shipped, notify the buyer, cancel the order or
-issue a refund. **Mark shipped** remains a separate staff action, as with
-ShipX. The endpoint rejects requests over 16 KiB and rate-limits ingress.
+Studio reads the same endpoint on demand. When REST confirms physical
+dispatch, Together marks an eligible `to_pack` order as shipped and queues
+the shipment email once. Staff can still use **Mark shipped** manually.
+Tracking never cancels or refunds an order. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.
 
@@ -1579,8 +1655,8 @@ bindings per slot (`sandbox` and `production`).
   simulator (`PUT /packages/tracking/simulate`) to move it to collected and
   then delivered. Check that the scheduled refresh shows the same state as
   **Refresh tracking**, and that a repeated or unknown-package notification
-  does not change order data. The sandbox order must stay **To pack** until
-  explicit dispatch; no sandbox step should send buyer mail. Verify
+  does not repeat dispatch. The first confirmed collection should change
+  **To pack** to **Shipped**; no sandbox step should send buyer mail. Verify
   at-most-once buyer email separately with simulated infrastructure. Do not
   use a production account for sandbox checks.
 
@@ -2998,8 +3074,9 @@ These parts of the shop are not built yet and are handled as described:
 
 - Returns (RMA): there is no return flow. Staff refund the buyer in Stripe and
   put the goods back with a stock adjustment whose reason is `returned`.
-- Carrier labels: only InPost is integrated, without webhooks, return labels
-  or multi-parcel shipments. Together sends `dispatch_order` as the sending
+- Carrier labels: InPost ShipX and Furgonetka support tracking webhooks.
+  Return labels and multi-parcel shipments are not supported.
+  For ShipX, Together sends `dispatch_order` as the sending
   method only when it is saved for the service or chosen for a new shipment.
   It does not call a separate dispatch-order API; whether the sending method
   alone books courier pickup is not yet verified. See [InPost ShipX](#inpost-shipx).

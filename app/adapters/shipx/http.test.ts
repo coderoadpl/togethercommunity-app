@@ -56,7 +56,7 @@ describe('ShipX HTTP client', () => {
     expect(result).toEqual({
       ok: true,
       value: {
-        id: '12345', status: 'created', trackingNumber: null, reference: 'Test',
+        id: '12345', status: 'created', trackingNumber: null, reference: 'Test', updatedAt: '2023-12-18T23:02:05.991Z',
         offers: [], selectedOffer: null, transactions: [],
       },
     });
@@ -122,7 +122,7 @@ describe('ShipX HTTP client', () => {
     expect(await client.getShipment(credentials, '12345')).toEqual({
       ok: true,
       value: {
-        id: '12345', status: 'confirmed', trackingNumber: '523000015611700083038270', reference: 'Test',
+        id: '12345', status: 'confirmed', trackingNumber: '523000015611700083038270', reference: 'Test', updatedAt: '2023-12-18T23:03:05.991Z',
         offers: [], selectedOffer: { id: '1456', status: 'bought', service: 'inpost_locker_standard', unavailabilityReasons: [] },
         transactions: [{ status: 'success' }],
       },

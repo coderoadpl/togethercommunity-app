@@ -10,6 +10,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 |---|---|---|---|
 | `GET /.well-known/together-domain-check` | public | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
+| `GET /api/webhooks/shipx/:capability` | public | read | Capability-scoped InPost ShipX URL verification |
+| `POST /api/webhooks/shipx/:capability` | public | mutating | Capability-scoped InPost ShipX tracking signal |
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
@@ -348,10 +350,13 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/integrations/shipx` | authenticated | read | shipx settings |
 | `POST /api/integrations/shipx/configure` | authenticated | mutating | shipx configure |
 | `GET /api/orders/:orderId/shipx` | authenticated | read | shipx shipment |
+| `GET /api/orders/:orderId/shipment-tracking` | authenticated | read | shipment tracking history |
 | `POST /api/orders/:orderId/shipx/refresh` | authenticated | mutating | shipx refresh |
 | `POST /api/orders/:orderId/shipx` | authenticated | mutating | shipx create |
 | `POST /api/orders/:orderId/shipx/discard` | authenticated | mutating | shipx discard |
 | `POST /api/orders/:orderId/shipx/label` | authenticated | mutating | shipx label |
+| `GET /api/integrations/shipx/webhook` | authenticated | read | shipx webhook |
+| `POST /api/integrations/shipx/webhook` | authenticated | mutating | shipx webhook rotate |
 | `GET /api/orders/:orderId/furgonetka` | authenticated | read | furgonetka shipment |
 | `POST /api/orders/:orderId/furgonetka/quote` | authenticated | mutating | furgonetka quote |
 | `POST /api/orders/:orderId/furgonetka` | authenticated | mutating | furgonetka buy |
@@ -396,6 +401,10 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/furgonetka/disconnect` | authenticated | mutating | organization furgonetka disconnect |
 | `GET /api/organizations/:organizationId/furgonetka/webhook` | authenticated | read | organization furgonetka webhook |
 | `POST /api/organizations/:organizationId/furgonetka/webhook` | authenticated | mutating | organization furgonetka webhook rotate |
+| `GET /api/organizations/:organizationId/storage` | authenticated | read | organization storage |
+| `POST /api/organizations/:organizationId/storage/probe` | authenticated | mutating | organization storage probe |
+| `POST /api/organizations/:organizationId/storage/configure` | authenticated | mutating | organization storage configure |
+| `GET /api/tenant/config-sources/storage` | authenticated | read | tenant storage source |
 | `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | mutating | organization workspace source set |
 | `GET /api/tenant/config-sources` | authenticated | read | tenant config sources |
 | `POST /api/tenant/config-sources` | authenticated | mutating | tenant config source set |

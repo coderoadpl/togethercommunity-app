@@ -84,6 +84,15 @@
         }
       }
     },
+    "getWorkspaceStorageSource:[]": {
+      "ok": true,
+      "value": {
+        "configured": false,
+        "organization": null,
+        "source": "workspace",
+        "subfolder": null
+      }
+    },
     "listDmReports:[{\"limit\":1,\"status\":\"open\"}]": {
       "ok": true,
       "value": {

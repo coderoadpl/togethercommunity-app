@@ -7,8 +7,8 @@ import {
   ok,
   validation,
   type AppError,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
 } from '#core/domain/index.js';
 import { imageContentMatches } from '#core/server/image-content.js';
 import type { AvatarImageProcessor, StorageProvider } from '#core/server/index.js';
@@ -66,7 +66,7 @@ const transform = async (body: Uint8Array): Promise<Result<Uint8Array, AppError>
   }
 };
 
-const storageCredentials = (configuration: StorageConfiguration) => ({
+const storageCredentials = (configuration: ResolvedStorageConfiguration) => ({
   accessKeyId: configuration.accessKeyId,
   secretAccessKey: configuration.secretAccessKey,
   region: configuration.region,
@@ -74,7 +74,7 @@ const storageCredentials = (configuration: StorageConfiguration) => ({
 
 const storeProcessed = (
   storage: StorageProvider,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   targetKey: string,
   body: Uint8Array,
 ): Promise<Result<void, AppError>> => storage.putObject({
@@ -86,7 +86,7 @@ const storeProcessed = (
 
 const processResponse = async (
   storage: StorageProvider,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   targetKey: string,
   response: Response,
 ): Promise<Result<void, AppError>> => {

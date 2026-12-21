@@ -1785,6 +1785,12 @@ export const tenantSecretsQuery = (api: ApiClient) =>
     call: ({ signal }) => api.listTenantSecrets(signal),
   });
 
+export const workspaceStorageSourceQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...tenantSecretsScopes.lists(), 'storage-source'],
+    call: ({ signal }) => api.getWorkspaceStorageSource(signal),
+  });
+
 export const apiKeysQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: apiKeyScopes.lists(),

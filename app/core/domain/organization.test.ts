@@ -56,7 +56,6 @@ describe('organization secret allow-list', () => {
       'bunny.apiKey',
       'bunny.securityKey',
       's3.accessKeyId',
-      's3.configuration',
       's3.secretAccessKey',
       'stripe.testLastEventAt',
       'stripe.testWebhookEndpointId',
@@ -80,6 +79,7 @@ describe('organization secret allow-list', () => {
       'telemetry.mongodb',
       'shipx.organizationId',
       'shipx.token',
+      'shipx.webhookSecret',
       'furgonetka.sandbox.clientId',
       'furgonetka.sandbox.clientSecret',
       'furgonetka.production.clientId',
@@ -101,7 +101,7 @@ describe('organization secret allow-list', () => {
         expect(setOrganizationSecretInputSchema.safeParse({ key, value: bad }).success, `${key}:${bad}`).toBe(false);
       }
     }
-    for (const key of ['shipx.sandbox.token', 'shipx.production.token'] as const) {
+    for (const key of ['shipx.sandbox.token', 'shipx.production.token', 'shipx.sandbox.webhookSecret', 'shipx.production.webhookSecret'] as const) {
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4000) }).success, key).toBe(true);
       expect(setOrganizationSecretInputSchema.safeParse({ key, value: 't'.repeat(4001) }).success, key).toBe(false);
     }
@@ -118,14 +118,14 @@ describe('organization settings input', () => {
       .toEqual({ invoicingProvider: null, shipxEnvironment: 'production' });
   });
 
-  it('knows exactly the seven inheritable configuration groups', () => {
-    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka']);
-    for (const group of ['branding', 'vat', 'storage', 'analytics']) expect(configGroupSchema.safeParse(group).success, group).toBe(false);
+  it('knows exactly the eight inheritable configuration groups', () => {
+    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage']);
+    for (const group of ['branding', 'vat', 'video', 'analytics']) expect(configGroupSchema.safeParse(group).success, group).toBe(false);
   });
 
   it('reports every group, defaulting to the workspace source', () => {
     expect(workspaceConfigSourcesOf([
-      { tenantId: 'acme', group: 'invoicing', source: 'organization', updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' },
+      { tenantId: 'acme', group: 'invoicing', source: 'organization', subfolder: null, updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' },
     ])).toEqual(CONFIG_GROUPS.map((group) => group === 'invoicing'
       ? { group, source: 'organization', updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' }
       : { group, source: 'workspace', updatedAt: null, updatedByUserId: null }));
@@ -146,11 +146,13 @@ describe('configuration group policy', () => {
     'bunny.securityKey': 'workspace',
     's3.accessKeyId': 'workspace',
     's3.secretAccessKey': 'workspace',
-    's3.configuration': 'workspace',
+    's3.configuration': 'storage',
     'shipx.sandbox.organizationId': 'shipping_carrier',
     'shipx.sandbox.token': 'shipping_carrier',
     'shipx.production.organizationId': 'shipping_carrier',
     'shipx.production.token': 'shipping_carrier',
+    'shipx.sandbox.webhookSecret': 'shipping_carrier',
+    'shipx.production.webhookSecret': 'shipping_carrier',
     'furgonetka.production.clientId': 'shipping_furgonetka',
     'furgonetka.production.clientSecret': 'shipping_furgonetka',
     'furgonetka.sandbox.clientId': 'shipping_furgonetka',
@@ -182,7 +184,7 @@ describe('configuration group policy', () => {
     expect(CONFIG_GROUP_POLICY).toEqual(expectedPolicy);
   });
 
-  it('never inherits the webhook signing secrets, endpoint IDs and delivery evidence', () => {
+  it('keeps payment webhook secrets, endpoint IDs and delivery evidence at the workspace', () => {
     expect(NEVER_INHERIT_SECRET_KEYS).toEqual(expect.arrayContaining([
       'stripe.webhookSecret',
       'stripe.webhookEndpointId',

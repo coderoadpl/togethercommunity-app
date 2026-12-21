@@ -80,7 +80,7 @@ describe('0157 organization settings, secrets and sources migration', () => {
         { legalName: null, invoicingProvider: null, ksefSubmissionMode: 'automatic', shipxEnvironment: 'sandbox', shipxSender: null },
       ]);
       expect(await database.db.select().from(organizationSecrets)).toEqual([]);
-      expect(await database.db.select().from(tenantConfigSources)).toEqual([]);
+      expect(await database.db.select({ tenantId: tenantConfigSources.tenantId }).from(tenantConfigSources)).toEqual([]);
     } finally {
       await database.close();
     }

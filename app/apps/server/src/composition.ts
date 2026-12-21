@@ -24,6 +24,8 @@ import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-p
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import { createWorkspaceFurgonetkaSourceRepository } from '#adapters/db/workspace-furgonetka-source.js';
+import { createWorkspaceStorageSourceRepository } from '#adapters/db/workspace-storage-source.js';
+import { createOrganizationStorageRepository } from '#adapters/db/organization-storage.js';
 import {
   createEffectiveKsefCredentialResolver,
   type OrganizationAuditRepository,
@@ -38,6 +40,8 @@ import {
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
   type WorkspaceFurgonetkaSourceRepository,
+  type WorkspaceStorageSourceRepository,
+  type OrganizationStorageRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -52,10 +56,14 @@ import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
 import { createFurgonetkaTrackingRepository } from '#adapters/db/furgonetka-tracking.js';
+import { createShipmentTrackingRepository } from '#adapters/db/shipment-tracking.js';
 import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-webhook.js';
+import type { ShipxOrderDeps, ShipxWebhookDeps } from '#core/server/usecases/shipx.js';
+import { createShipxWebhookSecurity } from '#adapters/crypto/shipx-webhook.js';
 import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
 import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
 import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
+import { shipOrderFromCarrier } from '#core/server/usecases/order-fulfilment.js';
 import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
 import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
 import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
@@ -69,7 +77,7 @@ import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
-import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -274,6 +282,7 @@ import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-code
 import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
 import type { ErasureBackfillDeps } from '#core/server/index.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
+import { effectiveSecretResolverOver } from '#adapters/db/effective-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
 import { createFakePaymentProvider } from '#adapters/payment/fake.js';
@@ -555,8 +564,11 @@ interface ShipxIntegrationDeps {
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
   shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
+  secretCrypto: SecretCrypto;
   shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
+  tracking: ShipmentTrackingRepository;
+  dispatchCarrier: NonNullable<ShipxOrderDeps['dispatchCarrier']>;
 }
 
 interface SweepTick {
@@ -652,6 +664,7 @@ export interface AppDeps extends SignInClientDeps {
   furgonetkaPurchase?: FurgonetkaPurchaseDeps;
   furgonetkaFakePurchase?: FurgonetkaPurchaseDeps;
   furgonetkaWebhook?: FurgonetkaWebhookDeps;
+  shipxWebhook?: ShipxWebhookDeps;
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
 
   pickupPoints?: PickupPointDirectory;
@@ -678,8 +691,10 @@ export interface AppDeps extends SignInClientDeps {
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
   workspaceFurgonetkaSources: WorkspaceFurgonetkaSourceRepository;
+  workspaceStorageSources: WorkspaceStorageSourceRepository;
+  organizationStorage: OrganizationStorageRepository;
   tenantConfigSources: TenantConfigSourceRepository;
-  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret' | 'findInheritedStorage'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -1200,6 +1215,7 @@ export const createDeps = (
   };
   const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
   const configSources = createEffectiveTenantConfigReader(db);
+  const effectiveSecretResolver = effectiveSecretResolverOver(secretCrypto);
   const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
@@ -1313,11 +1329,7 @@ export const createDeps = (
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
       tenants: connectionTenants,
-      secrets: createEffectiveTenantSecretResolver(
-        createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
-        createEffectiveTenantConfigReader(connection),
-        secretCrypto,
-      ),
+      secrets: effectiveSecretResolver(connection),
       resolveOrigin: createTenantOriginResolver({
         tenants: connectionTenants, tenantDomains: createTenantDomainRepository(connection), appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
       }),
@@ -1653,7 +1665,7 @@ export const createDeps = (
   const changeProposalTransaction = createChangeProposalTransaction(
     db,
     logger,
-    (connection) => createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
+    effectiveSecretResolver,
     options.changeProposalBounds,
   );
   const tenantDomainDeps = {
@@ -1786,11 +1798,13 @@ export const createDeps = (
     }),
   } satisfies Parameters<typeof createAuth>[1];
   const auth = createAuth(db, authSettings);
+  const shipmentTracking = createShipmentTrackingRepository(db);
+  const shipxWebhookSecurity = createShipxWebhookSecurity(env.SECRETS_MASTER_KEY);
 
   const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
     settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
     signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
-    ids,
+    tenants, tracking: shipmentTracking, ids,
     ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
   };
   const furgonetkaFulfilment = purchase === undefined ? {} : {
@@ -1886,8 +1900,33 @@ export const createDeps = (
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
       shipxConfig: createEffectiveTenantConfigReader(db),
+      secretCrypto,
       shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      tracking: shipmentTracking,
+      dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
+        ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+      }),
+    },
+    shipxWebhook: {
+      orderDetails: orderRepository,
+      shipxShipments: createShipxShipmentRepository(db),
+      shipxConfig: createEffectiveTenantConfigReader(db),
+      secretCrypto,
+      shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
+      clock,
+      tracking: shipmentTracking,
+      origin: resolveOrigin,
+      dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
+        ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+      }),
+      limiter: { buckets: publicRateLimitBuckets, clock },
+      signer: shipxWebhookSecurity,
+      hashCapability: shipxWebhookSecurity.hashCapability,
+      randomState: () => randomBytes(32).toString('base64url'),
+      verifySignature: shipxWebhookSecurity.verifySignature,
     },
     pickupPoints: withPickupPointLookupBudget(
       wiresRealPickupPointDirectory(env) ? createInpostPointsDirectory() : createFakePickupPointDirectory(),
@@ -1915,6 +1954,8 @@ export const createDeps = (
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     workspaceFurgonetkaSources: createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock),
+    workspaceStorageSources: createWorkspaceStorageSourceRepository(db, secretCrypto),
+    organizationStorage: createOrganizationStorageRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,

@@ -17,7 +17,7 @@ import { operatorCtx } from '../testing/operator-tenant-fakes.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
 import { configureStripe, type ConfigureStripeDeps } from './configure-stripe.js';
 import { getOperatorTenantReadiness } from './operator-tenant-readiness.js';
-import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 const identity = (staffRole: Identity['staffRole']): Identity => ({
   userId: 'owner-1',
@@ -239,6 +239,7 @@ describe('configureStripe', () => {
       expect(h.rows).toEqual(previous);
       const readiness = await getOperatorTenantReadiness(operatorCtx, { slug: 'acme' }, {
         paymentSource: workspaceOnlyPaymentSource,
+        configSources: workspaceOnlyConfigSources,
         tenants: {
           findBySlug: async () => ({
             id: 'tenant-1', slug: 'acme', name: 'Acme', status: 'active',

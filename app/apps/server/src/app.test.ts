@@ -174,6 +174,7 @@ import {
 } from '#core/server/testing/marketing-fakes.js';
 import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceInvoicingConfigReader, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fakes.js';
+import { unconfiguredOrganizationStorage, unlinkedWorkspaceStorageSources } from '#core/server/testing/storage-source-fake.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -310,6 +311,8 @@ const deps = (input: {
     },
     workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
     workspaceShippingSources: unlinkedWorkspaceShippingSources,
+    workspaceStorageSources: unlinkedWorkspaceStorageSources,
+    organizationStorage: unconfiguredOrganizationStorage,
     workspaceFurgonetkaSources: { change: async () => ({ status: 'unchanged' }) },
     configSources: {
       ...workspaceOnlyConfigSources,
@@ -7152,6 +7155,7 @@ describe('public route manifest', () => {
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
       'Capability-scoped Furgonetka tracking signal',
+      'Capability-scoped InPost ShipX tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
@@ -15028,7 +15032,16 @@ describe('saved list layout routes', () => {
 });
 
 
-it('redacts exceptions from Studio and machine Furgonetka order routes in exported spans', async () => {
+it('prevents caching ShipX webhook responses even when the integration is unavailable', async () => {
+  const app = buildApp(deps({}));
+  for (const route of [API_ROUTES.shipxWebhookProbe, API_ROUTES.shipxWebhookReceiver]) {
+    const response = await app.request(route.path.replace(':capability', 'a'.repeat(64)), { method: route.method });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+  }
+});
+
+it('redacts exceptions from carrier order and webhook settings routes in exported spans', async () => {
   const exporter = new InMemorySpanExporter();
   const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
   const marker = 'fixture-sender-phone';
@@ -15037,11 +15050,13 @@ it('redacts exceptions from Studio and machine Furgonetka order routes in export
   const app = buildApp({ ...base, shopManagementKeys: { ...base.shopManagementKeys, findByHash: fail } });
   provider.register();
   try {
+    const browserHeaders = { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' };
     const cases = [
-      { route: API_ROUTES.furgonetkaQuote, headers: { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' } },
-      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' } },
+      { route: API_ROUTES.furgonetkaQuote, headers: browserHeaders, carrier: 'Furgonetka' },
+      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' }, carrier: 'Furgonetka' },
+      { route: API_ROUTES.shipxWebhookRotate, headers: browserHeaders, carrier: 'ShipX' },
     ];
-    for (const { route, headers } of cases) {
+    for (const { route, headers, carrier } of cases) {
       exporter.reset();
       const requestHeaders = new Headers({ host: 'acme.localhost:48730', 'content-type': 'application/json' });
       for (const [key, value] of Object.entries(headers)) if (value !== undefined) requestHeaders.set(key, value);
@@ -15050,7 +15065,7 @@ it('redacts exceptions from Studio and machine Furgonetka order routes in export
       await provider.forceFlush();
       const errors = exporter.getFinishedSpans().flatMap((span) => span.events).filter((event) => event.name === 'exception');
       expect(errors).toHaveLength(1);
-      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': 'Furgonetka request failed' });
+      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': `${carrier} request failed` });
       expect(JSON.stringify(errors)).not.toContain(marker);
     }
   } finally {

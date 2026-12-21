@@ -19,6 +19,7 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipmentTrackingStatus,
   ShipxLockerSendingMethod,
   ShipxSenderField,
   ShipxSenderFieldChange,
@@ -1477,6 +1478,8 @@ export interface Messages {
     save: string;
     environments: { sandbox: string; production: string };
     slotHeadings: { sandbox: string; production: string };
+    webhookHelp: string;
+    rotateWebhookWarning: string;
     slotConnected: string;
     slotNotConnected: string;
     organizationId: string;
@@ -1753,6 +1756,18 @@ export interface Messages {
     exportHeldUnavailable: string;
     confirmShipmentPurchase: (values: { price: string }) => string;
     discardLocalShipment: string;
+    shipmentTracking: {
+      heading: string;
+      loading: string;
+      empty: string;
+      retry: string;
+      provider: string;
+      sources: Record<'webhook' | 'poll' | 'manual_refresh', string>;
+      shipped: string;
+      emailQueued: string;
+      received: string;
+      statuses: Record<ShipmentTrackingStatus, string>;
+    };
     source: string;
     noSource: string;
     utmSource: string;
@@ -2552,6 +2567,9 @@ export interface Messages {
     s3AccessKeyIdLabel: string;
     s3SecretAccessKeyLabel: string;
     s3SaveFirst: string;
+    storageInheritedNotice: (input: { organization: string }) => string;
+    storageInheritedFolder: (input: { subfolder: string }) => string;
+    storageInheritedUnconfigured: string;
     storageConfigured: string;
     storageProviderStep: string;
     storageConnectionStep: string;

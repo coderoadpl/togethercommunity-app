@@ -127,8 +127,8 @@ describe('organization secrets', () => {
     await setOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.production.token', value: 'shipx-token-9876' }, h.deps);
     await setOrganizationSecret(owner, { organizationId: 'org-1', key: 'resend.apiKey', value: 're_secret_4321' }, h.deps);
     h.configSourceRows.push(
-      { tenantId: 'acme', group: 'shipping_carrier', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' },
-      { tenantId: 'studio', group: 'email_transport', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' },
+      { tenantId: 'acme', group: 'shipping_carrier', source: 'organization', subfolder: null, updatedAt: at, updatedByUserId: 'owner-1' },
+      { tenantId: 'studio', group: 'email_transport', source: 'organization', subfolder: null, updatedAt: at, updatedByUserId: 'owner-1' },
     );
 
     expect(await deleteOrganizationSecret(owner, { organizationId: 'org-1', key: 'shipx.production.token' }, h.deps))
@@ -164,6 +164,7 @@ describe('organization secrets', () => {
       tenantId: 'acme',
       group: 'email_transport',
       source: 'organization',
+      subfolder: null,
       updatedAt: at,
       updatedByUserId: 'owner-1',
     });

@@ -10,7 +10,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { StorageProvider, TenantSecretRepository } from '../ports.js';
+import type { InheritedStorage, StorageProvider, TenantSecretRepository } from '../ports.js';
 import {
   configureStorageConnection,
   probeStorageConnection,
@@ -49,7 +49,7 @@ const ctx = (role: 'owner' | 'admin'): Ctx => ({
   } satisfies Identity,
 });
 
-const harness = (probeFails = false, corsOrigins?: string[]) => {
+const harness = (probeFails = false, corsOrigins?: string[], inherited: InheritedStorage = { source: 'workspace' }) => {
   const rows: TenantSecret[] = [];
   const corsWrites: string[][] = [];
   const probes: StorageConfiguration[] = [];
@@ -88,6 +88,7 @@ const harness = (probeFails = false, corsOrigins?: string[]) => {
   };
   const deps: StorageConfigurationDeps = {
     storage,
+    configSources: { findInheritedStorage: async () => inherited },
     ...(corsOrigins === undefined ? {} : { corsOrigins }),
     storageCorsCache: {
       read: async () => null,
@@ -163,6 +164,19 @@ describe('storage configuration', () => {
       probeStorageConnection(ctx('owner'), { ...configuration, bucket: 'valid/../../internal' }, h.deps),
     ).resolves.toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.probes).toEqual([]);
+  });
+
+  it('refuses to save a workspace connection while storage comes from the organization', async () => {
+    const h = harness(false, undefined, {
+      source: 'organization', subfolder: 'shop', switchedAt: NOW, secret: null,
+    });
+
+    await expect(configureStorageConnection(ctx('owner'), configuration, h.deps)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'conflict', details: { reason: 'config_inherited' } },
+    });
+    expect(h.probes).toEqual([]);
+    expect(h.rows).toEqual([]);
   });
 
   it('requires owner-only permissions for probing and saving', async () => {

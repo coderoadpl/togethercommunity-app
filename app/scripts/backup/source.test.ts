@@ -15,6 +15,13 @@ describe('postgresEnvironment', () => {
     });
   });
 
+  it('asks a single node for a read-only session and leaves a replica session untouched', () => {
+    expect(postgresEnvironment(uri, role, 'single-node-read-only')).toEqual({
+      ...replicaEnvironment(uri), PGTARGETSESSIONATTRS: 'read-only', PGOPTIONS: '-c default_transaction_read_only=on',
+    });
+    expect(replicaEnvironment(uri)).not.toHaveProperty('PGOPTIONS');
+  });
+
   it.each(['disable', 'allow', 'prefer', 'require', 'verify-ca', ''])('rejects a weaker TLS mode (%s)', (mode) => {
     expect(() => replicaEnvironment(`${uri}?sslmode=${mode}`)).toThrow('requires sslmode=verify-full');
   });

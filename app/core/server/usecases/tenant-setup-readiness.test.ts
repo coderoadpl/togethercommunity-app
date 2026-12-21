@@ -303,6 +303,7 @@ describe('getTenantSetupReadiness', () => {
       present: ReadonlySet<string>,
       organizationStatus: 'active' | 'suspended' = 'active',
     ): TenantSetupReadinessDeps['configSources'] => ({
+      findInheritedStorage: async () => ({ source: 'workspace' }),
       readInvoicing: async () => ({
         source: 'organization',
         organizationStatus,

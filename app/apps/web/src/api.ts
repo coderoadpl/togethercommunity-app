@@ -6,7 +6,7 @@ import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
 import { furgonetkaActions } from '#core/client/furgonetka.js';
 
-import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery } from '#core/client/index.js';
+import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipmentTrackingHistoryQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery, shipxWebhookMutation } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
 import { listLayoutActions, surveyActions } from '#core/client/index.js';
 import { telemetryStoreInvalidates, telemetryStoreQuery, connectTelemetryMutation, probeTelemetryMutation, disconnectTelemetryMutation } from '#core/client/index.js';
@@ -298,6 +298,7 @@ import {
   probeStripePermissionsMutation,
   subscribeThreadMutation,
   tenantSecretsQuery,
+  workspaceStorageSourceQuery,
   tenantSecretsInvalidates,
   testIntegrationMutation,
   tenantSettingsQuery,
@@ -467,11 +468,13 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   correctOrderDelivery: correctOrderDeliveryMutation(apiClient),
   shipxShipment: (orderId: string) => shipxShipmentQuery(apiClient, orderId),
   shipxRefreshedShipment: (orderId: string) => refreshedShipxShipmentQuery(apiClient, orderId),
+  shipmentTrackingHistory: (orderId: string) => shipmentTrackingHistoryQuery(apiClient, orderId),
   shipxCreate: createShipxShipmentMutation(apiClient),
   shipxDiscard: discardShipxAttemptMutation(apiClient),
   shipxLabel: downloadShipxLabelMutation(apiClient),
   shipxShipmentInvalidates,
   shipxSettings: shipxSettingsQuery(apiClient),
+  shipxWebhook: shipxWebhookMutation(apiClient),
   furgonetka: furgonetkaActions(apiClient),
 
   shipxConfigure: configureShipxMutation(apiClient),
@@ -647,6 +650,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   signInWithGoogle: signInWithGoogleMutation(authClient),
   promptGoogleOneTap: promptGoogleOneTapMutation(authClient),
   tenantSecrets: tenantSecretsQuery(apiClient),
+  workspaceStorageSource: workspaceStorageSourceQuery(apiClient),
   apiKeys: apiKeysQuery(apiClient),
   apiKeyImportAudit: (id: string) => apiKeyImportAuditQuery(apiClient, { id, limit: 100 }),
   createApiKey: createApiKeyMutation(apiClient),

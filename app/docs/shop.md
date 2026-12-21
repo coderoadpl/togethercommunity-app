@@ -8,6 +8,25 @@ product variants, product photos, the content security policy for the parcel
 locker map, and the CLI. The last section covers stock tracking with checkout
 reservations.
 
+## Scope and deliberate non-goals
+
+Together's built-in shop is intentionally for creators, craft makers, and
+personal brands selling 1–10 physical products alongside digital products,
+courses, and community. It shares one Organization layer for Stripe, KSeF 2.0
+with per-workspace invoice series, InPost ShipX, Furgonetka, and a single
+buyer account/cart, without per-store SaaS fees. The canonical boundary is in
+[the dated shop scope decision](decisions/2026-12-21-shop-scope-boundary.md).
+
+The remaining in-scope work is carrier tracking webhooks for every InPost ShipX
+and Furgonetka shipment status, chronological order webhook/status history,
+automatic `shipped` transition and one-time `order-shipped` e-mail on real
+dispatch, plus full buyer billing and residential address collection alongside
+parcel-locker delivery. The shop deliberately does not become a large catalog,
+ERP, multi-warehouse or wholesale system, or a marketplace and multi-channel
+order hub. Brands that outgrow 1–10 physical SKUs or need high-volume
+multi-channel fulfilment should integrate a dedicated external store or
+fulfilment hub.
+
 ## Delivery methods
 
 Every product has `deliveryMethod`: `pickup` (the default) or `shipping`.

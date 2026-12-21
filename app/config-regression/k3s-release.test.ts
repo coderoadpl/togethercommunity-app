@@ -673,7 +673,7 @@ describe('K3s release artifacts', () => {
       .toEqual([['together-edge', { target: { name: 'together-edge-desec' }, secretStoreRef: { kind: 'ClusterSecretStore', name: 'together-edge-onepassword' } }]]);
   });
 
-  it('limits optional domain-check egress to web pods and public IPv4 HTTP and DNS', () => {
+  it('limits optional domain-check egress to web pods, public IPv4 HTTP/DNS, and edge Caddy hairpin HTTP', () => {
     const optional = domainRuntimeResources(deploy);
     expect(optional.map(({ kind, metadata }) => [kind, metadata.namespace, metadata.name])).toEqual([
       ['ExternalSecret', 'together', 'together-domain-check-env'],

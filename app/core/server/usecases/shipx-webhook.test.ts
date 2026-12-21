@@ -108,7 +108,10 @@ describe('ShipX webhook receiver', () => {
   it('requires a timestamped signature when a webhook secret is configured', async () => {
     const h = harness();
 
-    await expect(receiveShipxWebhook(capability, '198.51.100.10', input(), h.deps)).resolves.toEqual({ ok: true, value: false });
+    for (const headers of [{}, { timestamp: now }, { signature: 'valid-signature' }]) {
+      await expect(receiveShipxWebhook(capability, '198.51.100.10', input(headers), h.deps)).resolves.toEqual({ ok: true, value: false });
+    }
+    expect(h.tracking.findShipxShipment).not.toHaveBeenCalled();
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: now, signature: 'valid-signature' }), h.deps)).resolves.toEqual({ ok: true, value: true });
     expect(h.verifySignature).toHaveBeenCalledWith({ body, timestamp: now, signature: 'valid-signature', secret });
   });
@@ -119,13 +122,22 @@ describe('ShipX webhook receiver', () => {
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: now, signature: 'valid-signature' }), h.deps)).resolves.toEqual({ ok: true, value: false });
   });
 
-  it('rejects stale signatures and mismatched organization bindings before shipment lookup', async () => {
+  it.each([
+    ['2026-12-21T09:44:59.999Z', false],
+    ['2026-12-21T09:45:00.000Z', true],
+    ['2026-12-21T10:15:00.000Z', true],
+    ['2026-12-21T10:15:00.001Z', false],
+  ] as const)('enforces the 15-minute window for a signed notification at %s', async (timestamp, accepted) => {
     const h = harness();
-    const stale = '2026-12-21T09:00:00.000Z';
+    const notification = input({ timestamp, signature: 'valid-signature' });
+    await expect(receiveShipxWebhook(capability, '198.51.100.10', notification, h.deps)).resolves.toEqual({ ok: true, value: accepted });
+    expect(h.tracking.findShipxShipment).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
 
-    await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: stale }), h.deps)).resolves.toEqual({ ok: true, value: false });
-    await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ signature: 'missing-timestamp' }), h.deps)).resolves.toEqual({ ok: true, value: false });
-    await expect(receiveShipxWebhook(capability, '198.51.100.10', input(), {
+  it('rejects a mismatched organization binding before shipment lookup', async () => {
+    const h = harness();
+    const notification = input({ timestamp: now, signature: 'valid-signature' });
+    await expect(receiveShipxWebhook(capability, '198.51.100.10', notification, {
       ...h.deps,
       shipxConfig: { readShipx: vi.fn(async () => config({ secrets: { ...config().secrets, 'shipx.production.organizationId': secretRow('different-org') } })) },
     })).resolves.toEqual({ ok: true, value: false });

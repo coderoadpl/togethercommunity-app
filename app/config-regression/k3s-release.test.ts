@@ -697,6 +697,12 @@ describe('K3s release artifacts', () => {
           '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
         ] } }],
         ports: [{ protocol: 'TCP', port: 80 }, { protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }],
+      }, {
+        to: [{
+          namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'together-edge' } },
+          podSelector: { matchLabels: { 'app.kubernetes.io/name': 'caddy' } },
+        }],
+        ports: [{ protocol: 'TCP', port: 8080 }],
       }],
     });
   });

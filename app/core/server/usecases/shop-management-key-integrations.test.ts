@@ -16,6 +16,7 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { PaymentProvider, StorageProvider } from '../ports.js';
+import { workspaceOnlyConfigSources } from '../testing/payment-source-fake.js';
 import { createShipxSettingsRepositoryFake, workspaceShipxConfig } from '../testing/shipx-fakes.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
@@ -95,6 +96,7 @@ const harness = (initial: readonly TenantSecret[] = []) => {
     singleTenantMode: false,
     payment,
     storage,
+    configSources: workspaceOnlyConfigSources,
     shipxSettings: shipxSettings.repository,
     shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings.repository),
     tenantSecrets: secrets.repository,

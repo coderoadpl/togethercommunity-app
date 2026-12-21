@@ -15,9 +15,9 @@ import {
   type AppError,
   type ImageAssetKind,
   type ImageAssetUploadInput,
+  type ResolvedStorageConfiguration,
   type Result,
   type ShopManagementKeySettingsGrant,
-  type StorageConfiguration,
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
@@ -54,7 +54,7 @@ const servePath = (kind: ImageAssetKind, file: string): string =>
 const deleteAvatarObject = async (
   tenantId: string,
   image: string | null,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   storage: StorageProvider,
 ): Promise<Result<void, AppError>> => {
   const file = image === null ? undefined : avatarServePathPattern.exec(image)?.[1];
@@ -177,7 +177,7 @@ interface CandidateImage {
   file: string;
   contentType: string;
   bytes: Uint8Array;
-  configuration: StorageConfiguration;
+  configuration: ResolvedStorageConfiguration;
   credentials: { accessKeyId: string; secretAccessKey: string; region: string };
   candidateUrl: string;
 }

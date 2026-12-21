@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -15,12 +15,14 @@ import {
   integrationUnavailable,
   ok,
   proposalImageKindSchema,
+  scopedStorageKey,
   storageDefiniteFailure,
   type AppError,
   type Identity,
   type ProposalImageExtension,
   type ProposalImageReference,
   type QuarantinedImageAsset,
+  type ResolvedStorageConfiguration,
   type Result,
   type ShopManagementKey,
 } from '#core/domain/index.js';
@@ -36,6 +38,8 @@ import {
   type ChangeProposalTransaction,
   type ChangeProposalTransactionScope,
   type Ctx,
+  type StorageProvider,
+  type TenantSecretResolver,
 } from '#core/server/index.js';
 import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
@@ -45,6 +49,8 @@ import { createQuarantinedImageLocks, createQuarantinedImageRepository, quaranti
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from './change-proposal-people.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
+import type { Db } from './client.js';
+import { effectiveSecretResolverOver } from './effective-secret-resolver.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createTenantSecretRepository } from './repositories.js';
 import {
@@ -53,8 +59,11 @@ import {
   changeProposalImages,
   changeProposalImageUploads,
   changeProposals,
+  organizations,
+  organizationSecrets,
   products,
   shopManagementKeys,
+  tenantConfigSources,
   tenantSecrets,
   tenants,
 } from './schema.js';
@@ -340,15 +349,22 @@ describe('the quarantined image repository', () => {
   });
 });
 
-const endToEnd = (lockWait: { lockWaitMs?: number } = {}) => {
+const workspaceSecretResolverOver = (connection: Db): TenantSecretResolver =>
+  createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto);
+
+const endToEnd = (
+  lockWait: { lockWaitMs?: number } = {},
+  wiring: { secretResolverOver: (connection: Db) => TenantSecretResolver; storageOver: (storage: StorageProvider) => StorageProvider } = {
+    secretResolverOver: workspaceSecretResolverOver, storageOver: (storage) => storage,
+  },
+) => {
   const objects = createObjectStorageFake();
   const logger = { error: vi.fn<(message: string) => void>() };
-  const secretResolver = createTenantSecretResolver(createTenantSecretRepository(database.db), secretCrypto);
+  const secretResolver = wiring.secretResolverOver(database.db);
   const clock = { now: NOW };
   let ids = 0;
   const deps = {
-    changeProposalTransaction: createChangeProposalTransaction(database.db, logger, (connection) =>
-      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), lockWait),
+    changeProposalTransaction: createChangeProposalTransaction(database.db, logger, wiring.secretResolverOver, lockWait),
     changeProposals: createChangeProposalRepository(database.db),
     changeProposalGroups: createChangeProposalGroupRepository(database.db),
     shopManagementKeys: createShopManagementKeyRepository(database.db),
@@ -358,7 +374,7 @@ const endToEnd = (lockWait: { lockWaitMs?: number } = {}) => {
     realtimeBus: { publish: () => undefined },
     quarantinedImages: createQuarantinedImageRepository(database.db, lockWait),
     keyDownloadFiles: createKeyDownloadFileRepository(database.db, lockWait),
-    storage: objects.storage,
+    storage: wiring.storageOver(objects.storage),
     secretResolver,
     contentHash: createContentHash(),
     logger,
@@ -379,6 +395,80 @@ const endToEnd = (lockWait: { lockWaitMs?: number } = {}) => {
 };
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42]);
+
+const ORGANIZATION = 'org-change-proposal-images';
+const ORGANIZATION_BUCKET = 'organization-assets';
+const INHERITED_FOLDER = `${ORGANIZATION_BUCKET}/shared/acme-shop/workspaces/${TENANT}/`;
+
+const storedAt = (configuration: ResolvedStorageConfiguration, key: string): string =>
+  `${configuration.bucket}/${scopedStorageKey(configuration, key)}`;
+
+const storageByBucketAndPrefix = (storage: StorageProvider): StorageProvider => ({
+  ...storage,
+  objectUrl: (configuration, key) => new URL(`https://storage.example.test/${storedAt(configuration, key)}`),
+  copyObject: (input) => storage.copyObject({
+    ...input, sourceKey: storedAt(input.configuration, input.sourceKey), key: storedAt(input.configuration, input.key),
+  }),
+});
+
+const inheritOrganizationStorage = async (): Promise<void> => {
+  await database.db.insert(organizations).values({
+    id: ORGANIZATION, slug: ORGANIZATION, name: 'Organization', status: 'active', maxWorkspaces: 5, createdAt: NOW, updatedAt: NOW,
+  });
+  await database.db.insert(organizationSecrets).values({
+    id: `${ORGANIZATION}-storage`, organizationId: ORGANIZATION, key: 's3.configuration', maskedPreview: 'configured', updatedAt: NOW,
+    ...secretCrypto.encrypt(JSON.stringify({
+      provider: 'aws_s3', endpoint: 'https://storage.example.test', region: 'auto', bucket: ORGANIZATION_BUCKET,
+      accessKeyId: 'organization-a', secretAccessKey: 'organization-s', rootPrefix: 'shared',
+    })),
+  });
+  await database.db.update(tenants).set({ organizationId: ORGANIZATION }).where(eq(tenants.id, TENANT));
+  await database.db.insert(tenantConfigSources).values({
+    tenantId: TENANT, configGroup: 'storage', source: 'organization', subfolder: 'acme-shop', updatedAt: NOW, updatedByUserId: OWNER,
+  });
+};
+
+const returnToWorkspaceStorage = async (): Promise<void> => {
+  await database.db.delete(tenantConfigSources).where(eq(tenantConfigSources.tenantId, TENANT));
+  await database.db.update(tenants).set({ organizationId: null }).where(eq(tenants.id, TENANT));
+  await database.db.delete(organizationSecrets).where(eq(organizationSecrets.organizationId, ORGANIZATION));
+  await database.db.delete(organizations).where(eq(organizations.id, ORGANIZATION));
+};
+
+describe('a proposed product cover of a workspace that inherits the organization storage and kept its own connection', () => {
+  beforeEach(inheritOrganizationStorage);
+  afterEach(returnToWorkspaceStorage);
+
+  it('quarantines, publishes and serves only inside the workspace folder of the organization bucket', async () => {
+    const { objects, logger, deps } = endToEnd({}, {
+      secretResolverOver: effectiveSecretResolverOver(secretCrypto), storageOver: storageByBucketAndPrefix,
+    });
+    const started = await beginProposedProductCoverUpload(keyCtx, { kind: 'product-cover', fileName: 'c.png', contentType: 'image/png', sizeBytes: PNG_BYTES.byteLength }, deps);
+    if (!started.ok) throw new Error(started.error.message);
+    objects.objects.set(`${INHERITED_FOLDER}${started.value.key}`, { bytes: PNG_BYTES, contentType: 'image/png' });
+    const completed = await completeProposedProductCoverUpload(keyCtx, { key: started.value.key }, deps);
+    if (!completed.ok) throw new Error(completed.error.message);
+    const digest = createContentHash().sha256(PNG_BYTES);
+    expect(completed.value).toEqual({ url: `/api/public/assets/product-cover/${digest}.png`, quarantined: true });
+    const quarantined = `${INHERITED_FOLDER}image-asset-quarantine/${TENANT}/${KEY_ID}/product-cover/${digest}.png`;
+    expect(objects.keysUnder('')).toEqual([quarantined]);
+
+    const submitted = await submitChangeProposal(keyCtx, { operation: 'product.update', input: { id: 'mug', coverUrl: completed.value.url } }, deps);
+    if (!submitted.ok) throw new Error(submitted.error.message);
+    expect(await approveChangeProposal(ownerSession, { id: submitted.value.id }, deps)).toMatchObject({ ok: true, value: { status: 'applied' } });
+    const published = `${INHERITED_FOLDER}image-assets/${TENANT}/product-cover/${digest}.png`;
+    expect(objects.keysUnder('')).toEqual([published]);
+    expect(objects.objects.get(published)?.bytes).toEqual(PNG_BYTES);
+
+    const served = await getPublicImageAssetUrl(TENANT, { kind: 'product-cover', file: `${digest}.png` }, deps);
+    if (!served.ok) throw new Error(served.error.message);
+    expect(objects.deliver(served.value)).toMatchObject({ status: 200 });
+
+    expect(objects.calls.filter((call) => call.method === 'delete').map((call) => call.key)).toContain(quarantined);
+    expect(objects.calls.filter((call) => !call.key.startsWith(INHERITED_FOLDER))).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+});
 
 describe('a proposed product cover end to end on the database', () => {
   it('quarantines the upload, proposes it, publishes the verified bytes on approval and releases the quarantined copy', async () => {

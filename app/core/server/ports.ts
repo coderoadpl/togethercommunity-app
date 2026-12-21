@@ -94,8 +94,10 @@ import type {
   SpaceEventRsvp,
   SpaceEventRsvpStatus,
   SpaceStats,
-  StorageConfiguration,
+  OrganizationStorageLocation,
+  ResolvedStorageConfiguration,
   StorageCorsCacheEntry,
+  WorkspaceStorageSource,
   StorageCorsProbeResult,
   Organization,
   OrganizationAuditEvent,
@@ -298,12 +300,12 @@ export interface AccountAvatarTenantReader {
 
 export interface AvatarImageProcessor {
   processStored(input: {
-    configuration: StorageConfiguration;
+    configuration: ResolvedStorageConfiguration;
     sourceKey: string;
     targetKey: string;
   }): Promise<Result<void, AppError>>;
   importRemote(input: {
-    configuration: StorageConfiguration;
+    configuration: ResolvedStorageConfiguration;
     sourceUrl: string;
     targetKey: string;
   }): Promise<Result<void, AppError>>;
@@ -2144,13 +2146,13 @@ export interface StorageProvider {
     contentDisposition?: string;
     deadlineMs?: number;
   }): Promise<Result<void, AppError>>;
-  objectUrl(configuration: StorageConfiguration, key: string): URL;
+  objectUrl(configuration: ResolvedStorageConfiguration, key: string): URL;
   probe(
-    input: StorageConfiguration,
+    input: ResolvedStorageConfiguration,
     corsOrigins?: string[] | undefined,
   ): Promise<Result<ProviderDiagnostic, AppError>>;
   probeCors(
-    input: StorageConfiguration,
+    input: ResolvedStorageConfiguration,
     origins: string[],
   ): Promise<StorageCorsProbeResult[]>;
   /** With `contentLength`, the signature covers it, so the storage refuses a body of any other size. */
@@ -2191,7 +2193,7 @@ export interface StorageProvider {
    * when the provider refused the copy, a source that no longer has `sourceEtag` included; after any other failure the
    * destination may still appear later.
    */
-  copyObject(input: { configuration: StorageConfiguration; sourceKey: string; sourceEtag?: string; key: string; deadlineMs: number }): Promise<Result<void, AppError>>;
+  copyObject(input: { configuration: ResolvedStorageConfiguration; sourceKey: string; sourceEtag?: string; key: string; deadlineMs: number }): Promise<Result<void, AppError>>;
   /**
    * Streams the object through SHA-256 without buffering it, refusing one larger than `maxBytes`, and answers its
    * digest, its size and its first `headBytes` bytes. An object that cannot be the one asked for (empty, larger than
@@ -3402,6 +3404,12 @@ export interface TenantConfigSourceRepository {
 
 type InheritedConfig<Value> = { source: 'workspace' } | { source: 'organization'; value: Value | null };
 
+export type InheritedStorage =
+  | { source: 'workspace' }
+  | { source: 'organization'; subfolder: string | null; switchedAt: string; secret: OrganizationSecret | null };
+
+export type StorageInEffect = InheritedStorage | { source: 'switching' };
+
 export interface EmailTransportSnapshot {
   source: EmailTransportSource;
   settings: TenantSesSettings | null;
@@ -3464,6 +3472,12 @@ export interface EffectiveTenantConfigReader {
   readShipx(tenantId: string): Promise<ShipxConfigSnapshot>;
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
+  findInheritedStorage(tenantId: string): Promise<InheritedStorage>;
+  /**
+   * Answers `switching` while the workspace's storage source is being changed, so nothing is read from or
+   * written to a storage that the change is about to replace.
+   */
+  findStorageInEffect(tenantId: string): Promise<StorageInEffect>;
 }
 
 export interface OrganizationPaymentConfig {
@@ -3656,6 +3670,63 @@ export interface WorkspaceFurgonetkaSourceChange {
 
 export interface WorkspaceFurgonetkaSourceRepository {
   change(tenantId: string, input: WorkspaceFurgonetkaSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceFurgonetkaSourceRefusal>;
+}
+
+export type WorkspaceStorageSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'organization_storage_unconfigured' }
+  | { status: 'stored_objects_present' }
+  | { status: 'stored_objects_unverified' }
+  | { status: 'storage_busy' }
+  | OrganizationSuspended;
+
+export type StoredObjectsCheck = (
+  secretResolver: TenantSecretResolver,
+) => Promise<'stored_objects_present' | 'stored_objects_unverified' | null>;
+
+export interface WorkspaceStorageSourceChange {
+  organizationId: string | null;
+  expected: WorkspaceStorageSource;
+  target: WorkspaceStorageSource;
+  /**
+   * Runs inside the change, after storage resolution for the workspace has been held back for everyone else,
+   * with a resolver that still answers, so no upload can be completed against the storage being left between
+   * the check and the change.
+   */
+  storedObjectsCheck: StoredObjectsCheck | null;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+}
+
+export interface WorkspaceStorageSourceSnapshot extends WorkspaceStorageSource {
+  organization: Pick<Organization, 'id' | 'slug' | 'name'> | null;
+}
+
+export interface WorkspaceStorageSourceRepository {
+  read(tenantId: string): Promise<WorkspaceStorageSourceSnapshot>;
+  change(tenantId: string, input: WorkspaceStorageSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspaceStorageSourceRefusal>;
+}
+
+export interface OrganizationStorageState {
+  secret: OrganizationSecret | null;
+  inheritingWorkspaces: number;
+}
+
+export interface OrganizationStorageRepository {
+  read(organizationId: string): Promise<OrganizationStorageState>;
+  configure(
+    organizationId: string,
+    input: {
+      secret: Omit<OrganizationSecret, 'organizationId'>;
+      location: OrganizationStorageLocation;
+      objectsCopied: boolean;
+      audit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+    },
+  ): Promise<{ status: 'configured'; inheritingWorkspaces: number } | { status: 'inheriting_workspaces_present' } | OrganizationSuspended>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;

@@ -8,18 +8,24 @@ import {
   ok,
   organizationRoleSchema,
   organizationSecretKeySchema,
+  organizationStorageConfigurationInputSchema,
+  organizationStorageConfigureInputSchema,
   organizationWorkspaceEmailSourceInputSchema,
   organizationWorkspaceFurgonetkaSourceInputSchema,
   organizationWorkspaceInvoicingSourceInputSchema,
   organizationWorkspacePaymentSourceInputSchema,
   organizationWorkspaceShippingSourceInputSchema,
+  organizationWorkspaceStorageSourceInputSchema,
   organizationStripeErrorDetailsSchema,
+  storageProviderKindSchema,
   stripeModeSchema,
   setOrganizationSecretInputSchema,
+  STORAGE_CONFIG_GROUP,
   updateOrganizationInputSchema,
   validation,
   type AppError,
   type Result,
+  type WorkspaceConfigSource,
 } from '#core/domain/index.js';
 
 import { emailSourceChangeText, withEmailSourceReason } from './email-source-output.js';
@@ -33,9 +39,15 @@ import {
   organizationFurgonetkaSlotText,
 } from './furgonetka-settings.js';
 import { invoicingSourceChangeText, withInvoicingSourceReason } from './invoicing-source-output.js';
-import { emit } from './output.js';
+import { emit, terminalSafeText } from './output.js';
 import { withPaymentSourceReason } from './payment-source-output.js';
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
+import {
+  organizationStorageText,
+  storageSourceChangeText,
+  withOrganizationStorageReason,
+  withStorageSourceReason,
+} from './storage-source-output.js';
 
 type OrganizationCliContext = {
   api: Pick<
@@ -58,6 +70,10 @@ type OrganizationCliContext = {
     | 'switchOrganizationWorkspaceInvoicingSource'
     | 'switchOrganizationWorkspaceShippingSource'
     | 'switchOrganizationWorkspaceFurgonetkaSource'
+    | 'switchOrganizationWorkspaceStorageSource'
+    | 'getOrganizationStorage'
+    | 'probeOrganizationStorage'
+    | 'configureOrganizationStorage'
     | 'listOrganizationMembers'
     | 'addOrganizationMember'
     | 'setOrganizationMemberRole'
@@ -75,6 +91,8 @@ type MemberChange = { member: { email: string; role: string; userId: string }; c
 
 const selectorSchema = z.string().trim().min(1);
 const orgOptionSchema = z.object({ org: selectorSchema.optional() });
+const configSourceLine = (entry: WorkspaceConfigSource): string =>
+  [entry.group, entry.source, ...(entry.subfolder === undefined ? [] : [`subfolder ${terminalSafeText(entry.subfolder)}`])].join('\t');
 const memberEmailSchema = z.string().trim().toLowerCase().email();
 const memberRoleOptionsSchema = orgOptionSchema.extend({ role: organizationRoleSchema });
 const auditOptionsSchema = orgOptionSchema.extend({
@@ -114,6 +132,20 @@ const updateOptionsSchema = orgOptionSchema.extend({
   shipxSender: z.string().optional(),
 });
 const secretSetOptionsSchema = orgOptionSchema.extend({ valueEnv: environmentNameSchema.optional() });
+const storageConnectionOptionsSchema = secretSetOptionsSchema.extend({
+  provider: storageProviderKindSchema,
+  endpoint: z.string().url(),
+  region: z.string().min(1),
+  bucket: z.string().min(1),
+  accessKeyId: z.string().min(1),
+  rootPrefix: z.string().optional(),
+});
+const storageConfigureOptionsSchema = storageConnectionOptionsSchema.extend({ objectsCopied: z.boolean().optional() });
+const storageSourceOptionsSchema = orgOptionSchema.extend({
+  source: organizationWorkspaceShippingSourceInputSchema.shape.source,
+  subfolder: z.string().optional(),
+  objectsCopied: z.boolean().optional(),
+});
 
 const parseSender = (raw: string | undefined): Result<unknown, AppError> => {
   if (raw === undefined) return ok(undefined);
@@ -253,6 +285,43 @@ export const registerOrganizationCommands = (
     .option(...orgOption).requiredOption('--slot <slot>', 'sandbox or production')
     .action(run(furgonetkaSlotOptions, scoped((ctx, organizationId, options: z.output<typeof furgonetkaSlotOptions>) =>
       ctx.api.organizationFurgonetkaServices({ organizationId, slot: options.slot })), furgonetkaServicesText));
+  const storage = org.command('storage').description('Organization S3-compatible storage shared by the workspaces that take it');
+  storage.command('show').description('Show the organization storage location without credentials')
+    .option(...orgOption)
+    .action(run(orgOptionSchema, scoped((ctx, organizationId) => ctx.api.getOrganizationStorage({ organizationId })), organizationStorageText));
+  const storageConnection = async (options: z.output<typeof storageConnectionOptionsSchema>) => {
+    const secretAccessKey = await readSecretValue(options.valueEnv, secretSource);
+    if (!secretAccessKey.ok) return secretAccessKey;
+    const { provider, endpoint, region, bucket, accessKeyId, rootPrefix } = options;
+    return ok({ provider, endpoint, region, bucket, accessKeyId, secretAccessKey: secretAccessKey.value, rootPrefix: rootPrefix ?? null });
+  };
+  const storageConnectionCommand = (command: Command) => command
+    .option(...orgOption)
+    .requiredOption('--provider <provider>', 'aws_s3, cloudflare_r2, backblaze_b2 or minio')
+    .requiredOption('--endpoint <url>')
+    .requiredOption('--region <region>')
+    .requiredOption('--bucket <bucket>')
+    .requiredOption('--access-key-id <id>')
+    .option('--root-prefix <folder>', 'Folder of the bucket that holds every workspace of the organization (default: the bucket root)')
+    .option('--value-env <name>', 'Environment variable holding the secret access key (default: read stdin)');
+  storageConnectionCommand(storage.command('probe').description('Run a write, read and delete probe under the root prefix without saving the configuration (owners only)'))
+    .action(run(storageConnectionOptionsSchema, scoped(async (ctx, organizationId, options: z.output<typeof storageConnectionOptionsSchema>) => {
+      const connection = await storageConnection(options);
+      if (!connection.ok) return connection;
+      const input = organizationStorageConfigurationInputSchema.safeParse(connection.value);
+      if (!input.success) return err(validation('Invalid organization storage configuration', input.error.flatten()));
+      return ctx.api.probeOrganizationStorage({ organizationId, ...connection.value });
+    }), (value) => value.diagnostic.message));
+  storageConnectionCommand(storage.command('configure').description('Re-run the live probe and save the encrypted organization storage with a secret access key from --value-env or stdin (owners only)'))
+    .option('--objects-copied', 'Confirm that the objects of every inheriting workspace were copied to the new location')
+    .action(run(storageConfigureOptionsSchema, scoped(async (ctx, organizationId, options: z.output<typeof storageConfigureOptionsSchema>) => {
+      const connection = await storageConnection(options);
+      if (!connection.ok) return connection;
+      const configuration = { ...connection.value, ...(options.objectsCopied === undefined ? {} : { objectsCopied: options.objectsCopied }) };
+      const input = organizationStorageConfigureInputSchema.safeParse(configuration);
+      if (!input.success) return err(validation('Invalid organization storage configuration', input.error.flatten()));
+      return withOrganizationStorageReason(await ctx.api.configureOrganizationStorage({ organizationId, ...configuration }), ctx.json);
+    }), (value) => `${value.diagnostic.message}\n${organizationStorageText(value.status)}`));
   const secret = org.command('secret').description('Organization secrets (values are never printed)');
   secret.command('list').description('List organization secrets with masked previews').option(...orgOption).action(run(
     orgOptionSchema,
@@ -345,7 +414,7 @@ export const registerOrganizationCommands = (
     .action((slug: unknown, raw: unknown) => run(orgOptionSchema, scoped(async (ctx, organizationId) => {
       const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
       return tenantId.ok ? ctx.api.getWorkspaceConfigSources({ organizationId, tenantId: tenantId.value }) : tenantId;
-    }), (value) => value.sources.map((entry) => `${entry.group}\t${entry.source}`).join('\n'))(raw));
+    }), (value) => value.sources.map(configSourceLine).join('\n'))(raw));
   const sourceSetOptions = orgOptionSchema.extend({
     group: z.union([
       organizationWorkspacePaymentSourceInputSchema.shape.group,
@@ -354,7 +423,7 @@ export const registerOrganizationCommands = (
     ]),
     source: organizationWorkspaceShippingSourceInputSchema.shape.source,
   });
-  const source = workspace.command('source').description('Payment, invoicing or shipping source of a linked workspace');
+  const source = workspace.command('source').description('Payment, invoicing, shipping or storage source of a linked workspace');
   source
     .command('set <slug>')
     .description('Take a payment mode, InPost ShipX or Furgonetka from the organization or back from the workspace (organization owners only)')
@@ -389,6 +458,26 @@ export const registerOrganizationCommands = (
         organizationId, tenantId: tenantId.value, source: options.source, ...(options.series === undefined ? {} : { series: options.series }),
       }), ctx.json);
     }), invoicingSourceChangeText)(raw));
+  source
+    .command('storage <slug>')
+    .description('Take object storage from the organization, optionally under a subfolder, or back from the workspace (organization owners only)')
+    .option(...orgOption)
+    .requiredOption('--source <source>', 'organization or workspace')
+    .option('--subfolder <folder>', 'Folder of the organization storage that holds this workspace (organization source only)')
+    .option('--objects-copied', 'Confirm that the stored objects of the workspace were copied to the storage it switches to')
+    .action((slug: unknown, raw: unknown) => run(storageSourceOptionsSchema, scoped(async (ctx, organizationId, options: z.output<typeof storageSourceOptionsSchema>) => {
+      const tenantId = await linkedWorkspaceId(ctx, organizationId, slug);
+      if (!tenantId.ok) return tenantId;
+      const change = {
+        group: STORAGE_CONFIG_GROUP,
+        source: options.source,
+        ...(options.subfolder === undefined ? {} : { subfolder: options.subfolder }),
+        ...(options.objectsCopied === undefined ? {} : { objectsCopied: options.objectsCopied }),
+      };
+      const input = organizationWorkspaceStorageSourceInputSchema.safeParse(change);
+      if (!input.success) return err(validation('Invalid storage source change', input.error.flatten()));
+      return withStorageSourceReason(await ctx.api.switchOrganizationWorkspaceStorageSource({ organizationId, tenantId: tenantId.value, ...change }), ctx.json);
+    }), storageSourceChangeText)(raw));
   const emailSourceSetOptions = orgOptionSchema.extend(organizationWorkspaceEmailSourceInputSchema.shape);
   workspace.command('email-source').description('E-mail transport source of a linked workspace')
     .command('set <slug>')

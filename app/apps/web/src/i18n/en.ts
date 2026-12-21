@@ -3067,6 +3067,11 @@ export const en: Messages = {
     s3AccessKeyIdLabel: 'Access key ID',
     s3SecretAccessKeyLabel: 'Secret access key',
     s3SaveFirst: 'Complete the storage wizard first to test the saved connection.',
+    storageInheritedNotice: ({ organization }) =>
+      `This workspace stores its files in the storage of the organization ${organization}. The connection and its keys are managed on the organization.`,
+    storageInheritedFolder: ({ subfolder }) => `Subfolder of this workspace: ${subfolder}`,
+    storageInheritedUnconfigured:
+      'The organization storage is not usable for this workspace yet. Uploads and downloads stay unavailable until an organization owner configures it.',
     storageConfigured: 'Storage is configured. Run the wizard again to replace its encrypted settings.',
     storageProviderStep: 'Provider',
     storageConnectionStep: 'Connection',

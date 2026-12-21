@@ -707,8 +707,8 @@ describe('workspace payment source repository', () => {
         kind: 'config_source.changed', actorUserId: h.owner, reason: 'payments_live:workspace->organization',
       })]);
       const [row] = await h.target.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, h.tenantId));
-      expect(tenantConfigSourceSchema.parse({ tenantId: row?.tenantId, group: row?.configGroup, source: row?.source, updatedAt: row?.updatedAt, updatedByUserId: row?.updatedByUserId }))
-        .toEqual({ tenantId: h.tenantId, group: 'payments_live', source: 'organization', updatedAt: after.organizationAudits[0]?.at, updatedByUserId: h.owner });
+      expect(tenantConfigSourceSchema.parse({ tenantId: row?.tenantId, group: row?.configGroup, source: row?.source, subfolder: row?.subfolder, updatedAt: row?.updatedAt, updatedByUserId: row?.updatedByUserId }))
+        .toEqual({ tenantId: h.tenantId, group: 'payments_live', source: 'organization', subfolder: null, updatedAt: after.organizationAudits[0]?.at, updatedByUserId: h.owner });
       expect(after.tenantAudits[0]?.at).toBe(after.organizationAudits[0]?.at);
       expect(await h.switchTo('organization')).toEqual(unchanged);
       expect(await h.state()).toEqual(after);

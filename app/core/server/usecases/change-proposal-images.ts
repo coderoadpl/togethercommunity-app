@@ -36,8 +36,8 @@ import {
   type ProposalImageKind,
   type ProposalImageReference,
   type QuarantinedImageAsset,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
   IMAGE_ASSET_UPLOAD_TTL_SECONDS,
   validation,
 } from '#core/domain/index.js';
@@ -71,7 +71,7 @@ const KINDS_BY_FAMILY: Record<ProposedImageFamily, readonly ProposalImageKind[]>
   settings: BRANDING_PROPOSAL_IMAGE_KINDS,
 };
 
-const credentialsOf = (configuration: StorageConfiguration) => ({
+const credentialsOf = (configuration: ResolvedStorageConfiguration) => ({
   accessKeyId: configuration.accessKeyId,
   secretAccessKey: configuration.secretAccessKey,
   region: configuration.region,
@@ -98,7 +98,7 @@ const storageConfigurationOrMarked = async (
   tenantId: string,
   secretResolver: TenantSecretResolver,
   markAttempted: () => Promise<void>,
-): Promise<Result<StorageConfiguration, AppError>> => {
+): Promise<Result<ResolvedStorageConfiguration, AppError>> => {
   const configuration = await resolveStorageConfiguration(tenantId, secretResolver).catch(async (cause: unknown) => {
     await markAttempted();
     throw cause;
@@ -345,7 +345,7 @@ interface PreparedImage {
 }
 
 export type ApprovalImages =
-  | { kind: 'ready'; images: PreparedImage[]; configuration: StorageConfiguration | null }
+  | { kind: 'ready'; images: PreparedImage[]; configuration: ResolvedStorageConfiguration | null }
   | { kind: 'missing'; proposal: ChangeProposal; image: ProposalImageReference }
   | { kind: 'failed'; error: AppError };
 
@@ -368,7 +368,7 @@ const changedImagesOf = (proposals: readonly ChangeProposal[]): Array<{ proposal
 };
 
 const readVerified = async (
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   key: string,
   image: ProposalImageReference,
   deps: ChangeProposalImagePrepareDeps,
@@ -392,7 +392,7 @@ interface ReusedPublicCopy {
 /** Without a strong entity tag, equal metadata says nothing about the bytes, so the copy is read and hashed again. */
 const stillTheReusedCopy = async (
   tenantId: string,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   copy: ReusedPublicCopy,
   deps: ChangeProposalImagePrepareDeps,
 ): Promise<Result<boolean, AppError>> => {
@@ -420,7 +420,7 @@ export const prepareApprovalImages = async (
   deps: ChangeProposalImagePrepareDeps,
 ): Promise<ApprovalImages> => {
   const images: PreparedImage[] = [];
-  let configuration: StorageConfiguration | null = null;
+  let configuration: ResolvedStorageConfiguration | null = null;
   for (const { proposal, image } of changedImagesOf(proposals)) {
     const quarantined = await scope.repositories.quarantinedImages.lockForPublication(tenantId, proposal.proposedByKeyId, image);
     const published = quarantined === null;
@@ -465,7 +465,7 @@ export interface ChangeProposalImagePublishDeps extends ChangeProposalImagePrepa
 
 const checkPublicCopy = async (
   tenantId: string,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   image: ProposalImageReference,
   deps: ChangeProposalImagePublishDeps,
   left: () => number,
@@ -642,7 +642,7 @@ const removePublication = async (
   const settle = (images: QuarantinedImageLocks): Promise<PublicationRemoval> => written.keepRecord
     ? images.restartPublication(tenantId, attemptId, image, deps.clock.nowIso()).then(() => 'kept')
     : images.deletePublication(tenantId, attemptId, image).then(() => 'removed');
-  const claimed = await underLock(async (images, scope): Promise<Result<PublicationRemoval | { configuration: StorageConfiguration; mark: string }, AppError>> => {
+  const claimed = await underLock(async (images, scope): Promise<Result<PublicationRemoval | { configuration: ResolvedStorageConfiguration; mark: string }, AppError>> => {
     const record = await images.lockPublication(tenantId, attemptId, image, written.dueBefore);
     if (record === null) return ok('stale');
     if (written.dueBefore === undefined && record.deleteUnresolvedAt !== null) return ok('kept');

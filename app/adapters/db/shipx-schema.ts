@@ -43,6 +43,7 @@ export const orderShipmentTrackingEvents = pgTable('order_shipment_tracking_even
   sequence: bigserial('sequence', { mode: 'number' }).notNull(),
   tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
   orderId: text('order_id').notNull(),
+  environment: text('environment', { enum: ['sandbox', 'production'] }).notNull(),
   provider: text('provider', { enum: shipmentProviderSchema.options }).notNull(),
   providerShipmentId: text('provider_shipment_id'),
   providerEventId: text('provider_event_id').notNull(),
@@ -52,8 +53,10 @@ export const orderShipmentTrackingEvents = pgTable('order_shipment_tracking_even
   receivedAt: timestamp('received_at', { withTimezone: true, mode: 'string' }).notNull(),
   details: jsonb('details').$type<Record<string, string | number | boolean | null>>().notNull().default({}),
 }, (table) => [
-  uniqueIndex('order_shipment_tracking_events_provider_event_uidx').on(table.provider, table.providerEventId),
+  uniqueIndex('shipment_tracking_tenant_env_provider_event_uidx')
+    .on(table.tenantId, table.environment, table.provider, table.providerEventId),
   index('order_shipment_tracking_events_tenant_order_occurred_idx').on(table.tenantId, table.orderId, table.occurredAt, table.sequence),
+  check('order_shipment_tracking_events_environment_check', sql`${table.environment} IN ('sandbox', 'production')`),
   check('order_shipment_tracking_events_provider_check', sql`${table.provider} IN ('inpost_shipx', 'furgonetka')`),
 ]);
 

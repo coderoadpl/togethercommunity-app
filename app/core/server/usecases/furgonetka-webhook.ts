@@ -153,7 +153,13 @@ export const receiveFurgonetkaWebhook = async (capability: string, clientKey: st
   if (!payload.success) return ok(true);
   const { package_id: snake, packageId: camel } = payload.data;
   const packageId = snake !== undefined && camel !== undefined && snake !== camel ? null : snake ?? camel ?? null;
-  await deps.repository.enqueue(target, hash, packageId, deps.limiter.clock.nowIso());
+  const now = deps.limiter.clock.nowIso();
+  const { tracking_state: trackingState, state, status, event, event_id: id, event_ts: timestamp } = payload.data;
+  const rawStatus = trackingState ?? status ?? state ?? event ?? 'notification';
+  const providerEventId = deps.purchase.signer.fingerprint(JSON.stringify([
+    'furgonetka-notification', target.binding.companyId, packageId, id ?? [event, rawStatus, timestamp],
+  ]));
+  await deps.repository.enqueue(target, hash, packageId, now, { providerEventId, rawStatus, occurredAt: timestamp ?? now, event: event ?? null });
   return ok(true);
 };
 

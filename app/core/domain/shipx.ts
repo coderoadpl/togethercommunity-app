@@ -37,7 +37,7 @@ const shipxWebhookIdentifierSchema = z.union([
 
 const shipxWebhookPayloadDataSchema = z.object({
   shipment_id: shipxWebhookIdentifierSchema,
-  status: z.string().trim().min(1).max(128).optional(),
+  status: z.string().trim().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional(),
   tracking_number: z.string().trim().min(1).max(128).optional(),
   return_tracking_number: z.string().trim().min(1).max(128).optional(),
 }).passthrough();
@@ -361,6 +361,7 @@ interface ShipxOffer {
 }
 
 export interface ShipxRemoteShipment {
+  updatedAt?: string;
   id: string;
   status: string;
   trackingNumber: string | null;

@@ -1,6 +1,11 @@
-import type { ShipmentTrackingEvent, ShipmentTrackingStatus } from '#core/domain/index.js';
+import type { ShipmentTrackingEvent } from '#core/domain/index.js';
 
-export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id'> & { id?: string; tenantId: string; orderId: string };
+export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id' | 'shipped' | 'emailQueued'> & {
+  id?: string;
+  tenantId: string;
+  orderId: string;
+  environment: 'sandbox' | 'production';
+};
 
 export interface ShipmentTrackingRepository {
   record(event: ShipmentTrackingEventInput): Promise<boolean>;
@@ -13,10 +18,10 @@ export interface ShipmentTrackingRepository {
     shipmentId: string;
     status: string;
     trackingNumber: string | null;
-    trackingRefreshDueAt: string | null;
+    trackingRefreshDueAt: string;
   }>>;
-  scheduleShipx(tenantId: string, orderId: string, dueAt: string): Promise<void>;
-  settleShipx(tenantId: string, orderId: string, dueAt: string | null, observedAt: string | null, status: ShipmentTrackingStatus): Promise<void>;
+  scheduleShipx(tenantId: string, orderId: string, dueAt: string, trigger?: 'webhook'): Promise<void>;
+  settleShipx(tenantId: string, orderId: string, dueAt: string | null, observedAt: string | null, expectedDueAt: string): Promise<void>;
   findShipxWebhook(hash: string): Promise<{ tenantId: string; environment: 'sandbox' | 'production'; organizationId: string } | null>;
   findShipxShipment(input: {
     tenantId: string;

@@ -130,11 +130,17 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
   const furgonetka = useQuery({ ...actions.furgonetka.shipment(orderId), enabled: shipping?.carrier === 'furgonetka' });
   const trackingHistory = useQuery({
     ...actions.shipmentTrackingHistory(orderId),
-    enabled: detail.data !== undefined && detail.data.order.shipping !== null,
+    enabled: shipping != null && !shipx.isFetching,
   });
   const integratedDispatch = canShip && !impersonating && detail.data !== undefined && orderShipmentAllowed(detail.data.order).ok
     && furgonetka.data?.state === 'bought' && furgonetka.data.trackingNumber != null && furgonetka.data.trackingState !== 'canceled';
   const shipxShipment = shipx.data?.shipment;
+  const refreshedAt = shipx.dataUpdatedAt;
+  const refreshOrder = detail.refetch;
+  useEffect(() => {
+    if (!canShip || !inpostOrder || !refreshedAt || shipxShipment?.boughtAt == null) return;
+    void refreshOrder();
+  }, [canShip, inpostOrder, refreshOrder, refreshedAt, shipxShipment?.boughtAt]);
   const queriedLabel = orderLabel(shipxShipment);
   const detailLabel = detail.data?.order.label;
   const discoveredTracking = detail.data !== undefined && detailLabel == null ? queriedLabel?.trackingNumber : undefined;

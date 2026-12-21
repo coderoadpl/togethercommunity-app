@@ -43,5 +43,6 @@ export const SHIPX_ROUTES = {
   shipxConfigure: { method: 'POST', path: '/api/integrations/shipx/configure' },
   shipxWebhook: { method: 'GET', path: '/api/integrations/shipx/webhook' },
   shipxWebhookRotate: { method: 'POST', path: '/api/integrations/shipx/webhook' },
+  shipxWebhookProbe: { method: 'GET', path: `${SHIPX_WEBHOOK_PREFIX}:capability` },
   shipxWebhookReceiver: { method: 'POST', path: `${SHIPX_WEBHOOK_PREFIX}:capability` },
 } as const;

@@ -1478,6 +1478,8 @@ export interface Messages {
     save: string;
     environments: { sandbox: string; production: string };
     slotHeadings: { sandbox: string; production: string };
+    webhookHelp: string;
+    rotateWebhookWarning: string;
     slotConnected: string;
     slotNotConnected: string;
     organizationId: string;
@@ -1760,6 +1762,10 @@ export interface Messages {
       empty: string;
       retry: string;
       provider: string;
+      sources: Record<'webhook' | 'poll' | 'manual_refresh', string>;
+      shipped: string;
+      emailQueued: string;
+      received: string;
       statuses: Record<ShipmentTrackingStatus, string>;
     };
     source: string;

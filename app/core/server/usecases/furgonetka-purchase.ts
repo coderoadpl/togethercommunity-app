@@ -118,20 +118,24 @@ const refreshTracking = async (tenantId: string, account: FurgonetkaAccount & { 
   if (observation === null || Date.parse(observation.trackingObservedAt) > Date.parse(current().now) + 300_000) return saved;
   const normalized = mapShipmentTrackingStatus('furgonetka', observation.trackingState);
   const isNewObservation = row.tracking === null || Date.parse(observation.trackingObservedAt) > Date.parse(row.tracking.trackingObservedAt);
+  const providerEventId = JSON.stringify(['furgonetka', row.companyId, row.packageId, observation.trackingState, observation.trackingObservedAt]);
+  const trackingNumber = saved.value.trackingNumber;
+  await deps.tracking?.record({
+    tenantId, orderId: row.orderId, environment: row.slot, provider: 'furgonetka', providerShipmentId: row.packageId,
+    providerEventId, source: current().actorUserId === null ? 'poll' : 'manual_refresh', trackingNumber,
+    rawStatus: observation.trackingState, status: normalized, occurredAt: observation.trackingObservedAt,
+    receivedAt: current().now, details: {},
+  });
   if (isNewObservation) {
     if (!await deps.shipments.recordTrackingStatus(tenantId, current(), observation, account.generation)) return err(conflict());
-    if (deps.tracking !== undefined) {
-      await deps.tracking.record({
-        tenantId, orderId: row.orderId, provider: 'furgonetka', providerShipmentId: row.packageId,
-        providerEventId: `${row.packageId}:${observation.trackingState}:${observation.trackingObservedAt}`,
-        rawStatus: observation.trackingState, status: normalized, occurredAt: observation.trackingObservedAt,
-        receivedAt: current().now, details: { trackingState: observation.trackingState },
-      });
-    }
+  } else if (row.tracking?.trackingObservedAt !== observation.trackingObservedAt || row.tracking.trackingState !== observation.trackingState) {
+    return saved;
   }
-  if (shipmentTrackingConfirmsDispatch(normalized) && saved.value.trackingNumber !== null) {
-    const shipped = await shipOrderFromCarrier(tenantId, { orderId: row.orderId, carrier: 'furgonetka', trackingNumber: saved.value.trackingNumber }, { ...deps.ship, tenantLookup: deps.tenants });
-    if (!shipped.ok && shipped.error.code !== 'fulfilment_conflict') return shipped;
+  if (shipmentTrackingConfirmsDispatch(normalized) && trackingNumber !== null) {
+    const shipped = await shipOrderFromCarrier(tenantId, {
+      orderId: row.orderId, carrier: 'furgonetka', trackingNumber, trackingEventId: providerEventId,
+    }, { ...deps.ship, tenantLookup: deps.tenants });
+    if (!shipped.ok && shipped.error.code !== 'fulfilment_conflict' && shipped.error.code !== 'validation') return shipped;
   }
   return ok(isNewObservation ? { ...saved.value, ...observation } : saved.value);
 };

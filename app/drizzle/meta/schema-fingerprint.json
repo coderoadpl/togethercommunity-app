@@ -1,6 +1,6 @@
 {
-  "hash": "755e051229cf79e48ad49ee7bfdde7b0ac533644d7a24fc0760d9e00bdd9efcb",
-  "shortId": "755e051229cf",
+  "hash": "5cbbb86e79ca54a5684d4b72b28cc43f5919488dc1ce3c5f3b9415393f6a1137",
+  "shortId": "5cbbb86e79ca",
   "schema": {
     "constraints": [
       {
@@ -507,6 +507,11 @@
         "definition": "CHECK ((email = lower(btrim(email))))",
         "name": "marketing_contacts_normalized_email_check",
         "table": "marketing_contacts"
+      },
+      {
+        "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "order_shipment_tracking_events_environment_check",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
@@ -4528,11 +4533,6 @@
         "table": "order_refund_jobs"
       },
       {
-        "definition": "CREATE UNIQUE INDEX order_shipment_tracking_events_provider_event_uidx ON order_shipment_tracking_events USING btree (provider, provider_event_id)",
-        "name": "order_shipment_tracking_events_provider_event_uidx",
-        "table": "order_shipment_tracking_events"
-      },
-      {
         "definition": "CREATE UNIQUE INDEX order_shipments_furgonetka_package_uidx ON order_shipments USING btree (tenant_id, environment, organization_id, provider_shipment_id) WHERE ((provider = 'furgonetka'::text) AND (provider_shipment_id IS NOT NULL))",
         "name": "order_shipments_furgonetka_package_uidx",
         "table": "order_shipments"
@@ -4671,6 +4671,11 @@
         "definition": "CREATE UNIQUE INDEX scheduler_run_tenants_run_tenant_uidx ON scheduler_run_tenants USING btree (run_id, tenant_id)",
         "name": "scheduler_run_tenants_run_tenant_uidx",
         "table": "scheduler_run_tenants"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX shipment_tracking_tenant_env_provider_event_uidx ON order_shipment_tracking_events USING btree (tenant_id, environment, provider, provider_event_id)",
+        "name": "shipment_tracking_tenant_env_provider_event_uidx",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "CREATE UNIQUE INDEX shipx_tracking_webhooks_hash_uidx ON shipx_tracking_webhooks USING btree (hash)",
@@ -9087,6 +9092,14 @@
             "name": "sequence",
             "notNull": true,
             "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
           },
           {
             "default": null,

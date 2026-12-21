@@ -481,7 +481,7 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(value(await receiveFurgonetkaWebhook(getToken(first.url), 'example-client', body, deps))).toBe(false);
   expect(body).not.toHaveBeenCalled();
   expect(value(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))).toBe(true);
-  expect(enqueue).toHaveBeenCalledExactlyOnceWith({ scope: 'workspace', tenantId, binding }, expect.any(String), '47001', h.purchase.clock.nowIso());
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith({ scope: 'workspace', tenantId, binding }, expect.any(String), '47001', h.purchase.clock.nowIso(), expect.objectContaining({ rawStatus: 'shipped' }));
   expect(h.provider.tracking).not.toHaveBeenCalled();
   h.provider.orderResult.mockResolvedValue(ok('bought'));
   await h.buy();

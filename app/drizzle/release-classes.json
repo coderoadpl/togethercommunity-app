@@ -1,4 +1,7 @@
 {
+  "0200_shipment_tracking_event_scope.sql": {
+    "class": "unknown-needs-review"
+  },
   "0199_shipment_tracking_history.sql": {
     "class": "unknown-needs-review"
   },

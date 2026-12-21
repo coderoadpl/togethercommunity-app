@@ -1,14 +1,15 @@
-import { and, asc, eq, isNotNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, lte, sql } from 'drizzle-orm';
 
 import { shipmentTrackingEventSchema, shipxEnvironmentSchema, type ShipmentTrackingEvent } from '#core/domain/index.js';
 import type { ShipmentTrackingRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { orderFulfilmentEvents } from './order-fulfilment-schema.js';
 import { orderShipmentTrackingEvents, orderShipments, shipxTrackingWebhooks } from './shipx-schema.js';
 
 type EventRow = typeof orderShipmentTrackingEvents.$inferSelect;
 
-const toEvent = (row: EventRow): ShipmentTrackingEvent => shipmentTrackingEventSchema.parse({
+const toEvent = (row: EventRow, dispatch: typeof orderFulfilmentEvents.$inferSelect | undefined): ShipmentTrackingEvent => shipmentTrackingEventSchema.parse({
   id: row.id,
   provider: row.provider,
   providerShipmentId: row.providerShipmentId,
@@ -17,6 +18,10 @@ const toEvent = (row: EventRow): ShipmentTrackingEvent => shipmentTrackingEventS
   status: row.status,
   occurredAt: new Date(row.occurredAt).toISOString(),
   receivedAt: new Date(row.receivedAt).toISOString(),
+  source: row.details['source'],
+  trackingNumber: row.details['trackingNumber'] ?? null,
+  shipped: dispatch?.payload.trackingEventId === row.providerEventId,
+  emailQueued: dispatch?.payload.trackingEventId === row.providerEventId && dispatch.payload.emailQueued === true,
   details: row.details,
 });
 
@@ -26,6 +31,7 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
       ...(event.id === undefined ? {} : { id: event.id }),
       tenantId: event.tenantId,
       orderId: event.orderId,
+      environment: event.environment,
       provider: event.provider,
       providerShipmentId: event.providerShipmentId,
       providerEventId: event.providerEventId,
@@ -33,15 +39,23 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
       status: event.status,
       occurredAt: event.occurredAt,
       receivedAt: event.receivedAt,
-      details: event.details,
-    }).onConflictDoNothing({ target: [orderShipmentTrackingEvents.provider, orderShipmentTrackingEvents.providerEventId] }).returning({ id: orderShipmentTrackingEvents.id });
+      details: { ...event.details, source: event.source, trackingNumber: event.trackingNumber },
+    }).onConflictDoNothing({ target: [
+      orderShipmentTrackingEvents.tenantId,
+      orderShipmentTrackingEvents.environment,
+      orderShipmentTrackingEvents.provider,
+      orderShipmentTrackingEvents.providerEventId,
+    ] }).returning({ id: orderShipmentTrackingEvents.id });
     return inserted.length > 0;
   },
   list: async (tenantId, orderId) => {
     const rows = await db.select().from(orderShipmentTrackingEvents)
       .where(and(eq(orderShipmentTrackingEvents.tenantId, tenantId), eq(orderShipmentTrackingEvents.orderId, orderId)))
       .orderBy(asc(orderShipmentTrackingEvents.occurredAt), asc(orderShipmentTrackingEvents.sequence));
-    return rows.map(toEvent);
+    const [dispatch] = await db.select().from(orderFulfilmentEvents).where(and(
+      eq(orderFulfilmentEvents.tenantId, tenantId), eq(orderFulfilmentEvents.orderId, orderId),
+    ));
+    return rows.map((row) => toEvent(row, dispatch));
   },
   listDueShipx: async (now, limit) => {
     const rows = await db.select({
@@ -60,16 +74,22 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
       isNotNull(orderShipments.trackingRefreshDueAt),
       lte(orderShipments.trackingRefreshDueAt, now),
     )).orderBy(asc(orderShipments.trackingRefreshDueAt), asc(orderShipments.updatedAt)).limit(limit);
-    return rows.flatMap((row) => row.shipmentId === null ? [] : [{ ...row, environment: shipxEnvironmentSchema.parse(row.environment), shipmentId: row.shipmentId }]);
+    return rows.flatMap((row) => row.shipmentId === null || row.trackingRefreshDueAt === null ? [] : [{ ...row, trackingRefreshDueAt: row.trackingRefreshDueAt, environment: shipxEnvironmentSchema.parse(row.environment), shipmentId: row.shipmentId }]);
   },
-  scheduleShipx: async (tenantId, orderId, dueAt) => {
-    await db.update(orderShipments).set({ trackingRefreshDueAt: dueAt }).where(and(
+  scheduleShipx: async (tenantId, orderId, dueAt, trigger) => {
+    const next = trigger === 'webhook'
+      ? sql`case when ${orderShipments.trackingRefreshDueAt} = ${dueAt}::timestamptz then ${dueAt}::timestamptz + interval '1 microsecond' else ${dueAt}::timestamptz end`
+      : sql`least(${orderShipments.trackingRefreshDueAt}, ${dueAt}::timestamptz)`;
+    await db.update(orderShipments).set({ trackingRefreshDueAt: next }).where(and(
       eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, orderId), eq(orderShipments.provider, 'inpost_shipx'), isNotNull(orderShipments.boughtAt),
     ));
   },
-  settleShipx: async (tenantId, orderId, dueAt, observedAt, status) => {
-    void status;
-    await db.update(orderShipments).set({ trackingRefreshDueAt: dueAt, trackingObservedAt: observedAt, updatedAt: observedAt ?? sql`${orderShipments.updatedAt}` }).where(and(
+  settleShipx: async (tenantId, orderId, dueAt, observedAt, expectedDueAt) => {
+    await db.update(orderShipments).set({
+      trackingRefreshDueAt: dueAt,
+      ...(observedAt === null ? {} : { trackingObservedAt: sql`greatest(${orderShipments.trackingObservedAt}, ${observedAt}::timestamptz)` }),
+    }).where(and(
+      eq(orderShipments.trackingRefreshDueAt, expectedDueAt),
       eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, orderId), eq(orderShipments.provider, 'inpost_shipx'),
     ));
   },
@@ -79,7 +99,7 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
     return row === undefined ? null : { ...row, environment: shipxEnvironmentSchema.parse(row.environment) };
   },
   findShipxShipment: async ({ tenantId, environment, organizationId, shipmentId, trackingNumber }) => {
-    const identifier = or(
+    const identifier = and(
       ...(shipmentId === undefined ? [] : [eq(orderShipments.providerShipmentId, shipmentId)]),
       ...(trackingNumber === undefined ? [] : [eq(orderShipments.trackingNumber, trackingNumber)]),
     );

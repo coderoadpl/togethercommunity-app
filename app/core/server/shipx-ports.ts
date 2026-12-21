@@ -62,6 +62,7 @@ export interface ShipxShipmentPatch {
   shipxShipmentId?: string;
   status?: string;
   trackingNumber?: string | null;
+  trackingObservedAt?: string;
   createAttemptedAt?: string;
   boughtAt?: string | null;
   updatedAt: string;

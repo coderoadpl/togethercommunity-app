@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ShipmentTrackingEventInput } from '#core/server/index.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
+import { createShipxShipmentRepository } from './shipx.js';
 import { orderShipments } from './shipx-schema.js';
 import { tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -25,6 +26,7 @@ afterAll(async () => {
 const event = (tenantId: string, orderId: string, providerEventId: string, occurredAt: string): ShipmentTrackingEventInput => ({
   tenantId,
   orderId,
+  environment: 'production',
   provider: 'inpost_shipx',
   providerShipmentId: 'shipment-1',
   providerEventId,
@@ -32,7 +34,7 @@ const event = (tenantId: string, orderId: string, providerEventId: string, occur
   status: 'dispatched',
   occurredAt,
   receivedAt: now,
-  details: { source: 'test' },
+  source: 'poll', trackingNumber: 'TRACK-1', details: {},
 });
 
 describe('shipment tracking storage', () => {
@@ -49,6 +51,8 @@ describe('shipment tracking storage', () => {
 
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await repository.list('workspace', 'order-concurrent')).toHaveLength(1);
+    await expect(repository.record(event('other', 'order-concurrent', 'event-concurrent', now))).resolves.toBe(true);
+    await expect(repository.record({ ...event('workspace', 'order-sandbox', 'event-concurrent', now), environment: 'sandbox' })).resolves.toBe(true);
   });
 
   it('reads each tenant history chronologically and keeps tenant-scoped shipment lookup', async () => {
@@ -90,6 +94,33 @@ describe('shipment tracking storage', () => {
     expect(await repository.readShipxWebhook('workspace', 'production', 'org-2')).toEqual({ nonce: 'nonce-2', hash: 'hash-2' });
   });
 
+  it('preserves purchase time, refuses stale REST observations and keeps a concurrent webhook due', async () => {
+    const shipments = createShipxShipmentRepository(database.db);
+    const tracking = createShipmentTrackingRepository(database.db);
+    const orderId = 'order-race';
+    await database.db.insert(orderShipments).values({
+      id: 'shipment-race', tenantId: 'workspace', orderId, provider: 'inpost_shipx', environment: 'production', organizationId: '1234',
+      providerShipmentId: '123456', status: 'confirmed', trackingNumber: 'TRACK-RACE', boughtAt: now, createdAt: now, updatedAt: now,
+    });
+    const before = await shipments.findByOrder('workspace', orderId);
+    if (before === null) throw new Error('Expected shipment');
+    const later = '2026-12-21T10:15:00.000Z';
+    const patch = { status: 'canceled', trackingObservedAt: later, updatedAt: later, boughtAt: later };
+    const updated = await shipments.refreshTracked('workspace', orderId, now, before, patch, 'shipment-tracking');
+    if (updated === null) throw new Error('Expected update');
+    expect(updated).toMatchObject({ status: 'canceled', boughtAt: now });
+    const stale = { ...patch, status: 'delivered', trackingObservedAt: now };
+    expect(await shipments.refreshTracked('workspace', orderId, now, before, stale, 'shipment-tracking')).toBeNull();
+    expect(await shipments.refreshTracked('workspace', orderId, now, updated, stale, 'shipment-tracking')).toBeNull();
+    await tracking.scheduleShipx('workspace', orderId, now);
+    await tracking.scheduleShipx('workspace', orderId, now, 'webhook');
+    await tracking.settleShipx('workspace', orderId, null, now, now);
+    const job = (await tracking.listDueShipx(later, 10)).find((candidate) => candidate.orderId === orderId);
+    if (job === undefined) throw new Error('Expected concurrent webhook');
+    await tracking.settleShipx('workspace', orderId, null, now, job.trackingRefreshDueAt);
+    expect(await tracking.listDueShipx(later, 10)).not.toContainEqual(expect.objectContaining({ orderId }));
+  });
+
   it('schedules and settles only the requested tenant shipment', async () => {
     const repository = createShipmentTrackingRepository(database.db);
     await database.db.insert(orderShipments).values([
@@ -108,7 +139,10 @@ describe('shipment tracking storage', () => {
     expect(new Date(scheduled?.dueAt ?? '').toISOString()).toBe('2026-12-21T11:00:00.000Z');
     expect(await database.db.select({ dueAt: orderShipments.trackingRefreshDueAt }).from(orderShipments).where(eq(orderShipments.id, 'shipment-schedule-other'))).toEqual([{ dueAt: null }]);
 
-    await repository.settleShipx('workspace', 'order-schedule', null, '2026-12-21T11:05:00.000Z', 'delivered');
+    await repository.scheduleShipx('workspace', 'order-schedule', '2026-12-21T11:15:00.000Z');
+    await repository.settleShipx('workspace', 'order-schedule', null, now, '2026-12-21T10:59:00.000Z');
+    expect(await repository.listDueShipx('2026-12-21T11:00:00.000Z', 10)).toContainEqual(expect.objectContaining({ orderId: 'order-schedule' }));
+    await repository.settleShipx('workspace', 'order-schedule', null, '2026-12-21T11:05:00.000Z', '2026-12-21T11:00:00.000Z');
     const [settled] = await database.db.select({ dueAt: orderShipments.trackingRefreshDueAt, observedAt: orderShipments.trackingObservedAt }).from(orderShipments).where(and(
       eq(orderShipments.tenantId, 'workspace'), eq(orderShipments.orderId, 'order-schedule'),
     ));

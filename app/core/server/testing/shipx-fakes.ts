@@ -167,7 +167,7 @@ export const createShipxShipmentRepositoryFake = () => {
       if (existing === undefined || !free(existing, leaseExpiredBefore)) return null;
       const moved = storedChange(existing, { ...existing, ...readBefore }) || existing.boughtAt !== readBefore.boughtAt || existing.updatedAt !== readBefore.updatedAt;
       const regresses = existing.trackingNumber !== null && patch.trackingNumber === null;
-      if (moved || regresses) return existing;
+      if (moved || regresses) return null;
       const shipment = applyPatch(existing, patch);
       if (unchanged(existing, shipment)) return existing;
       rows.set(key(tenantId, orderId), shipment);

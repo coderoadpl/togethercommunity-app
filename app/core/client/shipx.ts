@@ -1,5 +1,5 @@
 import type { QueryFunctionContext } from '@tanstack/query-core';
-import type { ParcelTemplate, ShipxSendingMethod } from '#core/domain/index.js';
+import type { ParcelTemplate, ShipxEnvironment, ShipxSendingMethod } from '#core/domain/index.js';
 import { unwrap, type ApiClient } from './http.js';
 
 const shipxScopes = {
@@ -54,3 +54,8 @@ export const configureShipxMutation = (api: ApiClient) => ({
 });
 
 export const shipxSettingsInvalidates = () => ({ queryKey: shipxScopes.settings() });
+
+export const shipxWebhookMutation = (api: ApiClient) => ({
+  mutationFn: async ({ environment, rotate }: { environment: ShipxEnvironment; rotate: boolean }) =>
+    unwrap(await (rotate ? api.shipxWebhookRotate({ environment }) : api.shipxWebhook({ environment }))),
+});

@@ -1,3 +1,4 @@
+import { SHIPX_WEBHOOK_PREFIX } from '#core/contract/shipx.js';
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
@@ -134,7 +135,7 @@ export const buildApp = (deps: AppDeps) => {
     }
     return bodyLimit({
       maxSize,
-      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
+      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || c.req.path.startsWith(SHIPX_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));

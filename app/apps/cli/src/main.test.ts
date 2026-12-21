@@ -3335,6 +3335,17 @@ describe('InPost ShipX CLI', () => {
     expect(process.exitCode).toBe(4);
   });
 
+  it('shows carrier history with the tracking number and automatic dispatch outcome', async () => {
+    h.shipmentTrackingHistory.mockResolvedValueOnce(ok({ events: [{
+      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123', providerEventId: 'carrier-event',
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'dispatched', rawStatus: 'collected_from_sender',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true, details: {},
+    }] }));
+    await run('orders', 'tracking', 'order-number');
+    expect(h.shipmentTrackingHistory).toHaveBeenCalledWith({ orderId: 'order-number' });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('poll inpost_shipx dispatched (collected_from_sender) PARCEL123 shipped email-queued'));
+  });
+
   it('shows the order readiness and configures the integration with a parsed sender', async () => {
     await run('orders', 'shipx', 'show', 'order-number');
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('available: true'));

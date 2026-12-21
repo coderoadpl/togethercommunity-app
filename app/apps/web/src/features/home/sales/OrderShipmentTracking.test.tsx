@@ -15,6 +15,7 @@ describe('OrderShipmentTracking', () => {
               id: 'event-1',
               provider: 'inpost_shipx',
               providerShipmentId: 'shipment-1',
+              source: 'poll', trackingNumber: 'PL123', shipped: true, emailQueued: true,
               providerEventId: 'provider-event-1',
               rawStatus: 'transit',
               status: 'in_transit',
@@ -26,6 +27,7 @@ describe('OrderShipmentTracking', () => {
               id: 'event-2',
               provider: 'inpost_shipx',
               providerShipmentId: 'shipment-1',
+              source: 'poll', trackingNumber: 'PL123', shipped: false, emailQueued: false,
               providerEventId: 'provider-event-2',
               rawStatus: 'delivered',
               status: 'delivered',
@@ -45,7 +47,8 @@ describe('OrderShipmentTracking', () => {
     expect(history).toHaveTextContent('In transit');
     expect(history).toHaveTextContent('Delivered');
     expect(history.textContent?.indexOf('transit')).toBeLessThan(history.textContent?.indexOf('delivered') ?? -1);
-    expect(history).toHaveTextContent('location: Warsaw');
+    expect(history).toHaveTextContent('PL123');
+    expect(history).toHaveTextContent('Order marked as shipped · Email queued');
   });
 
   it('offers retry when the history request fails', async () => {

@@ -17,6 +17,33 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
+## ShipX tracking webhook
+
+InPost ShipX tracking notifications use a tenant-scoped, rotated capability URL
+at `POST /api/webhooks/shipx/:capability`. The capability is stored as a hash,
+never returned from the public receiver, and binds the request to one tenant,
+ShipX environment and organization. The receiver rate-limits both the source IP
+and the tenant, enforces a bounded JSON body, parses the documented nested
+payload, and schedules an authoritative ShipX REST refresh instead of trusting
+the status in the notification. ShipX polling remains the fallback for missed
+notifications. Manager Paczek verifies the same URL with a rate-limited `GET`.
+It returns an empty `200` for a valid capability and matching connection without
+recording an event or scheduling a refresh.
+
+Official ShipX notifications do not document a signature header, so capability
+authentication is sufficient when no custom signing secret is configured. If a
+workspace configures a ShipX webhook signing secret, every `POST` for that
+environment must include a fresh timestamp and an HMAC-SHA256 signature over
+`${timestamp}.${body}`; missing, stale or invalid signatures are rejected. A
+signature is not accepted when no secret is configured.
+
+The capability URL is sensitive bearer material. Reading or rotating it requires
+a verified owner browser session, a session cookie and the canonical workspace
+origin; admins and API keys cannot read it. Tracking history is append-only and
+its idempotency key includes tenant, environment, provider and provider event id,
+so the same carrier event cannot suppress an event belonging to another tenant
+or environment.
+
 Passkey registration and sign-in accept the configured platform origin and
 origins trusted explicitly for the request. On a host one label under the base
 domain, they also accept that host's own origin at the configured scheme and
@@ -2268,9 +2295,9 @@ characters removed and the field keys of the validation details, never the raw
 body or the token. The adapter refuses redirects, so the bearer token is only
 sent to the configured ShipX host.
 
-Only POST routes call ShipX or write shipment state: creating the shipment
-(`POST /api/orders/<orderId>/shipx`), refreshing a stored shipment that is not
-bought yet (`POST /api/orders/<orderId>/shipx/refresh`), fetching the label
+Among staff order routes, only POST routes call ShipX or write shipment state:
+creating the shipment (`POST /api/orders/<orderId>/shipx`), refreshing a stored
+shipment before or after purchase (`POST /api/orders/<orderId>/shipx/refresh`), fetching the label
 (`POST /api/orders/<orderId>/shipx/label`) and discarding an unconfirmed attempt
 (`POST /api/orders/<orderId>/shipx/discard`). Each requires `order:write`, records
 an `order_shipment_events` row with the staff user for every change it stores,

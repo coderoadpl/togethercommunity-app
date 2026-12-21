@@ -836,6 +836,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
   furgonetkaWebhookRotate: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaWebhookRotate.method, API_ROUTES.furgonetkaWebhookRotate.path, furgonetkaContracts.webhook.output, input),
   furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaMapClient.method, API_ROUTES.furgonetkaMapClient.path, furgonetkaContracts.mapClient.output, input),
 
+  shipxWebhook: (input: z.input<typeof shipxContracts.shipxWebhook.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.shipxWebhook.path}?${new URLSearchParams(input).toString()}`, shipxContracts.shipxWebhook.output, undefined, signal),
+  shipxWebhookRotate: (input: z.input<typeof shipxContracts.shipxWebhook.input>) => request(options, 'POST', API_ROUTES.shipxWebhookRotate.path, shipxContracts.shipxWebhook.output, input),
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),

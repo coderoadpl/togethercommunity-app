@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 687. Exported `Ctx` use-case rows: 514.
+Closed capability count: 160. Route rows: 688. Exported `Ctx` use-case rows: 514.
 
 ## Human-readable diff
 
@@ -64,6 +64,7 @@ no changes
 |---|---|---|---|---|---|
 | `GET /.well-known/together-domain-check` | health:read | public | public | yes | public route manifest |
 | `POST /api/webhooks/furgonetka/:capability` | webhook:process | webhook | webhook | yes | public route manifest |
+| `GET /api/webhooks/shipx/:capability` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/webhooks/shipx/:capability` | webhook:process | webhook | webhook | yes | public route manifest |
 | `GET /offer/:slug` | offer:read | public | public | yes | public route manifest |
 | `POST /api/public/sales-links/:slug/checkout` | checkout:start | public | public | yes | public route manifest |
@@ -437,7 +438,7 @@ no changes
 | `POST /api/orders/:orderId/shipx` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/shipx/discard` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/shipx/label` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
-| `GET /api/integrations/shipx/webhook` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/integrations/shipx/webhook` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/integrations/shipx/webhook` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/orders/:orderId/furgonetka` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/furgonetka/quote` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -1166,7 +1167,7 @@ no changes
 | `shipx-sender.ts#saveShipxSender` | tenant:secret:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | core/server/usecases/shipx-sender.ts authorization call |
 | `shipx.ts#getShipxSettings` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/shipx.ts authorization call |
 | `shipx.ts#configureShipx` | tenant:secret:write | owner | owner | yes | core/server/usecases/shipx.ts authorization call |
-| `shipx.ts#readShipxWebhook` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/shipx.ts authorization call |
+| `shipx.ts#readShipxWebhook` | tenant:secret:write | owner | owner | yes | core/server/usecases/shipx.ts authorization call |
 | `shipx.ts#rotateShipxWebhook` | tenant:secret:write | owner | owner | yes | core/server/usecases/shipx.ts authorization call |
 | `shipx.ts#getInpostShipment` | order:read | owner, admin | owner, admin | yes | core/server/usecases/shipx.ts authorization call |
 | `shipx.ts#refreshInpostShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/shipx.ts authorization call |
@@ -1297,7 +1298,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:609` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
 | staff-role | `apps/server/src/public-app.ts:707` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:4` | `import { API_KEY_HEADER, SHIPX_ROUTES } from '#core/contract/index.js';` |
-| api-key | `apps/server/src/shipx-webhook-routes.ts:19` | `&& c.req.header(API_KEY_HEADER) === undefined` |
+| api-key | `apps/server/src/shipx-webhook-routes.ts:21` | `\|\| c.req.header(API_KEY_HEADER) !== undefined` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:128` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/application-key-auth.ts:77` | `if (grant?.staffRole !== 'owner' \|\| grant.source !== 'direct' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |

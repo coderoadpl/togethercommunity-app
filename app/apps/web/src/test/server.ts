@@ -62,6 +62,9 @@ export const server = setupServer(
   http.get('*/api/orders/rejected-payments', () =>
     HttpResponse.json({ ok: true, data: { rejections: [] } }),
   ),
+  http.get('*/api/orders/:orderId/shipment-tracking', () =>
+    HttpResponse.json({ ok: true, data: { events: [] } }),
+  ),
   http.get('*/api/orders/:orderId/shipx', () =>
     HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, sendingMethod: null, parcelTemplate: 'medium', shipment: null } }),
   ),

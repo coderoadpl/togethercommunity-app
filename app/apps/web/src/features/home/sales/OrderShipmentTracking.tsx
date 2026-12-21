@@ -15,11 +15,10 @@ type OrderShipmentTrackingProps = {
 const providerLabel = (provider: ShipmentTrackingEvent['provider']): string =>
   provider === 'inpost_shipx' ? 'InPost ShipX' : 'Furgonetka';
 
-const detailText = (value: string | number | boolean | null): string => value === null ? '—' : String(value);
-
 export const OrderShipmentTracking = ({ events, isPending, error, onRetry }: OrderShipmentTrackingProps) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  const labels = t.sales.shipmentTracking;
 
   return (
     <Stack spacing="0.75rem" data-testid="order-shipment-tracking">
@@ -37,15 +36,15 @@ export const OrderShipmentTracking = ({ events, isPending, error, onRetry }: Ord
             <Chip size="small" label={t.sales.shipmentTracking.statuses[event.status]} />
             <Typography variant="body2" color="textSecondary">{formatDateTime(event.occurredAt, language, SALES_LINK_TIME_ZONE)}</Typography>
           </Stack>
-          <Typography variant="body2">{event.rawStatus} · {providerLabel(event.provider)}</Typography>
-          <Typography variant="body2" color="textSecondary">{t.sales.shipmentTracking.provider}: {event.providerShipmentId ?? '—'}</Typography>
-          {Object.keys(event.details).length === 0 ? null : (
-            <Stack spacing="0.15rem" sx={{ pl: 1 }}>
-              {Object.entries(event.details).map(([key, value]) => (
-                <Typography key={key} variant="body2" color="textSecondary">{key}: {detailText(value)}</Typography>
-              ))}
-            </Stack>
-          )}
+          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+            {providerLabel(event.provider)} · {event.trackingNumber ?? event.providerShipmentId} · {event.rawStatus}
+          </Typography>
+          <Typography variant="body2" color="textSecondary">
+            {labels.sources[event.source]} · {labels.received}: {formatDateTime(event.receivedAt, language, SALES_LINK_TIME_ZONE)}
+          </Typography>
+          {event.shipped ? <Typography variant="body2" color="success.main">
+            {labels.shipped}{event.emailQueued ? ` · ${labels.emailQueued}` : ''}
+          </Typography> : null}
           <Divider />
         </Stack>
       ))}

@@ -49,8 +49,7 @@ const orderItems = (order: OrderListItem): { name: string; quantity: number }[] 
 };
 
 const shipmentEmail = async (
-  ctx: Ctx,
-  tenantId: string,
+  tenant: { id: string; slug: string | null; name: string | null },
   order: OrderListItem,
   shipment: OrderShipment & { carrier: ShippingCarrier },
   deps: ShipOrderDeps,
@@ -58,17 +57,17 @@ const shipmentEmail = async (
   if (!orderShipmentSendsMail(order, shipment.carrier)) return ok(null);
   if (order.shipping == null) return err(validation('Order has no delivery details'));
   const [member, settings] = await Promise.all([
-    deps.members.findById(tenantId, order.memberId),
-    deps.tenants.findSettings(tenantId),
+    deps.members.findById(tenant.id, order.memberId),
+    deps.tenants.findSettings(tenant.id),
   ]);
-  const tenantBaseUrl = `${await resolveTenantOrigin({ id: tenantId, slug: ctx.identity.tenantSlug }, deps)}/`;
+  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
   return ok({
     id: deps.ids.nextId(),
     to: member?.email ?? order.memberEmail,
     payload: {
       kind: 'order-shipped',
       language: resolveEmailLanguage(member?.language, settings?.defaultLanguage),
-      tenantName: ctx.identity.tenantName ?? '',
+      tenantName: tenant.name ?? '',
       shipment: {
         orderNumber: order.id,
         items: orderItems(order).map(orderLineLabel),
@@ -85,7 +84,7 @@ const shipmentEmail = async (
 const shipOrderForTenant = async (
   tenantId: string,
   tenantIdentity: Pick<Ctx['identity'], 'userId' | 'tenantSlug' | 'tenantName'>,
-  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string },
+  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string; trackingEventId?: string },
   deps: ShipOrderDeps,
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
   const order = await deps.orderDetails.findById(tenantId, input.orderId);
@@ -98,13 +97,11 @@ const shipOrderForTenant = async (
   const allowed = orderShipmentAllowed(order);
   if (!allowed.ok) return allowed;
   const shipment = { carrier: input.carrier, trackingNumber: input.trackingNumber, shippedAt: deps.clock.nowIso(), shippedBy: tenantIdentity.userId };
-  const email = await shipmentEmail({ identity: {
-    userId: tenantIdentity.userId, email: '', name: '', emailVerified: true, image: null, tenantAccess: 'staff', tenantId,
-    tenantSlug: tenantIdentity.tenantSlug, tenantName: tenantIdentity.tenantName, staffRole: 'owner', memberId: null,
-    memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
-  } }, tenantId, order, shipment, deps);
+  const email = await shipmentEmail({ id: tenantId, slug: tenantIdentity.tenantSlug, name: tenantIdentity.tenantName }, order, shipment, deps);
   if (!email.ok) return email;
-  const shipped = await deps.fulfilment.ship(tenantId, { orderId: order.id, eventId: deps.ids.nextId(), shipment, email: email.value });
+  const shipped = await deps.fulfilment.ship(tenantId, { orderId: order.id, eventId: deps.ids.nextId(), shipment, email: email.value,
+    ...(input.trackingEventId === undefined ? {} : { trackingEventId: input.trackingEventId }),
+  });
   if (!shipped.ok) return shipped;
   if (email.value !== null) deps.dispatchEmail();
   return ok({ order: shipped.value });
@@ -124,9 +121,11 @@ export const shipOrder = async (
 
 export const shipOrderFromCarrier = async (
   tenantId: string,
-  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string },
+  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string; trackingEventId: string },
   deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'> },
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
+  const parsed = shipOrderInputSchema.safeParse({ orderId: input.orderId, carrier: input.carrier, trackingNumber: input.trackingNumber });
+  if (!parsed.success || parsed.data.trackingNumber !== input.trackingNumber) return err(validation('Invalid carrier shipment'));
   const tenant = await deps.tenantLookup.findById(tenantId);
   if (tenant === null) return err(notFound('Tenant was not found'));
   return shipOrderForTenant(tenantId, { userId: 'shipment-tracking', tenantSlug: tenant.slug, tenantName: tenant.name }, input, deps);

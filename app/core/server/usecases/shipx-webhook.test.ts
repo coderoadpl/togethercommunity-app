@@ -3,7 +3,6 @@ import {
   DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   ok,
-  type TenantSecretKey,
 } from '#core/domain/index.js';
 import type { ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
@@ -15,15 +14,12 @@ const now = '2026-12-21T10:00:00.000Z';
 const secret = 'shared-webhook-secret';
 const organizationId = '1234';
 
-const secretRow = (key: TenantSecretKey, value: string): StoredShipxSecret => ({
+const secretRow = (value: string): StoredShipxSecret => ({
   ciphertext: value,
   iv: 'iv',
   authTag: 'tag',
   maskedPreview: '••••',
   updatedAt: now,
-  key,
-  tenantId: 'workspace',
-  id: key,
 });
 
 const config = (overrides: Partial<ShipxConfigSnapshot> = {}): ShipxConfigSnapshot => ({
@@ -34,11 +30,18 @@ const config = (overrides: Partial<ShipxConfigSnapshot> = {}): ShipxConfigSnapsh
   lockerSendingMethod: DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   courierSendingMethod: DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   secrets: {
-    'shipx.production.organizationId': secretRow('shipx.production.organizationId', organizationId),
-    'shipx.production.token': secretRow('shipx.production.token', 'shipx-token'),
-    'shipx.production.webhookSecret': secretRow('shipx.production.webhookSecret', secret),
+    'shipx.production.organizationId': secretRow(organizationId),
+    'shipx.production.token': secretRow('shipx-token'),
+    'shipx.production.webhookSecret': secretRow(secret),
   },
   ...overrides,
+});
+
+const unsignedConfig = (): ShipxConfigSnapshot => config({
+  secrets: {
+    'shipx.production.organizationId': secretRow(organizationId),
+    'shipx.production.token': secretRow('shipx-token'),
+  },
 });
 
 const body = JSON.stringify({
@@ -55,7 +58,7 @@ const harness = (overrides: Partial<ShipxWebhookDeps> = {}) => {
     listDueShipx: vi.fn(async () => []),
     scheduleShipx: vi.fn(async () => undefined),
     settleShipx: vi.fn(async () => undefined),
-    findShipxWebhook: vi.fn(async (hash: string) => hash === `hash:${capability}` ? { tenantId: 'workspace', environment: 'production', organizationId } : null),
+    findShipxWebhook: vi.fn(async (hash: string) => hash === `hash:${capability}` ? { tenantId: 'workspace', environment: 'production' as const, organizationId } : null),
     findShipxShipment: vi.fn(async () => ({ orderId: 'order-1' })),
     rotateShipxWebhook: vi.fn(async () => true),
     readShipxWebhook: vi.fn(async () => null),
@@ -89,21 +92,31 @@ const input = (overrides: Partial<Parameters<typeof receiveShipxWebhook>[2]> = {
 
 describe('ShipX webhook receiver', () => {
   it('authenticates with the capability URL and schedules an authoritative refresh', async () => {
-    const h = harness();
+    const h = harness({ shipxConfig: { readShipx: vi.fn(async () => unsignedConfig()) } });
 
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input(), h.deps)).resolves.toEqual({ ok: true, value: true });
     expect(h.verifySignature).not.toHaveBeenCalled();
     expect(h.tracking.findShipxShipment).toHaveBeenCalledWith({
       tenantId: 'workspace', environment: 'production', organizationId, shipmentId: 'shipment-1', trackingNumber: 'PL123',
     });
-    expect(h.tracking.scheduleShipx).toHaveBeenCalledWith('workspace', 'order-1', now);
+    expect(h.tracking.scheduleShipx).toHaveBeenCalledWith('workspace', 'order-1', now, 'webhook');
+    expect(h.tracking.record).toHaveBeenCalledWith(expect.objectContaining({
+      orderId: 'order-1', source: 'webhook', rawStatus: 'dispatched', trackingNumber: 'PL123', occurredAt: now, receivedAt: now,
+    }));
   });
 
-  it('optionally verifies a timestamped signature when one is supplied', async () => {
+  it('requires a timestamped signature when a webhook secret is configured', async () => {
     const h = harness();
 
+    await expect(receiveShipxWebhook(capability, '198.51.100.10', input(), h.deps)).resolves.toEqual({ ok: true, value: false });
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: now, signature: 'valid-signature' }), h.deps)).resolves.toEqual({ ok: true, value: true });
     expect(h.verifySignature).toHaveBeenCalledWith({ body, timestamp: now, signature: 'valid-signature', secret });
+  });
+
+  it('rejects timestamped signatures when no webhook secret is configured', async () => {
+    const h = harness({ shipxConfig: { readShipx: vi.fn(async () => unsignedConfig()) } });
+
+    await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: now, signature: 'valid-signature' }), h.deps)).resolves.toEqual({ ok: true, value: false });
   });
 
   it('rejects stale signatures and mismatched organization bindings before shipment lookup', async () => {
@@ -111,15 +124,16 @@ describe('ShipX webhook receiver', () => {
     const stale = '2026-12-21T09:00:00.000Z';
 
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ timestamp: stale }), h.deps)).resolves.toEqual({ ok: true, value: false });
+    await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ signature: 'missing-timestamp' }), h.deps)).resolves.toEqual({ ok: true, value: false });
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input(), {
       ...h.deps,
-      shipxConfig: { readShipx: vi.fn(async () => config({ secrets: { ...config().secrets, 'shipx.production.organizationId': secretRow('shipx.production.organizationId', 'different-org') } })) },
+      shipxConfig: { readShipx: vi.fn(async () => config({ secrets: { ...config().secrets, 'shipx.production.organizationId': secretRow('different-org') } })) },
     })).resolves.toEqual({ ok: true, value: false });
     expect(h.tracking.findShipxShipment).not.toHaveBeenCalled();
   });
 
   it('acknowledges unsupported topics and malformed payloads without trusting webhook status', async () => {
-    const h = harness();
+    const h = harness({ shipxConfig: { readShipx: vi.fn(async () => unsignedConfig()) } });
 
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ body: body.replace('shipment_status_changed', 'shipment_created') }), h.deps)).resolves.toEqual({ ok: true, value: true });
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ body: JSON.stringify({ status: 'delivered' }) }), h.deps)).resolves.toEqual({ ok: true, value: true });

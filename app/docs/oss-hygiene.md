@@ -115,7 +115,9 @@ runner-temporary input directory. `index.txt` lists every input file with its si
 and part number, plus only the paths with content in that part. The complete change
 path list appears once in `change-paths.txt` in part 1 and is used separately for
 verdict path validation. Indexes and that full list count toward the byte cap.
-Patches have real newlines in `patches/NNNN.patch`; oversized paths
+Adjacent small patches share `patches/NNNN.patch` files up to 12000 UTF-8 bytes
+so a wide change can be read within the 50-turn budget. Each patch retains its
+own `Path:` header and real newlines. Larger patches stay separate; oversized paths
 are split by hunks, then lines when a hunk itself is too large. Intermediate additions
 absent from the net diff appear in `transient-additions.patch`. Commit messages,
 PR text and skipped-content inventory appear in part 1. Each part is at most 150000

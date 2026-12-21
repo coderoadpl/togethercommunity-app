@@ -245,6 +245,26 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     expect(partitionChange(change)).toEqual(parts);
   });
 
+  it('fits many small patches into the read budget without losing any path or content', () => {
+    const change = changeFixture(Array.from({ length: 120 }, (_, index) => ({
+      path: `docs/item-${String(index)}.txt`, content: `+${String(index)} ${'é'.repeat(375)}\n`,
+    })));
+    const parts = partitionChange(change);
+    expect(parts).toHaveLength(1);
+    const part = parts[0];
+    if (part === undefined) throw new Error('Missing review part');
+    expect(part.files.length).toBeLessThan(30);
+    expect(part.paths).toEqual(change.paths);
+    const patches = part.files.filter((file) => file.name.startsWith('patches/'));
+    for (const file of patches) {
+      expect(Buffer.byteLength(file.content)).toBeLessThanOrEqual(12_000);
+      expect(part.files[0]?.content).toContain(`${file.name}\t${String(Buffer.byteLength(file.content))} bytes`);
+    }
+    expect(patches.map((file) => file.content).join('')).toBe(
+      change.patches.map((patch) => `Path: ${JSON.stringify(patch.path)}\n${patch.content}`).join(''),
+    );
+  });
+
   it('charges real per-part indexes for 650 kB across 200 paths and keeps change path validation', () => {
     const change = changeFixture(Array.from({ length: 200 }, (_, index) => ({
       path: `docs/ordinary-contribution-file-${String(index).padStart(3, '0')}.txt`,

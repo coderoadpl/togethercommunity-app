@@ -69,7 +69,7 @@ const spiedClient = () => {
   return { client, spies };
 };
 
-const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' | 'test'; guarded?: boolean; deployment?: 'fake' | 'real' } = {}) => {
+const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' | 'test'; guarded?: boolean; deployment?: 'fake' | 'real'; impersonating?: boolean } = {}) => {
   const secrets = createTenantSecretRepositoryFake();
   const stored = order(options.mode ?? 'test');
   const real = spiedClient();
@@ -108,11 +108,16 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   app.use('*', async (c, next) => {
     c.set('identity', { ...identity(options.staffRole === undefined ? 'owner' : options.staffRole), staffGrantSource: 'direct' });
     c.set('sessionId', 'session');
+    if (options.impersonating === true) c.set('impersonation', {
+      id: 'impersonation', actorUserId: 'staff', actorEmail: 'staff@example.org', actorName: 'Staff', actorStaffRole: 'owner',
+      subjectMemberId: 'member', subjectName: 'Member', expiresAt: '2026-11-08T11:00:00.000Z',
+    });
     await next();
   });
   registerShipxWebhookSettings(app, webhook);
+  const findOrder = vi.fn(async (tenantId: string, id: string) => tenantId === stored.tenantId && id === stored.id ? stored : null);
   registerShipxRoutes(app, {
-    orderDetails: { findById: async (tenantId, id) => (tenantId === 'workspace' && id === stored.id ? stored : null) },
+    orderDetails: { findById: findOrder },
     orderFulfilment: { ship },
     products: { findByIds: async () => [] },
     tenantSecrets: secrets.repository,
@@ -144,7 +149,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   });
   const seed = () => shipments.rows.set(shipments.key('workspace', 'order-1'), shipmentRecord({ shipxShipmentId: '1001', status: 'offer_selected', environment: 'sandbox', organizationId: '5678' }));
   const events = async () => shipments.repository.listEvents('workspace', 'order-1');
-  return { app, real: real.spies, ship, carrier, dispatchCarrier, tracking, writes, seed, events, shipments, claim: webhook.limiter.buckets.claim };
+  return { app, real: real.spies, ship, carrier, dispatchCarrier, tracking, findOrder, writes, seed, events, shipments, claim: webhook.limiter.buckets.claim };
 };
 
 const envelope = <S extends z.ZodTypeAny>(data: S) => z.object({ ok: z.literal(true), data });
@@ -366,6 +371,31 @@ describe('InPost ShipX HTTP routes', () => {
     const response = await h.app.request('/api/orders/order-1/shipx/label', { method: 'POST' });
     expect(response.status).toBe(404);
     expect(response.headers.get('content-type')).toBe('application/json');
+  });
+
+  it.each([[false, 'forbidden'], [true, 'impersonation_read_only']] as const)(
+    'denies shipment history before reading the order for a member (impersonating: %s)', async (impersonating, code) => {
+      const h = harness({ staffRole: null, impersonating });
+      const response = await h.app.request('/api/orders/order-1/shipment-tracking');
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+      expect(h.findOrder).not.toHaveBeenCalled();
+      expect(h.tracking.list).not.toHaveBeenCalled();
+    },
+  );
+
+  it('only reads shipment history after finding the order in the staff workspace', async () => {
+    const h = harness({ staffRole: 'admin' });
+    const foreign = await h.app.request('/api/orders/other-tenant-order/shipment-tracking');
+    expect(foreign.status).toBe(404);
+    expect(await foreign.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(h.findOrder).toHaveBeenCalledWith('workspace', 'other-tenant-order');
+    expect(h.tracking.list).not.toHaveBeenCalled();
+
+    const own = await h.app.request('/api/orders/order-1/shipment-tracking');
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual({ ok: true, data: { events: [] } });
+    expect(h.tracking.list).toHaveBeenCalledWith('workspace', 'order-1');
   });
 });
 

@@ -972,10 +972,16 @@ Each connected environment can have a rotated capability URL for
 private. `GET` and `POST /api/integrations/shipx/webhook` expose or rotate it
 only to a verified owner browser on the canonical workspace origin. Official
 InPost ShipX notifications use the documented nested payload and capability
-authentication; when a custom signing secret is configured, the request must
-also carry a timestamped HMAC-SHA256 signature over `${timestamp}.${body}`.
-Unsigned official notifications are accepted only when no signing secret is
-configured.
+authentication. Leave the signing secret unset for direct, unsigned ShipX
+notifications. The URL verification GET does not test POST signatures.
+
+For a custom signing relay, set `shipx.sandbox.webhookSecret` or
+`shipx.production.webhookSecret` on the active credential source (for a
+workspace connection, use `POST /api/tenant-secrets` as the owner). Every
+POST must then include `X-InPost-Timestamp` (an ISO timestamp within 15
+minutes of server time) and `X-InPost-Signature` (the Base64-encoded
+HMAC-SHA256 of `${timestamp}.${body}` using the exact timestamp header and
+unmodified request body). An unsigned POST is rejected in this mode.
 
 In Studio, open the ShipX integration, select the connected environment and
 show or generate its webhook URL. In Manager Paczek, paste it into **My account
@@ -992,8 +998,9 @@ refresh. Active bought shipments, including those bought before setup, are
 polled every 15 minutes until delivered, returned or canceled. Transient
 failures are retried after five minutes. The first refresh after rollout can
 mark an older `to_pack` order as shipped and queue its one shipment e-mail
-if ShipX already reports dispatch or delivery. Orders already marked shipped
-do not generate another e-mail.
+if ShipX already reports dispatch or delivery. Test-mode orders use the sandbox
+and never queue a shipment e-mail. Orders already marked shipped do not
+generate another e-mail.
 
 Carrier observations are appended once per tenant, environment, provider and provider
 event id, and the typed API exposes them at

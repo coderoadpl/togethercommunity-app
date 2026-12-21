@@ -89,7 +89,7 @@ const shipOrderForTenant = async (
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
   const order = await deps.orderDetails.findById(tenantId, input.orderId);
   if (order === null) return err(notFound('Order was not found'));
-  if (order.fulfilmentStatus === 'shipped') {
+  if (input.trackingEventId !== undefined && order.fulfilmentStatus === 'shipped') {
     return order.shipment?.carrier === input.carrier && order.shipment.trackingNumber === input.trackingNumber
       ? ok({ order })
       : err(appError('fulfilment_conflict', 'This order was already dispatched with different tracking details.'));

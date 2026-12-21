@@ -62,6 +62,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const telemetry = useQuery(actions.telemetryStore);
   const shipx = useQuery(actions.shipxSettings);
   const furgonetka = useQuery({ ...actions.furgonetka.settings, retry: false });
+  const storageSource = useQuery(actions.workspaceStorageSource);
   const has = (...keys: TenantSecretKey[]) => secrets.isSuccess ? keys.every((key) => secrets.data.secrets.some((entry) => entry.key === key)) : null;
   const ses = email.data?.settings;
   const campaignReady = email.isSuccess
@@ -87,7 +88,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
     },
     { id: 'stripe-test', section: 'stripe', name: copy.tabStripe, environment: test, configured: has('stripe.testRestrictedKey', 'stripe.testWebhookSecret'), salesConfigured: payment.data?.testConfigured ?? null, tasks: [copy.salesTask], testKeys: [] },
     { id: 'email', section: 'email', name: copy.tabEmail, environment: shared, configured: transactionalConfigured, ...(email.isSuccess && !ownEmail ? { configurationLabel: t.marketing.poolTransport } : {}), tasks: [t.marketing.transactionalHeading], testKeys: ['provider-test'], provider: 'email', campaign: true },
-    { id: 'storage', section: 'storage', name: copy.tabStorage, environment: shared, configured: has('s3.configuration'), tasks: [copy.filesTask], testKeys: ['provider-test'], provider: 'storage' },
+    { id: 'storage', section: 'storage', name: copy.tabStorage, environment: shared, configured: storageSource.data?.source === 'organization' ? storageSource.data.configured : has('s3.configuration'), tasks: [copy.filesTask], testKeys: ['provider-test'], provider: 'storage' },
     { id: 'video', section: 'video', name: copy.tabVideo, environment: shared, configured: settings.isSuccess ? has('bunny.apiKey') === null ? null : has('bunny.apiKey') === true && Boolean(settings.data.settings.bunnyStreamLibraryId) : null, tasks: [copy.videoTask], testKeys: ['bunny-test'] },
     { id: 'ifirma', section: 'invoicing', name: `${copy.tabInvoicing} · iFirma`, environment: production, configured: has('ifirma.invoiceApiKey', 'ifirma.username'), tasks: [copy.invoiceTask], testKeys: ['ifirma-test'] },
     { id: 'ksef-live', section: 'invoicing', name: `${copy.tabInvoicing} · KSeF`, environment: production, configured: has('ksef.token', 'ksef.contextNip'), tasks: [copy.invoiceTask], testKeys: ['ksef-test'] },

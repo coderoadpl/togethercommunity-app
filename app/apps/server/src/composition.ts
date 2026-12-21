@@ -24,6 +24,8 @@ import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-p
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import { createWorkspaceFurgonetkaSourceRepository } from '#adapters/db/workspace-furgonetka-source.js';
+import { createWorkspaceStorageSourceRepository } from '#adapters/db/workspace-storage-source.js';
+import { createOrganizationStorageRepository } from '#adapters/db/organization-storage.js';
 import {
   createEffectiveKsefCredentialResolver,
   type OrganizationAuditRepository,
@@ -38,6 +40,8 @@ import {
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
   type WorkspaceFurgonetkaSourceRepository,
+  type WorkspaceStorageSourceRepository,
+  type OrganizationStorageRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -686,8 +690,10 @@ export interface AppDeps extends SignInClientDeps {
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
   workspaceFurgonetkaSources: WorkspaceFurgonetkaSourceRepository;
+  workspaceStorageSources: WorkspaceStorageSourceRepository;
+  organizationStorage: OrganizationStorageRepository;
   tenantConfigSources: TenantConfigSourceRepository;
-  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret' | 'findInheritedStorage'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -1950,6 +1956,8 @@ export const createDeps = (
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     workspaceFurgonetkaSources: createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock),
+    workspaceStorageSources: createWorkspaceStorageSourceRepository(db, secretCrypto),
+    organizationStorage: createOrganizationStorageRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,

@@ -2396,6 +2396,62 @@ so workspace code never reads or falls back to dormant workspace secrets.
   organizations fail closed across settings, checkout, fulfilment, and queued
   tracking refreshes.
 
+## Organization storage inheritance
+
+A workspace can take its object storage from its organization as the `storage`
+configuration group ([Organization storage](storage.md#organization-storage)).
+The organization connection is one encrypted `s3.configuration` organization
+secret holding the provider, endpoint, region, bucket, access keys and an
+optional root prefix. It is written only by
+`POST /api/organizations/:organizationId/storage/configure` after a live probe;
+the generic organization secret setter refuses the key. Reads return the
+location and never the access key id or the secret access key.
+
+- **Isolation between workspaces:** the effective secret resolver builds the
+  configuration of an inheriting workspace from the organization secret, the
+  workspace's subfolder and its id, and adds the key prefix
+  `[<root prefix>/][<subfolder>/]workspaces/<workspace id>`. The domain schema
+  rejects a root prefix or subfolder that is not a short list of plain
+  segments or that contains `..` or the reserved `workspaces` segment, and a
+  database check repeats it for the stored subfolder; the workspace id is
+  taken from the request's workspace and never from input. Two workspaces
+  therefore never share a prefix, also without a subfolder or with the same
+  one. The storage adapter applies the prefix in one place to every signed
+  object address, copy source and listing, strips it from listed keys, refuses
+  a listing answer with a key outside the prefix and refuses to scope a key
+  with a `.` or `..` segment. Use cases keep working with workspace-relative
+  keys and their existing workspace checks.
+- **No fallback and no credential exposure:** while the source is
+  `organization`, the resolver never reads the workspace's saved connection:
+  a missing, unreadable or invalid organization connection answers as storage
+  not configured. `s3.accessKeyId` and `s3.secretAccessKey` stay
+  workspace-only keys, so no workspace lookup returns the organization's
+  access keys on their own; legacy lesson PDF addresses are signed only with
+  the workspace's saved keys. Workspace storage configuration (Studio and
+  shop management key) is refused with `409` and
+  `details.reason: "config_inherited"` while inherited.
+- **Who switches:** an active organization's owner switches a linked workspace
+  in either direction and sets the subfolder
+  (`organization:config-source:write`; a workspace of another organization
+  answers `404` before any storage request). A direct workspace owner can
+  only return the workspace to its own storage. Both writes re-check the
+  link, the ownership and the source the caller saw under the organization
+  and workspace row locks, in that order, and record `config_source.changed`
+  in both audit logs.
+- **Stored objects:** a switch moves no objects. It is refused while the
+  storage in force lists an object under the workspace's prefixes, or cannot be
+  listed, unless the caller confirms the objects were copied. A change of the
+  organization's provider, endpoint, bucket or root prefix is refused the same
+  way while a workspace inherits. Deleting the organization connection is
+  refused while a workspace inherits.
+- **Shared credential:** every inheriting workspace is served with one access
+  key pair. The key prefix is enforced by the platform, not by the storage
+  provider, so the pair must be limited to the bucket (and, where the provider
+  allows, to the root prefix). Presigned upload and download addresses carry
+  the bucket and full key of one object and no credential.
+- **Suspension:** a suspended organization cannot change its connection or
+  switch a workspace to it; inheriting workspaces keep reading and writing.
+
 ## Meta conversions credentials
 
 The Meta Conversions API access token is the tenant secret

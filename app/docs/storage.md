@@ -385,6 +385,82 @@ Tenant owners should explain this metadata identifier and its purpose,
 controller access and erasure policy in their terms and privacy information.
 Do not put names or email addresses into the file metadata.
 
+## Organization storage
+
+An organization can hold one S3-compatible connection that its linked
+workspaces share. A workspace keeps its own bucket by default; an organization
+owner switches it with `org workspace source storage` and may give it a
+subfolder ([CLI](cli.md#organization-storage-and-source)). Studio →
+Integrations → Storage then shows the organization and the subfolder instead of
+the connection wizard.
+
+Every object key of an inheriting workspace gets this prefix, and the keys
+documented in the sections above follow it unchanged:
+
+```text
+[<root prefix>/][<subfolder>/]workspaces/<workspace id>/<key>
+```
+
+- The root prefix is optional and belongs to the organization connection; the
+  subfolder is optional and belongs to one workspace.
+- `workspaces/<workspace id>/` is always present. Neither folder may contain a
+  `workspaces` segment, so the first such segment marks the workspace id and
+  two workspaces never share a prefix, also without a subfolder or with the
+  same subfolder.
+- A folder has at most four segments of letters, digits, `.`, `_` and `-`,
+  each starting with a letter or digit, without `..` and at most 128 characters
+  in total. The database repeats this check on the stored subfolder.
+- The storage adapter adds the prefix to every signed request, copy source and
+  listing, removes it from listed keys, and rejects a listing answer that holds
+  a key outside the prefix. A key with a `.` or `..` segment is never signed
+  under a prefix.
+- Database rows keep the workspace-relative key, and public addresses
+  (`/api/public/assets/<kind>/<file>`) do not change with the source.
+
+A workspace that uses its own connection has no prefix: its keys and addresses
+are byte for byte what they were before organization storage existed.
+
+The organization probe writes, reads and deletes its test object under the root
+prefix. The bucket CORS rules must list the platform origin and every verified
+custom domain of every inheriting workspace; the storage wizard that generates
+that JSON is hidden while the storage is inherited, so collect the origins from
+each workspace's Settings → Addresses.
+
+### Moving a workspace between storages
+
+Switching the source moves no objects. The switch is refused while the storage
+in force lists an object under `image-assets/<workspace id>/`,
+`image-asset-candidates/<workspace id>/`,
+`image-asset-quarantine/<workspace id>/` or `<workspace id>/`, so a workspace
+with files cannot lose sight of them by accident. Copy first, then repeat the
+switch with the objects-copied confirmation:
+
+```bash
+aws s3 sync s3://workspace-bucket/ s3://organization-bucket/shops/acme-shop/workspaces/<workspace id>/ \
+  --endpoint-url https://storage.example.test
+```
+
+The check does not see keys written before keys carried the workspace id; copy
+the whole bucket as above when in doubt. Changing the subfolder, or the
+organization's provider, endpoint, bucket or root prefix, needs the same copy
+and confirmation. Replacing only the organization's access keys does not.
+
+Lesson PDF blocks that store an absolute storage address are signed with the
+workspace's own saved access keys and never with the organization's, so those
+files stay in the workspace bucket and keep working only while that saved
+connection is valid.
+
+A suspended organization cannot change its storage connection, and its
+inheriting workspaces keep reading and writing their files. Removing the
+connection (`org secret delete s3.configuration`) is refused while a workspace
+takes it. When an inheriting workspace has no usable organization connection,
+storage answers as not configured; it never falls back to the workspace's own
+saved connection.
+
+Rolling back to a release without organization storage requires switching every
+workspace back to its own storage first: that release cannot read a `storage`
+source row.
+
 ## Database connections
 
 The node-postgres pool expires idle connections after 30 seconds, enables TCP

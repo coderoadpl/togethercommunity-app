@@ -68,7 +68,7 @@ const differs = <T>(next: T | undefined, stored: unknown): next is T =>
 
 // Every organization write locks this row before any tenant, member or secret row, so concurrent writes queue here
 // instead of deadlocking; NO KEY UPDATE still lets foreign-key checks against the row through.
-const lockOrganization = async (tx: Db, organizationId: string) => {
+export const lockOrganization = async (tx: Db, organizationId: string) => {
   const [row] = await tx.select({ status: organizations.status, maxWorkspaces: organizations.maxWorkspaces })
     .from(organizations).where(eq(organizations.id, organizationId)).for('no key update');
   return row ?? null;
@@ -224,6 +224,7 @@ export const createTenantConfigSourceRepository = (db: Db): TenantConfigSourceRe
       tenantId: row.tenantId,
       group: row.configGroup,
       source: row.source,
+      subfolder: row.subfolder,
       updatedAt: row.updatedAt,
       updatedByUserId: row.updatedByUserId,
     })),
@@ -446,6 +447,28 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       return { source: 'organization', value: null };
     }
     return { source: 'organization', value: settingsOf(row.organization) };
+  },
+  findInheritedStorage: async (tenantId) => {
+    const rows = await db.select({
+      subfolder: tenantConfigSources.subfolder,
+      switchedAt: tenantConfigSources.updatedAt,
+      secret: organizationSecrets,
+    }).from(tenantConfigSources)
+      .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+      .leftJoin(organizationSecrets, and(
+        eq(organizationSecrets.organizationId, tenants.organizationId),
+        eq(organizationSecrets.key, 's3.configuration'),
+      ))
+      .where(sourceRow(tenantId, 'storage'))
+      .limit(1);
+    const row = rows[0];
+    if (row === undefined) return { source: 'workspace' };
+    return {
+      source: 'organization',
+      subfolder: row.subfolder,
+      switchedAt: row.switchedAt,
+      secret: row.secret === null ? null : organizationSecretSchema.parse(row.secret),
+    };
   },
 });
 

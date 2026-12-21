@@ -10,7 +10,9 @@ import {
   organizationSecretMaskedSchema,
   organizationSettingsSchema,
   organizationWorkspaceSchema,
+  organizationStorageStatusSchema,
   organizationStripeModeStatusSchema,
+  providerDiagnosticSchema,
   workspaceConfigSourceSchema,
 } from '#core/domain/index.js';
 
@@ -30,6 +32,14 @@ export {
   organizationWorkspaceFurgonetkaSourceInputSchema,
   furgonetkaSourceChangeSchema,
   workspaceFurgonetkaSourceInputSchema,
+  organizationWorkspaceStorageSourceInputSchema,
+  storageSourceChangeSchema,
+  storageSourceGroupSchema,
+  workspaceStorageSourceInputSchema,
+  workspaceStorageSourceStatusSchema,
+  organizationStorageConfigureInputSchema,
+  organizationStorageConfigurationInputSchema,
+  organizationStorageStatusSchema,
   paymentSourceChangeSchema,
   workspacePaymentSourceInputSchema,
   workspacePaymentSourcesSchema,
@@ -55,6 +65,10 @@ export type {
   WorkspaceShippingSourceInput,
   OrganizationWorkspaceFurgonetkaSourceInput,
   WorkspaceFurgonetkaSourceInput,
+  OrganizationWorkspaceStorageSourceInput,
+  WorkspaceStorageSourceInput,
+  OrganizationStorageConfigureInput,
+  OrganizationStorageConfigurationInput,
   WorkspacePaymentSourceInput,
   OrganizationStripeConfigureInput,
   CreateOrganizationInput,
@@ -92,6 +106,7 @@ export const ORGANIZATION_ROUTES = {
   tenantEmailSourceSet: { method: 'POST', path: '/api/tenant/email-source' },
   tenantInvoicingSource: { method: 'GET', path: '/api/tenant/config-sources/invoicing' },
   tenantInvoicingSourceSet: { method: 'POST', path: '/api/tenant/config-sources/invoicing' },
+  tenantStorageSource: { method: 'GET', path: '/api/tenant/config-sources/storage' },
   organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeStatus: { method: 'GET', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeRemove: { method: 'DELETE', path: '/api/organizations/:organizationId/stripe/:mode' },
@@ -103,6 +118,9 @@ export const ORGANIZATION_ROUTES = {
   organizationFurgonetkaDisconnect: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/disconnect' },
   organizationFurgonetkaWebhook: { method: 'GET', path: '/api/organizations/:organizationId/furgonetka/webhook' },
   organizationFurgonetkaWebhookRotate: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/webhook' },
+  organizationStorage: { method: 'GET', path: '/api/organizations/:organizationId/storage' },
+  organizationStorageProbe: { method: 'POST', path: '/api/organizations/:organizationId/storage/probe' },
+  organizationStorageConfigure: { method: 'POST', path: '/api/organizations/:organizationId/storage/configure' },
   organizationSecrets: { method: 'GET', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretSet: { method: 'POST', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretDelete: { method: 'DELETE', path: '/api/organizations/:organizationId/secrets/:key' },
@@ -110,6 +128,12 @@ export const ORGANIZATION_ROUTES = {
 
 export const organizationStripeConfigureOutputSchema = organizationStripeModeStatusSchema;
 export const organizationStripeRemoveOutputSchema = z.object({ removed: z.literal(true) }).strict();
+
+export const organizationStorageProbeOutputSchema = z.object({ diagnostic: providerDiagnosticSchema }).strict();
+export const organizationStorageConfigureOutputSchema = z.object({
+  diagnostic: providerDiagnosticSchema,
+  status: organizationStorageStatusSchema,
+}).strict();
 
 export const organizationListOutputSchema = z.object({ organizations: z.array(organizationMembershipSchema) });
 export const organizationOutputSchema = z.object({

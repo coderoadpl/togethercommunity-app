@@ -290,7 +290,7 @@ describe('organization session routes', () => {
     ]);
 
     expect((await link()).status).toBe(200);
-    h.configSourceRows.push({ tenantId: 'acme', group: 'telemetry', source: 'organization', updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
+    h.configSourceRows.push({ tenantId: 'acme', group: 'telemetry', source: 'organization', subfolder: null, updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
     expect((await unlinkAsStaff('admin-1', 'owner', 'direct')).status).toBe(409);
     expect((await h.post(API_PATHS.organizationWorkspaceUnlink.replace(':organizationId', organizationId), 'owner-1', { tenantId: 'acme' })).status).toBe(409);
     expect(h.workspaceRows.find((row) => row.id === 'acme')?.organizationId).toBe(organizationId);
@@ -303,7 +303,7 @@ describe('organization session routes', () => {
     expect((await h.app.request(limits, { method: 'POST', headers: operatorHeaders, body: JSON.stringify({ maxWorkspaces: 1 }) })).status).toBe(200);
     await h.post(API_PATHS.organizationWorkspaceLink.replace(':organizationId', organizationId), 'owner-1', { tenantId: 'acme' });
     await h.post(API_PATHS.organizationSecrets.replace(':organizationId', organizationId), 'owner-1', { key: 'ksef.token', value: 'ksef-token-5678' });
-    h.configSourceRows.push({ tenantId: 'acme', group: 'invoicing', source: 'organization', updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
+    h.configSourceRows.push({ tenantId: 'acme', group: 'invoicing', source: 'organization', subfolder: null, updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
     const refused = await h.remove(API_PATHS.organizationSecretDelete.replace(':organizationId', organizationId).replace(':key', 'ksef.token'), 'owner-1');
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });

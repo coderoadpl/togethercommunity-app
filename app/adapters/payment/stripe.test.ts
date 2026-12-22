@@ -1533,23 +1533,25 @@ it('reports a failed search for open inline sessions', async () => {
     .toMatchObject({ ok: false });
 });
 
-it('rejects a custom Checkout Session without a client secret', async () => {
+it.each([
+  ['custom form session without a client secret', true, { id: 'cs_test_inline', status: 'open', client_secret: null, url: null }],
+  ['hosted session without a URL', false, { id: 'cs_test_hosted', status: 'open', client_secret: null, url: null }],
+] as const)('returns the id of an open %s and leaves its expiry to the caller', async (_case, inline, session) => {
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    requests.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
+    return stripeJson(session);
+  };
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_test_inline') },
-    clientFactory: (key) => new Stripe(key, {
-      maxNetworkRetries: 0,
-      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({
-        id: 'cs_test_inline',
-        client_secret: null,
-        url: null,
-      })),
-    }),
+    clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
   }));
   const result = await payment.createCheckoutSession({
     tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
-    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline: true,
+    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline,
   });
-  expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(result).toEqual(ok({ sessionId: session.id }));
+  expect(requests).toEqual(['POST /v1/checkout/sessions']);
 });
 
 it('uses a supplied checkout credential for creation and cleanup without resolving it again', async () => {

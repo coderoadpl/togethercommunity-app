@@ -167,25 +167,30 @@ export const createDirectSalesLinkCheckout = async (
     });
   });
   if (!created.ok) return created;
+  const { sessionId, url } = created.value;
+  const abandonCreatedSession = async () => {
+    let expired = false;
+    try {
+      const outcome = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      if (!outcome.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${outcome.error.code}`);
+      expired = outcome.ok;
+    } catch {
+      deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
+    }
+    if (expired) await cleanUpFailedCheckout([() => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+  };
+  if (url === undefined) {
+    await abandonCreatedSession();
+    return err(validation('Hosted checkout URL is missing'));
+  }
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
-      await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);
+      await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, sessionId);
     }
-    await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
+    await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, sessionId);
   } catch (cause) {
-    await cleanUpFailedCheckout([
-      async () => {
-        const sessionId = created.value.sessionId;
-        try {
-          const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
-          if (!expired.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
-        } catch {
-          deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
-        }
-      },
-      () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
-    ], deps.logger);
+    await abandonCreatedSession();
     throw cause;
   }
-  return created.value.url === undefined ? err(validation('Hosted checkout URL is missing')) : ok({ url: created.value.url });
+  return ok({ url });
 };

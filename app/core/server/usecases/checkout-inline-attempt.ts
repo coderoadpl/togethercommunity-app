@@ -81,7 +81,8 @@ const closeClaimedSession = async (
 ): Promise<Result<{ retired: boolean }, AppError>> => {
   if (!holdsSession(claimed)) return ok({ retired: false });
   if (!await releaseAttemptSession(tenantId, attemptId, claimed, credentialFor, deps)) return paymentInProgress();
-  if (!await deps.checkoutInlineAttempts.settle(tenantId, attemptId, claimed.generation, null, deps.clock.nowIso())) return attemptReplaced();
+  const swept = { ...claimed.session, sessionId: null };
+  if (!await deps.checkoutInlineAttempts.settle(tenantId, attemptId, claimed.generation, swept, deps.clock.nowIso())) return attemptReplaced();
   return ok({ retired: claimed.session.sessionId !== null });
 };
 

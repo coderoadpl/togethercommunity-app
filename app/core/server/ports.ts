@@ -1602,6 +1602,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     webhookEndpointId: string;
   }): Promise<Result<{ deleted: true }, AppError>>;
+  /** A session the provider created is returned even without its URL or client secret, so the caller can expire it before releasing stock. */
   createCheckoutSession(input: {
     attribution?: NonNullable<Order['attribution']>;
     mode?: 'live' | 'test';

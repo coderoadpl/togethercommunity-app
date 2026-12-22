@@ -203,7 +203,7 @@ const previousRequestParsers = {
   single: checkoutSessionInputSchema.omit(inlineFields),
 };
 
-const inlineSessionBody = z.object({ inline: z.literal(true).optional(), inlineAttemptId: z.string().optional() });
+const inlineSessionBody = z.object({ inline: z.literal(true).optional(), expectedMode: z.enum(['live', 'test']).optional(), inlineAttemptId: z.string().optional() });
 
 const serveInlineCheckout = () => {
   const bodies: z.infer<typeof inlineSessionBody>[] = [];
@@ -320,6 +320,7 @@ describe('inline payment attempt', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://checkout.example.test/hosted'));
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).not.toHaveProperty('inline');
+    expect(bodies.map((body) => body.expectedMode)).toEqual(['live', 'live']);
     expect(bodies[1]?.inlineAttemptId).toBe(bodies[0]?.inlineAttemptId);
     expect(confirmPayment).not.toHaveBeenCalled();
     vi.restoreAllMocks();

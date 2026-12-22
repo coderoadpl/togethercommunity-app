@@ -1029,15 +1029,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           stripeCheckoutSessionParams(input, discountCouponId),
           input.idempotencyKey === undefined ? sessionRequestOptions : { idempotencyKey: input.idempotencyKey },
         );
-        if (input.inline === true) {
-          if (!session.client_secret) {
-            await client.value.client.checkout.sessions.expire(session.id);
-            return err(validation('Stripe did not return a Checkout Session client secret'));
-          }
-          return ok({ clientSecret: session.client_secret, sessionId: session.id });
-        }
-        if (session.url === null) return err(validation('Stripe did not return a checkout URL'));
-        return ok({ url: session.url, sessionId: session.id });
+        if (input.inline === true) return ok({ sessionId: session.id, ...(session.client_secret ? { clientSecret: session.client_secret } : {}) });
+        return ok({ sessionId: session.id, ...(session.url ? { url: session.url } : {}) });
       } catch (cause) {
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
           return err(stripeTermsUrlMissing());

@@ -764,16 +764,20 @@ attempt, inline or hosted, carries the attempt id and generation in its metadata
 and expires at the provider at most 60 minutes after its claim. A request
 returns its session only after storing it under its own generation; a request
 overtaken by a newer claim tries to expire what it created and is refused.
-Guaranteed: an overtaken request never stores or returns its session, and a
-newer request creates nothing until the held session and every listed older
-session are expired. Best effort: the overtaken request's own expiry, and the
+Guaranteed: a request overtaken before its record succeeds never stores or
+returns its session. One overtaken after its record succeeded can still return
+it, but the newer claim expired that session before creating its own, so the
+returned session is closed and cannot be paid. A newer request creates nothing
+until the held session and every listed older session are expired. Best effort: the overtaken request's own expiry, and the
 listing, which sees only the sessions the provider lists; a session either of
 them misses stays open, unreturned, until a later claim or retire of the attempt
 lists it or until it expires. A hosted
 request naming an attempt binds to it whether or not the deployment flag is on,
-so a page that went inline keeps working through a rollback; when the attempt
-cannot be bound (organization payment account, or no usable workspace key) the
-request is refused with a request to reload the page.
+so a page that went inline keeps working through a rollback. A retire and the
+close before a free order keep the claim time, mode and key version of the
+closed session without its id, so the next claim releases the attempt as for an
+unrecorded session and lists it again, which expires a session that an
+overtaken request created after the close.
 
 Invariant: for one attempt, after any request has returned a session, at most
 one returned session is open at the provider, for every interleaving of inline
@@ -781,8 +785,9 @@ and hosted requests and retires. This covers sessions returned to a buyer, not
 every session open at the provider, and not charges:
 
 - Sessions open at the provider: when the server stops before storing a
-  session, or a request is overtaken before its provider session exists and
-  then cannot expire that session, the session stays
+  session, when a creation request fails without a known outcome although the
+  provider created the session, or when a request is overtaken before its
+  provider session exists and then cannot expire that session, the session stays
   open next to the newer one until the next claim or retire of the attempt
   expires it, or until its own expiry at most 60 minutes after its claim. No
   caller receives its URL or client secret.
@@ -802,18 +807,26 @@ never expires a newer request's session. The deterministic interleaving tests in
 `core/server/usecases/checkout.test.ts` cover inline and hosted requests in
 sequence, a newer request overtaking one during creation, a newer claim before
 an older sweep finishes, a late sweep, a lost record, a retire during creation,
-and an overtaken request that creates its session after the newer claim's
-listing and cannot expire it, followed by a later request or retire.
+an overtaken request whose record succeeded, a sweep window taken from the
+replaced claim, and an overtaken request that creates its session after the
+newer claim's listing, or minutes after a retire or free-order close, and cannot
+expire it, followed by a later request or retire.
 
-A request whose attempt cannot be bound at all is refused before anything is
-claimed: with a request to reload the page when the workspace uses an
-organization payment account or has no usable key for the mode, and as a
-validation error saying that the inline checkout is not configured when the
-server has no attempt storage.
+A request naming an attempt first passes the checks of every checkout,
+payment readiness included: without a restricted key and webhook signing secret
+for the mode that the server can read, it is refused with "Stripe is not
+configured for this tenant" and nothing is claimed. With a coupon code that
+check is skipped and the coupon's provider step answers first. A request that
+passes these checks and whose attempt still cannot be bound is refused before
+anything is claimed: with a request to reload the page when the workspace uses
+an organization payment account or the server cannot use the workspace key for
+an attempt, and as a validation error saying that the inline checkout is not
+configured when the server has no attempt storage.
 
 The release uses only a credential for the stored mode whose key version
 matches the stored one. When that key was removed, cannot be decrypted or was
-replaced (for example by another account's key), or the workspace now checks
+replaced, by another account's key or by saving the same key again (which
+changes its last update time and so its version), or the workspace now checks
 out in the other mode without such a key, the session stays held and the
 attempt is refused as in progress. 75 minutes after the claim (the 60-minute
 lifetime plus 15 minutes of clock margin) every session of that claim has
@@ -824,11 +837,18 @@ cannot be expired fails the whole sweep. A free order (a zero total or a free
 coupon) closes the attempt first and is refused when the held session cannot be
 released. A failure after the stock reservation and before a provider session
 exists, including a failed claim, releases the reservation. Once a session
-exists, a failure (an invalid provider response, or a failed record, snapshot
-link or coupon link) releases the reservation only after the provider confirmed
-that the session is closed, where an already expired session counts as closed;
-otherwise the reservation stays until its own expiry, five minutes after the
-session's.
+exists, a failure (a response without the session's URL or client secret, or a
+failed record, snapshot link or coupon link) releases the reservation only after
+the provider confirmed that the session is closed, where an already expired
+session counts as closed; otherwise the reservation stays until its own expiry,
+five minutes after the session's. The provider adapter returns every session the
+provider created, with or without its URL or client secret, so this check runs
+in the checkout itself, and a direct sales link checkout follows the same rule.
+Not covered: a creation request that fails or times out without a known outcome
+counts as creating nothing and releases the reservation. A session the provider
+created anyway reaches no caller, so it cannot be paid; it stays open until its
+own expiry, or for a session bound to an attempt until the next claim or retire
+lists it.
 
 Each response with an inline session carries its generation. When the buyer
 changes the order, the page asks `POST /api/public/checkout/inline-retire` to
@@ -879,9 +899,13 @@ An installation that never enables the flag sees these changes:
 - the status route clears the test-mode cookie once a test session is paid;
 - expiring a session that the provider refuses to expire now reads it back and
   counts an already expired session as expired;
+- after a checkout step fails once the provider created a session, the stock
+  reservation is released only when the provider confirmed that session closed;
+  otherwise it stays until its own expiry, five minutes after the session's;
 - saving or removing a restricted key also removes the stored publishable key
   of that slot, and a publishable key is never written on its own;
-- a direct sales link checkout whose provider returns no hosted URL is refused.
+- a direct sales link checkout whose provider returns no hosted URL is refused,
+  and the created session is expired before its stock reservation is released.
 
 To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
 deployment, save the workspace's sandbox `rk_test_` restricted key (with the

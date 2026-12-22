@@ -1405,6 +1405,7 @@ describe('host-scoped credentials', () => {
     baseUrl: browserOrigin(baseDomain),
     baseDomain,
     verifiedCustomHosts: [customHost],
+    customAccountHosts: [customHost],
     trustedOrigins: [baseDomain, tenantHost, customHost].map(browserOrigin),
   });
 
@@ -1871,9 +1872,12 @@ describe('host-scoped credentials', () => {
       const headers = new Headers({ origin, cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}` });
       const request = new Request(`${origin}/api/auth/passkey/verify-registration`, { method: 'POST', headers });
 
-      await expect(auth.api.verifyPasskeyRegistration({
-        request, headers, body: { response: createTestPasskey(baseDomain).register({ challenge, origin }) },
-      })).rejects.toMatchObject({ body: { code: 'PASSKEY_UNAVAILABLE_ON_HOST' } });
+      const refused = await auth.api.verifyPasskeyRegistration({
+        request, headers, asResponse: true, body: { response: createTestPasskey(baseDomain).register({ challenge, origin }) },
+      });
+
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
 
       expect(await passkeysOf(email)).toEqual([]);
     });

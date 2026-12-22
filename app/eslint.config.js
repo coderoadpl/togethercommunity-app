@@ -599,7 +599,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'zod'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
             },
             {
               from: ['adapter-crypto'],

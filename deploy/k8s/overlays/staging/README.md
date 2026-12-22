@@ -1,6 +1,6 @@
-# staging-1 overlay
+# Staging cluster overlay
 
-This overlay runs Together on the dedicated staging-1 cluster, in namespace
+This overlay runs Together on the dedicated staging cluster, in namespace
 `together`. It is not a staging cutover: the production overlay, Flux source,
 existing staging links and existing staging smoke remain unchanged. Do not point
 `STAGING_HOST` at these hosts yet. First deployment remains owner-only.
@@ -133,7 +133,7 @@ Call it through a loopback port-forward to `svc/together-app`.
 
 Authentication rate limits key on `X-Forwarded-For`, which must hold exactly one
 address written by the proxy ([client address](../../../../app/docs/kubernetes.md#client-address)).
-On staging-1 the proxy is the cluster's Traefik, behind its ServiceLB load
+On the staging cluster the proxy is the cluster's Traefik, behind its ServiceLB load
 balancer. That holds only when:
 
 - Traefik does not trust client forwarding headers, so it replaces any
@@ -177,7 +177,7 @@ outside what this overlay and the command can prevent.
 The command cannot establish these. The operator confirms them before the
 first run; they are preconditions, not facts the command has proven:
 
-- the kube context names the intended staging-1 cluster;
+- the kube context names the intended staging cluster;
 - no other Ingress, IngressRoute or TLSStore exists for the three hosts (the
   command refuses on any other Traefik router it can see for them, but a
   TLSStore default certificate is not inspected);
@@ -198,7 +198,7 @@ Run from the repository root with the site addresses prepared (below) and the
 staging overlay applied:
 
 ```sh
-pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging-1 kube context> --cluster <kube-system namespace UID> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
+pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging cluster kube context> --cluster <kube-system namespace UID> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
 ```
 
 `--cluster` is the UID of the cluster's `kube-system` namespace, recorded once
@@ -228,14 +228,14 @@ given. It stops at the first failed step:
 | Inspect the Traefik Service | it is not `LoadBalancer` with `externalTrafficPolicy: Local`, or has no address |
 | Check the client addresses | `--client-ipv4` or `--client-ipv6` equals a node or load-balancer address, or a node reports no IP address of its own (a host name alone does not count) |
 | Resolve the three hosts | a host has no A record, an A or AAAA record is not a Traefik address, or an AAAA record exists without `--client-ipv6` |
-| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy, reading the entrypoint, HTTP router and TCP router lists page by page, 100 entries a page, until Traefik refuses a page, then confirming that end with two more answers (after N entries, a single page of N+1 entries must hold exactly the N names read, in order, which an empty list answers with an empty page; and for N above zero, at one entry a page, page N must hold exactly the last entry read and page N+1 must be refused); each read takes the router totals from `/api/overview`, walks the three lists twice and takes the totals again. These stop the command at once: the API does not answer; the first page is refused or a later page fails in any other way than a refusal; an answer has an unknown shape; a list holds more than 6400 entries. A read is not proven complete when the end is not confirmed by both answers, a page after the first comes back empty or repeats a name, the two walks differ, or the HTTP or TCP router totals before and after differ from each other or from the count read, since each of these can also come from a list that changed while it was read; the read is repeated up to three times, 2 seconds apart, and the command stops when none is proven complete, naming the reason of the last one (before any change that is the first read; while the command waits for its own routers to appear, such a read counts as not yet, and a wait that runs out names it); an answer lacks a field a decision depends on (router name, provider, rule, service and status; entrypoint name, address and `forwardedHeaders`; TCP router name and rule; the overview's router totals); a router for the three hosts reports no entrypoint; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver. A solver router is accepted only when its Ingress is named `cm-acme-http-solver-*`, has exactly one owner, a live `acme.cert-manager.io/v1` Challenge of type HTTP-01 for one of the three hosts from the `letsencrypt` ClusterIssuer, and routes exactly that host and `/.well-known/acme-challenge/<token>` to a `cm-acme-http-solver-*` Service on 8089; anything less specific could hide a foreign router behind a solver's name |
+| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy, reading the entrypoint, HTTP router and TCP router lists page by page, 100 entries a page, until Traefik refuses a page, then confirming that end with two more answers (after N entries, a single page of N+1 entries must hold exactly the N names read, in order, which an empty list answers with an empty page; and for N above zero, at one entry a page, page N must hold exactly the last entry read and page N+1 must be refused); each read takes the router totals from `/api/overview`, walks the three lists twice and takes the totals again. These stop the command at once: the API does not answer the overview or a page of the walk; the first page is refused or a later page fails in any other way than a refusal; such an answer has an unknown shape; a list holds more than 6400 entries. A read is not proven complete when the end is not confirmed by both answers, a failed or unknown-shaped answer to one of those confirming requests included, a page after the first comes back empty or repeats a name, the two walks differ, or the HTTP or TCP router totals before and after differ from each other or from the count read, since each of these can also come from a list that changed while it was read; the lists are read up to three times, 2 seconds apart, and the command stops when none is proven complete, naming the reason of the last one (before any change that is the first read; while the command waits for its own routers to appear, such a read counts as not yet, and a wait that runs out names it); an answer lacks a field a decision depends on (router name, provider, rule, service and status; entrypoint name, address and `forwardedHeaders`; TCP router name and rule; the overview's router totals); a router for the three hosts reports no entrypoint; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver. A solver router is accepted only when its Ingress is named `cm-acme-http-solver-*`, has exactly one owner, a live `acme.cert-manager.io/v1` Challenge of type HTTP-01 for one of the three hosts from the `letsencrypt` ClusterIssuer, and routes exactly that host and `/.well-known/acme-challenge/<token>` to a `cm-acme-http-solver-*` Service on 8089; anything less specific could hide a foreign router behind a solver's name |
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
 | Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
 | Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
 | Edge probe | one of its four objects cannot be created under a fresh name, the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
 | Negative control | a one-off pod in `default`, run from the app image, cannot be created under a fresh name, is replaced under its name by a pod with another UID or is gone at any read up to and including the one after its log is read, does not complete within five minutes, cannot reach cluster DNS, reaches the app Service or any app pod on 48730, or is not confirmed removed afterwards |
 | Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |
-| Apply the Ingress, then check | Traefik does not show the app routers in 24 tries 5 seconds apart, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`; plain HTTP to `/api/health` gives any outcome other than the accepted set below, a failed connection included; or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
+| Apply the Ingress, then check | Traefik does not show the app routers in 24 tries, each failed one followed by a 5-second pause, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`; plain HTTP to `/api/health` gives any outcome other than the accepted set below, a failed connection included; or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
 
 What the list reading proves, and what it does not. Through the API-server
 proxy, `kubectl` reports any refused page only as
@@ -252,13 +252,13 @@ The check at one entry a page also catches an API that ignores `per_page`. For
 the HTTP and TCP routers the overview totals check the count as well; Traefik
 reports no total for entrypoints, so for them the two answers after the walk
 are the evidence of the end. Each wait for the command's own routers makes 24
-tries 5 seconds apart, and each try reads every Traefik pod up to three times,
-2 seconds apart. Its pauses alone add up to just under two minutes when every
-first read is proven complete and, with one Traefik pod, about three and a half
-minutes when every read has to be repeated; the requests come on top, each bounded by `kubectl`'s
-30-second request timeout and its process by 90 seconds, so a slow API makes
-the wait longer. Matching
-totals and two identical walks are not an atomic snapshot:
+tries and pauses 5 seconds after every try that fails, the last one included,
+and each try reads every Traefik pod up to three times, 2 seconds apart. When
+the routers never appear, its pauses add up to exactly 120 seconds if every
+first read is proven complete and, with one Traefik pod, to 216 seconds
+(120 + 24 × 4) if every read has to be repeated; the requests come on top, each
+bounded by `kubectl`'s 30-second request timeout and its process by 90 seconds,
+so a slow API makes the wait longer. Matching totals and two identical walks are not an atomic snapshot:
 a router that exists only between two reads, changes that alter both walks in
 the same way, or an API that consistently answers as if a list ended early can
 still go unseen. This was established against the Traefik v2.11.31 and v3.6.4

@@ -444,7 +444,7 @@ Required by the chosen configuration:
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 - A publicly reachable non-production deployment: `DEPLOYMENT_EXPOSURE=public`
   and `INTERNAL_ROUTES=unproxied-only` (see the
-  [staging-1 overlay](../../deploy/k8s/overlays/staging/README.md))
+  [staging cluster overlay](../../deploy/k8s/overlays/staging/README.md))
 
 The packaged production overlay wires the SES settings. Supply the SMTP
 settings in a separate overlay if using SMTP instead.
@@ -510,7 +510,7 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
 
-The staging-1 overlay meets these with the cluster's Traefik as the one proxy.
+The staging cluster overlay meets these with the cluster's Traefik as the one proxy.
 Its publication command reads Traefik's effective configuration, observes the
 client address an echo backend receives through each public address, and
 probes the app port from one pod outside the namespace before it publishes

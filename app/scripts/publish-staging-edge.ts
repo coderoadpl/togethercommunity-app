@@ -82,8 +82,8 @@ export const parseArguments = (argv: readonly string[]): PublishOptions => {
   const cluster = values.get('--cluster') ?? '';
   const clientIpv4 = values.get('--client-ipv4') ?? '';
   const clientIpv6 = values.get('--client-ipv6') ?? null;
-  if (context === '') refuse('--context must name the kube context of staging-1');
-  if (cluster === '') refuse('--cluster must be the recorded UID of the kube-system namespace of staging-1');
+  if (context === '') refuse('--context must name the kube context of the staging cluster');
+  if (cluster === '') refuse('--cluster must be the recorded UID of the kube-system namespace of the staging cluster');
   if (isIP(clientIpv4) !== 4) refuse('--client-ipv4 must be the public IPv4 address this machine connects from');
   if (clientIpv6 !== null && isIP(clientIpv6) !== 6) refuse('--client-ipv6 must be the public IPv6 address this machine connects from');
   return { context, cluster, clientIpv4, clientIpv6: clientIpv6 === null ? null : canonicalAddress(clientIpv6) };

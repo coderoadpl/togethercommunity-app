@@ -25,7 +25,7 @@ import {
   type Tools,
 } from './publish-staging-edge.js';
 
-const CONTEXT = 'staging-1';
+const CONTEXT = 'staging-context';
 const CLUSTER_UID = 'cluster-uid-1';
 const DOMAIN = 'staging.example.test';
 const HOSTS = [DOMAIN, `acme.${DOMAIN}`, `start.${DOMAIN}`];
@@ -98,7 +98,7 @@ type Stored = z.infer<typeof storedSchema>;
 type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null> };
 type Json = Record<string, unknown>;
 type Removal = 'works' | 'errors' | 'is ignored';
-type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page' | 'rejects page 2';
+type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page' | 'rejects page 2' | 'reorders the page that confirms the end';
 type TraefikList = '/api/entrypoints' | '/api/http/routers' | '/api/tcp/routers';
 const TRAEFIK_LISTS: readonly TraefikList[] = ['/api/entrypoints', '/api/http/routers', '/api/tcp/routers'];
 type RouterTotals = { http: number; tcp: number };
@@ -327,6 +327,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   const json = (value: unknown) => ok(JSON.stringify(value));
 
   let overviewReads = 0;
+  const sleeps: { ms: number; afterCall: number }[] = [];
   const pageSize = (requested: number) => {
     if (cluster.paging === 'caps per_page') return Math.min(requested, 40);
     if (cluster.paging === 'ignores per_page') return 25;
@@ -345,7 +346,8 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
       if (paging === 'fails past the end') return failed('Error from server (ServiceUnavailable): the server is currently unable to handle the request');
       return failed(BAD_REQUEST);
     }
-    return json(list.slice(start, start + (paging === 'truncates pages' ? Math.min(size, 40) : size)));
+    const answer = list.slice(start, start + (paging === 'truncates pages' ? Math.min(size, 40) : size));
+    return json(paging === 'reorders the page that confirms the end' && number === 1 && ![1, 100].includes(requested) ? answer.toReversed() : answer);
   };
   const httpRouters = () => [...cluster.otherRouters, ...routersOf(cluster)];
   const traefikApi = (path: string): CommandResult => {
@@ -524,7 +526,10 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
       certificateChecks.push(`${host} ${address}`);
       return Promise.resolve(isPublished(cluster) ? cluster.servedLeaf : 'TRAEFIK DEFAULT CERT');
     },
-    sleep: () => Promise.resolve(),
+    sleep: (ms) => {
+      sleeps.push({ ms, afterCall: calls.length });
+      return Promise.resolve();
+    },
     pause: () => undefined,
     now: () => NOW,
     log: (message) => {
@@ -550,7 +555,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     .flatMap((call) => parseManifests(call.input ?? '').map((manifest) => `${manifest.kind}/${manifest.metadata.name.replace(/[0-9a-f]{12}$/u, '*')}`));
   const indexOf = (predicate: (call: Call) => boolean) => calls.findIndex(predicate);
   return {
-    calls, afterExit, logs, certificateChecks, applied, indexOf, run, refusal,
+    calls, afterExit, logs, certificateChecks, applied, indexOf, run, refusal, sleeps,
     exitNotes: () => exitNotes,
     released: () => released,
   };
@@ -928,6 +933,9 @@ describe('publish-staging-edge', () => {
     ['the API answers an empty page past the end of a list', (cluster) => {
       cluster.paging = 'answers an empty page past the end';
     }, `${UNPROVEN}/api/entrypoints answered page 2 with an empty page instead of refusing it`],
+    ['the page that confirms the end of a list holds the names read in another order', (cluster) => {
+      cluster.paging = 'reorders the page that confirms the end';
+    }, `${UNPROVEN}/api/entrypoints ended after 3 entries page by page, but one page of 4 entries did not hold exactly those entries in order`],
     ['the API rejects the first page of a list', (cluster) => {
       cluster.paging = 'rejects every page';
     }, 'does not serve its API at /api/entrypoints on its internal entry point, so its effective configuration cannot be checked: Error from server (BadRequest)'],
@@ -1429,6 +1437,20 @@ describe('publish-staging-edge', () => {
     expect(reason).toContain('The public Ingress was removed.');
     expect(ingressesOf(cluster)).toEqual([]);
     expect(calls.findLastIndex(isIngressRemoval)).toBeGreaterThan(indexOf(isPublicApply));
+  });
+
+  it('makes 24 tries and sleeps 5000 ms after each of them, the last included, when the public Ingress routers never appear', async () => {
+    const cluster = withCluster((value) => {
+      value.routersAppear = (ingress) => ingress !== 'together-app';
+    });
+    const { calls, indexOf, refusal, sleeps } = harness(cluster);
+    expect(await refusal()).toContain('traefik did not pick up the public Ingress');
+    const applied = indexOf(isPublicApply);
+    const wait = calls.slice(applied, calls.findLastIndex(isIngressRemoval));
+    expect(rawPaths(wait).filter((path) => path === '/api/overview')).toHaveLength(24 * 2);
+    const waitSleeps = sleeps.filter((sleep) => sleep.afterCall > applied);
+    expect(waitSleeps.map((sleep) => sleep.ms)).toEqual(Array.from({ length: 24 }, () => 5000));
+    expect(waitSleeps.at(-1)?.afterCall).toBe(applied + wait.length);
   });
 
   it('removes the published Ingress when the process is interrupted right after the apply, then exits', async () => {

@@ -24,6 +24,19 @@ export const paymentEventRejectionListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
 });
 
+export const stripeSourceRefusalReason = (mode: 'live' | 'test') => ({
+  reasonCode: 'conflict' as const,
+  reasonMessage: `Payment event in ${mode} mode arrived on a route that is not the active payment source`,
+});
+
+export const parseStripeSourceRefusal = (reason: Pick<PaymentEventRejection, 'reasonCode' | 'reasonMessage'>): 'live' | 'test' | null => {
+  if (reason.reasonCode !== 'conflict') return null;
+  for (const mode of ['live', 'test'] as const) {
+    if (reason.reasonMessage === stripeSourceRefusalReason(mode).reasonMessage) return mode;
+  }
+  return null;
+};
+
 const RECIPIENT_KEY_LENGTH = 16;
 
 export const paymentEventRejectedOutboxId = (tenantId: string, eventId: string, recipientEmail: string): string =>

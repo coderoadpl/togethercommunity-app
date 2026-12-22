@@ -5,10 +5,13 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
+import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
+import { lessonUsage } from './use-shared-edit.js';
 
 import {
   courseSchema,
@@ -21,6 +24,8 @@ import {
   type CourseModule,
 } from '#core/domain/index.js';
 
+import { lessonUpdateInputSchema } from '#core/contract/index.js';
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { PanelCourseDetailRoute, PanelModuleCreateRoute } from '../panel-routes.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -54,7 +59,7 @@ const renderCoursesPanel = async (initialEntry = '/panel/courses') => {
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
 };
 
 const course = (over: Partial<Course> = {}): Course => ({
@@ -108,6 +113,118 @@ const drag = (handle: HTMLElement, target: HTMLElement) => {
 };
 
 describe('CoursesPanel courses tab', () => {
+  it.each([
+    ['/panel/courses/course-1', 'module-2', 'Module Two'],
+    ['/panel/courses/course-1?module=module-1', 'module-1', 'Module One'],
+  ])('renders the ordered first module or explicit module selection at %s', async (entry, moduleId, title) => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course({ moduleOrder: ['module-2', 'module-1'] })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    await renderCoursesPanel(entry);
+    const card = await screen.findByTestId('module-card');
+    expect(screen.getAllByTestId('module-card')).toHaveLength(1);
+    expect(within(card).getByLabelText(en.products.titleLabel)).toHaveValue(title);
+    expect(within(card).getByTestId(`module-drag-handle-${moduleId}`)).toBeInTheDocument();
+  });
+
+  it('clears an unavailable module selection and opens the remaining module', async () => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule()] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?module=detached');
+    expect(await screen.findByTestId('module-card')).toBeInTheDocument();
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+  });
+
+  it('retains a new module selection during a stale-cache refetch', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule()] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    const { router, queryClient } = await renderCoursesPanel('/panel/courses/course-1?module=module-1');
+    await screen.findByTestId('module-card');
+    server.use(http.get('/api/modules', async () => {
+      await held;
+      return HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } });
+    }));
+    let refetch: Promise<void> | undefined;
+    act(() => { refetch = queryClient.invalidateQueries(actions.modulesInvalidates()); });
+    await waitFor(() => expect(queryClient.getQueryState(actions.modules.queryKey)?.fetchStatus).toBe('fetching'));
+    await act(() => router.navigate({ to: '/panel/courses/$courseId', params: { courseId: 'course-1' }, search: { module: 'module-2' } }));
+    const pendingSelection = router.state.location.searchStr;
+    await act(async () => { release(); await refetch; });
+    expect(pendingSelection).toContain('module=module-2');
+    expect(router.state.location.searchStr).toContain('module=module-2');
+    expect(await screen.findByLabelText(en.products.titleLabel)).toHaveValue('Module Two');
+  });
+
+  it('guards edits made after saving the selected lesson inside the course', async () => {
+    let current = lesson();
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'Chapter', contents: [{ id: 'ct2', name: 'Next lesson', lessonId: 'lesson-2' }] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [current, lesson({ id: 'lesson-2', name: 'Next lesson' })] } })),
+      http.get('/api/lessons/references', () => HttpResponse.json({ ok: true, data: { references: { lessonId: current.id, lessonName: current.name, chapters: [], courses: [], products: [], progressCount: 0 } } })),
+      http.post('/api/lessons/update', () => { current = { ...current, name: 'Updated lesson' }; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?lesson=lesson-1');
+    fireEvent.change(await screen.findByLabelText(en.common.name), { target: { value: 'Updated lesson' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(current.name).toBe('Updated lesson'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument());
+    expect(router.state.location.searchStr).toContain('lesson=lesson-1');
+    expect(screen.getByLabelText(en.common.name)).toHaveValue('Updated lesson');
+    fireEvent.change(screen.getByLabelText(en.common.name), { target: { value: 'Unsaved again' } });
+    await userEvent.click(screen.getByRole('link', { name: 'Next lesson' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(en.common.unsavedChanges);
+    expect(router.state.location.searchStr).toContain('lesson=lesson-1');
+  });
+
+  it('guards lesson edits made while a save is in flight', async () => {
+    let current = lesson();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let saving = false;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'Chapter', contents: [{ id: 'ct2', name: 'Next lesson', lessonId: 'lesson-2' }] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [current, lesson({ id: 'lesson-2', name: 'Next lesson' })] } })),
+      http.get('/api/lessons/references', () => HttpResponse.json({ ok: true, data: { references: { lessonId: current.id, lessonName: current.name, chapters: [], courses: [], products: [], progressCount: 0 } } })),
+      http.post('/api/lessons/update', async () => { saving = true; await held; current = { ...current, name: 'Submitted name' }; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?lesson=lesson-1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    await waitFor(() => expect(saving).toBe(true));
+    expect(name).toBeEnabled();
+    fireEvent.change(name, { target: { value: 'Newer unsaved name' } });
+    release();
+    await waitFor(() => expect(current.name).toBe('Submitted name'));
+    await waitFor(() => expect(screen.getByRole('button', { name: en.studioEditor.save })).toBeEnabled());
+    await userEvent.click(screen.getByRole('link', { name: 'Next lesson' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(en.common.unsavedChanges);
+    expect(router.state.location.searchStr).toContain('lesson=lesson-1');
+    expect(name).toHaveValue('Newer unsaved name');
+  });
+
+  it('shows an empty course hint without an empty Modules heading', async () => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    await renderCoursesPanel('/panel/courses/course-1');
+    expect(await screen.findByText(en.courses.noModulesInCourse)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: en.courses.modulesHeading })).not.toBeInTheDocument();
+  });
   it('confirms archiving, lists archived courses and restores them', async () => {
     let current = course();
     let archiveCalls = 0;
@@ -134,23 +251,28 @@ describe('CoursesPanel courses tab', () => {
     );
 
     await renderCoursesPanel('/panel/courses/course-1');
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.archiveCourse }));
+    await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.more }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.courses.archiveCourse }));
     expect(screen.getByText(en.courses.archiveBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(archiveCalls).toBe(0);
-    await userEvent.click(screen.getByRole('button', { name: en.courses.archiveCourse }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.more }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.courses.archiveCourse }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.courses.archiveCourse }));
     expect(await screen.findByText(en.courses.empty)).toBeInTheDocument();
     expect(screen.queryByText(current.name)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: current.name })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: current.name })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.restore }));
     await waitFor(() => expect(screen.queryByText(current.name)).not.toBeInTheDocument());
+    expect(await screen.findByText(en.courses.emptyArchived)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.courses.archived }));
     expect(await screen.findByText(current.name)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.courses.archived })).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByRole('button', { name: en.courses.manage })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: en.courses.manage })).toBeInTheDocument();
   });
 
   it('lists courses and creates a new one', async () => {
@@ -170,12 +292,41 @@ describe('CoursesPanel courses tab', () => {
 
     expect(await screen.findByText('Launch Kit')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('link', { name: `+ ${en.common.add}` }));
+    await userEvent.click(screen.getByRole('link', { name: en.courses.newCourse }));
     await userEvent.type(await screen.findByLabelText(en.common.name), 'Growth Course');
     await userEvent.type(screen.getByLabelText(en.common.description), 'Grow fast');
     await userEvent.click(screen.getByRole('button', { name: en.courses.create }));
 
     expect(await screen.findByText('Growth Course')).toBeInTheDocument();
+  });
+
+  it('filters courses by public visibility and counts each option', async () => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [
+        course(),
+        course({ id: 'course-2', name: 'Open Course', publiclyVisible: true, createdAt: '2026-07-13T10:00:00.000Z' }),
+        course({ id: 'course-3', name: 'Second Open Course', publiclyVisible: true, createdAt: '2026-07-14T10:00:00.000Z' }),
+      ] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+
+    await renderCoursesPanel();
+    await screen.findByText('Open Course');
+
+    const filters = within(screen.getByRole('group', { name: en.courses.visibilityFilterAria }));
+    const chip = (label: string) => filters.getByRole('button', { name: new RegExp(`^${label}`) });
+    expect(chip(en.courses.filterAll)).toHaveTextContent('3');
+    expect(chip(en.courses.filterPublic)).toHaveTextContent('2');
+    expect(chip(en.courses.filterNotPublic)).toHaveTextContent('1');
+
+    await userEvent.click(chip(en.courses.filterPublic));
+    await waitFor(() => expect(screen.getAllByTestId('course-row')).toHaveLength(2));
+    expect(screen.queryByText('Launch Kit')).toBeNull();
+
+    await userEvent.click(chip(en.courses.filterNotPublic));
+    await waitFor(() => expect(screen.getAllByTestId('course-row')).toHaveLength(1));
+    expect(screen.getByTestId('course-row')).toHaveTextContent('Launch Kit');
   });
 
   it('surfaces validation details from an AppError', async () => {
@@ -242,7 +393,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.type(screen.getByLabelText(en.common.description), 'Updated description');
     await userEvent.type(screen.getByLabelText(en.courses.salesUrl), 'https://courses.example.org/offer');
     await userEvent.type(screen.getByLabelText(en.courses.imageUrl), 'https://cdn.test/course.jpg');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(updatedInput).toMatchObject({
@@ -274,7 +425,7 @@ describe('CoursesPanel courses tab', () => {
     expect(toggle).not.toBeChecked();
     expect(screen.getByText(en.courses.publicVisibilityHelper)).toBeInTheDocument();
     await userEvent.click(toggle);
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(updatedInput).toEqual({ id: 'course-1', publiclyVisible: true }));
   });
@@ -312,7 +463,7 @@ describe('CoursesPanel courses tab', () => {
     const title = await screen.findByLabelText(en.courses.titleLabel);
     await userEvent.clear(title);
     await userEvent.type(title, ' New ');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', name: 'New' }]));
     await userEvent.clear(title);
     await userEvent.type(title, 'New');
@@ -321,7 +472,7 @@ describe('CoursesPanel courses tab', () => {
     expect(title).toHaveValue('New');
 
     await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toHaveLength(2));
     expect(saves.inputs[1]).toEqual({ id: 'course-1', publiclyVisible: true });
@@ -334,7 +485,7 @@ describe('CoursesPanel courses tab', () => {
     const title = await screen.findByLabelText(en.courses.titleLabel);
     await userEvent.clear(title);
     await userEvent.type(title, '  Spaced  ');
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(title).toHaveValue('Spaced');
@@ -348,12 +499,12 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.clear(title);
     await userEvent.type(title, 'Renamed course');
     saves.changeStored({ description: 'Written elsewhere' });
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
     expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Renamed course' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toHaveLength(2));
     expect(saves.inputs).toEqual([
@@ -367,18 +518,18 @@ describe('CoursesPanel courses tab', () => {
     await renderCoursesPanel('/panel/courses/course-1');
 
     await userEvent.clear(await screen.findByLabelText(en.courses.salesUrl));
-    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.save }));
 
     await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', salesUrl: null }]));
   });
 
-  it('sends only the id when nothing changed', async () => {
+  it('does not offer a save when nothing changed', async () => {
     const saves = detailsSaves(course({ imageUrl: 'https://cdn.test/course.jpg  ', salesUrl: 'https://courses.example.org/offer' }));
     await renderCoursesPanel('/panel/courses/course-1');
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.saveDetails }));
-
-    await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1' }]));
+    await screen.findByLabelText(en.courses.titleLabel);
+    expect(screen.queryByRole('button', { name: en.studioEditor.save })).not.toBeInTheDocument();
+    expect(saves.inputs).toEqual([]);
   });
 
   it('adds a chapter and a content entry through the module editor', async () => {
@@ -401,7 +552,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     await userEvent.type(await screen.findByLabelText(en.courses.newChapterName), 'Chapter One');
     await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
@@ -414,7 +566,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.type(screen.getByLabelText(en.courses.displayName), 'Watch this');
     await userEvent.click(screen.getByRole('button', { name: en.courses.addLesson }));
 
-    expect(await screen.findByText('Watch this')).toBeInTheDocument();
+    expect(await within(screen.getByTestId('module-card')).findByText('Watch this')).toBeInTheDocument();
     await waitFor(() => {
       expect(
         within(screen.getByTestId('module-card')).getByText(
@@ -469,7 +621,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     await userEvent.click(await screen.findByRole('combobox', { name: en.courses.lessonLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'Intro lesson' }));
@@ -503,7 +656,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     const sourceLabel = en.courses.sourceLesson({ name: 'Intro lesson' });
     expect(await screen.findByTestId('lesson-content-ct1')).not.toHaveTextContent(sourceLabel);
@@ -545,6 +699,7 @@ describe('CoursesPanel courses tab', () => {
     );
 
     await renderCoursesPanel('/panel/courses/course-1');
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const content = await screen.findByTestId('lesson-content-ct1');
 
     await userEvent.click(within(content).getByRole('button', { name: en.common.remove }));
@@ -555,6 +710,38 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(screen.getByTestId('chapter-content-remove-confirm'));
 
     await waitFor(() => expect(sentContentIds).toEqual(['ct2']));
+  });
+
+  it.each([false, true])('preserves the implicit module draft through optimistic reorder and rollback: fails=%s', async (fails) => {
+    let current = course({ moduleOrder: ['module-1', 'module-2'] });
+    let finish: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { finish = resolve; });
+    let received = false;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [current] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/courses/update', async ({ request }) => {
+        const input = updateCourseInputSchema.parse(await request.json());
+        received = true;
+        await response;
+        if (fails) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Cannot reorder' } }, { status: 500 });
+        current = { ...current, moduleOrder: input.moduleOrder ?? [] };
+        return HttpResponse.json({ ok: true, data: { course: current } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1');
+    const card = await screen.findByTestId('module-card');
+    fireEvent.change(within(card).getByLabelText(en.products.titleLabel), { target: { value: 'Unsaved module title' } });
+    fireEvent.change(within(card).getByLabelText(en.courses.prefixLabel), { target: { value: 'Draft prefix' } });
+    await userEvent.click(screen.getByRole('button', { name: en.courses.moveModuleDown({ name: 'Module One' }) }));
+    await waitFor(() => expect(received).toBe(true));
+    expect(within(screen.getByTestId('module-card')).getByLabelText(en.products.titleLabel)).toHaveValue('Unsaved module title');
+    finish();
+    await waitFor(() => expect(screen.getByRole('button', { name: fails ? en.courses.moveModuleDown({ name: 'Module One' }) : en.courses.moveModuleUp({ name: 'Module One' }) })).toBeEnabled());
+    const remaining = screen.getByTestId('module-card');
+    expect(within(remaining).getByLabelText(en.products.titleLabel)).toHaveValue('Unsaved module title');
+    expect(within(remaining).getByLabelText(en.courses.prefixLabel)).toHaveValue('Draft prefix');
   });
 
   it('reorders modules with the keyboard-accessible controls', async () => {
@@ -582,7 +769,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
 
     const moveDown = await screen.findByRole('button', {
       name: en.courses.moveModuleDown({ name: 'Module One' }),
@@ -593,7 +781,7 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(sentOrder).toEqual(['module-2', 'module-1']));
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -626,8 +814,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
-    const cards = await screen.findAllByTestId('module-card');
-    const handle = screen.getByTestId('module-drag-handle-module-1');
+    const cards = await screen.findAllByTestId('programme-module');
+    const handle = screen.getByTestId('tree-module-handle-module-1');
     const target = cards[1];
     if (!target) throw new Error('module drag target missing');
 
@@ -649,7 +837,7 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(sentOrder).toEqual(['module-2', 'module-1']));
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -688,13 +876,13 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
-    const cards = await screen.findAllByTestId('module-card');
+    const cards = await screen.findAllByTestId('programme-module');
     const target = cards[1];
     if (!target) throw new Error('module drop target missing');
-    drag(screen.getByTestId('module-drag-handle-module-1'), target);
+    drag(screen.getByTestId('tree-module-handle-module-1'), target);
 
     await waitFor(() => {
-      const firstCard = screen.getAllByTestId('module-card')[0];
+      const firstCard = screen.getAllByTestId('programme-module')[0];
       if (!firstCard) throw new Error('no module card rendered');
       expect(within(firstCard).getByText('Module Two')).toBeInTheDocument();
     });
@@ -703,7 +891,7 @@ describe('CoursesPanel courses tab', () => {
 
     try {
       await waitFor(() => {
-        const firstCard = screen.getAllByTestId('module-card')[0];
+        const firstCard = screen.getAllByTestId('programme-module')[0];
         if (!firstCard) throw new Error('no module card rendered');
         expect(within(firstCard).getByText('Module One')).toBeInTheDocument();
       });
@@ -750,6 +938,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const handle = await screen.findByTestId('lesson-drag-handle-ct1');
     const target = screen.getByTestId('lesson-content-ct2');
     const restingBackground = getComputedStyle(target).backgroundColor;
@@ -830,6 +1019,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     drag(await screen.findByTestId('lesson-drag-handle-ct1'), screen.getByTestId('lesson-content-ct2'));
 
     await waitFor(() => {
@@ -884,6 +1074,7 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel('/panel/courses/course-1');
 
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     const handle = await screen.findByTestId('lesson-drag-handle-ct1');
     const target = screen.getByTestId('lesson-content-ct2');
     const dataTransfer = { dropEffect: 'none', effectAllowed: 'uninitialized', setData: () => undefined };
@@ -918,7 +1109,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     await userEvent.click(await screen.findByRole('button', { name: en.courses.detachModule }));
     await userEvent.click(await screen.findByTestId('module-detach-confirm'));
 
@@ -952,7 +1144,8 @@ describe('CoursesPanel courses tab', () => {
 
     await renderCoursesPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: en.courses.manage }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Module One' }));
     await userEvent.click(await screen.findByRole('button', { name: en.courses.removeChapter }));
 
     expect(await screen.findByText(en.courses.removeChapterConfirmTitle)).toBeInTheDocument();
@@ -962,4 +1155,293 @@ describe('CoursesPanel courses tab', () => {
 
     await waitFor(() => expect(savedChapters).toEqual([]));
   });
+
+  it('keeps unsaved course changes on Stay and saves before leaving through the navigation dialog', async () => {
+    const saves = detailsSaves(course());
+    await renderCoursesPanel('/panel/courses/course-1');
+    const title = await screen.findByLabelText(en.courses.titleLabel);
+    await userEvent.type(title, ' revised');
+    await userEvent.click(screen.getByRole('link', { name: en.courses.allCourses }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: en.studioEditor.stay }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(title).toHaveValue('Launch Kit revised');
+    expect(saves.inputs).toEqual([]);
+    await userEvent.click(screen.getByRole('link', { name: en.courses.allCourses }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.saveAndLeave }));
+    expect(await screen.findByRole('link', { name: en.courses.manage })).toBeInTheDocument();
+    expect(saves.inputs).toEqual([{ id: 'course-1', name: 'Launch Kit revised' }]);
+  });
+
+  it.each([false, true])('does not navigate on a late lesson attachment after leaving: retry=%s', async (retry) => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [{ id: 'content-1', lessonId: 'lesson-1', name: 'Intro lesson' }] }] })];
+    let attempts = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [lesson()] } })),
+      http.post('/api/lessons', () => HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'saved-lesson', name: 'New lesson' }) } })),
+      http.post('/api/modules/update', async ({ request }) => {
+        attempts += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        if (retry && attempts === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        await held;
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const rendered = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'New lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    if (retry) await userEvent.click(await screen.findByRole('button', { name: en.studioEditor.retryAttach }));
+    await waitFor(() => expect(attempts).toBe(retry ? 2 : 1));
+    await userEvent.click(screen.getByRole('link', { name: 'Intro lesson' }));
+    await waitFor(() => expect(screen.getByLabelText(en.common.name)).toHaveValue('Intro lesson'));
+    release();
+    await waitFor(() => expect(rendered.queryClient.isMutating()).toBe(0));
+    expect(rendered.router.state.location.searchStr).toContain('lesson=lesson-1');
+    expect(screen.getByLabelText(en.common.name)).toHaveValue('Intro lesson');
+  });
+
+  it.each([false, true])('saves newer lesson drafts without repeating successful attachment, retry=%s', async (retry) => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let current = lesson({ id: 'saved-lesson', name: 'Submitted name' });
+    let creates = 0;
+    let attachments = 0;
+    const updates: unknown[] = [];
+    let rejectUpdate = true;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: creates > 0 ? [current] : [] } })),
+      http.post('/api/lessons', async () => { creates += 1; await held; return HttpResponse.json({ ok: true, data: { lesson: current } }); }),
+      http.post('/api/lessons/update', async ({ request }) => {
+        const input = lessonUpdateInputSchema.parse(await request.json());
+        updates.push(input);
+        if (rejectUpdate) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Save failed' } }, { status: 500 });
+        current = { ...current, name: input.name ?? current.name };
+        return HttpResponse.json({ ok: true, data: { lesson: current } });
+      }),
+      http.post('/api/modules/update', async ({ request }) => {
+        attachments += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        if (retry && attachments === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    const name = await screen.findByLabelText(en.common.name);
+    fireEvent.change(name, { target: { value: 'Submitted name' } });
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    await waitFor(() => expect(creates).toBe(1));
+    fireEvent.change(name, { target: { value: 'Newer name' } });
+    release();
+    const saveLabel = en.studioEditor.saveAttach;
+    await waitFor(() => expect(attachments).toBe(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: saveLabel })).toBeEnabled());
+    expect(screen.getByLabelText(en.common.name)).toHaveValue('Newer name');
+    expect(screen.queryByRole('button', { name: en.studioEditor.leaveLibrary })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('alert')).toHaveLength(retry ? 1 : 0);
+    await userEvent.click(screen.getByRole('button', { name: saveLabel }));
+    await waitFor(() => expect(updates).toEqual([{ id: current.id, name: 'Newer name', isPreview: false, contents: [], durationMinutes: null }]));
+    await screen.findByText(en.errors.messageInternal);
+    expect(router.state.location.searchStr).toContain('newLesson=module-1');
+    expect(creates).toBe(1);
+    expect(attachments).toBe(1);
+    rejectUpdate = false;
+    await userEvent.click(screen.getByRole('button', { name: saveLabel }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(updates).toHaveLength(2);
+    expect(current.name).toBe('Newer name');
+    expect(creates).toBe(1);
+    expect(attachments).toBe(retry ? 2 : 1);
+  });
+
+  it('creates a lesson only on submit and retries attachment with the saved lesson id', async () => {
+    let modules = [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let creates = 0;
+    let attachments = 0;
+    let lessonsHeld = Promise.resolve();
+    let releaseLessons: () => void = () => undefined;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', async () => { await lessonsHeld; return HttpResponse.json({ ok: true, data: { lessons: [] } }); }),
+      http.post('/api/lessons', () => { creates += 1; return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'saved-lesson', name: 'New library lesson' }) } }); }),
+      http.post('/api/modules/update', async ({ request }) => {
+        attachments += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        expect(input.chapters?.[0]?.contents[0]).toMatchObject({ lessonId: 'saved-lesson', name: 'New library lesson' });
+        if (attachments === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Attachment failed' } }, { status: 500 });
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'New library lesson');
+    expect(creates).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    const retry = await screen.findByRole('button', { name: en.studioEditor.retryAttach });
+    expect(creates).toBe(1);
+    expect(attachments).toBe(1);
+    expect(screen.getByRole('button', { name: en.studioEditor.leaveLibrary })).toBeInTheDocument();
+    lessonsHeld = new Promise<void>((resolve) => { releaseLessons = resolve; });
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: en.lessons.saving })).toBeDisabled());
+    expect(screen.queryByRole('button', { name: en.studioEditor.leaveLibrary })).not.toBeInTheDocument();
+    expect(attachments).toBe(1);
+    releaseLessons();
+    expect(await screen.findByTestId('module-card')).toBeInTheDocument();
+    expect(creates).toBe(1);
+    expect(attachments).toBe(2);
+  });
+
+  it('names the cancelled shared-module warning after saving a new lesson and attaches it after Continue', async () => {
+    let modules = [courseModule({ id: 'attach-warning-module', courseIds: ['course-1', 'course-2'], chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })];
+    let creates = 0;
+    const attachments: unknown[] = [];
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course(), course({ id: 'course-2', name: 'Second course' })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/lessons', () => { creates += 1; return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'warned-lesson', name: 'Warned lesson' }) } }); }),
+      http.post('/api/modules/update', async ({ request }) => {
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        attachments.push(input);
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    const { router } = await renderCoursesPanel('/panel/courses/course-1?newLesson=attach-warning-module&chapter=ch1');
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'Warned lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent('Second course');
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.studioEditor.attachFailed({ error: en.studioEditor.sharedEditCancelled }));
+    expect(screen.queryByText(en.errors.messageUnknown, { exact: false })).not.toBeInTheDocument();
+    expect(creates).toBe(1);
+    expect(attachments).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.retryAttach }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(creates).toBe(1);
+    expect(attachments).toHaveLength(1);
+    expect(modules[0]?.chapters[0]?.contents[0]).toMatchObject({ lessonId: 'warned-lesson', name: 'Warned lesson' });
+  });
+
+  it('says the lesson stayed in the library when its target chapter is gone and sends no module update', async () => {
+    const remaining = courseModule({ chapters: [] });
+    let attachments = 0;
+    let dropChapter: () => void = () => undefined;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule({ chapters: [{ id: 'ch1', name: 'First chapter', contents: [] }] })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/lessons', () => { dropChapter(); return HttpResponse.json({ ok: true, data: { lesson: lesson({ id: 'orphan-lesson', name: 'Orphan lesson' }) } }); }),
+      http.post('/api/modules/update', () => { attachments += 1; return HttpResponse.json({ ok: true, data: { module: remaining } }); }),
+    );
+    const { router, queryClient } = await renderCoursesPanel('/panel/courses/course-1?newLesson=module-1&chapter=ch1');
+    dropChapter = () => { queryClient.setQueryData(actions.modules.queryKey, { modules: [remaining] }); };
+    await userEvent.type(await screen.findByLabelText(en.common.name), 'Orphan lesson');
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.saveAttach }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.studioEditor.attachFailed({ error: en.courses.noChapters }));
+    expect(attachments).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.studioEditor.leaveLibrary }));
+    await waitFor(() => expect(router.state.location.searchStr).not.toContain('newLesson'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(attachments).toBe(0);
+  });
+
+  it('warns once per shared module, preserves a cancelled chapter name and guards structural edits', async () => {
+    let modules = [courseModule({ id: 'shared-warning-module', courseIds: ['course-1', 'course-2'] })];
+    let changes = 0;
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course(), course({ id: 'course-2', name: 'Second course' })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.post('/api/modules/update', async ({ request }) => {
+        changes += 1;
+        const input = updateCourseModuleInputSchema.parse(await request.json());
+        modules = modules.map((module) => ({ ...module, chapters: input.chapters ?? module.chapters }));
+        return HttpResponse.json({ ok: true, data: { module: modules[0] } });
+      }),
+    );
+    await renderCoursesPanel('/panel/courses/course-1?module=shared-warning-module');
+    const name = await screen.findByLabelText(en.courses.newChapterName);
+    await userEvent.type(name, 'First shared chapter');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent('Second course');
+    await userEvent.click(within(warning).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(name).toHaveValue('First shared chapter');
+    expect(changes).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.studioEditor.continue }));
+    await waitFor(() => expect(name).toHaveValue(''));
+    await userEvent.type(name, 'Second shared chapter');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.addChapter }));
+    await waitFor(() => expect(changes).toBe(2));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+it('derives lesson usage from every matching chapter and unions all module course ids', () => {
+  const chapter = { id: 'chapter', name: 'Chapter', contents: [{ id: 'a', name: 'A', lessonId: 'lesson-1' }, { id: 'b', name: 'B', lessonId: 'lesson-1' }] };
+  const usage = lessonUsage('lesson-1', [
+    courseModule({ courseIds: ['a', 'b'], chapters: [chapter, { ...chapter, id: 'second' }] }),
+    courseModule({ id: 'other', courseIds: ['b', 'c'], chapters: [chapter] }),
+    courseModule({ id: 'unused', courseIds: ['unused'], chapters: [] }),
+  ]);
+  expect(usage).toEqual({ courseIds: ['a', 'b', 'c'], chapters: 3 });
+});
+
+it('keeps focus during a pending reorder, blocks duplicate input and still ends a drag', async () => {
+  const commit = vi.fn();
+  const dragStart = vi.fn();
+  const dragEnd = vi.fn();
+  const PendingHandle = () => {
+    const [pending, setPending] = useState(false);
+    return <KeyboardReorderHandle name="Chapter" index={0} count={3} pending={pending} onCommit={(index) => { commit(index); setPending(true); }} testId="pending-reorder" onDragStart={dragStart} onDragEnd={dragEnd} />;
+  };
+  renderWithProviders(<PendingHandle />);
+  const handle = screen.getByTestId('pending-reorder');
+  handle.focus();
+  await userEvent.keyboard(' {ArrowDown} ');
+  expect(commit).toHaveBeenCalledExactlyOnceWith(1);
+  expect(handle).toHaveAttribute('aria-disabled', 'true');
+  expect(handle).toBeEnabled();
+  expect(handle).toHaveFocus();
+  await userEvent.keyboard(' {ArrowDown}{Enter}');
+  await userEvent.click(handle);
+  expect(handle).toHaveFocus();
+  expect(commit).toHaveBeenCalledTimes(1);
+  const start = createEvent.dragStart(handle, { cancelable: true });
+  fireEvent(handle, start);
+  expect(start.defaultPrevented).toBe(true);
+  expect(dragStart).not.toHaveBeenCalled();
+  fireEvent.dragEnd(handle);
+  expect(dragEnd).toHaveBeenCalledOnce();
+});
+
+it('lifts, previews a bounded keyboard position, drops once and cancels without a mutation', async () => {
+  const commit = vi.fn();
+  renderWithProviders(<KeyboardReorderHandle name="Chapter" index={0} count={3} pending={false} onCommit={commit} testId="keyboard-reorder" />);
+  const handle = screen.getByTestId('keyboard-reorder');
+  handle.focus();
+  await userEvent.keyboard(' {ArrowDown}{ArrowDown}{ArrowDown}');
+  expect(commit).not.toHaveBeenCalled();
+  expect(handle).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.keyboard(' ');
+  expect(commit).toHaveBeenCalledExactlyOnceWith(2);
+  expect(handle).toHaveFocus();
+  await userEvent.keyboard(' {ArrowDown}{Escape}');
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(handle).toHaveAttribute('aria-pressed', 'false');
 });

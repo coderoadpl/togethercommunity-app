@@ -2,7 +2,6 @@ import {
   appError,
   isSmokeTenant,
   ok,
-  type EmailIntegrationTransport,
   type TransactionalEmailTransport,
 } from '#core/domain/index.js';
 
@@ -22,25 +21,10 @@ export interface LayeredTransactionalEmailDeps {
   smokeTenantSink?: EmailPort;
 }
 
-const TENANT_TRANSPORT_ORDER: readonly {
-  integration: EmailIntegrationTransport;
-  transactional: TransactionalEmailTransport;
-}[] = [
-  { integration: 'ses', transactional: 'tenant-ses' },
-  { integration: 'smtp', transactional: 'smtp' },
-  { integration: 'resend', transactional: 'resend' },
-];
-
 export const resolveTenantTransactionalTransport = async (
   tenantId: string,
   transports: EmailIntegrationTransportResolver,
-): Promise<{ transport: TransactionalEmailTransport; email: EmailPort } | null> => {
-  for (const { integration, transactional } of TENANT_TRANSPORT_ORDER) {
-    const email = await transports.resolve(tenantId, integration);
-    if (email !== null) return { transport: transactional, email };
-  }
-  return null;
-};
+): ReturnType<EmailIntegrationTransportResolver['resolveFirst']> => transports.resolveFirst(tenantId);
 
 const sendWith = async (
   transport: TransactionalEmailTransport,
@@ -77,8 +61,8 @@ export const createLayeredTransactionalEmailSender = (
       return sent;
     }
     const tenant = await resolveTenantTransactionalTransport(message.tenantId, deps.transports);
-    if (tenant !== null) return sendWith(tenant.transport, tenant.email, message);
-    if (message.tenantTransportRequired === true) {
+    if (tenant.outcome === 'selected') return sendWith(tenant.transport, tenant.email, message);
+    if (tenant.outcome === 'blocked' || message.tenantTransportRequired === true) {
       return {
         ok: false,
         error: appError(

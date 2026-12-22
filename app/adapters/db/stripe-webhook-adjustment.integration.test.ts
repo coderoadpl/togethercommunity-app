@@ -1,5 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { err, internal, memberSubscriptionSchema, ok, orderSchema } from '#core/domain/index.js';
 import { fulfillStripeWebhook, type PaymentProvider, type PaymentWebhookEvent } from '#core/server/index.js';
@@ -24,11 +25,12 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await database?.close(); });
 
-it.each(['success', 'retry'] as const)('cancels outside the payment transaction on %s and settles the event once', async (scenario) => {
+it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waiting for the row', 'claim takeover'] as const)('cancels outside the payment transaction on %s and settles the event once', async (scenario) => {
   const { db } = database;
-  const subscriptionId = `subscription-${scenario}`;
-  const providerSubscriptionId = `sub_${scenario}`;
-  const invoiceId = `in_${scenario}`;
+  const fixture = scenario.replaceAll(' ', '-');
+  const subscriptionId = `subscription-${fixture}`;
+  const providerSubscriptionId = `sub_${fixture}`;
+  const invoiceId = `in_${fixture}`;
   const subscriptions = createMemberSubscriptionRepository(db);
   const paymentRefunds = createPaymentRefundRepository(db);
   await subscriptions.create(tenantId, memberSubscriptionSchema.parse({
@@ -37,13 +39,13 @@ it.each(['success', 'retry'] as const)('cancels outside the payment transaction 
     couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: legacyNow, updatedAt: legacyNow,
   }));
   await createOrderRepository(db).create(tenantId, orderSchema.parse({
-    id: `order-${scenario}`, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid',
+    id: `order-${fixture}`, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid',
     mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: invoiceId, subscription: providerSubscriptionId },
     couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
   }));
   const event: PaymentWebhookEvent = {
-    id: `evt_refund_${scenario}`, type: 'charge.refunded', objectId: `ch_${scenario}`, mode: 'live', livemode: true, checkoutSession: null,
-    adjustment: { invoiceId, chargeId: `ch_${scenario}`, paymentIntentId: null, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+    id: `evt_refund_${fixture}`, type: 'charge.refunded', objectId: `ch_${fixture}`, mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { invoiceId, chargeId: `ch_${fixture}`, paymentIntentId: null, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
   };
   const attempts: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];
   const locksAtCancellation: unknown[] = [];
@@ -52,13 +54,19 @@ it.each(['success', 'retry'] as const)('cancels outside the payment transaction 
   const localOrder = () => paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: invoiceId }, 'live');
   const eventStatus = async () => (await db.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents)
     .where(eq(processedPaymentEvents.id, event.id)))[0]?.status;
-  const { webhookDeps } = createLegacyCheckoutHarness();
+  const { webhookDeps, setNow } = createLegacyCheckoutHarness();
+  const eventClaims = createProcessedPaymentEventRepository(db);
+  const expiredAt = new Date(Date.parse(legacyNow) + 5 * 60_000 + 1).toISOString();
+  const blocker = scenario === 'lease expiry while waiting for the row' ? new pg.Client({ connectionString: database.url }) : null;
+  if (blocker !== null) await blocker.connect();
+  let notifyRowLocked: (pid: number) => void = () => undefined;
+  const rowLocked = new Promise<number>((resolve) => { notifyRowLocked = resolve; });
   const deliver = () => fulfillStripeWebhook(legacyTenant, event, {
     ...webhookDeps,
     paymentRefunds,
     subscriptions,
     paymentTransaction: createPaymentTransactionPort(db),
-    processedPaymentEvents: createProcessedPaymentEventRepository(db),
+    processedPaymentEvents: eventClaims,
     payment: {
       cancelSubscription: async (input) => {
         attempts.push(input);
@@ -74,19 +82,52 @@ it.each(['success', 'retry'] as const)('cancels outside the payment transaction 
         const alreadySettled = providerCancellations.has(input.idempotencyKey);
         if (!alreadySettled) {
           providerCancellations.add(input.idempotencyKey);
-          if (scenario === 'retry') return err(internal('Provider response was lost'));
+          if (scenario === 'provider retry') return err(internal('Provider response was lost'));
+          if (blocker !== null) {
+            await blocker.query('begin');
+            await blocker.query('select id from processed_events where tenant_id = $1 and id = $2 for update', [tenantId, event.id]);
+            const pid = (await blocker.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
+            if (pid === undefined) throw new Error('Missing blocker connection');
+            notifyRowLocked(pid);
+          }
+          if (scenario === 'lease expiry' || scenario === 'claim takeover') {
+            setNow(expiredAt);
+            if (scenario === 'claim takeover') {
+              expect(await eventClaims.claim(tenantId, {
+                id: event.id, type: event.type, tenantId, objectId: `ch_${fixture}`, processedAt: legacyNow,
+              }, { workerId: 'replacement-worker', now: expiredAt, leaseExpiresAt: expiredAt })).toBe('claimed');
+            }
+          }
         }
         return ok({ canceled: true, alreadySettled });
       },
     },
   });
 
-  const first = await deliver();
+  const delivery = deliver();
+  try {
+    if (blocker !== null) {
+      const blockerPid = await Promise.race([rowLocked, delivery.then(() => null)]);
+      if (blockerPid === null) throw new Error('Delivery settled before the row was locked');
+      await vi.waitFor(async () => {
+        expect(await db.execute(sql`select exists (
+          select 1 from pg_stat_activity where datname = current_database()
+          and wait_event_type = 'Lock' and query like '%processed_events%' and ${blockerPid} = any(pg_blocking_pids(pid))
+        ) as waiting`)).toMatchObject({ rows: [{ waiting: true }] });
+      }, { timeout: 4_000, interval: 20 });
+      setNow(expiredAt);
+      await blocker.query('commit');
+    }
+  } finally {
+    await blocker?.end();
+  }
+  const first = await delivery;
   const unlocked = { rows: [{ erasureLocked: false, transactionOpen: false }] };
   expect(locksAtCancellation).toMatchObject([unlocked]);
-  if (scenario === 'retry') {
-    expect(first).toEqual(err(internal('Provider response was lost')));
-    expect(await eventStatus()).toBeUndefined();
+  if (scenario !== 'success') {
+    if (scenario === 'provider retry') expect(first).toEqual(err(internal('Provider response was lost')));
+    else expect(first).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(await eventStatus()).toBe(scenario === 'claim takeover' ? 'processing' : undefined);
     expect(await localOrder()).toMatchObject({ status: 'paid' });
     expect(await localSubscription()).toMatchObject({ status: 'active' });
     expect(await deliver()).toEqual(ok({ processed: true }));
@@ -99,6 +140,6 @@ it.each(['success', 'retry'] as const)('cancels outside the payment transaction 
   expect(await localOrder()).toMatchObject({ status: 'refunded' });
   expect(await localSubscription()).toMatchObject({ status: 'canceled' });
   const idempotencyKey = `payment-adjustment-${event.id}-${subscriptionId}`;
-  expect(attempts).toEqual(Array.from({ length: scenario === 'retry' ? 2 : 1 }, () => ({ tenantId, providerSubscriptionId, mode: 'live', idempotencyKey })));
+  expect(attempts).toEqual(Array.from({ length: scenario === 'success' ? 1 : 2 }, () => ({ tenantId, providerSubscriptionId, mode: 'live', idempotencyKey })));
   expect([...providerCancellations]).toEqual([idempotencyKey]);
 });

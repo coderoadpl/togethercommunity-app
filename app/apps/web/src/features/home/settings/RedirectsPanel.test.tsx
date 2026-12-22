@@ -187,7 +187,7 @@ const installBackend = (seed: TenantRedirect[], createResult?: 'conflict'): Back
   return backend;
 };
 
-const renderPage = () => {
+const renderPage = (initialEntry = '/panel/settings/redirects') => {
   const rootRoute = createRootRoute();
   const redirectsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -201,20 +201,128 @@ const renderPage = () => {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([redirectsRoute, settingsRoute]),
-    history: createMemoryHistory({ initialEntries: ['/panel/settings/redirects'] }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 
-  return renderWithProviders(
-    <ToastProvider>
-      <RouterProvider router={router} />
-    </ToastProvider>,
-  );
+  return {
+    ...renderWithProviders(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    ),
+    router,
+  };
 };
 
 const findToast = async (kind: 'success' | 'error') =>
   screen.findByTestId(new RegExp(`^toast-${kind}-`));
 
 describe('RedirectsPanel', () => {
+  it('creates rather than updates after the URL requests a new redirect during editing', async () => {
+    const backend = installBackend([redirect()]);
+    const { router } = renderPage();
+    await userEvent.click(await screen.findByTestId('redirect-edit-redirect-1'));
+    await userEvent.clear(screen.getByTestId('redirect-target-path'));
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/unsaved');
+    await router.navigate({ to: '/panel/settings/redirects', search: { new: 1 } });
+    expect(await screen.findByRole('dialog', { name: en.redirects.addHeading })).toBeInTheDocument();
+    expect(screen.getByTestId('redirect-from-path')).toHaveValue('');
+    expect(screen.getByTestId('redirect-from-path')).toBeEnabled();
+    await userEvent.type(screen.getByTestId('redirect-from-path'), '/new');
+    await userEvent.click(screen.getByRole('radio', { name: en.redirects.targetPath }));
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/my');
+    await userEvent.click(screen.getByRole('button', { name: en.redirects.submit }));
+    await waitFor(() => expect(backend.created).toEqual([{
+      fromPath: '/new', target: { kind: 'path', path: '/my' }, permanent: false, locked: false,
+    }]));
+    expect(backend.updated).toEqual([]);
+    expect(await findToast('success')).toHaveTextContent(en.redirects.created({ fromPath: '/course/javascript' }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+  });
+
+  it('opens the creation dialog from a URL and preserves unrelated query state when closing', async () => {
+    installBackend([]);
+    const { router } = renderPage('/panel/settings/redirects?new=1&keep=yes#links');
+    const dialog = await screen.findByRole('dialog', { name: en.redirects.addHeading });
+    await userEvent.click(within(dialog).getByRole('button', { name: en.redirects.shortPrintLink }));
+    expect(within(dialog).getByLabelText(en.redirects.addSource)).toHaveValue('/link/');
+    await userEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(new URLSearchParams(router.state.location.searchStr).has('new')).toBe(false));
+    expect(new URLSearchParams(router.state.location.searchStr).get('keep')).toBe('yes');
+    expect(router.state.location.hash).toBe('links');
+    await userEvent.click(await screen.findByRole('button', { name: en.redirects.addHeading }));
+    await screen.findByRole('dialog');
+    expect(new URLSearchParams(router.state.location.searchStr).get('new')).toBe('1');
+    router.history.back();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('returns to the previous page with one Back after closing a locally opened dialog', async () => {
+    installBackend([]);
+    const { router } = renderPage('/panel/settings');
+    await router.navigate({ to: '/panel/settings/redirects' });
+    await userEvent.click(await screen.findByRole('button', { name: en.redirects.addHeading }));
+    await userEvent.click(await screen.findByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(router.state.location.searchStr).toBe(''));
+    router.history.back();
+    await screen.findByTestId('settings-route');
+    expect(router.state.location.pathname).toBe('/panel/settings');
+  });
+
+  it.each(['new-draft', 'another-page'] as const)('ignores a late save after leaving for %s', async (destination) => {
+    const backend = installBackend([]);
+    let release: () => void = () => undefined;
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    let started = false;
+    server.use(http.post('/api/tenant/redirects', async () => {
+      started = true;
+      await response;
+      return HttpResponse.json({ ok: true, data: { redirect: redirect() } });
+    }));
+    const { router } = renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: en.redirects.addHeading }));
+    await userEvent.type(screen.getByTestId('redirect-from-path'), '/first');
+    await userEvent.type(screen.getByTestId('redirect-target-path'), '/my');
+    await userEvent.click(screen.getByRole('button', { name: en.redirects.submit }));
+    await waitFor(() => expect(started).toBe(true));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('dialog').parentElement ?? document.body);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    router.history.back();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    if (destination === 'new-draft') {
+      await userEvent.click(screen.getByRole('button', { name: en.redirects.addHeading }));
+      await userEvent.type(screen.getByTestId('redirect-from-path'), '/second');
+    } else {
+      await router.navigate({ to: '/panel/settings' });
+      await screen.findByTestId('settings-route');
+    }
+    const queryCount = backend.queries.length;
+    release();
+    if (destination === 'new-draft') {
+      await waitFor(() => expect(backend.queries.length).toBeGreaterThan(queryCount));
+      await userEvent.type(screen.getByTestId('redirect-target-path'), '/second-target');
+      expect(screen.getByTestId('redirect-from-path')).toHaveValue('/second');
+      expect(router.state.location.searchStr).toContain('new=1');
+    } else {
+      await userEvent.click(screen.getByTestId('settings-route'));
+      expect(router.state.location.pathname).toBe('/panel/settings');
+    }
+  });
+
+  it('middle-truncates long paths while exposing both complete addresses', async () => {
+    const source = `/link/${'source-segment/'.repeat(8)}print`;
+    const target = `/courses/${'target-segment/'.repeat(8)}lesson`;
+    installBackend([redirect({ fromPath: source, targetPath: target, targetAnchor: 'heading' })]);
+    renderPage();
+    const row = await screen.findByTestId('redirect-row-redirect-1');
+    expect(within(row).getByTitle(source)).toHaveTextContent(`${source.slice(0, 28)}…${source.slice(-22)}`);
+    const fullTarget = `${target}#heading`;
+    expect(within(row).getByTitle(fullTarget)).toHaveTextContent(`${fullTarget.slice(0, 28)}…${fullTarget.slice(-22)}`);
+    expect(within(row).getByLabelText(source)).toHaveAttribute('title', source);
+  });
+
   it('lists redirects with their kind, origin, hits, and lock state', async () => {
     installBackend([
       redirect({ hitCount: 17, locked: true }),
@@ -229,7 +337,7 @@ describe('RedirectsPanel', () => {
     expect(within(first).getByText('Import')).toBeInTheDocument();
     expect(within(first).getByText('17')).toBeInTheDocument();
     expect(within(first).getByText(en.redirects.locked)).toBeInTheDocument();
-    expect(within(first).getByTestId('redirect-delete-redirect-1')).toBeDisabled();
+    expect(within(first).queryByTestId('redirect-delete-redirect-1')).not.toBeInTheDocument();
 
     const second = screen.getByTestId('redirect-row-redirect-2');
     expect(within(second).getByText(en.redirects.temporary)).toBeInTheDocument();
@@ -258,7 +366,7 @@ describe('RedirectsPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: en.common.cancel }));
 
     expect(screen.queryByTestId('redirect-add')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: en.redirects.addHeading })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: en.redirects.addHeading })).toBeInTheDocument();
   });
 
   it('sends the search term to the server and reports no matches', async () => {
@@ -364,7 +472,7 @@ describe('RedirectsPanel', () => {
     const row = await screen.findByTestId('redirect-row-redirect-created');
     expect(within(row).getByText(en.redirects.temporary)).toBeInTheDocument();
     expect(screen.queryByTestId('redirect-add')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: en.redirects.addHeading })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: en.redirects.addHeading })).toBeInTheDocument();
   });
 
   it('edits a redirect in place and keeps its source path disabled', async () => {

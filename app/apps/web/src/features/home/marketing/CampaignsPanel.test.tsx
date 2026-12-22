@@ -2,7 +2,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { CONTACT_AUDIENCE_LIST_OVERLAP_MESSAGE, type Campaign, type CampaignEngagementStats, type CampaignResults } from '#core/domain/index.js';
 import { en } from '../../../i18n/en.js';
@@ -10,6 +10,7 @@ import { renderDirectory } from './directory-test-helpers.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CampaignActions, CampaignCreatePage, CampaignDetailPage, CampaignsPanel } from './CampaignsPanel.js';
+import { CampaignUncertainCard } from './CampaignUncertainCard.js';
 
 const baseCampaign = {
   id: 'campaign-cancelled',
@@ -146,6 +147,30 @@ const reputationHandler = () =>
         overallStatus: 'insufficient_data',
       },
     }));
+
+type UncertainSummary = {
+  open: number;
+  closed: number;
+  byCause: Record<string, number>;
+  oldestUncertainAt: string | null;
+  autoCloseAt: string | null;
+  feedback: { subscriptionConfirmed: boolean; backlog: number; deadLetters: number };
+  retry: { eligible: number; candidates: number; availableAt: string | null; blockedBy: string | null };
+};
+
+const uncertainSummary = (overrides: Partial<UncertainSummary> = {}): UncertainSummary => ({
+  open: 2,
+  closed: 1,
+  byCause: { timeout: 2 },
+  oldestUncertainAt: now,
+  autoCloseAt: '2026-07-27T11:00:00.000Z',
+  feedback: { subscriptionConfirmed: true, backlog: 0, deadLetters: 0 },
+  retry: { eligible: 0, candidates: 2, availableAt: '2026-07-27T10:30:00.000Z', blockedBy: 'quarantine' },
+  ...overrides,
+});
+
+const uncertainHandler = (data: UncertainSummary) =>
+  http.get('/api/marketing/campaigns/:campaignId/uncertain', () => HttpResponse.json({ ok: true, data }));
 
 describe('campaign reputation warning', () => {
   it('surfaces a critical reputation banner on the campaign list', async () => {
@@ -331,6 +356,7 @@ describe('campaign reputation warning', () => {
       listsHandler(),
       settingsHandler(),
       http.get('/api/marketing/scheduler-runs', () => HttpResponse.json({ ok: true, data: { items: [], summary: { runsLast24Hours: 0, sentLast24Hours: 0, failedLast24Hours: 0, lastRun: null }, nextCursor: null } })),
+      uncertainHandler(uncertainSummary()),
     );
     const root = createRootRoute();
     const route = createRoute({
@@ -356,7 +382,7 @@ describe('campaign reputation warning', () => {
     expect(screen.getByText('75% of sent')).toBeInTheDocument();
     expect(screen.getByText('25% of sent')).toBeInTheDocument();
     expect(screen.getByText('5000 contacts · sent 4 · waiting 2 · skipped 1 · failed 1')).toBeInTheDocument();
-    expect(screen.getByText(en.marketing.unresolvedAcceptance({ count: 2 }))).toBeInTheDocument();
+    expect(await screen.findByTestId('campaign-uncertain-card')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Show message preview/ }).querySelector('svg')).not.toBeNull();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
@@ -419,7 +445,7 @@ describe('campaign reputation warning', () => {
 
     expect(await screen.findByText(en.marketing.trackingDisabledCampaignForm)).toBeInTheDocument();
     const link = screen.getByRole('link', { name: en.marketing.trackingSettingsLink });
-    expect(link).toHaveAttribute('href', '/panel/integrations#email');
+    expect(link).toHaveAttribute('href', '/panel/integrations#ses');
     expect(screen.queryByText(en.marketing.trackingDisabledCampaignMetrics)).not.toBeInTheDocument();
     expect(within(screen.getByTestId('campaign-engagement-stats')).getAllByText('2')).toHaveLength(2);
   });
@@ -586,4 +612,87 @@ it('keeps campaign identity and controls while hiding an unavailable report', as
   expect(screen.getByTestId('telemetry-statistics-unavailable')).toBeVisible();
   expect(screen.queryByTestId('campaign-result-stats')).not.toBeInTheDocument();
   expect(screen.queryByText(en.marketing.campaignRunsTitle)).not.toBeInTheDocument();
+});
+
+describe('unconfirmed acceptance card', () => {
+  it('shows counts, causes and feedback and explains why retry is blocked', async () => {
+    server.use(uncertainHandler(uncertainSummary()));
+    renderWithProviders(<CampaignUncertainCard campaignId="campaign-uncertain" />);
+
+    expect(await screen.findByText(en.marketing.uncertain.openCount({ count: 2 }))).toBeInTheDocument();
+    expect(screen.getByText(en.marketing.uncertain.title)).toBeInTheDocument();
+    expect(screen.getByText(en.marketing.uncertain.closedCount({ count: 1 }))).toBeInTheDocument();
+    expect(screen.getByText(`${en.marketing.uncertain.cause('timeout')}: 2`)).toBeInTheDocument();
+    expect(screen.getByTestId('campaign-uncertain-feedback')).toHaveTextContent(en.marketing.uncertain.feedbackConfirmed);
+    expect(screen.getByTestId('campaign-uncertain-retry-blocked')).toHaveTextContent(en.marketing.uncertain.blockedBy.quarantine);
+    expect(screen.getByRole('button', { name: en.marketing.uncertain.retry })).toBeDisabled();
+    expect(screen.getByRole('button', { name: en.marketing.uncertain.markNotSent })).toBeEnabled();
+  });
+
+  it('renders nothing when no message is unconfirmed', async () => {
+    let requested = false;
+    server.use(http.get('/api/marketing/campaigns/:campaignId/uncertain', () => {
+      requested = true;
+      return HttpResponse.json({ ok: true, data: uncertainSummary({ open: 0, closed: 0, byCause: {} }) });
+    }));
+    renderWithProviders(<CampaignUncertainCard campaignId="campaign-uncertain" />);
+
+    await vi.waitFor(() => expect(requested).toBe(true));
+    await vi.waitFor(() => expect(screen.queryByText(en.marketing.uncertain.title)).not.toBeInTheDocument());
+  });
+
+  it('marks open messages as not sent with the expected count', async () => {
+    const user = userEvent.setup();
+    let body: unknown = null;
+    server.use(
+      uncertainHandler(uncertainSummary()),
+      http.post('/api/marketing/campaigns/:campaignId/uncertain', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ ok: true, data: { affected: 2, remaining: 0 } });
+      }),
+    );
+    renderWithProviders(<CampaignUncertainCard campaignId="campaign-uncertain" />);
+
+    await user.click(await screen.findByRole('button', { name: en.marketing.uncertain.markNotSent }));
+    await user.click(screen.getByTestId('campaign-uncertain-mark-confirm'));
+
+    await vi.waitFor(() => expect(body).toEqual({ campaignId: 'campaign-uncertain', action: 'mark_not_sent', expectedCount: 2 }));
+  });
+
+  it('enables retry only after the duplicate risk is acknowledged and the count is typed', async () => {
+    const user = userEvent.setup();
+    let body: unknown = null;
+    server.use(
+      uncertainHandler(uncertainSummary({ retry: { eligible: 2, candidates: 2, availableAt: now, blockedBy: null } })),
+      http.post('/api/marketing/campaigns/:campaignId/uncertain/retry', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ ok: true, data: { affected: 2, remaining: 0 } });
+      }),
+    );
+    renderWithProviders(<CampaignUncertainCard campaignId="campaign-uncertain" />);
+
+    await user.click(await screen.findByRole('button', { name: en.marketing.uncertain.retry }));
+    const confirm = screen.getByTestId('campaign-uncertain-retry-confirm');
+    const countInput = screen.getByLabelText(en.marketing.uncertain.typeCount({ count: 2 }));
+    expect(confirm).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: en.marketing.uncertain.acknowledgeDuplicateRisk }));
+    expect(confirm).toBeDisabled();
+    await user.type(countInput, '3');
+    expect(confirm).toBeDisabled();
+    await user.clear(countInput);
+    await user.type(countInput, '2');
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+
+    await vi.waitFor(() => expect(body).toEqual({ campaignId: 'campaign-uncertain', action: 'retry', expectedCount: 2, acknowledgeDuplicateRisk: true }));
+  });
+
+  it('labels typed pause reasons for blocked SES access and unconfirmed acceptance', () => {
+    const { unmount } = renderWithProviders(<CampaignActions campaign={campaign({ id: 'campaign-blocked', status: 'paused', pausedReason: 'ses_blocked:auth' })} />);
+    expect(screen.getByText(en.marketing.pausedReasons.sesBlocked('auth'))).toBeInTheDocument();
+    unmount();
+
+    renderWithProviders(<CampaignActions campaign={campaign({ id: 'campaign-uncertain', status: 'paused', pausedReason: 'ses_acceptance_uncertain' })} />);
+    expect(screen.getByText(en.marketing.pausedReasons.acceptanceUncertain)).toBeInTheDocument();
+  });
 });

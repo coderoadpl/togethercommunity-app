@@ -2,6 +2,9 @@ import { errorChainEntrySchema } from '#core/domain/index.js';
 
 const UNKNOWN_ERROR_MESSAGE = 'Unknown error';
 
+export const webhookLogIdentifier = (value: string, kind: 'id' | 'type' = 'id'): string =>
+  (kind === 'type' ? /^[A-Za-z0-9._-]{1,128}$/ : /^[A-Za-z0-9_]{1,128}$/).test(value) ? value : 'invalid';
+
 const DRIZZLE_QUERY_PARAMS = /(?:^|\r?\n)[ \t]*params:[\s\S]*$/u;
 
 export const safeLogMessage = (message: string): string => message.replace(DRIZZLE_QUERY_PARAMS, '');

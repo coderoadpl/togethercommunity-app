@@ -32,4 +32,7 @@ export const furgonetkaPl: typeof furgonetkaEn = {
   sendingPointsHint: 'Po jednym w wierszu: przewoźnik=kod punktu, any_apm lub any_parcel_shop. Pusty kod oznacza brak punktu.',
   lengthCm: 'Długość (cm)', widthCm: 'Szerokość (cm)', heightCm: 'Wysokość (cm)', weightKg: 'Waga (kg)',
   contents: 'Zawartość paczki', labelMode: 'Etykieta', printed: 'Etykieta drukowana', digital: 'Etykieta cyfrowa', printFormat: 'Format wydruku', saveDefaults: 'Zapisz ustawienia domyślne',
+  inheritedNotice: 'Ten obszar roboczy dziedziczy połączenie z Furgonetką oraz domyślne dane nadawcy z organizacji. Zarządzaj danymi aplikacji, połączeniem OAuth, webhookiem i ustawieniami domyślnymi w organizacji; klucz mapy w kasie pozostaje przypisany do tego obszaru roboczego.',
+  inheritedSuspendedNotice: 'Ten obszar roboczy dziedziczy Furgonetkę z zawieszonej organizacji, więc wysyłka przez Furgonetkę jest wstrzymana do czasu ponownej aktywacji organizacji.',
+  companyIdLabel: 'ID firmy',
 };

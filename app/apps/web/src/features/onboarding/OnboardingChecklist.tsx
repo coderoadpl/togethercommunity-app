@@ -1,5 +1,5 @@
-import { Alert, Button, List, ListItem, ListItemButton, ListItemIcon, ListItemText, SvgIcon } from '@mui/material';
-import { useState } from 'react';
+import { Alert, Button, IconButton } from '@mui/material';
+import { useId, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 
@@ -8,13 +8,11 @@ import type { OnboardingStepId } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { StatusView } from '../../components/layout/index.js';
 import { localizeError, useTranslations, type Messages } from '../../i18n/index.js';
-import { ChecklistDoneLabel } from '../../theme.js';
-import { ChecklistSection } from './ChecklistSection.js';
+import { ChecklistDoneLabel, DashboardCard, GettingStartedProgress, GettingStartedSteps, VisuallyHidden } from '../../theme.js';
 
-const DONE_ICON_PATH =
-  'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z';
-const OPEN_ICON_PATH =
-  'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z';
+const CHECK_ICON_PATH = 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z';
+const CLOSE_ICON_PATH =
+  'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
 
 const stepLabel = (steps: Messages['onboarding']['steps'], id: OnboardingStepId): string => {
   switch (id) {
@@ -35,6 +33,7 @@ export const OnboardingChecklist = () => {
   const t = useTranslations();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const titleId = useId();
   const [expanded, setExpanded] = useState(false);
   const onboarding = useQuery(actions.onboarding);
   const dismiss = useMutation({
@@ -56,65 +55,66 @@ export const OnboardingChecklist = () => {
   const stepsVisible = !complete || expanded;
 
   return (
-    <ChecklistSection
-      title={t.onboarding.title}
-      description={t.onboarding.progress({ done, total: steps.length })}
-      data-testid="onboarding-checklist"
-      headerActions={
-        <>
-          {complete ? (
-            <Button
-              variant="text"
-              aria-expanded={stepsVisible}
-              onClick={() => setExpanded((current) => !current)}
-              data-testid="onboarding-toggle"
-            >
-              {stepsVisible ? t.onboarding.hideSteps : t.onboarding.showSteps}
-            </Button>
-          ) : null}
+    <DashboardCard component="section" aria-labelledby={titleId} data-testid="onboarding-checklist">
+      <div className="DashboardCard-header">
+        <h2 id={titleId}>
+          {t.onboarding.title}
+          <span className="DashboardCard-count">{t.onboarding.count({ done, total: steps.length })}</span>
+        </h2>
+        <IconButton
+          size="small"
+          aria-label={t.onboarding.dismiss}
+          onClick={() => dismiss.mutate(undefined)}
+          disabled={dismiss.isPending}
+          data-testid="onboarding-dismiss"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden>
+            <path d={CLOSE_ICON_PATH} />
+          </svg>
+        </IconButton>
+      </div>
+      <div className="DashboardCard-body">
+        <GettingStartedProgress
+          variant="determinate"
+          value={steps.length === 0 ? 0 : (done / steps.length) * 100}
+          aria-label={t.onboarding.progress({ done, total: steps.length })}
+        />
+        {complete ? (
           <Button
             variant="text"
-            onClick={() => dismiss.mutate(undefined)}
-            disabled={dismiss.isPending}
-            data-testid="onboarding-dismiss"
+            size="small"
+            aria-expanded={stepsVisible}
+            onClick={() => setExpanded((current) => !current)}
+            data-testid="onboarding-toggle"
+            sx={{ alignSelf: 'flex-start' }}
           >
-            {t.onboarding.dismiss}
+            {stepsVisible ? t.onboarding.hideSteps : t.onboarding.showSteps}
           </Button>
-        </>
-      }
-    >
-      {stepsVisible || dismiss.isError ? (
-        <>
-          {stepsVisible ? <List disablePadding>
-          {steps.map((step) => (
-            <ListItem key={step.id} disableGutters disablePadding data-testid={`onboarding-step-${step.id}`}>
-              <ListItemButton onClick={() => void navigate({ to: step.target })}>
-                <ListItemIcon sx={{ minWidth: '2.25rem' }}>
-                  <SvgIcon
-                    fontSize="small"
-                    viewBox="0 0 24 24"
-                    color={step.done ? 'success' : 'disabled'}
-                    titleAccess={step.done ? t.onboarding.stepDone : t.onboarding.stepOpen}
-                  >
-                    <path d={step.done ? DONE_ICON_PATH : OPEN_ICON_PATH} />
-                  </SvgIcon>
-                </ListItemIcon>
-                <ListItemText
-                  primary={
-                    step.done ? (
-                      <ChecklistDoneLabel>{stepLabel(t.onboarding.steps, step.id)}</ChecklistDoneLabel>
-                    ) : (
-                      stepLabel(t.onboarding.steps, step.id)
-                    )
-                  }
-                />
-              </ListItemButton>
-            </ListItem>
-          ))}
-          </List> : null}
-          {dismiss.isError ? <Alert severity="error">{localizeError(dismiss.error, t)}</Alert> : null}
-        </>
-      ) : null}
-    </ChecklistSection>
+        ) : null}
+        {stepsVisible ? (
+          <GettingStartedSteps>
+            {steps.map((step) => {
+              const label = stepLabel(t.onboarding.steps, step.id);
+              return (
+                <li key={step.id} data-testid={`onboarding-step-${step.id}`}>
+                  <button type="button" className="GettingStarted-step" onClick={() => void navigate({ to: step.target })}>
+                    <span className="GettingStarted-mark" data-done={step.done}>
+                      {step.done ? (
+                        <svg viewBox="0 0 24 24" aria-hidden>
+                          <path d={CHECK_ICON_PATH} />
+                        </svg>
+                      ) : null}
+                    </span>
+                    <VisuallyHidden>{step.done ? t.onboarding.stepDone : t.onboarding.stepOpen}</VisuallyHidden>
+                    {step.done ? <ChecklistDoneLabel>{label}</ChecklistDoneLabel> : <span>{label}</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </GettingStartedSteps>
+        ) : null}
+        {dismiss.isError ? <Alert severity="error">{localizeError(dismiss.error, t)}</Alert> : null}
+      </div>
+    </DashboardCard>
   );
 };

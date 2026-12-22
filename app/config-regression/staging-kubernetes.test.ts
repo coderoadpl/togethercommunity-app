@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
@@ -13,7 +14,17 @@ import { tenantDomainRepositoryStub } from '../core/server/testing/tenant-domain
 import { authLinkBaseUrl, resolveTenant } from '../core/server/usecases/resolve-tenant.js';
 
 const repo = join(import.meta.dirname, '../..');
-const overlay = join(repo, 'deploy/k8s/overlays/staging');
+const testRoot = mkdtempSync(join(tmpdir(), 'together-staging-'));
+afterAll(() => rmSync(testRoot, { recursive: true, force: true }));
+const copyDeploy = (target: string) => cpSync(join(repo, 'deploy'), join(target, 'deploy'), {
+  recursive: true,
+  filter: (source) => basename(source) !== '.env.site-addresses',
+});
+copyDeploy(testRoot);
+const overlay = join(testRoot, 'deploy/k8s/overlays/staging');
+const baseDomain = 'staging.example.test';
+writeFileSync(join(overlay, 'app/.env.site-addresses'),
+  `APP_BASE_URL=https://${baseDomain}\nAPP_BASE_DOMAIN=${baseDomain}\nAPP_CUSTOM_DOMAIN_TARGET=${baseDomain}\n`);
 const read = (file: string) => readFileSync(join(repo, file), 'utf8');
 const manifestSchema = z.object({
   kind: z.string(),
@@ -84,6 +95,14 @@ const budget = (mode: 'requests' | 'limits', resource: 'cpu' | 'memory') => {
 };
 
 describe('offline staging-1 preparation', () => {
+  it('rejects a workload render without the operator address file', () => {
+    const missingRoot = join(testRoot, 'missing-input');
+    copyDeploy(missingRoot);
+    const result = spawnSync('kubectl', ['kustomize', join(missingRoot, 'deploy/k8s/overlays/staging')], { encoding: 'utf8' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('.env.site-addresses');
+  });
+
   it('renders only the together namespace without any public route, secret, or migration in the workload bundle', () => {
     expect([...workloads, ...migration].every((item) => item.metadata.namespace === 'together')).toBe(true);
     expect(workloads.filter((item) => ['Namespace', 'ResourceQuota', 'LimitRange', 'Ingress', 'IngressRoute', 'Gateway', 'HTTPRoute', 'Certificate', 'Issuer', 'Secret', 'ExternalSecret', 'Job'].includes(item.kind))).toEqual([]);
@@ -154,15 +173,25 @@ describe('offline staging-1 preparation', () => {
     const result = envSchema.safeParse(environment);
     expect(result.success ? [] : result.error.issues).toEqual([]);
     expect(config).toMatchObject({
-      APP_ENV: 'staging', APP_BASE_DOMAIN: 'together.51-91-58-195.sslip.io',
-      APP_BASE_URL: 'https://together.51-91-58-195.sslip.io', NODE_BACKGROUND_TICKERS_ENABLED: 'false',
+      APP_ENV: 'staging', APP_BASE_DOMAIN: baseDomain,
+      APP_BASE_URL: `https://${baseDomain}`, NODE_BACKGROUND_TICKERS_ENABLED: 'false',
       TENANT_CREATION: 'closed', AUTH_TRUSTED_PROXY_HEADER: 'direct',
     });
     expect(config).not.toHaveProperty('APP_COMMIT_SHA');
   });
 
+  it('renders exactly the three operator address keys with the synthetic domain', () => {
+    const config = workloads.find((item) => item.kind === 'ConfigMap' && item.metadata.name.startsWith('together-site-config-'));
+    const addresses = Object.fromEntries(Object.entries(config?.data ?? {})
+      .filter(([key]) => key.startsWith('APP_BASE_') || key.startsWith('APP_CUSTOM_DOMAIN_')));
+    expect(addresses).toEqual({
+      APP_BASE_URL: `https://${baseDomain}`,
+      APP_BASE_DOMAIN: baseDomain,
+      APP_CUSTOM_DOMAIN_TARGET: baseDomain,
+    });
+  });
+
   it('does not mistake the exact base host for the seeded tenant or its generated link host', async () => {
-    const baseDomain = 'together.51-91-58-195.sslip.io';
     const acme: Tenant = { id: 'tenant-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
     const tenants: TenantRepository = {
       findById: async (id) => id === acme.id ? acme : null,
@@ -191,7 +220,7 @@ describe('staging image build boundary', () => {
     expect(workflow.permissions).toEqual({});
     expect(workflow.jobs.build.if).toBe("github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/staging' && vars.STAGING_IMAGE_BUILDS == 'true'");
     expect(workflow.jobs.build.permissions).toEqual({ contents: 'read', packages: 'write' });
-    expect(workflow.jobs.build.env).toEqual({ APP_IMAGE: 'ghcr.io/coderoadpl/togethercommunity-app-staging', APP_BASE_DOMAIN: 'together.51-91-58-195.sslip.io' });
+    expect(workflow.jobs.build.env).toEqual({ APP_IMAGE: 'ghcr.io/coderoadpl/togethercommunity-app-staging', APP_BASE_DOMAIN: '${{ vars.STAGING_APP_BASE_DOMAIN }}' });
     expect(buildScript).toContain('--build-arg "APP_COMMIT_SHA=$GITHUB_SHA"');
     expect(buildScript).toContain('--build-arg "APP_BASE_DOMAIN=$APP_BASE_DOMAIN"');
     expect(buildScript).toContain('docker pull "$image"');
@@ -203,11 +232,36 @@ describe('staging image build boundary', () => {
     }
   });
 
+  it('rejects an empty build domain before invoking Docker', () => {
+    const result = spawnSync('bash', ['-c', `docker() { printf 'unexpected-docker-call' >&2; return 99; }\n${buildScript}`], {
+      env: { ...process.env, APP_BASE_DOMAIN: '', GHCR_TOKEN: 'synthetic-test-token' }, encoding: 'utf8',
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('STAGING_APP_BASE_DOMAIN is required');
+    expect(result.stderr).not.toContain('unexpected-docker-call');
+  });
+
+  it.each([
+    ['whitespace-only', '   '],
+    ['trailing space', `${baseDomain} `],
+    ['embedded line feed', `staging.\nexample.test`],
+    ['scheme prefix', `https://${baseDomain}`],
+    ['trailing slash', `${baseDomain}/`],
+    ['uppercase label', 'Staging.example.test'],
+  ])('rejects a %s build domain before invoking Docker', (_scenario, domain) => {
+    const result = spawnSync('bash', ['-c', `docker() { printf 'unexpected-docker-call' >&2; return 99; }\n${buildScript}`], {
+      env: { ...process.env, APP_BASE_DOMAIN: domain, GHCR_TOKEN: 'synthetic-test-token' }, encoding: 'utf8',
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('STAGING_APP_BASE_DOMAIN must be a plain lowercase DNS name with at least two labels');
+    expect(result.stderr).not.toContain('unexpected-docker-call');
+  });
+
   it.each(['valid', 'wrong revision', 'wrong runtime sha', 'wrong build domain'])('checks %s by inspecting the digest-selected image', (scenario) => {
     const filter = /docker image inspect[^\n]+ '\n(?<filter>[\s\S]+?)\n\s*' >\/dev\/null/u.exec(buildScript)?.groups?.['filter'];
     expect(filter).toBeDefined();
     const sha = 'a'.repeat(40);
-    const domain = workflow.jobs.build.env['APP_BASE_DOMAIN'] ?? '';
+    const domain = baseDomain;
     const config = { Config: {
       Labels: { 'org.opencontainers.image.revision': scenario === 'wrong revision' ? 'b'.repeat(40) : sha },
       Env: [`APP_COMMIT_SHA=${scenario === 'wrong runtime sha' ? 'b'.repeat(40) : sha}`, `APP_BASE_DOMAIN=${scenario === 'wrong build domain' ? 'wrong.example' : domain}`],

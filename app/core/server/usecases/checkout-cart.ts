@@ -19,10 +19,10 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { validateSelectionCoupon } from './checkout-coupon.js';
-import { resolveCartPrices, resolveCheckoutReturnAddresses, selectionLineQuantity, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
+import { resolveCartPrices, resolveCheckoutReturnAddresses, selectionLineQuantity, withCheckoutShipping, type ShippingCouponDeps, type CheckoutSelection } from './checkout-selection.js';
 import { ensureProductsInStock } from './stock.js';
 
-interface CartSelectionDeps {
+interface CartSelectionDeps extends ShippingCouponDeps {
   products: Pick<ProductRepository, 'findById'>;
   prices: Pick<ProductPriceRepository, 'listActiveByProducts'>;
   tenants?: Pick<TenantRepository, 'findSettings'> | undefined;
@@ -34,6 +34,7 @@ interface CartSelectionDeps {
 const selectCartProducts = async (
   tenantId: string,
   lines: readonly CartLine[],
+  requestedCurrency: CheckoutCartInput['currency'],
   deps: CartSelectionDeps,
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const items: { product: Product; quantity: number }[] = [];
@@ -46,7 +47,13 @@ const selectCartProducts = async (
     items.push({ product, quantity: line.quantity });
   }
   const products = items.map((item) => item.product);
-  const prices = resolveCartPrices(lines, await deps.prices.listActiveByProducts(tenantId, products.map((product) => product.id)));
+  const prices = resolveCartPrices(
+    lines,
+    await deps.prices.listActiveByProducts(tenantId, products.map((product) => product.id)),
+    requestedCurrency,
+    new Map(products.map((product) => [product.id, product.title])),
+    new Map(products.map((product) => [product.id, product.currency])),
+  );
   if (!prices.ok) return prices;
   const settings = await deps.tenants?.findSettings(tenantId) ?? null;
   if (products.some((product) => resolveProductVat(product, settings) === null)) return err(validation('Configure a VAT rate for every cart product'));
@@ -62,7 +69,7 @@ const selectCartProducts = async (
 
 export const validateCartSelection = async (
   tenantId: string,
-  input: Pick<CheckoutCartInput, 'lines' | 'shipping' | 'returnUrl' | 'cancelUrl'>,
+  input: Pick<CheckoutCartInput, 'lines' | 'currency' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'couponCode' | 'email'>,
   deps: CartSelectionDeps,
   options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
@@ -70,10 +77,10 @@ export const validateCartSelection = async (
   if (!lines.success) return err(validation('Invalid cart', lines.error.flatten()));
   const returns = await resolveCheckoutReturnAddresses(tenantId, input, deps);
   if (!returns.ok) return returns;
-  const selection = await selectCartProducts(tenantId, lines.data, deps);
+  const selection = await selectCartProducts(tenantId, lines.data, input.currency, deps);
   if (!selection.ok) return selection;
   const withReturns = { ...selection.value, ...returns.value };
-  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode);
+  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode, input);
 };
 
 export const validateCartCoupon = async (

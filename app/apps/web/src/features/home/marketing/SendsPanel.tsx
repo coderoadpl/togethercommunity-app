@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import {
   Alert,
   Button,
@@ -22,42 +22,24 @@ import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/rea
 import {
   isRedactedAuthEmailKind,
   type EmailDeliveryStatus,
-  type EmailSendPersonContext,
   type EmailSendProjection,
   type EmailSendStatus,
   type TransactionalEmailTransport,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { EllipsisTableCell, ResponsiveTableContainer } from '../../../theme.js';
 import { EmailEventTimeline } from '../email/index.js';
+import { isSendStatus } from './marketing-search.js';
 import { deliveryStatusColor, deliveryStatusLabel, reasonLabel, sendKindLabel, sendStatusColor, sendStatusLabel, sendSubjectLabel, sourceKindLabel } from './EmailSendSummary.js';
 
 const PAGE_SIZES = [10, 25, 50, 100];
-
-const isSendStatus = (value: string): value is EmailSendStatus =>
-  ['queued', 'pending', 'sending', 'sent', 'failed', 'skipped'].includes(value);
-
-export const validateSendsSearch = (search: Record<string, unknown>): { runId?: string; contactId?: string; status?: EmailSendStatus } => {
-  const runId = search['runId'];
-  const contactId = search['contactId'];
-  const status = search['status'];
-  return {
-    ...(typeof runId === 'string' && runId.trim() ? { runId: runId.trim() } : {}),
-    ...(typeof contactId === 'string' && contactId.trim() ? { contactId: contactId.trim() } : {}),
-    ...(typeof status === 'string' && isSendStatus(status) ? { status } : {}),
-  };
-};
-
-export const validateSendDetailSearch = ({ contactId, memberId }: Record<string, unknown>): EmailSendPersonContext => ({
-  ...(contactId === undefined ? {} : { contactId: typeof contactId === 'string' ? contactId : '' }),
-  ...(memberId === undefined ? {} : { memberId: typeof memberId === 'string' ? memberId : '' }),
-});
 
 const isDeliveryStatus = (value: string): value is EmailDeliveryStatus =>
   value === 'delivered' || value === 'bounced' || value === 'complained';
@@ -113,7 +95,7 @@ export const SendsPanel = () => {
   const [cursor, setCursor] = useState<string | undefined>();
   const [previousCursors, setPreviousCursors] = useState<Array<string | undefined>>([]);
   const [exporting, setExporting] = useState(false);
-  const [showSendLogDetails, setShowSendLogDetails] = useState(false);
+  const [inspected, setInspected] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const debouncedSearch = useDebouncedValue(search);
   const debouncedSourceApp = useDebouncedValue(sourceApp);
@@ -162,14 +144,15 @@ export const SendsPanel = () => {
   const rows = sends.data?.sends ?? [];
 
   return (
-    <PanelPage title={t.marketing.sendsTitle} description={t.marketing.sendsDescription}>
+    <PanelPage width="studio" title={t.marketing.sendsTitle} description={t.marketing.sendsDescription}>
       {campaigns.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(campaigns.error, t), retry: { label: t.common.retry, onRetry: () => void campaigns.refetch() } }} /> : null}
-      <ListSection
+      <PanelListSection
+        status={sends.isPending ? { kind: 'loading', label: t.marketing.sendsLoading } : sends.isError ? { kind: 'error', message: localizePanelError(sends.error, t), retry: { label: t.common.retry, onRetry: () => void sends.refetch() } } : undefined}
         data-testid="email-sends-list"
         isEmpty={sends.isSuccess && rows.length === 0 && !filtered && cursor === undefined}
-        empty={<StatusView state={{ kind: 'empty', title: t.marketing.sendsEmpty }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.sendsEmpty }} />}
         noMatches={sends.isSuccess && rows.length === 0
-          ? <StatusView state={{ kind: 'empty', title: t.marketing.sendsNoMatches }} />
+          ? <StatusView surface={false} state={{ kind: 'empty', title: t.marketing.sendsNoMatches }} />
           : undefined}
         toolbar={{
           search: (
@@ -185,7 +168,7 @@ export const SendsPanel = () => {
             />
           ),
           filters: (
-            <Stack direction={{ xs: 'column', md: 'row' }} useFlexGap spacing="0.5rem">
+            <Stack direction={{ xs: 'column', md: 'row' }} useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
               <FormControl size="small" sx={{ minWidth: '8.5rem' }}>
                 <InputLabel id="send-kind-label">{t.marketing.kind}</InputLabel>
                 <Select
@@ -336,9 +319,6 @@ export const SendsPanel = () => {
           ),
           actions: (
             <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
-              <Button variant="outlined" onClick={() => setShowSendLogDetails((visible) => !visible)}>
-                {showSendLogDetails ? t.marketing.hideSendLogDetails : t.marketing.showSendLogDetails}
-              </Button>
               <Button variant="outlined" disabled={exporting} onClick={() => void download()}>
                 {exporting ? t.marketing.exporting : t.marketing.exportCsv}
               </Button>
@@ -383,79 +363,43 @@ export const SendsPanel = () => {
           </Stack>
         )}
       >
-        {sends.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.marketing.sendsLoading }} />
-        ) : sends.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(sends.error, t), retry: { label: t.common.retry, onRetry: () => void sends.refetch() } }} />
-        ) : (
-          <ResponsiveTableContainer>
-            <Table size="small" aria-label={t.marketing.sendsTitle}>
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t.marketing.recipient}</TableCell>
-                  <TableCell>{t.marketing.messageKind}</TableCell>
-                  <TableCell>{t.marketing.subject}</TableCell>
-                  <TableCell>{t.marketing.deliveryStatusLabel}</TableCell>
-                  <TableCell>{t.marketing.campaignLabel}</TableCell>
-                  <TableCell>{t.marketing.sentTime}</TableCell>
-                  {showSendLogDetails ? (
-                    <>
-                      <TableCell>{t.marketing.kind}</TableCell>
-                      <TableCell>{t.marketing.statusLabel}</TableCell>
-                      <TableCell>{t.marketing.transportLabel}</TableCell>
-                      <TableCell>{t.marketing.sourceApp}</TableCell>
-                    </>
-                  ) : null}
-                  <TableCell />
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {rows.map((send) => (
-                  <TableRow key={`${send.kind}:${send.id}`} data-testid="email-send-row">
-                    <TableCell><SendRecipient send={send} /></TableCell>
-                    <TableCell><Chip size="small" variant="outlined" label={sourceKindLabel(send.sourceKind, t)} /></TableCell>
-                    <EllipsisTableCell title={sendSubjectLabel(send, t)}>{sendSubjectLabel(send, t)}</EllipsisTableCell>
-                    <TableCell><Chip size="small" variant="outlined" color={deliveryStatusColor(send.deliveryStatus)} label={deliveryStatusLabel(send.deliveryStatus, t)} /></TableCell>
-                    <TableCell><SendCampaign send={send} /></TableCell>
+        <ResponsiveTableContainer className="ResponsiveTable-root">
+          <Table size="small" aria-label={t.marketing.sendsTitle}>
+            <TableHead>
+              <TableRow>
+                <TableCell>{t.marketing.subject} / {t.marketing.recipient}</TableCell>
+                <TableCell>{t.marketing.kind}</TableCell>
+                <TableCell>{t.marketing.statusLabel}</TableCell>
+                <TableCell>{t.marketing.sentTime}</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.map((send) => (
+                <Fragment key={`${send.kind}:${send.id}`}>
+                  <TableRow data-testid="email-send-row">
+                    <EllipsisTableCell title={sendSubjectLabel(send, t)}><Stack spacing="0.25rem"><Typography component="span" noWrap>{sendSubjectLabel(send, t)}</Typography><SendRecipient send={send} /></Stack></EllipsisTableCell>
+                    <TableCell><Chip size="small" variant="outlined" label={sendKindLabel(send.kind, t)} /></TableCell>
+                    <TableCell><Stack spacing="0.25rem"><Chip size="small" color={sendStatusColor(send.status)} label={sendStatusLabel(send.status, t)} /><Chip size="small" variant="outlined" color={deliveryStatusColor(send.deliveryStatus)} label={deliveryStatusLabel(send.deliveryStatus, t)} /></Stack></TableCell>
                     <TableCell>{send.sentAt === null ? t.marketing.notSent : formatDateTime(send.sentAt, language)}</TableCell>
-                    {showSendLogDetails ? (
-                      <>
-                        <TableCell><Chip size="small" variant="outlined" label={sendKindLabel(send.kind, t)} /></TableCell>
-                        <TableCell>
-                          <Stack useFlexGap spacing="0.25rem">
-                            <Chip size="small" color={sendStatusColor(send.status)} label={sendStatusLabel(send.status, t)} />
-                            {send.failureCode === null ? null : (
-                              <Typography variant="caption" color="error.main">
-                                {send.failureCode}: {send.failureMessage}
-                              </Typography>
-                            )}
-                          </Stack>
-                        </TableCell>
-                        <TableCell>
-                          <Stack direction="row" useFlexGap spacing="0.25rem" sx={{ flexWrap: 'wrap' }}>
-                            <Chip size="small" variant="outlined" label={transportLabel(send.transport, t)} />
-                            {send.transport === 'smtp' ? <Chip size="small" color="warning" label={t.marketing.limitedTracking} /> : null}
-                          </Stack>
-                        </TableCell>
-                        <TableCell>{send.sourceApp ?? '—'}</TableCell>
-                      </>
-                    ) : null}
-                    <TableCell align="right">
-                      <Button
-                        component={Link}
-                        size="small"
-                        to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}
-                      >
-                        {t.marketing.sendDetails}
-                      </Button>
-                    </TableCell>
+                    <TableCell><Button size="small" aria-expanded={inspected === `${send.kind}:${send.id}`} onClick={() => setInspected(inspected === `${send.kind}:${send.id}` ? null : `${send.kind}:${send.id}`)}>{t.marketing.sendDetails}</Button></TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </ResponsiveTableContainer>
-        )}
-      </ListSection>
+                  {inspected === `${send.kind}:${send.id}` ? <TableRow><TableCell colSpan={5}><Stack spacing="0.75rem" data-testid="email-send-inspector">
+                    <Typography variant="h3">{sendSubjectLabel(send, t)}</Typography>
+                    <Typography>{t.marketing.messageKind}: {sourceKindLabel(send.sourceKind, t)}</Typography>
+                    <Typography component="div">{t.marketing.campaignLabel}: <SendCampaign send={send} /></Typography>
+                    <Typography>{t.marketing.transportLabel}: {transportLabel(send.transport, t)}</Typography>
+                    <Typography>{t.marketing.sourceApp}: {send.sourceApp ?? '—'}</Typography>
+                    {send.transport === 'smtp' ? <Alert severity="info">{t.marketing.limitedTracking}</Alert> : null}
+                    {send.failureCode === null ? null : <Alert severity="error">{send.failureCode}: {send.failureMessage}</Alert>}
+                    <Button component={Link} to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}>{t.marketing.sendDetails} →</Button>
+                  </Stack></TableCell></TableRow> : null}
+                </Fragment>
+              ))}
+            </TableBody>
+          </Table>
+        </ResponsiveTableContainer>
+      </PanelListSection>
       {exportError === null ? null : <Alert severity="error">{exportError}</Alert>}
     </PanelPage>
   );

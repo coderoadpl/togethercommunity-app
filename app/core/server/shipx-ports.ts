@@ -2,6 +2,7 @@ import type {
   AppError,
   FulfilmentStatus,
   Result,
+  ShipxConfigSource,
   ShipxEnvironment,
   ShipxLabel,
   ShipxOperationOutcome,
@@ -10,6 +11,8 @@ import type {
   ShipxShipmentEventType,
   ShipxShipmentRequest,
   ShipxWorkspaceSettings,
+  TenantSecret,
+  TenantSecretKey,
 } from '#core/domain/index.js';
 
 export interface ShipxCredentials {
@@ -59,6 +62,7 @@ export interface ShipxShipmentPatch {
   shipxShipmentId?: string;
   status?: string;
   trackingNumber?: string | null;
+  trackingObservedAt?: string;
   createAttemptedAt?: string;
   boughtAt?: string | null;
   updatedAt: string;
@@ -118,14 +122,32 @@ export interface ShipxShipmentRepository {
     patch: ShipxShipmentPatch,
     actorUserId: string | null,
   ): Promise<ShipxShipmentRecord | null>;
+  refreshTracked(
+    tenantId: string,
+    orderId: string,
+    leaseExpiredBefore: string,
+    readBefore: ShipxShipmentVersion,
+    patch: ShipxShipmentPatch,
+    actorUserId: string | null,
+  ): Promise<ShipxShipmentRecord | null>;
   markLabelFetched(tenantId: string, orderId: string, audit: ShipxShipmentAudit): Promise<void>;
   discardUnconfirmed(tenantId: string, orderId: string, leaseExpiredBefore: string, audit: ShipxShipmentAudit): Promise<boolean>;
   listEvents(tenantId: string, orderId: string): Promise<ShipxShipmentEvent[]>;
 }
 
+export interface ShipxSettingsWriteScope {
+  source: ShipxConfigSource;
+  shipxSettings: Pick<ShipxSettingsRepository, 'saveSettings' | 'legacyEnvironment'>;
+  tenantSecrets: {
+    upsertMany(tenantId: string, secrets: readonly TenantSecret[]): Promise<TenantSecret[]>;
+    delete(tenantId: string, key: TenantSecretKey): Promise<boolean>;
+  };
+}
+
 export interface ShipxSettingsRepository {
   findSettings(tenantId: string): Promise<ShipxWorkspaceSettings>;
   saveSettings(tenantId: string, patch: Partial<ShipxWorkspaceSettings>): Promise<void>;
+  withWorkspaceLock<T>(tenantId: string, operation: (scope: ShipxSettingsWriteScope) => Promise<T>): Promise<T>;
   /**
    * The environment the previous release stored on the workspace. Its single
    * connection (the legacy credential rows) keeps serving the slot of this name

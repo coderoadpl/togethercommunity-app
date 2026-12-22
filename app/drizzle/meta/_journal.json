@@ -1380,6 +1380,55 @@
       "when": 1797120000000,
       "tag": "0196_dns_domain_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 197,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0197_ksef_invoice_series",
+      "breakpoints": true
+    },
+    {
+      "idx": 198,
+      "version": "7",
+      "when": 1797400000000,
+      "tag": "0198_organization_furgonetka",
+      "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1797851210437,
+      "tag": "0199_shipment_tracking_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 200,
+      "version": "7",
+      "when": 1797851210438,
+      "tag": "0200_shipment_tracking_event_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 201,
+      "version": "7",
+      "when": 1797937610438,
+      "tag": "0201_organization_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1797937610439,
+      "tag": "0202_marketing_outbox_uncertain_resolution",
+      "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "7",
+      "when": 1797937610440,
+      "tag": "0203_product_variant_position",
+      "breakpoints": true
     }
   ]
 }

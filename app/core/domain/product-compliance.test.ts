@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { productComplianceSchema, productVariants, shownResponsiblePerson, publicProductVariantSchema, storedProductCompliance, variantGroupSchema, variantLabelSchema } from './product-compliance.js';
+import { productComplianceSchema, productVariants, shownResponsiblePerson, publicProductVariantSchema, storedProductCompliance, variantGroupSchema, variantLabelSchema, variantPositionSchema, VARIANT_POSITION_MAX } from './product-compliance.js';
 
 const compliance = {
   manufacturerName: 'Example Workshop',
@@ -124,13 +124,18 @@ describe('variant fields', () => {
     expect(variantLabelSchema.parse('Black · ASA')).toBe('Black · ASA');
     expect(variantLabelSchema.safeParse('').success).toBe(false);
     expect(variantLabelSchema.safeParse('x'.repeat(61)).success).toBe(false);
+    expect(variantPositionSchema.parse(0)).toBe(0);
+    expect(variantPositionSchema.parse(VARIANT_POSITION_MAX)).toBe(VARIANT_POSITION_MAX);
+    expect(variantPositionSchema.safeParse(-1).success).toBe(false);
+    expect(variantPositionSchema.safeParse(VARIANT_POSITION_MAX + 1).success).toBe(false);
+    expect(variantPositionSchema.safeParse(1.5).success).toBe(false);
   });
 });
 
 describe('product variants', () => {
   const untracked = () => ({ soldOut: false, available: null });
-  const product = (id: string, change: Partial<{ published: boolean; variantGroup: string | null; variantLabel: string | null }> = {}) => ({
-    id, slug: `stand-${id}`, title: `Stand ${id}`, published: true, variantGroup: 'stand', variantLabel: `Label ${id}`, ...change,
+  const product = (id: string, change: Partial<{ published: boolean; variantGroup: string | null; variantLabel: string | null; variantPosition: number | null | undefined }> = {}) => ({
+    id, slug: `stand-${id}`, title: `Stand ${id}`, published: true, variantGroup: 'stand', variantLabel: `Label ${id}`, variantPosition: null, ...change,
   });
 
   it('lists the published siblings of a group including the product itself', () => {
@@ -138,6 +143,24 @@ describe('product variants', () => {
     expect(productVariants(product('black'), candidates, untracked)).toEqual([
       { productId: 'black', slug: 'stand-black', label: 'Label black', soldOut: false, available: null },
       { productId: 'white', slug: 'stand-white', label: 'Label white', soldOut: false, available: null },
+    ]);
+  });
+
+  it('orders positioned siblings first and keeps candidate order for ties and nulls', () => {
+    const candidates = [product('first'), product('third', { variantPosition: 2 }), product('second', { variantPosition: 1 }), product('tie', { variantPosition: 1 }), product('last')];
+    expect(productVariants(product('first'), candidates, untracked).map(({ productId }) => productId)).toEqual(['second', 'tie', 'third', 'first', 'last']);
+  });
+
+  it('keeps candidate order for mixed unset positions', () => {
+    const candidates = [product('undefined', { variantPosition: undefined }), product('null'), product('positioned', { variantPosition: 0 })];
+    expect(productVariants(product('undefined'), candidates, untracked).map(({ productId }) => productId)).toEqual(['positioned', 'undefined', 'null']);
+  });
+
+  it('keeps a sold-out sibling in its configured position', () => {
+    const candidates = [product('first', { variantPosition: 1 }), product('sold-out', { variantPosition: 0 }), product('last')];
+    const stock = new Map([['sold-out', { soldOut: true, available: 0 }]]);
+    expect(productVariants(product('first'), candidates, (id) => stock.get(id) ?? untracked()).map(({ productId, soldOut }) => ({ productId, soldOut }))).toEqual([
+      { productId: 'sold-out', soldOut: true }, { productId: 'first', soldOut: false }, { productId: 'last', soldOut: false },
     ]);
   });
 

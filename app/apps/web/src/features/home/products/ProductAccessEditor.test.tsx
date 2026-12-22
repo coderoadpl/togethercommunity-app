@@ -109,6 +109,15 @@ const setup = (productFixture: Product = product): { bodies: unknown[] } => {
 };
 
 describe('ProductAccessEditor', () => {
+  it('leaves save controls and feedback to the controlled editor parent', async () => {
+    setup();
+    renderWithProviders(<ProductAccessEditor product={product} items={[]} onItemsChange={() => undefined} />);
+    await screen.findByRole('combobox', { name: en.access.courseLabel });
+    expect(screen.queryByRole('button', { name: en.access.save })).not.toBeInTheDocument();
+    expect(screen.queryByText(en.access.saved)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('hides an archived course from the access picker and offers it again after restoration', async () => {
     setup();
     let archived = false;

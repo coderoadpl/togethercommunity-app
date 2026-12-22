@@ -8,7 +8,7 @@ export const orderFulfilmentEvents = pgTable('order_fulfilment_events', {
   tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
   orderId: text('order_id').notNull(),
   type: text('type', { enum: ['shipped'] }).notNull(),
-  payload: jsonb('payload').$type<Pick<OrderShipment, 'carrier' | 'trackingNumber'>>().notNull(),
+  payload: jsonb('payload').$type<Pick<OrderShipment, 'carrier' | 'trackingNumber'> & { trackingEventId?: string; emailQueued?: boolean }>().notNull(),
   actorUserId: text('actor_user_id').notNull(),
   occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => [

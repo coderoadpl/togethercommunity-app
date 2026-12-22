@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -158,6 +159,7 @@ const deps = (overrides: Partial<DeepHealthDeps> = {}): DeepHealthDeps => ({
   lessons: {
     list: async () => [lesson],
     listPreviews: async () => [{ id: lesson.id, name: lesson.name, courseId: course.id }],
+    listOutlines: async () => [lesson],
     findById: async () => lesson,
     findByIds: async () => [lesson],
     create: async () => undefined,
@@ -222,13 +224,13 @@ const deps = (overrides: Partial<DeepHealthDeps> = {}): DeepHealthDeps => ({
     baseDomain: 'together.example',
     singleTenantMode: false,
   },
-  emailTransports: {
+  emailTransports: orderedEmailTransports({
     resolve: async () => ({
       send: async () => ok({ messageId: 'message-1' }),
       healthcheck: async () => ok({ healthy: true }),
       test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
     }),
-  },
+  }),
   clock: { nowIso: () => NOW },
   production: true,
   schedulerRuns: { listPage: async () => ({ runs: [schedulerRun], nextCursor: null }) },
@@ -242,6 +244,15 @@ const checkNamed = (report: Awaited<ReturnType<typeof checkDeepHealth>>, name: s
 };
 
 describe('checkDeepHealth', () => {
+  it('reports blocked inherited email as a warning without failing deep health', async () => {
+    const configured = deps();
+    configured.emailTransports.resolveFirst = async () => ({ outcome: 'blocked' });
+    const report = await checkDeepHealth(configured);
+    expect(report.ok).toBe(true);
+    expect(checkNamed(report, 'email-transport').ok).toBe(true);
+    expect(report.warnings).toContain('email-transport');
+  });
+
   it('reports every probe green for a fully configured tenant', async () => {
     const report = await checkDeepHealth(deps());
 
@@ -433,7 +444,7 @@ describe('checkDeepHealth', () => {
   it('counts an unconfigured subject as checked by nobody without failing', async () => {
     const report = await checkDeepHealth(deps({
       secretResolver: { resolve: async (_tenantId, key) => err(notFound(`No secret "${key}"`)) },
-      emailTransports: { resolve: async () => null },
+      emailTransports: orderedEmailTransports({ resolve: async () => null }),
       tenantSecrets: {
         listByTenant: async () => [],
         findByKey: async () => null,

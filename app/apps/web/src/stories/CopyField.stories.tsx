@@ -21,7 +21,7 @@ type Story = StoryObj<typeof meta>;
 
 export const ReadOnly: Story = {
   args: {
-    value: 'https://acme.togethercommunity.app/checkout/javascript-basics',
+    value: 'https://acme.example.com/checkout/javascript-basics',
     label: 'Checkout URL',
   },
 };

@@ -145,6 +145,6 @@ describe('shop manifest documentation', () => {
     const document = await readFile(new URL(`../../../../docs/${name}`, import.meta.url), 'utf8');
     const jsonExamples = document.split('\n').filter((line) => line.includes('--json') && line.includes('run cli'));
     expect(jsonExamples.length).toBeGreaterThan(0);
-    for (const line of jsonExamples) expect(line).toMatch(/^pnpm --silent run cli /u);
+    for (const line of jsonExamples) expect(line.trimStart()).toMatch(/^pnpm --silent run cli /u);
   });
 });

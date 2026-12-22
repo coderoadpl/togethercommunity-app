@@ -101,7 +101,7 @@ const waitForFixtureCall = async (page: Page, expected: string): Promise<void> =
 
 const scrollSettingsSectionIntoView = async (page: Page, testId: string): Promise<void> => {
   const section = page.getByTestId(testId);
-  const appBar = page.locator('header').filter({ has: page.getByTestId('panel-member-view-link') });
+  const appBar = page.locator('header').filter({ has: page.getByTestId('command-palette-trigger') });
   await section.waitFor(visible);
   await appBar.waitFor(visible);
   await section.evaluate((element) => element.scrollIntoView({ block: 'start' }));
@@ -224,7 +224,18 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'checkout',
     auth: 'public',
     path: '/checkout/product-studio-course-101',
-    ready: (page) => page.getByText('Together 101 Course').first().waitFor(visible),
+    ready: async (page) => {
+      await page.getByTestId('checkout-pay-cta').waitFor(visible);
+      if ((page.viewportSize()?.width ?? 0) < 896) {
+        const toggle = page.getByTestId('checkout-summary-toggle');
+        await toggle.waitFor(visible);
+        await page.getByTestId('checkout-mobile-summary-total').waitFor(visible);
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
+      const summary = page.getByTestId('checkout-summary');
+      await summary.getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor(visible);
+      await summary.getByTestId('checkout-summary-total').waitFor(visible);
+    },
   },
   {
     name: 'marketing-preferences',
@@ -593,33 +604,23 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      if (desktop) {
-        await page.getByTestId('studio-checklist-panel').waitFor(visible);
-        await page.getByTestId('onboarding-checklist').waitFor(visible);
-      } else {
-        await page.getByTestId('studio-checklist-launcher').waitFor(visible);
-      }
+      await page.getByTestId('tenant-setup-checklist').waitFor(visible);
+      await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
-      await page.getByTestId('dashboard-aside').waitFor(visible);
+      await page.getByTestId('dashboard-getting-started').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
         const tiles = page.getByTestId('dashboard-tiles');
         const firstRowCount = await tiles.evaluate((grid) => {
           const firstTop = grid.firstElementChild?.getBoundingClientRect().top;
           return [...grid.children].filter((tile) => tile.getBoundingClientRect().top === firstTop).length;
         });
-        const grid = await tiles.boundingBox();
-        const recent = await page.getByTestId('dashboard-recent-members').boundingBox();
         assert(firstRowCount === 4, `Dashboard must have four tiles in the first row, found ${firstRowCount}`);
-        assert(grid !== null && recent !== null && grid.x === recent.x && grid.width === recent.width,
-          'Dashboard recent members must match the tiles grid width and alignment');
-        const gap = recent.y - (grid.y + grid.height);
-        assert(gap >= 0 && gap <= 48, `Dashboard recent members must start within 48px below the tiles grid, found ${gap}px`);
       }
-      const manage = page.getByTestId('dashboard-member-row').first().getByRole('button', { name: en.members.manage });
-      await manage.waitFor(visible);
-      const hit = await manage.evaluate((element) => {
+      const memberLink = page.getByTestId('dashboard-member-row').first();
+      await memberLink.waitFor(visible);
+      const hit = await memberLink.evaluate((element) => {
         const scrollY = window.scrollY;
         let rect = element.getBoundingClientRect();
         if (rect.top + rect.height / 2 >= window.innerHeight) {
@@ -630,7 +631,7 @@ export const SCREENS: readonly ScreenSpec[] = [
         if (window.scrollY !== scrollY) window.scrollTo({ top: scrollY, behavior: 'instant' });
         return { clear: top !== null && (element === top || element.contains(top)), topTestId: top instanceof HTMLElement ? top.dataset['testid'] ?? null : null, topTag: top?.tagName ?? null };
       });
-      assert(hit.clear, `Dashboard member manage action must not be covered: ${JSON.stringify(hit)}`);
+      assert(hit.clear, `Dashboard member row link must not be covered: ${JSON.stringify(hit)}`);
     },
   },
   {
@@ -663,7 +664,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     fixtureName: 'panel-settings-security',
     ready: async (page) => {
       await waitForFixtureCall(page, 'listTenantTeam:[]');
-      await page.getByRole('button', { name: en.common.add, exact: true }).waitFor(visible);
+      await page.getByRole('button', { name: en.tenantTeam.invite, exact: true }).waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'team-settings');
     },
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),
@@ -872,7 +873,19 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'panel-integrations-email',
     auth: 'creator',
     path: '/panel/integrations#email',
-    ready: (page) => page.getByTestId('marketing-readiness').waitFor(visible),
+    ready: (page) => page.getByRole('tab', { name: en.marketing.transactionalHeading }).waitFor(visible),
+  },
+  {
+    name: 'panel-courses',
+    auth: 'creator',
+    path: '/panel/courses',
+    ready: (page) => page.getByTestId('course-row').first().waitFor(visible),
+  },
+  {
+    name: 'panel-members',
+    auth: 'creator',
+    path: '/panel/members',
+    ready: (page) => page.getByTestId('member-row').first().waitFor(visible),
   },
   {
     name: 'panel-course',
@@ -893,9 +906,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: async (page) => {
       await page.getByTestId('member-purchase-row').first().waitFor(visible);
       await page.getByTestId('member-subscription-row').first().waitFor(visible);
-      await page.getByTestId('member-timeline-row').first().waitFor(visible);
       await page.getByTestId('grant-row').first().waitFor(visible);
-      await page.getByTestId('learning-summary-row').first().waitFor(visible);
     },
   },
   {

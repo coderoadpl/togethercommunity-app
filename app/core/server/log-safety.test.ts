@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { safeErrorMessage, safeLogMessage, safeProviderLogMessage, serializeErrorChain } from './log-safety.js';
+import { safeErrorMessage, safeLogMessage, safeProviderLogMessage, serializeErrorChain, webhookLogIdentifier } from './log-safety.js';
+
+describe('webhookLogIdentifier', () => {
+  it('keeps ordinary identifiers byte-identical and replaces multiline or control-bearing values with one constant', () => {
+    expect(webhookLogIdentifier('evt_Ordinary123')).toBe('evt_Ordinary123');
+    expect(webhookLogIdentifier('charge.refunded', 'type')).toBe('charge.refunded');
+    for (const id of ['evt_line\nbreak', 'evt_control\u001b']) {
+      const marker = `[stripe-webhook] event=${webhookLogIdentifier(id)}`;
+      expect(marker).toBe('[stripe-webhook] event=invalid');
+      expect(marker.split('\n')).toHaveLength(1);
+    }
+  });
+});
 
 describe('safeErrorMessage', () => {
   it('keeps the Drizzle SQL text while removing query parameters', () => {

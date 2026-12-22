@@ -15,6 +15,44 @@ API key` for it, because those routes look keys up only in `tenant_api_keys`,
 and no session route accepts it. The shop routes look keys up only in
 `shop_management_keys`, so a legacy key never reaches them.
 
+## Delivery destinations
+
+Shop settings reads and writes preserve optional `shippingRates[].shipsTo`.
+Only a manual address option (`other` with `none`) may set `"all"` or an
+explicit supported-country list; omission means Poland only and integrated
+carriers stay Poland only. A full-list write replaces the list, so omitting the
+field deliberately returns that rate to Poland only. The existing five-rate
+maximum remains enforced by the settings schema.
+
+## Coupon-gated delivery settings
+
+Shop settings reads return optional `shippingRates[].unlockedByCouponIds`.
+Settings writes, direct or proposed, accept 1–20 unique nonempty coupon ids per
+rate and check that every id belongs to the key's workspace. Owned archived ids
+may remain configured but cannot unlock delivery. A read/write round trip keeps
+the gate; a full-list write omitting the field deliberately removes it, while
+omitting `shippingRates` entirely leaves the list unchanged. Settings scopes and
+proposal approval rules are unchanged; introducing a new unlocking coupon id
+also needs `coupon:catalog:read`. Use the existing coupon read routes to
+obtain ids; only an eligible validated code, never possession of an id, unlocks
+an option for a buyer.
+
+Anonymous offer/payment-config responses omit gated rates. The public coupon
+check returns `unlockedShippingRates` only for valid codes, in public rate shape;
+the checkout must send and apply that same code. Codes always provide a positive
+discount: fixed amount at least one minor unit, or integer percentage at least
+1% (a 1% code needs at least 50 minor units of products). Stripe test mode rejects
+coupons and gated rates; the development simulated route supports applied
+coupons, while coupon-less simulation cannot unlock delivery. Existing free-order
+delivery restrictions remain unchanged.
+
+**Known limits:** The preceding release strips the new key on read and exposes
+the rate publicly, and a full shipping-settings write erases its gate. Use a
+coordinated window and disable gated rates before rollback. If attribution fails
+at payment time, a paid order still keeps its actual discount and snapshotted
+delivery without claiming a coupon redemption; see [the full fallback and
+rollback behavior](shop.md#coupon-unlocked-delivery).
+
 ## Status
 
 | Surface | Status |
@@ -300,8 +338,16 @@ an approval the id of the applied resource, which the key can already read with
 its read scope; it never carries the effect, a before value or the deciding
 account. Whether a proposal is accepted or refused depends on
 live state, so a propose-mode key always holds the read scope of the family it
-proposes in and learns nothing from a refused or accepted proposal that it
-could not read with that read scope, except for product access lists: a
+proposes in. A settings write or proposal that introduces an unlocking coupon id
+not already stored on the delivery option with the same id also requires
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. The key otherwise learns
+nothing from a refused or accepted proposal that it could not read with that
+read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the
 workspace and whether a module or lesson belongs to the course it named
 ([What the key learns](change-proposals.md#product-access)); and except for
@@ -1191,7 +1237,10 @@ row. Revoking the key does not take back what it has read.
 A coupon in an answer carries only `id`, `code`, `kind` (`percent` or
 `amount`), `value` (the percent, or the amount in minor units), `currency` (or
 `null`), `scope` (`{ "kind": "all" }` or `{ "kind": "products", "productIds":
-[...] }`), `appliesTo`, `recurringDuration`, `startsAt` and `endsAt` (or
+[...] }`, either with `mode`, `whole_order` or `per_unit`, only when the stored
+fixed-amount coupon declares one; without it the coupon discounts the whole
+order, see [Payments](payments.md#direct-sales-link-checkout)), `appliesTo`,
+`recurringDuration`, `startsAt` and `endsAt` (or
 `null`), `maxRedemptions` and `maxRedemptionsPerMember` (or `null`), `status`
 (`active` or `archived`) and `createdAt`. No answer has a field for a partner
 label, a payment provider id, a redemption or a count, and none about members
@@ -1219,7 +1268,7 @@ id only when it is plain, as the course reads do. A key without the scope gets
 `403` on both reads.
 
 The create route takes the input of a `coupon.create` proposal: the code, the
-discount, the products, the purchase kinds, the subscription rule, the window
+discount and, for a fixed amount, its optional mode, the products, the purchase kinds, the subscription rule, the window
 and the limits, each within the bounds listed under
 [Coupons](change-proposals.md#coupons), which also lists its refusals, what an
 approval writes and what the owner reads. A direct-mode key gets `403` at the
@@ -2025,7 +2074,7 @@ storing their KSeF credentials.
 - **ShipX** keeps two connections: `production` serves live orders and
   `sandbox` serves test-mode orders. `configure` changes only the parts it is
   given: the shared optional `sender` (or `null` to remove it, so InPost uses
-  the organization data), the shared `lockerSendingMethod` and
+  the InPost account's own data), the shared `lockerSendingMethod` and
   `courierSendingMethod`, and per connection `production` or `sandbox` with
   `organizationId`, `token` or `"clearCredentials": true` (not together with
   new credentials). A connection left out keeps its credentials; the earlier
@@ -2040,12 +2089,18 @@ storing their KSeF credentials.
   `shipx.sandbox.organizationId`, `shipx.sandbox.token`); they are not on the
   generic allow-list above, and the route writes no other secret. Its body
   may change the sender and the sending methods together with credentials, so
-  it stays refused to a propose-mode key.
+  it stays refused to a propose-mode key. While the workspace inherits
+  `shipping_carrier` from its organization, saving or clearing credentials or
+  the sender returns `409 conflict` (`config_inherited`), while changing only
+  the sending methods still works (see
+  [Organization connection](shop.md#organization-connection)).
 - **Sender** `POST /api/m2m/shop/integrations/shipx/sender` takes only
   `{ "sender": { … } }` or `{ "sender": null }` and changes nothing else; its
   input is stricter than the configuration body (single-line values, the phone
   stored as nine digits). A direct-mode key saves the sender live with it, under
-  the same grant as `configure`, and gets `{ "sender": … }` as `data`; a propose-mode key
+  the same grant as `configure`, and gets `{ "sender": … }` as `data` (or
+  `409 conflict` with `config_inherited` while the workspace inherits
+  `shipping_carrier`); a propose-mode key
   gets a proposal receipt. `GET` on the same path answers a propose-mode key the
   sender and a configured flag per connection
   ([Integration data](change-proposals.md#integration-data)). A direct-mode key

@@ -276,6 +276,11 @@ describe('authorizeOrganization', () => {
     for (const capability of writes) {
       expect(authorizeOrganization(octx('admin'), 'org-1', capability)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     }
+    expect(authorizeOrganization(
+      { ...octx('owner'), identity: { ...octx('owner').identity, emailVerified: false } },
+      'org-1',
+      'organization:config-source:write',
+    )).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
 
   it('lets an owner use every organization capability and no workspace capability', () => {

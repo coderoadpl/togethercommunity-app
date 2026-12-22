@@ -99,6 +99,33 @@ const written = (() => {
 })();
 
 describe('stored shipping-rate rollback compatibility', () => {
+  it('drops international rate destinations on old reads and settings writes but honors saved snapshot countries', () => {
+    const stored = shippingRateSchema.parse({ id: 'foreign', label: 'Foreign delivery', amountCents: 1500, carrier: 'other', pickupPoint: 'none', active: true, shipsTo: ['GB'] });
+    const precedingRate = shippingRateSchema.innerType().omit({ shipsTo: true });
+    const read = precedingRate.parse(stored);
+    expect(read).not.toHaveProperty('shipsTo');
+    const write = updateTenantSettingsInputSchema.parse({ shippingRates: [read] });
+    expect(write.shippingRates?.[0]).not.toHaveProperty('shipsTo');
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [read], { rateId: read.id }, 1000)).toMatchObject({ ok: true, value: { allowedCountries: ['PL'] } });
+    const snapshot = previousRelease.checkoutShippingSnapshotSchema.parse({ ...selection, carrier: 'other', pickupPoint: null, allowedCountries: ['GB'] });
+    expect(snapshot.allowedCountries).toEqual(['GB']);
+    expect(orderShippingFrom(snapshot, { ...SIMULATED_SHIPPING_DETAILS, phone: '+44 7700 900000', address: { ...SIMULATED_SHIPPING_DETAILS.address, country: 'GB', postalCode: 'SW1A 1AA' } }))
+      .toMatchObject({ ok: true, value: { phone: '+44 7700 900000', address: { country: 'GB', postalCode: 'SW1A 1AA' } } });
+  });
+
+  it('documents that the preceding release drops coupon gates on read and erases them on a full settings write', () => {
+    const stored = shippingRateSchema.parse({
+      id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true,
+      unlockedByCouponIds: ['coupon-a'],
+    });
+    const precedingRate = shippingRateSchema.innerType().omit({ unlockedByCouponIds: true });
+    const read = precedingRate.parse(stored);
+    expect(read).not.toHaveProperty('unlockedByCouponIds');
+    expect(publicShippingRates([read]).map((rate) => rate.id)).toEqual(['invited']);
+    const settingsWrite = updateTenantSettingsInputSchema.parse({ shippingRates: [read] });
+    expect(settingsWrite.shippingRates?.[0]).not.toHaveProperty('unlockedByCouponIds');
+  });
+
   it('lets the previous release read a rate and strip the free-delivery threshold', () => {
     const fields = {
       id: 'courier', label: 'Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none',

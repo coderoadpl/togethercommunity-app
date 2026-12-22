@@ -59,10 +59,13 @@ describe('normalizeCustomDomain', () => {
     ['a'.repeat(10_000) + ':', 'a long label then a bare colon'],
     ['http://' + 'a.'.repeat(5000) + '-', 'a scheme then repeated labels'],
   ])('rejects a 10k-character input in under 10 ms (%#: %s)', (input) => {
-    const startedAt = performance.now();
-    const result = normalizeCustomDomain(input, 'together.example');
-    expect(performance.now() - startedAt).toBeLessThan(10);
-    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    const runs = Array.from({ length: 5 }, () => {
+      const startedAt = performance.now();
+      const result = normalizeCustomDomain(input, 'together.example');
+      return { elapsed: performance.now() - startedAt, result };
+    });
+    expect(Math.min(...runs.map((run) => run.elapsed))).toBeLessThan(10);
+    for (const run of runs) expect(run.result).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 });
 

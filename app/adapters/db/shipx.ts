@@ -1,6 +1,20 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentEventTypeSchema, shipxShipmentSchema, DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema } from '#core/domain/index.js';
+import {
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  SHIPPING_CONFIG_GROUP,
+  SHIPX_STATUS_CREATING,
+  shipxCourierSendingMethodSchema,
+  shipxEnvironmentSchema,
+  shipxLockerSendingMethodSchema,
+  shipxSenderSchema,
+  shipxShipmentEventTypeSchema,
+  shipxShipmentSchema,
+  tenantSecretSchema,
+  type ShipxEnvironment,
+  type ShipxWorkspaceSettings,
+} from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -13,7 +27,7 @@ import type {
   ShipxShipmentVersion,
 } from '#core/server/index.js';
 
-import { orders, tenants } from './app-schema.js';
+import { orders, tenantConfigSources, tenants, tenantSecrets } from './app-schema.js';
 import type { Db } from './client.js';
 import { orderShipmentEvents, orderShipments } from './shipx-schema.js';
 
@@ -46,7 +60,11 @@ const patchValues = (patch: ShipxShipmentPatch) => ({
   ...(patch.status === undefined ? {} : { status: patch.status }),
   ...(patch.trackingNumber === undefined ? {} : { trackingNumber: patch.trackingNumber }),
   ...(patch.createAttemptedAt === undefined ? {} : { createAttemptedAt: patch.createAttemptedAt }),
-  ...(patch.boughtAt === undefined ? {} : { boughtAt: sql`coalesce(${orderShipments.boughtAt}, ${patch.boughtAt}::timestamptz)` }),
+  ...(patch.trackingObservedAt === undefined ? {} : { trackingObservedAt: patch.trackingObservedAt }),
+  ...(patch.boughtAt == null ? {} : {
+    boughtAt: sql`coalesce(${orderShipments.boughtAt}, ${patch.boughtAt}::timestamptz)`,
+    trackingRefreshDueAt: sql`case when ${orderShipments.boughtAt} is null then ${patch.boughtAt}::timestamptz + interval '15 minutes' else ${orderShipments.trackingRefreshDueAt} end`,
+  }),
   updatedAt: patch.updatedAt,
 });
 
@@ -217,6 +235,21 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       })));
       return toShipment(row);
     }),
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
+      const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
+      const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
+      if (before === undefined) return null;
+      if (!sameVersion(before, readBefore) || (before.trackingNumber !== null && patch.trackingNumber === null)) return null;
+      if (patch.trackingObservedAt !== undefined && before.trackingObservedAt !== null
+        && Date.parse(patch.trackingObservedAt) < Date.parse(before.trackingObservedAt)) return null;
+      if (!patchChanges(before, patch) && (patch.trackingObservedAt === undefined || sameInstant(before.trackingObservedAt, patch.trackingObservedAt))) return toShipment(before);
+      const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
+      if (row === undefined) return null;
+      await record(tx, tenantId, orderId, statusRefresh(before, row).map((event) => ({
+        ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
+      })));
+      return toShipment(row);
+    }),
     markLabelFetched: async (tenantId, orderId, audit) => {
       await db.transaction(async (tx) => {
         const [row] = await tx.update(orderShipments).set({ labelFetchedAt: audit.at, updatedAt: audit.at }).where(byOrder(tenantId, orderId)).returning();
@@ -247,6 +280,19 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
   };
 };
 
+const saveSettingsOn = async (executor: Db, tenantId: string, patch: Partial<ShipxWorkspaceSettings>): Promise<void> => {
+  await executor.update(tenants).set({
+    shipxSender: patch.sender,
+    shipxLockerSendingMethod: patch.lockerSendingMethod,
+    shipxCourierSendingMethod: patch.courierSendingMethod,
+  }).where(eq(tenants.id, tenantId));
+};
+
+const legacyEnvironmentOn = async (executor: Db, tenantId: string): Promise<ShipxEnvironment | null> => {
+  const [row] = await executor.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  return row === undefined ? null : shipxEnvironmentSchema.parse(row.environment);
+};
+
 export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository => ({
   findSettings: async (tenantId) => {
     const [row] = await db.select({
@@ -262,15 +308,51 @@ export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository =
       courierSendingMethod: row === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(row.courierSendingMethod),
     };
   },
-  saveSettings: async (tenantId, patch) => {
-    await db.update(tenants).set({
-      shipxSender: patch.sender,
-      shipxLockerSendingMethod: patch.lockerSendingMethod,
-      shipxCourierSendingMethod: patch.courierSendingMethod,
-    }).where(eq(tenants.id, tenantId));
-  },
-  legacyEnvironment: async (tenantId) => {
-    const [row] = await db.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    return row === undefined ? null : shipxEnvironmentSchema.parse(row.environment);
-  },
+  saveSettings: (tenantId, patch) => saveSettingsOn(db, tenantId, patch),
+  withWorkspaceLock: (tenantId, operation) => db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+    const [inherited] = await tx.select({ source: tenantConfigSources.source })
+      .from(tenantConfigSources)
+      .where(and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP)))
+      .limit(1);
+    return operation({
+      source: inherited?.source === 'organization' ? 'organization' : 'workspace',
+      shipxSettings: {
+        saveSettings: (id, patch) => saveSettingsOn(tx, id, patch),
+        legacyEnvironment: (id) => legacyEnvironmentOn(tx, id),
+      },
+      tenantSecrets: {
+        upsertMany: async (id, secrets) => {
+          if (secrets.length === 0) return [];
+          const rows = await tx.insert(tenantSecrets)
+            .values(secrets.map((secret) => ({
+              id: secret.id,
+              tenantId: id,
+              key: secret.key,
+              ciphertext: secret.ciphertext,
+              iv: secret.iv,
+              authTag: secret.authTag,
+              maskedPreview: secret.maskedPreview,
+              updatedAt: secret.updatedAt,
+            })))
+            .onConflictDoUpdate({
+              target: [tenantSecrets.tenantId, tenantSecrets.key],
+              set: {
+                ciphertext: sql`excluded.ciphertext`,
+                iv: sql`excluded.iv`,
+                authTag: sql`excluded.auth_tag`,
+                maskedPreview: sql`excluded.masked_preview`,
+                updatedAt: sql`excluded.updated_at`,
+              },
+            })
+            .returning();
+          return rows.map((row) => tenantSecretSchema.parse(row));
+        },
+        delete: async (id, key) => (await tx.delete(tenantSecrets)
+          .where(and(eq(tenantSecrets.tenantId, id), eq(tenantSecrets.key, key)))
+          .returning({ id: tenantSecrets.id })).length > 0,
+      },
+    });
+  }, { isolationLevel: 'read committed' }),
+  legacyEnvironment: (tenantId) => legacyEnvironmentOn(db, tenantId),
 });

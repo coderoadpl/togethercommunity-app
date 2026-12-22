@@ -8,12 +8,13 @@ import {
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {} from 'vitest/jsdom';
 import { z } from 'zod';
 
 import {
   PASSWORD_MIN_LENGTH,
+  SHIPPING_EU_COUNTRIES,
   configureShipxInputSchema,
   deriveLightAccent,
   TENANT_OG_DESCRIPTION_MAX_LENGTH,
@@ -27,7 +28,7 @@ import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { FONT_MONO } from '../../../theme.js';
 import { en } from '../../../i18n/en.js';
-import { LanguageProvider, type Language } from '../../../i18n/index.js';
+import { LanguageProvider, type Language, type Messages } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { BUILD_VERSION } from '../../../lib/build-info.js';
 import { navigateFresh } from '../../../lib/navigation.js';
@@ -36,6 +37,7 @@ import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { SettingsPanel } from './SettingsPanel.js';
+import { ShipxSettingsCard } from './ShipxSettingsCard.js';
 
 vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn() }));
 
@@ -193,6 +195,7 @@ const installSettingsBackend = (
 
   server.use(
     http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
     http.get('/api/courses', () =>
       courses === 'unavailable'
@@ -331,6 +334,11 @@ const openSettingsSection = async (label: string) => {
   await userEvent.click(await screen.findByRole('tab', { name: label }));
 };
 
+const openAccountSecurity = async () => {
+  await openSettingsSection(en.settingsNavigation.security);
+  await openSettingsSection(en.settingsNavigation.teamAccount);
+};
+
 const findToast = async (kind: 'success' | 'error') =>
   screen.findByTestId(new RegExp(`^toast-${kind}-`));
 
@@ -344,20 +352,25 @@ afterEach(() => {
 });
 
 describe('SettingsPanel information architecture', () => {
-  it('groups settings into seven localized tabs', async () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#addresses'));
+
+  it('groups settings into nine localized pages and defaults to the platform page', async () => {
+    window.history.replaceState(null, '', '/panel/settings');
     renderPanel();
 
     const tabs = await screen.findAllByRole('tab');
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       en.settingsNavigation.company,
-      en.settingsNavigation.legal,
       en.settingsNavigation.brand,
-      en.analyticsSettings.heading,
+      en.settingsNavigation.salesInvoicing,
       en.shipping.settingsHeading,
+      en.settingsNavigation.legal,
+      en.analyticsSettings.heading,
+      en.settingsNavigation.addresses,
       en.settingsNavigation.security,
       en.settingsNavigation.diagnostics,
     ]);
-    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'settings-panel-company');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'settings-panel-platform');
     expect(document.querySelector('#support')).not.toBeNull();
     expect(screen.queryByTestId('billing-portal-url')).not.toBeInTheDocument();
   });
@@ -734,6 +747,7 @@ describe('SettingsPanel information architecture', () => {
 
     await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
     expect(await screen.findByText(en.tenantDomains.removeConfirmTitle)).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-domain-remove-current-address')).not.toBeInTheDocument();
     await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
 
@@ -764,6 +778,8 @@ describe('SettingsPanel information architecture', () => {
 
     const remove = await screen.findByTestId('tenant-domain-remove-courses.acme.example');
     await userEvent.click(remove);
+    expect(await screen.findByTestId('tenant-domain-remove-current-address'))
+      .toHaveTextContent(en.tenantDomains.removeConfirmCurrentAddress);
     await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
     expect(navigateFresh).not.toHaveBeenCalled();
@@ -895,9 +911,49 @@ describe('SettingsPanel build information', () => {
 });
 
 describe('SettingsPanel security', () => {
-  it('mounts passkey and two-factor management on the creator surface', async () => {
+  it.each(['owner', 'admin', null] as const)('loads the audit log only for authorized staff role %s', async (staffRole) => {
+    const readAudit = vi.fn(() => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }));
+    server.use(http.get('/api/tenant/audit-events', readAudit));
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { staffRole });
+    await openSettingsSection(en.settingsNavigation.security);
+    const tabs = await screen.findByRole('tablist', { name: en.settingsNavigation.teamTabsAria });
+    if (staffRole === null) {
+      expect(within(tabs).queryByRole('tab', { name: en.settingsNavigation.teamActivity })).not.toBeInTheDocument();
+      expect(await screen.findByTestId('security-settings')).toBeInTheDocument();
+      expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
+      expect(readAudit).not.toHaveBeenCalled();
+    } else {
+      await userEvent.click(within(tabs).getByRole('tab', { name: en.settingsNavigation.teamActivity }));
+      expect(await screen.findByText(en.members.auditLogEmpty)).toBeInTheDocument();
+      expect(readAudit).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('splits the owner security section into people, account and activity tabs', async () => {
     renderPanel();
     await openSettingsSection(en.settingsNavigation.security);
+    const tabs = await screen.findByRole('tablist', { name: en.settingsNavigation.teamTabsAria });
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      en.settingsNavigation.teamPeople,
+      en.settingsNavigation.teamAccount,
+      en.settingsNavigation.teamActivity,
+    ]);
+    expect(within(tabs).getByRole('tab', { name: en.settingsNavigation.teamPeople })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('team-settings')).toBeInTheDocument();
+    expect(screen.queryByTestId('security-settings')).not.toBeInTheDocument();
+  });
+
+  it('opens the team activity tab from its deep link', async () => {
+    server.use(http.get('/api/tenant/audit-events', () => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } })));
+    window.history.replaceState(null, '', '/panel/settings#team-activity');
+    renderPanel();
+    expect(await screen.findByRole('tab', { name: en.settingsNavigation.teamActivity })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText(en.members.auditLogEmpty)).toBeInTheDocument();
+  });
+
+  it('mounts passkey and two-factor management on the creator surface', async () => {
+    renderPanel();
+    await openAccountSecurity();
 
     expect(await screen.findByTestId('passkeys-empty')).toHaveTextContent(en.security.noPasskeys);
     expect(screen.getByLabelText(en.security.passkeyPasswordLabel)).toBeInTheDocument();
@@ -912,7 +968,7 @@ describe('SettingsPanel security', () => {
       return HttpResponse.json({ status: true });
     }));
     renderPanel(EMPTY_SETTINGS, false);
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     expect(await screen.findByText(en.emailVerification.pending({ email: 'creator3@together.dev' })))
       .toBeInTheDocument();
@@ -933,7 +989,7 @@ describe('SettingsPanel security', () => {
       }),
     );
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('change-current-password'), 'current-password');
     await userEvent.type(screen.getByTestId('change-new-password'), VALID_PASSWORD);
@@ -956,7 +1012,7 @@ describe('SettingsPanel security', () => {
   it('confirms regenerated backup codes on the creator surface', async () => {
     server.use(http.post('*', () => HttpResponse.json({ backupCodes: ['fresh-code'] })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'account-password');
     await userEvent.click(screen.getByTestId('regenerate-backup-codes'));
@@ -967,7 +1023,7 @@ describe('SettingsPanel security', () => {
   it('confirms a two-factor disable on the creator surface', async () => {
     server.use(http.post('*', () => HttpResponse.json({ status: true })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'account-password');
     await userEvent.click(screen.getByTestId('disable-2fa'));
@@ -979,7 +1035,7 @@ describe('SettingsPanel security', () => {
     server.use(http.post('*', () =>
       HttpResponse.json({ message: 'Invalid password' }, { status: 401 })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'wrong-password');
     await userEvent.click(screen.getByTestId('disable-2fa'));
@@ -996,7 +1052,7 @@ describe('SettingsPanel security', () => {
       }),
     );
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.click(await screen.findByTestId('passkey-set-password'));
 
@@ -1092,28 +1148,25 @@ describe('SettingsPanel public access', () => {
     const picker = await screen.findByRole('combobox', { name: en.publicAccess.homeSpaceLabel });
     await waitFor(() => expect(picker).toHaveTextContent(en.publicAccess.homeSpaceUnset));
 
-    await userEvent.click(await screen.findByRole('switch', { name: 'Camper from Scratch' }));
+    await screen.findByRole('link', { name: 'Camper from Scratch' });
     await userEvent.click(screen.getByTestId('public-access-save'));
 
-    await waitFor(() => expect(courseUpdates).toEqual([{ id: 'c1', publiclyVisible: true }]));
     expect(updates).toEqual([]);
+    expect(courseUpdates).toEqual([]);
   });
 
-  it('manages course public visibility next to the home space picker', async () => {
+  it('shows read-only course visibility and links to the course editor', async () => {
     const { courseUpdates } = renderPanel(EMPTY_SETTINGS, true, spaces, [
       { id: 'c1', name: 'Camper from Scratch', publiclyVisible: false },
       { id: 'c2', name: 'Routes', publiclyVisible: true },
     ]);
 
-    const toggle = await screen.findByRole('switch', { name: 'Camper from Scratch' });
-    await waitFor(() => expect(toggle).toBeEnabled());
-    expect(screen.getByRole('switch', { name: 'Routes' })).toBeChecked();
-
-    await userEvent.click(toggle);
-    await userEvent.click(screen.getByTestId('public-access-save'));
-
-    await waitFor(() =>
-      expect(courseUpdates).toEqual([{ id: 'c1', publiclyVisible: true }]));
+    expect(await screen.findByRole('link', { name: 'Camper from Scratch' })).toHaveAttribute('href', '/panel/courses/c1');
+    expect(screen.getByRole('link', { name: 'Routes' })).toHaveAttribute('href', '/panel/courses/c2');
+    expect(screen.getByText(en.settingsNavigation.coursePrivate)).toBeVisible();
+    expect(screen.getByText(en.settingsNavigation.coursePublic)).toBeVisible();
+    expect(screen.queryByRole('switch', { name: 'Camper from Scratch' })).not.toBeInTheDocument();
+    expect(courseUpdates).toEqual([]);
   });
 
   it('still saves the home space when the course list fails to load', async () => {
@@ -1205,6 +1258,7 @@ describe('SettingsPanel e-mail language', () => {
 });
 
 describe('SettingsPanel direct KSeF', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#sales-invoicing'));
   it('defaults to automatic KSeF submission and saves the manual gate', async () => {
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, invoicingProvider: 'ksef' });
     const picker = await screen.findByRole('combobox', { name: en.billing.ksefSubmissionMode });
@@ -1245,6 +1299,7 @@ describe('SettingsPanel direct KSeF', () => {
 });
 
 describe('SettingsPanel VAT exemption', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/panel/settings#sales-invoicing'));
   it('shows the basis controls and saves a materialized preset', async () => {
     const { updates } = renderPanel({
       ...EMPTY_SETTINGS,
@@ -1585,6 +1640,18 @@ describe('SettingsPanel team', () => {
   const admin = { userId: 'admin-user', email: 'admin@example.test', name: null, role: 'admin', status: 'active' };
   const invited = { userId: 'invited-user', email: 'invited@example.test', name: null, role: 'admin', status: 'invited' };
 
+  const openInviteDialog = async (t: Messages) => {
+    await openSettingsSection(t.settingsNavigation.security);
+    await userEvent.click(within(await screen.findByTestId('team-settings')).getByRole('button', { name: t.tenantTeam.invite }));
+    return screen.findByRole('dialog', { name: t.tenantTeam.addAdministrator });
+  };
+
+  const openRowAction = async (email: string, action: string) => {
+    const table = await screen.findByRole('table', { name: en.tenantTeam.heading });
+    await userEvent.click(await within(table).findByRole('button', { name: en.tenantTeam.rowActions({ email }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: action }));
+  };
+
   it('shows the team to the owner and identifies their row without a remove action', async () => {
     renderPanel();
     server.use(http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [owner, admin] } })));
@@ -1593,8 +1660,10 @@ describe('SettingsPanel team', () => {
     const ownerRow = within(table).getByRole('row', { name: /creator3@together.dev/ });
     expect(ownerRow).toHaveTextContent(en.tenantTeam.owner);
     expect(ownerRow).toHaveTextContent(en.tenantTeam.you);
-    expect(within(ownerRow).queryByRole('button', { name: en.common.remove })).not.toBeInTheDocument();
+    expect(ownerRow).toHaveTextContent(en.tenantTeam.active);
+    expect(within(ownerRow).queryByRole('button', { name: en.tenantTeam.rowActions({ email: owner.email }) })).not.toBeInTheDocument();
     expect(within(table).getByRole('row', { name: /admin@example.test/ })).toHaveTextContent(en.tenantTeam.administrator);
+    expect(screen.getByText(en.tenantTeam.count({ count: 2 }))).toBeInTheDocument();
   });
 
   it.each(['admin', null] as const)('hides the team and never fetches it for role %s', async (staffRole) => {
@@ -1617,13 +1686,12 @@ describe('SettingsPanel team', () => {
       added.push(await request.json());
       return HttpResponse.json({ ok: true, data: { status: 'invitation_sent' } });
     }));
-    await openSettingsSection(t.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: t.common.add }));
+    const dialog = await openInviteDialog(t);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: t.common.add }));
     await waitFor(() => expect(added).toEqual([{ email: admin.email }]));
     expect(await findToast('success')).toHaveTextContent(t.tenantTeam.invitationSuccess);
-    expect(within(section).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue('');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: t.tenantTeam.addAdministrator })).not.toBeInTheDocument());
   });
 
   it('keeps the entered email and shows an error when adding fails', async () => {
@@ -1631,12 +1699,11 @@ describe('SettingsPanel team', () => {
     server.use(http.post('/api/tenant/team', () => HttpResponse.json({
       ok: false, error: { code: 'forbidden', message: 'Owner role required' },
     }, { status: 403 })));
-    await openSettingsSection(en.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: en.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: en.common.add }));
+    const dialog = await openInviteDialog(en);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: en.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: en.common.add }));
     expect(await findToast('error')).toBeInTheDocument();
-    expect(within(section).getByRole('textbox', { name: en.auth.emailLabel })).toHaveValue(admin.email);
+    expect(within(dialog).getByRole('textbox', { name: en.auth.emailLabel })).toHaveValue(admin.email);
   });
 
   it.each([
@@ -1648,14 +1715,13 @@ describe('SettingsPanel team', () => {
     server.use(http.post('/api/tenant/team', () => HttpResponse.json({
       ok: false, error: { code: 'validation', message },
     }, { status: 400 })));
-    await openSettingsSection(t.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: t.common.add }));
+    const dialog = await openInviteDialog(t);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: t.common.add }));
     const toast = await findToast('error');
     expect(toast).toHaveTextContent(t.errors.messageValidation);
     expect(toast).not.toHaveTextContent(message);
-    expect(within(section).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue(admin.email);
+    expect(within(dialog).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue(admin.email);
     expect(queryToast('success')).not.toBeInTheDocument();
   });
 
@@ -1673,8 +1739,7 @@ describe('SettingsPanel team', () => {
     const table = await screen.findByRole('table', { name: en.tenantTeam.heading });
     const row = within(table).getByRole('row', { name: /invited@example.test/ });
     expect(row).toHaveTextContent(en.tenantTeam.invitationSent);
-    expect(within(row).queryByRole('button', { name: en.common.remove })).not.toBeInTheDocument();
-    await userEvent.click(within(row).getByRole('button', { name: en.tenantTeam.revokeInvitation }));
+    await openRowAction(invited.email, en.tenantTeam.revokeInvitation);
     const dialog = await screen.findByRole('dialog', { name: en.tenantTeam.revokeInvitation });
     expect(dialog).toHaveTextContent(invited.email);
     expect(removed).toEqual([]);
@@ -1694,14 +1759,13 @@ describe('SettingsPanel team', () => {
       }),
     );
     await openSettingsSection(en.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.click(await within(section).findByRole('button', { name: en.common.remove }));
+    await openRowAction(admin.email, en.common.remove);
     const dialog = await screen.findByRole('dialog', { name: en.tenantTeam.removeConfirm });
     expect(dialog).toHaveTextContent(admin.email);
     expect(removed).toEqual([]);
     await userEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }));
     expect(removed).toEqual([]);
-    await userEvent.click(within(section).getByRole('button', { name: en.common.remove }));
+    await openRowAction(admin.email, en.common.remove);
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.remove }));
     await waitFor(() => expect(removed).toEqual([{ userId: admin.userId }]));
     expect(await findToast('success')).toHaveTextContent(en.common.saved);
@@ -1730,6 +1794,7 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(consentSwitch);
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
+      privacyUrl: null,
       analyticsMetaCapiEnabled: false,
       analyticsMetaCapiTestEventCode: null,
       analyticsMetaCapiConsentHeading: null,
@@ -1764,6 +1829,7 @@ describe('SettingsPanel analytics', () => {
     await userEvent.click(screen.getByRole('switch', { name: en.analyticsSettings.loadWithoutConsent }));
     await userEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
+      privacyUrl: null,
       analyticsMetaCapiEnabled: false,
       analyticsMetaCapiTestEventCode: null,
       analyticsMetaCapiConsentHeading: null,
@@ -1805,6 +1871,45 @@ describe('SettingsPanel analytics', () => {
 describe('SettingsPanel shipping', () => {
   const locker = { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: 'inpost_locker' as const, active: true };
   const legacyDpd = { ...locker, id: 'legacy-dpd', label: 'Historical delivery', carrier: 'dpd', pickupPoint: 'dpd_pickup' } as const;
+
+  it('uses Polish text for coupon picker controls and an empty search', async () => {
+    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [{ ...locker, unlockedByCouponIds: ['coupon-old'] }] }, true, [], [], null, { language: 'pl' });
+    server.use(http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [{ id: 'coupon-old', code: 'OLD', status: 'archived' }] } })));
+    await openSettingsSection(pl.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    await card.findByText(`OLD (${pl.shipping.couponArchived})`);
+    expect(card.getByLabelText(pl.common.clear)).toHaveAttribute('title', pl.common.clear);
+    await userEvent.click(card.getByRole('button', { name: pl.common.open }));
+    expect(card.getByRole('button', { name: pl.common.close })).toBeInTheDocument();
+    await userEvent.type(card.getByRole('combobox', { name: `${pl.shipping.couponOnly} 1` }), 'NO-MATCH');
+    expect(await screen.findByText(pl.common.noOptions)).toBeInTheDocument();
+  });
+
+  it('keeps archived unlocking codes visible and removable while preserving gates on unrelated rate edits', async () => {
+    const gated = { ...locker, unlockedByCouponIds: ['coupon-old'] };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [gated] });
+    server.use(http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [
+      { id: 'coupon-old', code: 'OLD', status: 'archived' }, { id: 'coupon-active', code: 'EXAMPLE', status: 'active' },
+    ] } })));
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    expect(await card.findByText(`OLD (${en.shipping.couponArchived})`)).toBeInTheDocument();
+    expect(card.getByText(en.shipping.couponsAllArchived)).toBeInTheDocument();
+    fireEvent.change(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` }), { target: { value: 'New label' } });
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }] }]));
+    const picker = card.getByRole('combobox', { name: `${en.shipping.couponOnly} 1` });
+    await userEvent.click(picker);
+    await userEvent.click(await screen.findByRole('option', { name: 'EXAMPLE' }));
+    expect(card.queryByText(en.shipping.couponsAllArchived)).not.toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-old', 'coupon-active'] }] }));
+    await waitFor(() => expect(card.getByRole('button', { name: en.common.save })).toBeEnabled());
+    await userEvent.click(within(card.getByRole('button', { name: `OLD (${en.shipping.couponArchived})` })).getByTestId('CancelIcon'));
+    expect(card.queryByText(`OLD (${en.shipping.couponArchived})`)).not.toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(updates.at(-1)).toMatchObject({ shippingRates: [{ unlockedByCouponIds: ['coupon-active'] }] }));
+  });
 
   it.each([
     [null, ' public-map-token ', 'public-map-token'],
@@ -1903,9 +2008,63 @@ describe('SettingsPanel shipping', () => {
     expect(updates).toEqual([]);
   });
 
+  it('saves manual delivery destinations and shows a field error when chosen countries are empty', async () => {
+    const manual = { id: 'manual', label: 'Courier', amountCents: 1999, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [manual] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    const save = card.getByRole('button', { name: en.common.save });
+    const destinationSelect = () => card.getByRole('combobox', { name: en.shipping.shipsTo });
+
+    await waitFor(() => expect(destinationSelect()).toHaveTextContent(en.shipping.polandOnly));
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.europeanUnion }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] }]));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.chosenCountries }));
+    await userEvent.click(save);
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAccessibleDescription(en.shipping.chosenCountriesRequired);
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'true');
+    expect(updates).toHaveLength(1);
+
+    fireEvent.change(card.getByRole('combobox', { name: en.shipping.chosenCountries }), { target: { value: 'United Kingdom' } });
+    await userEvent.click(await screen.findByRole('option', { name: 'United Kingdom' }));
+    expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }] }));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.allCountries }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }] }));
+    await waitFor(() => expect(save).toBeEnabled());
+
+    await userEvent.click(destinationSelect());
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.polandOnly }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual] }));
+  });
+
+  it('shows the Polish field error when saving empty chosen delivery countries', async () => {
+    const manual = { id: 'manual', label: 'Courier', amountCents: 1999, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: 'none' as const, active: true };
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [manual] }, true, [], [], null, { language: 'pl' });
+    await openSettingsSection(pl.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    await userEvent.click(await card.findByRole('combobox', { name: pl.shipping.shipsTo }));
+    await userEvent.click(screen.getByRole('option', { name: pl.shipping.chosenCountries }));
+    await userEvent.click(card.getByRole('button', { name: pl.common.save }));
+    expect(card.getByRole('combobox', { name: pl.shipping.chosenCountries })).toHaveAccessibleDescription(pl.shipping.chosenCountriesRequired);
+    expect(updates).toEqual([]);
+  });
+
   it('saves the checkout return origins one per line and refuses an origin with a path before saving', async () => {
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, checkoutReturnOrigins: ['https://shop.example.test'] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    await openSettingsSection(en.settingsNavigation.salesInvoicing);
     const origins = await screen.findByRole('textbox', { name: en.shipping.returnOriginsLabel });
     await waitFor(() => expect(origins).toHaveValue('https://shop.example.test'));
     expect(origins).toHaveAccessibleDescription(en.shipping.returnOriginsHint);
@@ -1921,7 +2080,7 @@ describe('SettingsPanel shipping', () => {
   it('saves independent sending methods and restores point drop-off without touching either connection', async () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
-    let view: ShipxSettingsView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -1940,8 +2099,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const production = within(card.getByTestId('shipx-slot-production'));
     const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
@@ -1979,7 +2137,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
     const sender = { name: 'Anna Sender', company: null, email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' };
-    let view: ShipxSettingsView = { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { source: 'workspace', sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
@@ -1987,8 +2145,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    const { queryClient } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    const { queryClient } = renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
     await waitFor(() => expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order));
@@ -2004,6 +2161,7 @@ describe('SettingsPanel shipping', () => {
     const configured: unknown[] = [];
     const stored = { maskedPreview: '••••9999', updatedAt: '2026-11-08T10:00:00.000Z' };
     const view: ShipxSettingsView = {
+      source: 'workspace',
       sender: null,
       lockerSendingMethod: 'parcel_locker',
       courierSendingMethod: 'pop',
@@ -2017,8 +2175,7 @@ describe('SettingsPanel shipping', () => {
         return HttpResponse.json({ ok: true, data: view });
       }),
     );
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
     expect(await card.findByTestId('shipx-production-clear-credentials')).toBeVisible();
@@ -2053,12 +2210,60 @@ describe('SettingsPanel shipping', () => {
       configured.push(await request.json());
       return HttpResponse.json({ ok: true, data: {} });
     }));
-    renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
-    await openSettingsSection(en.shipping.settingsHeading);
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
     const card = within(await screen.findByTestId('shipx-settings'));
     await userEvent.type(await card.findByLabelText(en.shipx.senderName), 'Anna Sender');
     await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
     expect(await card.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
     expect(configured).toEqual([]);
+  });
+
+  it('omits sender and credentials and locks organization-owned fields when ShipX is inherited', async () => {
+    const configured: unknown[] = [];
+    const stored = { maskedPreview: '••••9001', updatedAt: '2026-12-18T12:00:00.000Z' };
+    const sender = {
+      name: 'Holding Warehouse', company: 'Holding Group', email: 'shipping@example.test', phone: '600111222',
+      street: 'Harbour', buildingNumber: '4', city: 'Gdansk', postCode: '80-001',
+    };
+    let view: ShipxSettingsView = {
+      source: 'organization',
+      sender,
+      lockerSendingMethod: 'parcel_locker',
+      courierSendingMethod: 'pop',
+      sandbox: { organizationId: stored, token: stored, configured: true },
+      production: { organizationId: null, token: null, configured: false },
+    };
+    server.use(
+      http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
+      http.post('*/api/integrations/shipx/configure', async ({ request }) => {
+        const body = configureShipxInputSchema.parse(await request.json());
+        configured.push(body);
+        view = {
+          ...view,
+          lockerSendingMethod: body.lockerSendingMethod ?? view.lockerSendingMethod,
+          courierSendingMethod: body.courierSendingMethod ?? view.courierSendingMethod,
+        };
+        return HttpResponse.json({ ok: true, data: view });
+      }),
+    );
+    renderWithProviders(<ToastProvider><ShipxSettingsCard canEdit /></ToastProvider>);
+    const card = within(await screen.findByTestId('shipx-settings'));
+    const sandbox = within(card.getByTestId('shipx-slot-sandbox'));
+    expect(await sandbox.findByText(en.shipx.slotConnected)).toBeVisible();
+    expect(sandbox.getByLabelText(en.shipx.organizationId)).toBeDisabled();
+    expect(sandbox.getByLabelText(en.shipx.token)).toBeDisabled();
+    expect(card.queryByTestId('shipx-sandbox-clear-credentials')).toBeNull();
+    expect(card.getByLabelText(en.shipx.senderName)).toHaveValue(sender.name);
+    expect(card.getByLabelText(en.shipx.senderName)).toBeDisabled();
+    const lockerMethod = card.getByRole('combobox', { name: en.shipx.lockerSendingMethodLabel });
+    const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
+    await userEvent.click(lockerMethod);
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.pop }));
+    await userEvent.click(courierMethod);
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
+    await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
+    await waitFor(() => expect(configured).toEqual([{ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' }]));
+    expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
+    expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order);
   });
 });

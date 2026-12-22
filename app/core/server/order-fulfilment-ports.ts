@@ -14,6 +14,7 @@ export interface OrderFulfilmentRepository {
   ship(tenantId: string, input: {
     orderId: string;
     eventId: string;
+    trackingEventId?: string;
     shipment: OrderShipment & { carrier: ShippingCarrier };
     email: OrderShipmentEmail | null;
   }): Promise<Result<OrderListItem, AppError>>;

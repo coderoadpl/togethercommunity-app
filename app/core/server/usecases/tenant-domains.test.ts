@@ -918,7 +918,7 @@ describe('removeTenantDomain', () => {
       ok: true,
       value: {
         routing: { canonicalOrigin: 'https://acme.together.example' },
-        redirectTo: 'https://acme.together.example/panel/settings',
+        redirectTo: 'https://acme.together.example/panel/settings#addresses',
       },
     });
   });
@@ -944,7 +944,7 @@ describe('removeTenantDomain', () => {
       ok: true,
       value: {
         routing: { canonicalOrigin: 'https://school.acme.example' },
-        redirectTo: 'https://acme.together.example/panel/settings',
+        redirectTo: 'https://acme.together.example/panel/settings#addresses',
       },
     });
   });

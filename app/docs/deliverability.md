@@ -83,6 +83,87 @@ Transactional sends pick the first configured transport in the order tenant SES,
 Resend, platform pool. The panel tests each transport with the same diagnostic and delivers a test
 message to the signed-in creator's address.
 
+Transport selection reads the `email_transport` source, all nine credential keys and
+workspace sender settings in one database statement. Without a source row it reads
+only workspace credentials, preserving local readiness and secret-listing behaviour.
+An organization source reads only that organization's credentials, including its SES
+access key, secret key and region: missing or unreadable values never fall back to
+dormant workspace rows, and a suspended organization yields no credentials at all. An
+organization source with no usable transport fails with `integration_not_configured`,
+never using the ordinary platform pool. Forced platform authentication mail and smoke
+sinks retain their priority. The masked secret list remains a private workspace
+inventory, not shared credentials.
+
+### Organization e-mail source
+
+`email_transport` inheritance currently activates organization AWS SES only;
+shared organization SMTP and Resend activation remains disabled pending its own
+rollout and is withheld whenever a workspace inherits `email_transport`. An
+organization owner with a verified e-mail address switches a linked workspace
+with `org workspace email-source set`, and a direct workspace owner takes it
+back with `tenant email-source set` (see
+[CLI](cli.md#e-mail-source-of-a-linked-workspace)). Each switch writes a
+`config_source.changed` audit event, with group `email_transport`, to both the
+organization and the workspace log, and is refused with
+`email_delivery_in_progress` while a marketing campaign is running or a
+marketing outbox row is pending, dispatching or retrying.
+
+The sender stays per workspace. Each workspace keeps its own `fromName`
+(trimmed, 1 to 120 characters, no CR/LF, control characters, `<`, `>` or `@`),
+`fromAddress`, reply-to address and SES identity in its sender settings, and a
+switch to the organization is refused until the sender settings are valid and
+the organization has complete AWS SES credentials (`ses.accessKeyId`,
+`ses.secretAccessKey`, `ses.region`) this workspace can use. Inherited SES
+enforces four checks on every switch, sender write and runtime read, so a
+workspace cannot send as a sender it does not own through the shared AWS
+account:
+
+- the sender address must be the SES identity itself (an e-mail identity) or lie in
+  the identity domain or one of its subdomains;
+- both the SES identity domain and the sender address domain must match or be a
+  subdomain of a verified custom domain owned by this workspace in
+  `tenant_domains`;
+- neither the SES identity nor the sender address domain may overlap the claimed
+  SES identity or sender address domain of any sibling workspace in the same
+  organization that inherits `email_transport` (whether already verified or
+  still pending);
+- the SES path sends only after the identity is verified, with DKIM, through the
+  credentials in force.
+
+When a check fails or the organization is suspended, the organization SES
+credentials are reported as unusable for that workspace (`ses_not_configured`),
+organization SMTP and Resend stay disabled, and transactional mail fails closed
+without falling back to dormant workspace credentials or the platform pool.
+Workspace sources keep the earlier transport-selection behaviour; in every
+workspace, marketing outbox dispatch compares each queued row's enqueued sender
+address (`payload.from.address`) against the workspace's current SES
+`fromAddress` (ignoring case and surrounding whitespace) and marks drifted rows
+`failed` (`Sender address changed after enqueue`) rather than sending them.
+
+SES state that belongs to an AWS account (identity verification, configuration set,
+notification topic and subscription, webhook verification, sending quota, sandbox
+state, tracking and broadcasts) is reset on every switch in the same transaction that
+changes the source. The platform then re-checks the identity with the new credentials,
+so a sender already verified in the organization account keeps transactional sending,
+and SES onboarding recreates the per-workspace configuration set and topic, whose
+names are derived from the workspace id and never shared. While a workspace inherits
+the transport, changing protected sender or resource fields (`fromAddress`,
+`identity`, `configurationSet`, `snsTopicArn`) and running AWS control-plane
+mutating or simulator operations require `organization:config-source:write`
+through `authorizeOrganization` (active organization, verified organization
+owner, no impersonation, no machine key). Every production write that persists
+inherited sender or verification state guards the update in the transaction with
+the CAS SES state fingerprint (`upsertIfSesStateMatches`), and protected-field
+updates in `POST /api/marketing/ses-settings` also re-check active organization
+status and organization ownership under the organization-then-workspace row lock.
+Sender settings accept only
+workspace-owned resource names, the SES identity list shows only identities
+overlapping the workspace's own, stored provider check and repair errors are
+sanitized before persistence, deleting any organization `ses.*` secret is refused
+while a linked workspace inherits `email_transport`, and rotating an organization
+SES secret clears inherited verification until the scheduled or manual re-check
+completes.
+
 ## Marketing message bodies and replies
 
 Campaigns have an optional plaintext editor field (`bodyText`). Leaving it unset generates text
@@ -112,8 +193,33 @@ by [member erasure](member-erasure.md).
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an
 ambiguous transport failure becomes `uncertain`; it is never automatically resent. Signed provider
-feedback can reconcile that state through the stable `together-send-id` SES tag. Unresolved acceptance
-keeps a broadcast unfinished. API campaign keys remain reusable across separate automation steps.
+feedback, including the SES `Send` event, can reconcile that state through the stable
+`together-send-id` SES tag, also after the message was closed as failed. API campaign keys remain
+reusable across separate automation steps.
+
+SES send errors are classified before the worker decides what to do:
+
+| Class | Examples | Outcome |
+|---|---|---|
+| throttled | `Throttling`, daily quota exceeded | Retried later; the tick stops |
+| transient | SES 5xx with a known error name, connection refused before sending | Retried with backoff; after `MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES` the message fails as `retry_exhausted` |
+| rejected | `MessageRejected`, other client errors, invalid message | Failed |
+| blocked | invalid credentials, account or configuration set paused, unverified MAIL FROM domain, missing configuration set | The message waits; the campaign pauses as `ses_blocked:<cause>` |
+| ambiguous | timeout, lost connection, gateway 5xx, missing message id | `uncertain`; counts toward the consecutive-error pause, which then reads `ses_acceptance_uncertain` |
+
+A broadcast stays unfinished while it has an `uncertain` message younger than
+`MARKETING_UNCERTAIN_EXPIRY_MINUTES`. After that window the worker closes the message as failed
+with `acceptance_unconfirmed` and the campaign can finish. Studio shows open and closed unconfirmed
+messages on the campaign (`GET /api/marketing/campaigns/:id/uncertain`) and offers two actions:
+mark as not sent (`POST /api/marketing/campaigns/:id/uncertain`) and retry
+(`POST /api/marketing/campaigns/:id/uncertain/retry`). Each operator action processes at most
+10,000 rows per request and requires the exact count shown in Studio. Mark as not sent closes the
+selected open messages. Retry safely queues each unconfirmed message for one more attempt, at most
+once per message, only when the message has no SES message id or delivery feedback, has waited
+`MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES`, the SNS subscription is confirmed, the SNS inbox
+has no unprocessed receipts and no dead letter since the oldest such message, and the campaign is
+running, paused or finished. A retry can deliver a second copy of a message SES did accept; the
+operator confirms that risk and the exact count.
 
 The SNS webhook verifies the signature and topic binding, stores only the canonical signed fields
 (`Type`, `MessageId`, `TopicArn`, `Timestamp`, `Message`, and `SubscribeURL` when present for subscription
@@ -169,17 +275,25 @@ skips these scrubbed receipts. Late feedback for erased recipients is also scrub
 
 ## Cadence, budgets and throughput
 
-`vercel.json` schedules `GET /api/internal/marketing/tick` every minute and allows 60 seconds of
-function runtime. Configure the deployed scheduler to provide that cadence; hosting plans that
-cannot run every minute need an external scheduler or a standalone worker. The endpoint uses
-`CRON_SECRET` for cron bearer authentication or `MARKETING_TICK_SECRET` for operator dispatch.
+Kubernetes `CronJob` (`together-marketing-tick`, see
+[Scheduled endpoints](kubernetes.md#scheduled-endpoints)) and legacy `vercel.json`
+schedule `GET /api/internal/marketing/tick` every minute, budgeted by
+`MARKETING_WORKER_SECONDS` (up to 55 seconds; legacy Vercel allows 60 seconds of
+function runtime). Configure the deployed scheduler to provide that cadence;
+hosting plans that cannot run every minute need an external scheduler or a
+standalone worker. The endpoint uses `CRON_SECRET` for cron bearer
+authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 
 | Setting | Default | Purpose |
 |---|---:|---|
 | `MARKETING_WORKER_SECONDS` | 55 | Global tick deadline, maximum 55 seconds |
 | `MARKETING_SEND_SECONDS` | 50 | Campaign enumeration and sending window, maximum 50 seconds |
 | `MARKETING_BATCH_CAP` | 1000 | Maximum recipients allocated to a batch |
-| `MARKETING_WORKER_INTERVAL_MS` | 60000 | Standalone worker interval; hosted cadence is set in `vercel.json` |
+| `MARKETING_WORKER_INTERVAL_MS` | 60000 | Standalone worker interval; hosted cadence is set in Kubernetes `CronJob` `together-marketing-tick` or legacy `vercel.json` |
+| `MARKETING_SES_SEND_TIMEOUT_MS` | 10000 | Timeout of one SES send call, 3000 to 30000; the dispatcher claims a message only while this much time plus one second remains |
+| `MARKETING_UNCERTAIN_EXPIRY_MINUTES` | 60 | Minutes after which a message whose SES acceptance was never confirmed is closed as failed (`acceptance_unconfirmed`), 5 to 1440 |
+| `MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES` | 30 | Minutes a message must stay unconfirmed before an operator may retry it, 15 to 1440 |
+| `MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES` | 8 | Transient SES failures of one message before it fails as `retry_exhausted`, 1 to 20 |
 | `MARKETING_RETENTION_RAW_SNS_INBOX_DAYS` | 7 | Raw SNS payload retention after processing or ignoring |
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
@@ -206,12 +320,17 @@ marketing allocation when pending. Cached provider daily usage and local reserva
 further. Database work and provider latency consume the window, so these are capacity estimates.
 
 At 5 recipients/second, a 50-second window budgets 225 recipients: 3,000 recipients require 14 ticks
-(about 14 minutes). At 14/second, the budget is 630 and requires five ticks. The fake-clock dispatcher
-regression sends all 3,000 at 5/second, including a full minute of initial cron delay, five seconds
-of overhead per tick, 100 ms provider latency per send and the 90% safety margin, within one hour.
+(about 14 minutes). At 14/second, the budget is 630 and requires five ticks. The dispatcher stops
+claiming when less than the SES send timeout plus one second remains, so with the default 10-second
+timeout a tick sends for about 39 of its 50 seconds and the remainder waits for the next tick. The
+fake-clock dispatcher regression sends all 3,000 at 5/second in 18 ticks, including a full minute of
+initial cron delay, five seconds of overhead per tick, 100 ms provider latency per send and the 90%
+safety margin, within one hour.
 
 At 1/second, minute cron budgets only 45 recipients per tick (67 ticks), so it does not meet the
-one-hour target. Use a continuously polling standalone worker for that rate:
+one-hour target. Use a continuously polling standalone worker for that rate (the
+packaged Kubernetes manifests do not include a `worker:marketing` workload; run
+it separately if needed):
 
 ```sh
 NODE_ENV=production MARKETING_WORKER_INTERVAL_MS=1000 pnpm run worker:marketing

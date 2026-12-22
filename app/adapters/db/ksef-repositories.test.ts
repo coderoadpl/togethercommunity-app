@@ -8,8 +8,9 @@ import { createKsefCredentialResolver } from '../crypto/ksef-credential-resolver
 import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js';
 import { createFakeInvoicing } from '../invoicing/fake.js';
 import { createInvoiceRepository } from './invoice-repositories.js';
+import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
-import { fiscalArtifacts, invoiceEvents, ksefNumberAllocations, ksefNumberSequences } from './schema.js';
+import { fiscalArtifacts, invoiceEvents, ksefInvoiceSeries, ksefNumberAllocations, ksefNumberSequences } from './schema.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Db } from './client.js';
@@ -93,6 +94,7 @@ describe('KSeF invoice numbering', () => {
           environment: 'production',
           year: 2026,
           allocatedAt: now,
+          source: 'workspace',
         })),
     );
 
@@ -108,6 +110,7 @@ describe('KSeF invoice numbering', () => {
       environment: 'production',
       year: 2026,
       allocatedAt: now,
+      source: 'workspace',
     })).toEqual(allocated[0]);
   });
 
@@ -115,7 +118,7 @@ describe('KSeF invoice numbering', () => {
     const repository = createKsefNumberRepository(db);
     const liveBefore = await db.select().from(ksefNumberSequences).where(eq(ksefNumberSequences.invoiceType, 'VAT'));
     const input = {
-      orderId: 'order-26', invoiceType: 'VAT', environment: 'test', year: 2026, allocatedAt: now,
+      orderId: 'order-26', invoiceType: 'VAT', environment: 'test', year: 2026, allocatedAt: now, source: 'workspace',
     } as const;
     const results = await Promise.all([
       repository.allocate('tenant-ksef', input),
@@ -165,7 +168,7 @@ describe('KSeF invoice numbering', () => {
       { ...paidOrder, id: 'order-ksef-isolation', tenantId: 'tenant-ksef', memberId: 'member-ksef', productId: 'product-ksef' },
     ]);
     const repository = createKsefNumberRepository(db);
-    const input = { invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now } as const;
+    const input = { invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now, source: 'workspace' } as const;
     const vatSequenceOf = async (tenantId: string) => db
       .select()
       .from(ksefNumberSequences)
@@ -185,6 +188,28 @@ describe('KSeF invoice numbering', () => {
     expect(await repository.allocate('tenant-ksef', { ...input, orderId: 'order-ksef-isolation' })).toMatchObject({ ok: true });
     expect(await vatSequenceOf('tenant-ksef-other')).toEqual(otherBefore);
     expect(await vatSequenceOf('tenant-ksef')).toMatchObject([{ nextValue: (firstBefore[0]?.nextValue ?? 1) + 1 }]);
+  });
+
+  it('keeps formatting with a reserved series even when the invoicing source is workspace', async () => {
+    await db.insert(tenants).values({ id: 'tenant-ksef-series', slug: 'ksef-series', name: 'KSeF series', createdAt: now });
+    await db.insert(members).values({
+      id: 'member-ksef-series', tenantId: 'tenant-ksef-series', userId: 'user-ksef-series', email: 'series-buyer@example.com', createdAt: now,
+    });
+    await db.insert(products).values({
+      id: 'product-ksef-series', tenantId: 'tenant-ksef-series', type: 'course', slug: 'course', title: 'Course',
+      description: '', priceCents: 7900, currency: 'PLN', createdAt: now,
+    });
+    await db.insert(orders).values({
+      id: 'order-ksef-series', tenantId: 'tenant-ksef-series', memberId: 'member-ksef-series', productId: 'product-ksef-series',
+      kind: 'one_time', status: 'paid', amountCents: 7900, currency: 'PLN', provider: 'simulated', createdAt: now,
+    });
+    await db.insert(ksefInvoiceSeries).values({
+      series: 'SERIES1', tenantId: 'tenant-ksef-series', reservedAt: now, reservedByUserId: 'owner-ksef',
+    });
+    const repository = createKsefNumberRepository(db);
+    expect(await repository.allocate('tenant-ksef-series', {
+      orderId: 'order-ksef-series', invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now, source: 'workspace',
+    })).toEqual(ok({ p2: 'FV/SERIES1/2026/000001', sequence: 1 }));
   });
 });
 
@@ -256,6 +281,7 @@ const invoiceDeps = (database: Db = db): InvoiceDeps => ({
     encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }),
     decrypt: (secret) => ok(secret.ciphertext),
   },
+  configSources: createEffectiveTenantConfigReader(database),
   ids: { nextId: () => crypto.randomUUID() },
   clock: { nowIso: () => now },
   ksef: {
@@ -317,6 +343,17 @@ describe('controlled KSeF send persistence', () => {
       invoiceVatRatePercent: 23, invoiceSellerName: 'Sample seller', invoiceSellerAddress: 'Sample Street 1' })
       .where(eq(tenants.id, 'tenant-ksef'));
     const deps = invoiceDeps();
+    for (const [key, value] of [
+      ['ksef.token', 'live-token'],
+      ['ksef.contextNip', '5555555555'],
+      ['ksef.test.token', 'test-token'],
+      ['ksef.test.contextNip', '5555555555'],
+    ] as const) {
+      await deps.tenantSecrets.upsert('tenant-ksef', {
+        id: crypto.randomUUID(), tenantId: 'tenant-ksef', key, ciphertext: value,
+        iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: now,
+      });
+    }
     const held = await requestInvoice(ownerContext, 'order-21', deps);
     expect(held).toMatchObject({ ok: true, value: { status: 'requested', invoiceNumber: null,
       ksef: { state: 'held', p2: null, issueDate: null, xmlArtifactKey: null } } });
@@ -348,17 +385,10 @@ describe('controlled KSeF send persistence', () => {
     await db.update(orders).set({ mode }).where(eq(orders.id, orderId));
     const liveBefore = await db.select().from(ksefNumberSequences).where(eq(ksefNumberSequences.invoiceType, 'VAT'));
     const deps = invoiceDeps();
-    if (deps.ksef === undefined) throw new Error('Expected KSeF dependencies');
-    const modes: Array<string | undefined> = [];
-    deps.ksef.credentials.resolve = async (_tenantId, credentialMode) => {
-      modes.push(credentialMode);
-      return ok({ tenantId: 'tenant-ksef', credentialSlot: credentialMode ?? 'live', token: `${credentialMode}-token`, contextNip: '5555555555' });
-    };
     const frozen = await requestInvoice(ownerContext, orderId, deps);
     expect(frozen).toMatchObject({ ok: true, value: { ksef: {
       state: 'queued', invoiceType: 'VAT', environment: mode === 'test' ? 'test' : 'production', credentialMode: mode,
     } } });
-    expect(modes).toEqual([mode]);
     expect(await requestInvoice(ownerContext, orderId, deps)).toEqual(frozen);
     expect(await db.select().from(ksefNumberAllocations).where(eq(ksefNumberAllocations.orderId, orderId)))
       .toMatchObject([{ invoiceType: mode === 'test' ? 'VAT_TEST' : 'VAT' }]);

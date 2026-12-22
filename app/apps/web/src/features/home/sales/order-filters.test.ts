@@ -25,6 +25,11 @@ it.each(['yes', 'no', 'unknown'])('preserves the invoice choice %s in URL and li
   expect(orderListFilters({ invoiceRequested }, '', null)).toEqual({ invoiceRequested });
 });
 
+it.each(['all', 'to_pack', 'invoice_requested', 'refunded'])('drops the unsupported %s view parameter rather than selecting an unapplied preset', (view) => {
+  expect(validateOrdersSearch({ view, status: 'paid' })).toEqual({ status: 'paid' });
+  expect(validateOrdersSearch({ view: 'held' })).toEqual({ view: 'held' });
+});
+
 it('drops an invalid invoice choice from the URL', () => {
   expect(validateOrdersSearch({ invoiceRequested: 'maybe' })).toEqual({});
 });

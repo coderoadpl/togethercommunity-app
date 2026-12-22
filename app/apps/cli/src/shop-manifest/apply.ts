@@ -123,8 +123,9 @@ export const applyManifest = async (
     for (const entry of shop.products) {
       const productId = ids.get(entry);
       if (productId === undefined) return fail(internal('Missing reconciled product identifier'));
-      if (entry.diff.price === 'add') {
-        const result = await write('price:add', () => api.createProductPrice({ productId, kind: 'one_time', ...entry.desired.price }), entry.desired.slug);
+      for (const operation of entry.diff.priceOperations) {
+        if (operation.action !== 'add') continue;
+        const result = await write('price:add', () => api.createProductPrice({ productId, kind: 'one_time', ...operation.price }), entry.desired.slug);
         if (!result.ok) return fail(result.error);
       }
       for (const id of entry.diff.deactivatePriceIds) {

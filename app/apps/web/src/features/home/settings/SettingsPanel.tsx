@@ -8,16 +8,19 @@ import {
   FormHelperText,
   FormLabel,
   MenuItem,
+  Link,
+  Chip,
+  useMediaQuery,
+  useTheme,
   OutlinedInput,
   Select,
   Stack,
   Switch,
   Tab,
-  Tabs,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link as RouterLink, Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   DEFAULT_LANGUAGE,
   languageOrDefault,
@@ -29,7 +32,7 @@ import type {
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { EmailVerificationStatus } from '../../../components/ui/EmailVerificationStatus.js';
-import { useToast, useToastError, useToastOutcome } from '../../../components/ui/Toast.js';
+import { useToast, useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import {
   BUILD_SHA,
@@ -37,20 +40,20 @@ import {
   isBuildMismatch,
   shortSha,
 } from '../../../lib/build-info.js';
+import { SegmentedTabs, SettingsLayout, SettingsNavTabs } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
+import { settingsNavIcons } from '../studio-nav-icons.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 import { ShippingSettingsPanel } from './ShippingSettingsPanel.js';
 import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
-import { FurgonetkaSettingsCard } from './FurgonetkaSettingsCard.js';
-
-import { ShipxSettingsCard } from './ShipxSettingsCard.js';
+import { TenantAuditLogSection } from '../members/TenantAuditLogSection.js';
 import { TeamSettingsPanel } from './TeamSettingsPanel.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
-type SettingsSection = 'company' | 'legal' | 'brand' | 'analytics' | 'shipping' | 'security' | 'diagnostics';
+type SettingsSection = 'platform' | 'brand' | 'sales-invoicing' | 'shipping' | 'legal' | 'analytics' | 'addresses' | 'security' | 'diagnostics';
 
 const settingsSectionFromHash = (hash: string): SettingsSection => {
   switch (hash.replace(/^#/, '')) {
@@ -64,19 +67,43 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
     case 'shipping':
       return 'shipping';
     case 'team':
+    case 'team-activity':
     case 'security':
     case 'email-verification':
       return 'security';
     case 'diagnostics':
     case 'build':
       return 'diagnostics';
+    case 'sales-invoicing':
+    case 'invoice':
+      return 'sales-invoicing';
+    case 'addresses':
+    case 'domains':
+      return 'addresses';
+    case 'platform':
     case 'company':
     case 'support':
     case 'public-access':
-    case 'invoice':
-    case 'domains':
     default:
-      return 'company';
+      return 'platform';
+  }
+};
+
+type SecurityTab = 'people' | 'account' | 'activity';
+
+const SECURITY_TAB_HASH: Record<SecurityTab, string> = { people: 'team', account: 'security', activity: 'team-activity' };
+
+const securityTabFromHash = (hash: string): SecurityTab | null => {
+  switch (hash.replace(/^#/, '')) {
+    case 'team':
+      return 'people';
+    case 'team-activity':
+      return 'activity';
+    case 'security':
+    case 'email-verification':
+      return 'account';
+    default:
+      return null;
   }
 };
 
@@ -335,9 +362,7 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
   const spaces = useQuery(actions.staffSpaces);
   const courses = useQuery(actions.courses);
   const updateSettings = useMutation(actions.updateTenantSettings);
-  const updateCourse = useMutation(actions.updateCourse);
   const [homeSpaceDraft, setHomeSpaceDraft] = useState<string | null>(null);
-  const [courseDrafts, setCourseDrafts] = useState<Record<string, boolean>>({});
   const [saved, setSaved] = useState(false);
 
   const publicSpaces = (spaces.data?.spaces ?? []).filter(
@@ -347,20 +372,13 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
   const homeSpaceId = homeSpaceDraft ?? storedHomeSpaceId;
   const homeSpaceValue = publicSpaces.some((space) => space.id === homeSpaceId) ? homeSpaceId : '';
   const courseList = courses.data?.courses ?? [];
-  const publiclyVisible = (course: { id: string; publiclyVisible: boolean }) =>
-    courseDrafts[course.id] ?? course.publiclyVisible;
-  const changedCourses = courseList.filter(
-    (course) => publiclyVisible(course) !== course.publiclyVisible,
-  );
-
-  const pending = updateSettings.isPending || updateCourse.isPending;
+  const pending = updateSettings.isPending;
   const loaded = settings.isSuccess && spaces.isSuccess;
   useToastOutcome(
     saved,
     t.publicAccess.saved,
     updateSettings.error === null ? null : localizePanelError(updateSettings.error, t),
   );
-  useToastError(updateCourse.error === null ? null : localizePanelError(updateCourse.error, t));
 
   const submit = async () => {
     setSaved(false);
@@ -369,9 +387,6 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
         await updateSettings.mutateAsync({
           defaultHomeSpaceId: homeSpaceDraft === '' ? null : homeSpaceDraft,
         });
-      }
-      for (const course of changedCourses) {
-        await updateCourse.mutateAsync({ id: course.id, publiclyVisible: publiclyVisible(course) });
       }
     } catch {
       return;
@@ -382,7 +397,6 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
       queryClient.invalidateQueries(actions.publicOfferInvalidates()),
     ]);
     setHomeSpaceDraft(null);
-    setCourseDrafts({});
     setSaved(true);
   };
 
@@ -439,25 +453,13 @@ const PublicAccessPanel = ({ canEdit }: { canEdit: boolean }) => {
           <Typography variant="body2" color="text.secondary">{t.publicAccess.coursesEmpty}</Typography>
         ) : (
           courseList.map((course) => (
-            <FormControlLabel
-              key={course.id}
-              control={(
-                <Switch
-                  checked={publiclyVisible(course)}
-                  disabled={!canEdit || pending}
-                  slotProps={{ input: { 'aria-label': course.name } }}
-                  data-testid={`public-course-${course.id}`}
-                  onChange={(event) => {
-                    setSaved(false);
-                    setCourseDrafts((current) => ({ ...current, [course.id]: event.target.checked }));
-                  }}
-                />
-              )}
-              label={course.name}
-            />
+            <Stack key={course.id} direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', py: 1 }}>
+              <Link href={`/panel/courses/${encodeURIComponent(course.id)}`}>{course.name}</Link>
+              <Chip size="small" variant="outlined" label={course.publiclyVisible ? t.settingsNavigation.coursePublic : t.settingsNavigation.coursePrivate} />
+            </Stack>
           ))
         )}
-        <FormHelperText>{t.publicAccess.coursesHint}</FormHelperText>
+        <FormHelperText>{t.settingsNavigation.courseVisibility}</FormHelperText>
       </FormControl>
       <FormHelperText data-testid="public-access-status">
         {pending ? t.publicAccess.saving : ' '}
@@ -502,7 +504,7 @@ const DirectMessagesPanel = ({ canEdit }: { canEdit: boolean }) => {
         label={t.directMessages.toggleLabel}
       />
       <FormHelperText data-testid="direct-messages-status">
-        {updateSettings.isPending ? t.common.saving : ' '}
+        {updateSettings.isPending ? t.common.saving : updateSettings.isSuccess ? t.common.saved : ' '}
       </FormHelperText>
     </SectionCard>
   );
@@ -546,6 +548,7 @@ const VideoPlaybackPanel = ({ canEdit }: { canEdit: boolean }) => {
         label={t.videoPlayback.overrideLabel}
       />
       <FormHelperText>{t.videoPlayback.overrideHint}</FormHelperText>
+      <FormHelperText role="status">{updateSettings.isPending ? t.common.saving : updateSettings.isSuccess ? t.common.saved : ' '}</FormHelperText>
       {updateSettings.isError ? <Alert severity="error">{localizePanelError(updateSettings.error, t)}</Alert> : null}
     </SectionCard>
   );
@@ -608,15 +611,58 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const SecuritySection = ({ hash }: { hash: string }) => {
+  const { tenant } = usePanelContext();
+  const t = useTranslations();
+  const navigate = useNavigate();
+  const canManageTeam = tenant.staffRole === 'owner';
+  const tabs: { value: SecurityTab; label: string }[] = [
+    ...(canManageTeam ? [{ value: 'people' as const, label: t.settingsNavigation.teamPeople }] : []),
+    { value: 'account', label: t.settingsNavigation.teamAccount },
+    ...(tenant.staffRole === 'owner' || tenant.staffRole === 'admin' ? [{ value: 'activity' as const, label: t.settingsNavigation.teamActivity }] : []),
+  ];
+  const requested = securityTabFromHash(hash) ?? (canManageTeam ? 'people' : 'account');
+  const tab = tabs.some((entry) => entry.value === requested) ? requested : 'account';
+  return (
+    <>
+      <SegmentedTabs
+        value={tab}
+        onChange={(_event, value: SecurityTab) => void navigate({ hash: SECURITY_TAB_HASH[value] })}
+        aria-label={t.settingsNavigation.teamTabsAria}
+        variant="scrollable"
+        scrollButtons={false}
+      >
+        {tabs.map((entry) => (
+          <Tab key={entry.value} id={`security-tab-${entry.value}`} aria-controls={`security-panel-${entry.value}`} value={entry.value} label={entry.label} />
+        ))}
+      </SegmentedTabs>
+      <Stack id={`security-panel-${tab}`} role="tabpanel" aria-labelledby={`security-tab-${tab}`} useFlexGap spacing="1.5rem">
+        {tab === 'people' ? <Box id="team"><TeamSettingsPanel /></Box> : null}
+        {tab === 'account' ? (
+          <>
+            <Box id="email-verification" sx={{ scrollMarginTop: '1rem' }}>
+              <EmailVerificationPanel />
+            </Box>
+            <SecurityPanel />
+          </>
+        ) : null}
+        {tab === 'activity' ? <TenantAuditLogSection /> : null}
+      </Stack>
+    </>
+  );
+};
+
 export const SettingsPanel = () => {
   const { tenant } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
+  const theme = useTheme();
+  const rail = useMediaQuery(theme.breakpoints.up('lg'));
   const canEdit = tenant.staffRole === 'owner';
 
   const changeSection = (_event: SyntheticEvent, value: SettingsSection) => {
-    void navigate({ hash: value, replace: true });
+    void navigate({ hash: value === 'security' && canEdit ? 'team' : value });
   };
 
   if (isRetiredBillingHash(hash)) {
@@ -624,29 +670,38 @@ export const SettingsPanel = () => {
   }
 
   const section = settingsSectionFromHash(hash);
+  const sections: { value: SettingsSection; label: string }[] = [
+    { value: 'platform', label: t.settingsNavigation.company },
+    { value: 'brand', label: t.settingsNavigation.brand },
+    { value: 'sales-invoicing', label: t.settingsNavigation.salesInvoicing },
+    { value: 'shipping', label: t.shipping.settingsHeading },
+    { value: 'legal', label: t.settingsNavigation.legal },
+    { value: 'analytics', label: t.analyticsSettings.heading },
+    { value: 'addresses', label: t.settingsNavigation.addresses },
+    { value: 'security', label: t.settingsNavigation.security },
+    { value: 'diagnostics', label: t.settingsNavigation.diagnostics },
+  ];
 
   return (
-    <PanelPage title={t.sections.settings}>
-      <Tabs
+    <PanelPage width="studio" title={t.sections.settings} description={t.settingsNavigation.intro}>
+      <SettingsLayout>
+      <SettingsNavTabs
         value={section}
         onChange={changeSection}
         aria-label={t.settingsNavigation.aria}
         variant="scrollable"
-        scrollButtons="auto"
-        allowScrollButtonsMobile
-        sx={{ '& .MuiTabs-scrollButtons.Mui-disabled': { width: 0, minWidth: 0, opacity: 0 } }}
+        scrollButtons={false}
+        orientation={rail ? 'vertical' : 'horizontal'}
       >
-        <Tab id="settings-tab-company" aria-controls="settings-panel-company" value="company" label={t.settingsNavigation.company} />
-        <Tab id="settings-tab-legal" aria-controls="settings-panel-legal" value="legal" label={t.settingsNavigation.legal} />
-        <Tab id="settings-tab-brand" aria-controls="settings-panel-brand" value="brand" label={t.settingsNavigation.brand} />
-        <Tab id="settings-tab-analytics" aria-controls="settings-panel-analytics" value="analytics" label={t.analyticsSettings.heading} />
-        <Tab id="settings-tab-shipping" aria-controls="settings-panel-shipping" value="shipping" label={t.shipping.settingsHeading} />
-        <Tab id="settings-tab-security" aria-controls="settings-panel-security" value="security" label={t.settingsNavigation.security} />
-        <Tab id="settings-tab-diagnostics" aria-controls="settings-panel-diagnostics" value="diagnostics" label={t.settingsNavigation.diagnostics} />
-      </Tabs>
-
-      {section === 'company' ? (
-        <Stack id="settings-panel-company" role="tabpanel" aria-labelledby="settings-tab-company" useFlexGap spacing="1.5rem">
+        {sections.map(({ value, label }) => {
+          const Icon = settingsNavIcons[value];
+          return <Tab key={value} id={`settings-tab-${value}`} aria-controls={`settings-panel-${value}`} value={value} label={label} icon={<Icon />} iconPosition="start" />;
+        })}
+      </SettingsNavTabs>
+      <div className="SettingsLayout-content">
+      <h2>{sections.find((entry) => entry.value === section)?.label}</h2>
+      {section === 'platform' ? (
+        <Stack id="settings-panel-platform" role="tabpanel" aria-labelledby="settings-tab-platform" useFlexGap spacing="1.5rem">
           <Box id="sign-in" sx={{ scrollMarginTop: '1rem' }}>
             <SignInNoticeSettingsPanel canEdit={canEdit} />
           </Box>
@@ -665,9 +720,17 @@ export const SettingsPanel = () => {
           <Box id="video-playback" sx={{ scrollMarginTop: '1rem' }}>
             <VideoPlaybackPanel canEdit={canEdit} />
           </Box>
-          <Box id="invoice" sx={{ scrollMarginTop: '1rem' }}>
-            <InvoiceSettingsPanel canEdit={canEdit} />
-          </Box>
+        </Stack>
+      ) : null}
+      {section === 'sales-invoicing' ? (
+        <Stack id="settings-panel-sales-invoicing" role="tabpanel" aria-labelledby="settings-tab-sales-invoicing" spacing={3}>
+          <Link component={RouterLink} to="/panel/integrations" hash="invoicing">{t.integrations.invoicingSplit}</Link>
+          <InvoiceSettingsPanel canEdit={canEdit} />
+          <CheckoutReturnSettingsCard canEdit={canEdit} />
+        </Stack>
+      ) : null}
+      {section === 'addresses' ? (
+        <Stack id="settings-panel-addresses" role="tabpanel" aria-labelledby="settings-tab-addresses" spacing={3}>
           <Box id="domains" sx={{ scrollMarginTop: '1rem' }}>
             <TenantDomainsPanel canEdit={canEdit} />
           </Box>
@@ -675,7 +738,7 @@ export const SettingsPanel = () => {
       ) : null}
       {section === 'legal' ? (
         <Box id="settings-panel-legal" role="tabpanel" aria-labelledby="settings-tab-legal">
-          <LegalSettingsPanel canEdit={canEdit} />
+          <Stack spacing={3}><LegalSettingsPanel canEdit={canEdit} /><Link component={RouterLink} to="/panel/marketing/documents">{t.settingsNavigation.legalSplit}</Link></Stack>
         </Box>
       ) : null}
       {section === 'brand' ? (
@@ -691,19 +754,14 @@ export const SettingsPanel = () => {
       {section === 'shipping' ? (
         <Stack id="settings-panel-shipping" role="tabpanel" aria-labelledby="settings-tab-shipping" useFlexGap spacing="1.5rem">
           <ShippingSettingsPanel canEdit={canEdit} />
-          <ShipxSettingsCard canEdit={canEdit} />
-          <FurgonetkaSettingsCard canEdit={canEdit} />
-
-          <CheckoutReturnSettingsCard canEdit={canEdit} />
+          <SectionCard title={t.integrations.tabCarriers} description={t.integrations.carriersSplit}>
+            <Link component={RouterLink} to="/panel/integrations" hash="carriers">{t.integrations.tabCarriers} →</Link>
+          </SectionCard>
         </Stack>
       ) : null}
       {section === 'security' ? (
-        <Stack id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" useFlexGap spacing="1.5rem">
-          {canEdit ? <Box id="team"><TeamSettingsPanel /></Box> : null}
-          <Box id="email-verification" sx={{ scrollMarginTop: '1rem' }}>
-            <EmailVerificationPanel />
-          </Box>
-          <SecurityPanel />
+        <Stack id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" useFlexGap spacing="1rem">
+          <SecuritySection hash={hash} />
         </Stack>
       ) : null}
       {section === 'diagnostics' ? (
@@ -711,6 +769,8 @@ export const SettingsPanel = () => {
           <BuildInfoPanel />
         </Box>
       ) : null}
+      </div>
+      </SettingsLayout>
     </PanelPage>
   );
 };

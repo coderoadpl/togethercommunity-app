@@ -78,8 +78,8 @@ const harness = (input: {
     clock: { nowIso: () => now },
     logger: { warn: (message: string) => { warnings.push(message); }, error: (message: string) => { errors.push(message); } },
     dispatchEmail: () => undefined,
-    appBaseUrl: 'https://togethercommunity.app',
-    baseDomain: 'togethercommunity.app',
+    appBaseUrl: 'https://example.com',
+    baseDomain: 'example.com',
     singleTenantMode: false,
   };
   const queue = async () => {
@@ -139,7 +139,7 @@ describe('order refund dispatcher', () => {
     });
     expect(h.created).toHaveLength(1);
     expect(h.alertKinds()).toStrictEqual(['retrying']);
-    expect(h.alerts[0]).toMatchObject({ to: 'owner@example.com', payload: { orderId: 'order-1', orderUrl: 'https://acme.togethercommunity.app/panel/sales/order-1', error: 'Stripe is unavailable' } });
+    expect(h.alerts[0]).toMatchObject({ to: 'owner@example.com', payload: { orderId: 'order-1', orderUrl: 'https://acme.example.com/panel/sales/order-1', error: 'Stripe is unavailable' } });
   });
 
   it('refunds only the paid product total when delivery was waived', async () => {

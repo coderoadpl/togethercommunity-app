@@ -19,6 +19,7 @@ import { createKsefCredentialResolver } from '#adapters/crypto/ksef-credential-r
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createInvoiceRepository } from '#adapters/db/invoice-repositories.js';
+import { createEffectiveTenantConfigReader } from '#adapters/db/organizations.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 import {
   createFiscalArtifactRepository,
@@ -467,6 +468,7 @@ const executeAdapterE2e = async (
       tenants,
       tenantSecrets,
       secretCrypto,
+      configSources: createEffectiveTenantConfigReader(db),
       ids,
       clock,
       ksef,

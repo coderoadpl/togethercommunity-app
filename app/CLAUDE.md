@@ -15,6 +15,22 @@ invoicing/VAT wording. Tests, fixtures, stories, scripts, and seed content use E
 no tool or session attribution (no generated-by footers, no session links); the
 provenance trail lives in the private notes.
 
+## Shop scope boundary
+
+Before proposing or adding a shop or e-commerce feature, read
+[`app/docs/decisions/2026-12-21-shop-scope-boundary.md`](docs/decisions/2026-12-21-shop-scope-boundary.md), the canonical dated owner decision for the built-in shop's scope and non-goals.
+
+## Surface domains and the built-in storefront
+
+Before building per-surface domains, host isolation or the built-in storefront,
+read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
+decisions D1–D11 of the
+[PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
+separately deployed storefronts with the Phase 6 closure criterion, and the
+questions still open. The owner approves it on the pull request that promotes
+it to `main`; its status line says whether that has happened. Changing a
+decision needs a new dated owner decision.
+
 ## The two gates
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +
@@ -50,10 +66,8 @@ without blocking. Accepting an advisory requires both the `auditConfig.ignoreGhs
 entry in `app/pnpm-workspace.yaml` and its written justification under the
 accepted advisories in `app/docs/security.md`; otherwise a newly published
 advisory in an unchanged dependency is handled by a dependency bump before the
-next promotion, so production never receives an unaccepted advisory. Until the
-CI change that implements this split lands, the audit step still blocks inside
-the required `check` job on every run. Changing this policy needs a new dated
-owner decision here.
+next promotion, so production never receives an unaccepted advisory. Changing
+this policy needs a new dated owner decision here.
 
 ## Flake doctrine
 

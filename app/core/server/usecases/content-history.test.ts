@@ -246,7 +246,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,
-    lessons: { ...lessonStore, listPreviews: async () => [] } satisfies CourseLessonRepository,
+    lessons: { ...lessonStore, listOutlines: lessonStore.list, listPreviews: async () => [] } satisfies CourseLessonRepository,
     products: {
       listByTenant: async (tenantId) => products.filter((item) => item.tenantId === tenantId),
       listPublishedByTenant: async () => [],

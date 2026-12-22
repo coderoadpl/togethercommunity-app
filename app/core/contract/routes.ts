@@ -2,6 +2,7 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -14,7 +15,7 @@ import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
 import { SHIPX_ROUTES } from './shipx.js';
-import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
+import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema, storableText, supportedCurrencySchema } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
 import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundViewSchema } from '#core/domain/index.js';
 import { SALES_LINK_ROUTES } from './sales-links.js';
@@ -30,7 +31,7 @@ export const adoptStripeSubscriptionRequestSchema = adoptStripeSubscriptionInput
 import { MARKETING_SIGNUP_ROUTES } from './marketing-signup-forms.js';
 import { contactCampaignAudienceInputSchema, contactAudiencePreviewSchema } from '#core/domain/marketing-audience.js';
 import { marketingSnsReceiptSchema } from '#core/domain/marketing-sns-inbox.js';
-import { marketingBodyTextSchema, marketingReplyToSchema } from '#core/domain/index.js';
+import { isValidSenderFromName, marketingBodyTextSchema, marketingReplyToSchema } from '#core/domain/index.js';
 import { MARKETING_CONTACT_ROUTES } from './marketing-contacts.js';
 import { z } from 'zod';
 import { instanceDescriptionSchema } from '#core/domain/index.js';
@@ -260,6 +261,7 @@ import {
   updatePostInputSchema,
   updateProductAccessItemsInputSchema,
   billingCorrectionSchema,
+  lookupNipSchema,
   billingDataSchema,
   orderBillingDataSchema,
 } from '#core/domain/index.js';
@@ -472,6 +474,7 @@ export const publicOfferOutputSchema = z.object({
       vatExemptionBasis: z.string().nullable().optional(),
       priceCents: z.number().int().nonnegative(),
       currency: z.string().regex(/^[A-Z]{3}$/),
+      currencies: z.array(supportedCurrencySchema).default([]),
       prices: z.array(publicOfferPriceSchema),
       stock: publicProductStockSchema.default({ tracked: false, soldOut: false, low: false, available: null }),
       maxQuantity: z.number().int().min(0).default(1),
@@ -549,6 +552,7 @@ export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.
   variantSelections: true,
   productId: true,
   priceId: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });
@@ -559,6 +563,7 @@ export type CouponCheckoutValidationRequest = z.input<
 
 export const couponCartCheckoutValidationRequestSchema = checkoutCartInputSchema.pick({
   lines: true,
+  currency: true,
   email: true,
   couponCode: true,
 }).required({ couponCode: true });
@@ -570,6 +575,7 @@ export type CouponCartCheckoutValidationRequest = z.input<
 export const couponCheckoutValidationOutputSchema = z.object({
   breakdown: couponCheckoutBreakdownSchema,
   recurringDuration: couponRecurringDurationSchema,
+  unlockedShippingRates: z.array(publicShippingRateSchema).optional(),
 });
 
 export const termsConsentOutputSchema = z.object({
@@ -764,10 +770,11 @@ export const simulatePurchaseInputSchema = z.object({
   email: z.string().email(),
   productId: z.string().min(1),
   priceId: z.string().min(1).optional(),
+  currency: supportedCurrencySchema.optional(),
   language: languageSchema.optional(),
   termsAccepted: z.boolean().optional(),
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
-  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
+  couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).refine(storableText).optional(),
   billing: billingDataSchema.optional(),
   invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
@@ -855,6 +862,15 @@ export const invoicePreviewPdfOutputSchema = z.object({
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
 export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
 export const orderBillingCorrectionOutputSchema = z.null();
+export const checkoutBillingLookupInputSchema = z.object({ nip: lookupNipSchema }).strict();
+export const billingLookupOutputSchema = z.object({
+  companyName: z.string(),
+  address: z.string(),
+  postalCode: z.string(),
+  city: z.string(),
+  country: z.literal('PL'),
+}).strict();
+export type BillingLookupOutput = z.output<typeof billingLookupOutputSchema>;
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;
 
@@ -1889,6 +1905,26 @@ export const marketingCampaignActionInputSchema = z.object({
   campaignId: z.string().min(1),
   action: z.enum(['pause', 'resume', 'cancel', 'draft']),
 });
+export const marketingCampaignUncertainMarkNotSentInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('mark_not_sent'), expectedCount: z.number().int().positive() });
+export const marketingCampaignUncertainRetryInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('retry'), expectedCount: z.number().int().positive(), acknowledgeDuplicateRisk: z.literal(true) });
+export type MarketingCampaignUncertainInput =
+  | z.input<typeof marketingCampaignUncertainMarkNotSentInputSchema>
+  | z.input<typeof marketingCampaignUncertainRetryInputSchema>;
+export const marketingCampaignUncertainOutputSchema = z.object({
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  byCause: z.record(z.number().int().nonnegative()),
+  oldestUncertainAt: z.string().datetime().nullable(),
+  autoCloseAt: z.string().datetime().nullable(),
+  feedback: z.object({ subscriptionConfirmed: z.boolean(), backlog: z.number().int().nonnegative(), deadLetters: z.number().int().nonnegative() }),
+  retry: z.object({
+    eligible: z.number().int().nonnegative(),
+    candidates: z.number().int().nonnegative(),
+    availableAt: z.string().datetime().nullable(),
+    blockedBy: marketingUncertainGateSchema.nullable(),
+  }),
+});
+export const marketingCampaignUncertainResolveOutputSchema = z.object({ affected: z.number().int().nonnegative(), remaining: z.number().int().nonnegative() });
 export const marketingAudiencePreviewInputSchema = z.object({
   audience: contactCampaignAudienceInputSchema.optional(),
   consentDefinitionId: z.string().min(1),
@@ -1948,7 +1984,7 @@ export const marketingReputationOutputSchema = emailReputationSchema;
 export const marketingSesSettingsUpdateInputSchema = z.object({
   replyTo: marketingReplyToSchema.nullable().optional(),
   fromAddress: z.string().email(),
-  fromName: z.string().trim().min(1),
+  fromName: z.string().refine(isValidSenderFromName, 'Invalid sender display name').transform((value) => value.trim()),
   identity: z.string().trim().min(1),
   configurationSet: z.string().trim().min(1).nullable(),
   snsTopicArn: z.string().trim().min(1).nullable(),
@@ -2123,6 +2159,7 @@ export const API_ROUTES = {
   publicParcelLocker: { method: 'GET', path: '/api/public/parcel-lockers/:code' },
   stripeTestRemove: { method: 'POST', path: '/api/integrations/stripe/test-mode/remove' },
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
+  checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
@@ -2162,6 +2199,7 @@ export const API_ROUTES = {
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
   paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
+  orderBillingLookup: { method: 'POST', path: '/api/orders/:orderId/billing-details/lookup' },
   orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
@@ -2388,6 +2426,9 @@ export const API_ROUTES = {
   marketingCampaignAudience: { method: 'POST', path: '/api/marketing/campaigns/audience' },
   marketingAudiencePreview: { method: 'POST', path: '/api/marketing/audience-preview' },
   marketingCampaign: { method: 'GET', path: '/api/marketing/campaigns/:id' },
+  marketingCampaignUncertain: { method: 'GET', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainResolve: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainRetry: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain/retry' },
   marketingDocuments: { method: 'GET', path: '/api/marketing/documents' },
   marketingDocumentsCreate: { method: 'POST', path: '/api/marketing/documents' },
   marketingDocument: { method: 'GET', path: '/api/marketing/documents/:id' },
@@ -2464,6 +2505,7 @@ export const API_PATHS = {
   orderNoteAdd: API_ROUTES.orderNoteAdd.path,
   contactNoteAdd: API_ROUTES.contactNoteAdd.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
+  shipmentTrackingHistory: API_ROUTES.shipmentTrackingHistory.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
   shipxCreate: API_ROUTES.shipxCreate.path,
   shipxDiscard: API_ROUTES.shipxDiscard.path,
@@ -2579,6 +2621,7 @@ export const API_PATHS = {
   publicParcelLocker: API_ROUTES.publicParcelLocker.path,
   stripeTestRemove: API_ROUTES.stripeTestRemove.path,
   stripeTestSession: API_ROUTES.stripeTestSession.path,
+  checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
@@ -2614,6 +2657,7 @@ export const API_PATHS = {
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
   paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
+  orderBillingLookup: API_ROUTES.orderBillingLookup.path,
   orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
@@ -2829,6 +2873,7 @@ export const API_PATHS = {
   marketingCampaignAudience: API_ROUTES.marketingCampaignAudience.path,
   marketingAudiencePreview: API_ROUTES.marketingAudiencePreview.path,
   marketingCampaign: API_ROUTES.marketingCampaign.path,
+  marketingCampaignUncertain: API_ROUTES.marketingCampaignUncertain.path,
   marketingDocuments: API_ROUTES.marketingDocuments.path,
   marketingDocument: API_ROUTES.marketingDocument.path,
   marketingDocumentUpdate: API_ROUTES.marketingDocumentUpdate.path,
@@ -2888,9 +2933,30 @@ export const API_PATHS = {
   organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
   organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
   tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationWorkspaceSourceSet: API_ROUTES.organizationWorkspaceSourceSet.path,
+  organizationWorkspaceInvoicingSourceSet: API_ROUTES.organizationWorkspaceInvoicingSourceSet.path,
+  tenantConfigSources: API_ROUTES.tenantConfigSources.path,
+  tenantConfigSourceSet: API_ROUTES.tenantConfigSourceSet.path,
+  organizationWorkspaceEmailSourceSet: API_ROUTES.organizationWorkspaceEmailSourceSet.path,
+  tenantEmailSource: API_ROUTES.tenantEmailSource.path,
+  tenantEmailSourceSet: API_ROUTES.tenantEmailSourceSet.path,
+  tenantInvoicingSource: API_ROUTES.tenantInvoicingSource.path,
+  tenantInvoicingSourceSet: API_ROUTES.tenantInvoicingSourceSet.path,
+  tenantStorageSource: API_ROUTES.tenantStorageSource.path,
+  organizationStorage: API_ROUTES.organizationStorage.path,
+  organizationStorageProbe: API_ROUTES.organizationStorageProbe.path,
+  organizationStorageConfigure: API_ROUTES.organizationStorageConfigure.path,
   organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
   organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
   organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,
+  organizationFurgonetkaSettings: API_ROUTES.organizationFurgonetkaSettings.path,
+  organizationFurgonetkaConfigure: API_ROUTES.organizationFurgonetkaConfigure.path,
+  organizationFurgonetkaServices: API_ROUTES.organizationFurgonetkaServices.path,
+  organizationFurgonetkaOAuthStart: API_ROUTES.organizationFurgonetkaOAuthStart.path,
+  organizationFurgonetkaOAuthCallback: API_ROUTES.organizationFurgonetkaOAuthCallback.path,
+  organizationFurgonetkaDisconnect: API_ROUTES.organizationFurgonetkaDisconnect.path,
+  organizationFurgonetkaWebhook: API_ROUTES.organizationFurgonetkaWebhook.path,
+  organizationFurgonetkaWebhookRotate: API_ROUTES.organizationFurgonetkaWebhookRotate.path,
   organizationSecrets: API_ROUTES.organizationSecrets.path,
   organizationSecretDelete: API_ROUTES.organizationSecretDelete.path,
 } as const;

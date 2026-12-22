@@ -20,7 +20,7 @@ import {
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
+import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -32,7 +32,34 @@ import {
   organizationStripeConfigureOutputSchema,
   organizationStripeStatusSchema,
   organizationStripeRemoveOutputSchema,
+  paymentSourceChangeSchema,
+  shippingSourceChangeSchema,
+  furgonetkaSourceChangeSchema,
+  organizationStorageConfigureOutputSchema,
+  organizationStorageProbeOutputSchema,
+  organizationStorageStatusSchema,
+  storageSourceChangeSchema,
+  workspaceStorageSourceStatusSchema,
+  workspacePaymentSourcesSchema,
+  emailSourceChangeSchema,
+  workspaceEmailSourceSchema,
+  invoicingSourceChangeSchema,
+  workspaceInvoicingSourceSchema,
+  type OrganizationWorkspaceInvoicingSourceInput,
+  type WorkspaceInvoicingSourceInput,
   type OrganizationStripeConfigureInput,
+  type OrganizationWorkspacePaymentSourceInput,
+  type OrganizationWorkspaceShippingSourceInput,
+  type OrganizationWorkspaceFurgonetkaSourceInput,
+  type OrganizationStorageConfigurationInput,
+  type OrganizationStorageConfigureInput,
+  type OrganizationWorkspaceStorageSourceInput,
+  type WorkspaceStorageSourceInput,
+  type WorkspacePaymentSourceInput,
+  type OrganizationWorkspaceEmailSourceInput,
+  type WorkspaceEmailSourceInput,
+  type WorkspaceShippingSourceInput,
+  type WorkspaceFurgonetkaSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -60,7 +87,7 @@ import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogCont
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
-import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
+import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts, organizationFurgonetkaContracts } from '#core/contract/furgonetka.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
 import { SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, shopCouponContracts, shopCourseContracts } from '#core/contract/index.js';
 import type { ShopCoupon, ShopCouponListQuery, ShopCourseCatalogListQuery } from '#core/domain/index.js';
@@ -182,6 +209,8 @@ import {
   marketingAudiencePreviewOutputSchema,
   marketingCampaignOutputSchema,
   marketingCampaignDetailOutputSchema,
+  marketingCampaignUncertainOutputSchema,
+  marketingCampaignUncertainResolveOutputSchema,
   marketingCampaignsOutputSchema,
   marketingCampaignTestOutputSchema,
   marketingDocumentDetailOutputSchema,
@@ -253,6 +282,7 @@ import {
   paymentEventRejectionsOutputSchema,
   orderDetailOutputSchema,
   orderBillingCorrectionOutputSchema,
+  billingLookupOutputSchema,
   invoiceOutputSchema,
   invoicePreviewOutputSchema,
   invoicePreviewPdfOutputSchema,
@@ -361,6 +391,7 @@ import {
   type MarketingAudiencePreviewInput,
   type MarketingCampaignCreateInput,
   type MarketingCampaignActionInput,
+  type MarketingCampaignUncertainInput,
   type MarketingCampaignScheduleInput,
   type MarketingCampaignUpdateInput,
   type MarketingDocumentCreateInput,
@@ -605,8 +636,19 @@ const serverErrorWithout = (error: AppError, secret: CredentialRedaction | undef
     ? error
     : appError(error.code, redactCredentials(error.message, [secret]), withoutSecret(error.details, secret));
 
-const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
-  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> };
+
+const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
+const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
+const EMAIL_SOURCE_RESPONSE: RedactedResponse = { label: 'e-mail source request', details: emailSourceErrorDetailsSchema };
+const INVOICING_SOURCE_RESPONSE: RedactedResponse = { label: 'invoicing source request', details: invoicingSourceErrorDetailsSchema };
+
+const PAYMENT_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: PAYMENT_SOURCE_RESPONSE };
+const EMAIL_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: EMAIL_SOURCE_RESPONSE };
+const INVOICING_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: INVOICING_SOURCE_RESPONSE };
+
+const redactResponseError = ({ code, details }: AppError, redacted: RedactedResponse): AppError => {
+  const parsed = redacted.details.safeParse(details);
   return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
 };
 
@@ -617,7 +659,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -677,7 +719,8 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
-  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
+  const redacted = raw?.redactResponseErrors === true ? raw.redactedResponse ?? ORGANIZATION_STRIPE_RESPONSE : null;
+  const diagnosticPath = redacted === null ? path : redacted.label;
   let payload: unknown;
   try {
     payload = await response.json();
@@ -690,7 +733,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
   if (!envelope.data.ok) {
-    if (raw?.redactResponseErrors === true) return err(failedAt('server', redactOrganizationStripeError(envelope.data.error)));
+    if (redacted !== null) return err(failedAt('server', redactResponseError(envelope.data.error, redacted)));
     const sentCredential = raw?.redactErrors === true ? sentCredentialOf(raw.headers) : undefined;
     return err(failedAt('server', serverErrorWithout(envelope.data.error, sentCredential)));
   }
@@ -792,6 +835,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.withdrawMetaCapiConsent.method, API_ROUTES.withdrawMetaCapiConsent.path, metaCapiStateSchema, input, signal),
   verifyOrder: (input: z.input<typeof orderVerificationContracts.verifyOrder.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.verifyOrder.path.replace(':reference', encodeURIComponent(input.reference)), orderVerificationContracts.verifyOrder.output, undefined, signal),
   shipxShipment: (input: z.input<typeof shipxContracts.shipxShipment.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxShipment.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxShipment.output, undefined, signal),
+  shipmentTrackingHistory: (input: z.input<typeof shipxContracts.shipmentTrackingHistory.input>, signal?: AbortSignal) => request(options, API_ROUTES.shipmentTrackingHistory.method, API_ROUTES.shipmentTrackingHistory.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipmentTrackingHistory.output, undefined, signal),
   shipxRefresh: (input: z.input<typeof shipxContracts.shipxRefresh.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxRefresh.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxRefresh.output, {}, signal),
   shipxCreate: (input: z.input<typeof shipxContracts.shipxCreate.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxCreate.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxCreate.output, input, signal),
   shipxDiscard: (input: z.input<typeof shipxContracts.shipxDiscard.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxDiscard.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxDiscard.output, {}, signal),
@@ -805,6 +849,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
   furgonetkaWebhookRotate: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaWebhookRotate.method, API_ROUTES.furgonetkaWebhookRotate.path, furgonetkaContracts.webhook.output, input),
   furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaMapClient.method, API_ROUTES.furgonetkaMapClient.path, furgonetkaContracts.mapClient.output, input),
 
+  shipxWebhook: (input: z.input<typeof shipxContracts.shipxWebhook.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.shipxWebhook.path}?${new URLSearchParams(input).toString()}`, shipxContracts.shipxWebhook.output, undefined, signal),
+  shipxWebhookRotate: (input: z.input<typeof shipxContracts.shipxWebhook.input>) => request(options, 'POST', API_ROUTES.shipxWebhookRotate.path, shipxContracts.shipxWebhook.output, input),
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),
@@ -880,6 +926,38 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.organizationStripeRemove.method,
       API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
       organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
+  organizationFurgonetkaSettings: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaSettings.method,
+      API_ROUTES.organizationFurgonetkaSettings.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.settings.output, undefined, signal),
+  organizationFurgonetkaConfigure: (input: { organizationId: string } & z.input<typeof organizationFurgonetkaContracts.configure.input>, signal?: AbortSignal) => {
+    const { organizationId, ...body } = input;
+    return request(options, API_ROUTES.organizationFurgonetkaConfigure.method,
+      API_ROUTES.organizationFurgonetkaConfigure.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationFurgonetkaContracts.configure.output, body, signal);
+  },
+  organizationFurgonetkaServices: (input: { organizationId: string } & FurgonetkaSlotInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaServices.method,
+      serviceQuery(API_ROUTES.organizationFurgonetkaServices.path.replace(':organizationId', encodeURIComponent(input.organizationId)), { slot: input.slot }),
+      organizationFurgonetkaContracts.services.output, undefined, signal),
+  organizationFurgonetkaOAuthStart: (input: { organizationId: string } & z.input<typeof organizationFurgonetkaContracts.start.input>) => {
+    const { organizationId, ...body } = input;
+    return request(options, API_ROUTES.organizationFurgonetkaOAuthStart.method,
+      API_ROUTES.organizationFurgonetkaOAuthStart.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationFurgonetkaContracts.start.output, body);
+  },
+  organizationFurgonetkaDisconnect: (input: { organizationId: string } & FurgonetkaSlotInput) =>
+    request(options, API_ROUTES.organizationFurgonetkaDisconnect.method,
+      API_ROUTES.organizationFurgonetkaDisconnect.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.disconnect.output, { slot: input.slot }),
+  organizationFurgonetkaWebhook: (input: { organizationId: string } & FurgonetkaSlotInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationFurgonetkaWebhook.method,
+      serviceQuery(API_ROUTES.organizationFurgonetkaWebhook.path.replace(':organizationId', encodeURIComponent(input.organizationId)), { slot: input.slot }),
+      organizationFurgonetkaContracts.webhook.output, undefined, signal),
+  organizationFurgonetkaWebhookRotate: (input: { organizationId: string } & FurgonetkaSlotInput) =>
+    request(options, API_ROUTES.organizationFurgonetkaWebhookRotate.method,
+      API_ROUTES.organizationFurgonetkaWebhookRotate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationFurgonetkaContracts.webhook.output, { slot: input.slot }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
@@ -937,6 +1015,90 @@ export const createApiClient = (options: ApiClientOptions) => ({
   unlinkTenantFromOrganization: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantOrganizationUnlink.method, API_ROUTES.tenantOrganizationUnlink.path,
       organizationWorkspaceChangeOutputSchema, {}, signal),
+  switchOrganizationWorkspacePaymentSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  restoreWorkspacePaymentSource: (input: WorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  getWorkspacePaymentSources: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
+      workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
+  switchOrganizationWorkspaceEmailSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceEmailSourceSet.method,
+      API_ROUTES.organizationWorkspaceEmailSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  restoreWorkspaceEmailSource: (input: WorkspaceEmailSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSourceSet.method, API_ROUTES.tenantEmailSourceSet.path,
+      emailSourceChangeSchema, { source: input.source }, signal, EMAIL_SOURCE_REQUEST),
+  getWorkspaceEmailSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantEmailSource.method, API_ROUTES.tenantEmailSource.path,
+      workspaceEmailSourceSchema, undefined, signal, EMAIL_SOURCE_REQUEST),
+  switchOrganizationWorkspaceInvoicingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceInvoicingSourceSet.method,
+      API_ROUTES.organizationWorkspaceInvoicingSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      invoicingSourceChangeSchema, { source: input.source, ...(input.series === undefined ? {} : { series: input.series }) }, signal, INVOICING_SOURCE_REQUEST),
+  restoreWorkspaceInvoicingSource: (input: WorkspaceInvoicingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSourceSet.method, API_ROUTES.tenantInvoicingSourceSet.path,
+      invoicingSourceChangeSchema, { source: input.source }, signal, INVOICING_SOURCE_REQUEST),
+  getWorkspaceInvoicingSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantInvoicingSource.method, API_ROUTES.tenantInvoicingSource.path,
+      workspaceInvoicingSourceSchema, undefined, signal, INVOICING_SOURCE_REQUEST),
+  switchOrganizationWorkspaceShippingSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceShippingSource: (input: WorkspaceShippingSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      shippingSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  switchOrganizationWorkspaceFurgonetkaSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  restoreWorkspaceFurgonetkaSource: (input: WorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  switchOrganizationWorkspaceStorageSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceStorageSourceInput, signal?: AbortSignal) => {
+    const { organizationId, tenantId, ...change } = input;
+    return request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(organizationId))
+        .replace(':tenantId', encodeURIComponent(tenantId)),
+      storageSourceChangeSchema, change, signal);
+  },
+  restoreWorkspaceStorageSource: (input: WorkspaceStorageSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      storageSourceChangeSchema, input, signal),
+  getWorkspaceStorageSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantStorageSource.method, API_ROUTES.tenantStorageSource.path,
+      workspaceStorageSourceStatusSchema, undefined, signal),
+  getOrganizationStorage: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStorage.method,
+      API_ROUTES.organizationStorage.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStorageStatusSchema, undefined, signal),
+  probeOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigurationInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageProbe.method,
+      API_ROUTES.organizationStorageProbe.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageProbeOutputSchema, configuration, signal);
+  },
+  configureOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigureInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageConfigure.method,
+      API_ROUTES.organizationStorageConfigure.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageConfigureOutputSchema, configuration, signal);
+  },
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),
@@ -947,7 +1109,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
   createSalesLink: (input: z.input<typeof salesLinkContracts.createSalesLink.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.createSalesLink.path, salesLinkContracts.createSalesLink.output, input, signal),
   updateSalesLink: (input: z.input<typeof salesLinkContracts.updateSalesLink.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.updateSalesLink.path.replace(':id', encodeURIComponent(input.id)), salesLinkContracts.updateSalesLink.output, input, signal),
   deleteSalesLink: (input: z.input<typeof salesLinkContracts.deleteSalesLink.input>, signal?: AbortSignal) => request(options, 'DELETE', API_ROUTES.deleteSalesLink.path.replace(':id', encodeURIComponent(input.id)), salesLinkContracts.deleteSalesLink.output, input, signal),
-  getPublicSalesLink: (input: z.input<typeof salesLinkContracts.getPublicSalesLink.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.getPublicSalesLink.path.replace(':slug', encodeURIComponent(input.slug))}${input.variant?.length ? `?${new URLSearchParams(input.variant.map((value) => [SALES_LINK_VARIANT_PARAM, value]))}` : ''}`, salesLinkContracts.getPublicSalesLink.output, undefined, signal),
+  getPublicSalesLink: (input: z.input<typeof salesLinkContracts.getPublicSalesLink.input>, signal?: AbortSignal) => {
+    const query = new URLSearchParams(input.variant?.map((value) => [SALES_LINK_VARIANT_PARAM, value]));
+    if (input.currency !== undefined) query.set('currency', input.currency);
+    const suffix = query.toString();
+    return request(options, 'GET', `${API_ROUTES.getPublicSalesLink.path.replace(':slug', encodeURIComponent(input.slug))}${suffix === '' ? '' : `?${suffix}`}`, salesLinkContracts.getPublicSalesLink.output, undefined, signal);
+  },
   directSalesLinkCheckout: ({ slug, ...input }: z.input<typeof salesLinkContracts.directSalesLinkCheckout.input> & { slug: string }, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.directSalesLinkCheckout.path.replace(':slug', encodeURIComponent(slug)), salesLinkContracts.directSalesLinkCheckout.output, input, signal),
   listSurveys: (input: z.input<typeof surveyContracts.listSurveys.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.listSurveys.path, surveyContracts.listSurveys.output, undefined, signal),
   getSurvey: (input: z.input<typeof surveyContracts.getSurvey.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.getSurvey.path.replace(':id', encodeURIComponent(input.id)), surveyContracts.getSurvey.output, undefined, signal),
@@ -1137,6 +1304,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.marketingCampaignUpdate.method, API_ROUTES.marketingCampaignUpdate.path, marketingCampaignOutputSchema, input, signal),
   actOnMarketingCampaign: (input: MarketingCampaignActionInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.marketingCampaignAction.method, API_ROUTES.marketingCampaignAction.path, marketingCampaignOutputSchema, input, signal),
+  getMarketingCampaignUncertain: (id: string, signal?: AbortSignal) =>
+    request(options, API_ROUTES.marketingCampaignUncertain.method, API_ROUTES.marketingCampaignUncertain.path.replace(':id', encodeURIComponent(id)), marketingCampaignUncertainOutputSchema, undefined, signal),
+  resolveMarketingCampaignUncertain: (input: MarketingCampaignUncertainInput, signal?: AbortSignal) => {
+    const route = input.action === 'retry' ? API_ROUTES.marketingCampaignUncertainRetry : API_ROUTES.marketingCampaignUncertainResolve;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(input.campaignId)), marketingCampaignUncertainResolveOutputSchema, input, signal);
+  },
   testMarketingCampaign: (input: { campaignId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.marketingCampaignTest.method, API_ROUTES.marketingCampaignTest.path, marketingCampaignTestOutputSchema, input, signal),
   setMarketingCampaignAudience: (input: MarketingCampaignAudienceInput, signal?: AbortSignal) =>
@@ -1710,6 +1883,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  lookupCheckoutBilling: (input: { nip: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutBillingLookup.method, API_ROUTES.checkoutBillingLookup.path, billingLookupOutputSchema, input, signal),
+  lookupOrderBilling: (orderId: string, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderBillingLookup.method, API_ROUTES.orderBillingLookup.path.replace(':orderId', encodeURIComponent(orderId)), billingLookupOutputSchema, {}, signal),
   correctInvoiceBilling: (input: { orderId: string; billing: BillingData }, signal?: AbortSignal) =>
     request(
       options,

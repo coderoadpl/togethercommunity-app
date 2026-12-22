@@ -3,6 +3,7 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import { CART_LINES_PARAM, HOSTED_CART_PATH, PICKUP_POINT_REJECTION_MESSAGES, stripeTermsUrlMissing } from '#core/domain/index.js';
 
+import { en } from '../../i18n/en.js';
 import checkout from '../fixtures/checkout.json';
 import account from '../fixtures/account.json';
 import { withPage } from '../page-decorators.js';
@@ -112,11 +113,11 @@ const outsideEuCompliance = {
   ...compliance,
   manufacturerName: 'Example Lamp Works',
   manufacturerAddress: '1 Example Road, Toronto ON M5V 2T6, Canada',
-  manufacturerEmail: 'safety@lamps.togethercommunity.app',
+  manufacturerEmail: 'safety@lamps.example.com',
   manufacturerOutsideEu: true,
   responsiblePersonName: 'Studio Workshop EU Representative',
   responsiblePersonAddress: 'Example Street 1, 00-001 Warsaw, Poland',
-  responsiblePersonEmail: 'eu-rep@studio.togethercommunity.app',
+  responsiblePersonEmail: 'eu-rep@studio.example.com',
 };
 const safetyOutsideEuFixture = safetyFixture('together-checkout-safety-outside-eu', { compliance: outsideEuCompliance });
 const cartSafetyOutsideEuFixture = cartFixtureFor('together-cart-checkout-safety-outside-eu', { ...stand, coverUrl: standCover, compliance: outsideEuCompliance }, { shippingRates });
@@ -192,7 +193,7 @@ const otherManufacturer = {
   ...compliance,
   manufacturerName: 'Akademia Press',
   manufacturerAddress: 'Sample Avenue 12, 30-002 Cracow',
-  manufacturerEmail: 'safety@akademia.togethercommunity.app',
+  manufacturerEmail: 'safety@akademia.example.com',
   modelIdentifier: 'BOOK-2',
   safetyWarnings: 'Not suitable for children under 3 years.',
   safetyWarningsHtml: '<p>Not suitable for children under 3 years.</p>',
@@ -292,7 +293,14 @@ const leaveField = async (canvasElement: HTMLElement, find: (canvas: ReturnType<
   field.focus();
   field.blur();
 };
+const revealSummary = async (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement);
+  await canvas.findByTestId('checkout-pay-cta');
+  const toggle = canvas.queryByTestId('checkout-summary-toggle');
+  if (toggle?.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+};
 const openSafetyDetails = async (canvasElement: HTMLElement) => {
+  await revealSummary(canvasElement);
   const safety = within(await within(canvasElement).findByTestId('product-safety-info'));
   for (const toggle of safety.getAllByRole('button', { name: /Details/u })) await userEvent.click(toggle);
 };
@@ -323,6 +331,7 @@ const settled = async () => {
   await Promise.all(finite.map((animation) => animation.finished.catch(() => undefined)));
 };
 const openSummaryDetails = async (canvasElement: HTMLElement) => {
+  await revealSummary(canvasElement);
   await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Details and VAT' }));
 };
 const mobile375 = { parameters: { viewport: { defaultViewport: 'mobile-375' } }, globals: { viewport: { value: 'mobile-375' } } };
@@ -416,9 +425,31 @@ export const InvoiceOpen: Story = {
     await expect(invoiceRow.getBoundingClientRect().top).toBe(before);
   },
 };
+const invoiceLookupStory = (cart: boolean): Story => {
+  const base = cart ? cartFixtureFor('cart-invoice-lookup', stand, { shippingRates }) : deliveryFixture;
+  return {
+    parameters: { fixture: { ...base, calls: { ...base.calls,
+      'lookupCheckoutBilling:[{"nip":"0000000000"}]': { ok: true, value: {
+        companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL',
+      } },
+    } } },
+    play: async ({ canvasElement }) => {
+      await chooseRate(canvasElement, /courier/u);
+      const canvas = within(canvasElement);
+      await userEvent.click(await canvas.findByRole('button', { name: en.checkout.invoiceReveal }));
+      await userEvent.type(await canvas.findByLabelText(en.checkout.nipLabel), '0000000000');
+      await userEvent.click(canvas.getByRole('button', { name: en.billingLookup.action }));
+      await canvas.findByDisplayValue('Example Street 12');
+    },
+  };
+};
+export const InvoiceLookupFilled: Story = invoiceLookupStory(false);
+export const CartInvoiceLookupFilled: Story = invoiceLookupStory(true);
+
 export const DiscountOpenEmpty: Story = {
   play: async ({ canvasElement }) => {
     await chooseRate(canvasElement, /courier/u);
+    await revealSummary(canvasElement);
     await userEvent.click(await within(canvasElement).findByTestId('checkout-coupon-reveal'));
   },
 };
@@ -426,16 +457,21 @@ export const DiscountOpenEmptyMobile: Story = {
   ...mobile375,
   play: async ({ canvasElement }) => {
     await chooseRate(canvasElement, /courier/u);
+    await revealSummary(canvasElement);
     await userEvent.click(await within(canvasElement).findByTestId('checkout-coupon-reveal'));
   },
 };
 export const CouponApplied: Story = {
   parameters: { fixture: couponFixture },
-  play: async ({ canvasElement }) => { await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 }); },
+  play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
+    await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 });
+  },
 };
 export const CouponAppliedDark: Story = { ...CouponApplied, parameters: { ...CouponApplied.parameters, colorScheme: 'dark' } };
 const askForCouponEmail = async (canvasElement: HTMLElement) => {
   const canvas = within(canvasElement);
+  await revealSummary(canvasElement);
   await userEvent.click(await canvas.findByTestId('checkout-coupon-reveal'));
   await userEvent.type(await canvas.findByLabelText('Discount code'), couponCode);
   await userEvent.click(canvas.getByRole('button', { name: 'Apply code' }));
@@ -458,6 +494,7 @@ export const SafetyLongWarningMobile: Story = withMobile(SafetyLongWarning);
 export const SafetyLongWarningExpanded: Story = {
   parameters: { fixture: safetyLongWarningFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     await userEvent.click(await within(await within(canvasElement).findByTestId('product-safety-info')).findByRole('button', { name: 'Show more' }));
   },
 };
@@ -518,7 +555,7 @@ export const SalesLinkMobile: Story = { ...mobile375, parameters: { ...mobile375
 export const SalesLinkDetailsOpen: Story = {
   parameters: { fixture: bundleFixture },
   play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Details and VAT' }));
+    await openSummaryDetails(canvasElement);
     await openSafetyDetails(canvasElement);
   },
 };
@@ -537,6 +574,7 @@ export const ProductGalleryMobile: Story = withMobile(ProductGallery);
 export const ProductGalleryViewerOpen: Story = {
   parameters: { fixture: galleryFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     const [thumbnail] = await within(canvasElement).findAllByTestId('product-gallery-thumbnail');
     if (thumbnail !== undefined) await userEvent.click(thumbnail);
   },
@@ -559,6 +597,7 @@ export const SalesLinkCourierDetailsOpen: Story = {
 export const CouponCourier: Story = {
   parameters: { fixture: couponCourierFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 });
     await chooseRate(canvasElement, /courier/u);
     await openSummaryDetails(canvasElement);
@@ -663,6 +702,7 @@ export const TwoManufacturersDetailsOpen: Story = {
 export const TwoManufacturersOnePanelOpen: Story = {
   parameters: { fixture: twoManufacturersFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     const [first] = within(await within(canvasElement).findByTestId('product-safety-info')).getAllByRole('button', { name: /Details/u });
     if (first === undefined) throw new Error('expected a Details toggle per manufacturer');
     await userEvent.click(first);

@@ -28,6 +28,29 @@ export const shipxEnvironmentSchema = z.enum(SHIPX_ENVIRONMENTS);
 
 export type ShipxEnvironment = z.infer<typeof shipxEnvironmentSchema>;
 
+export const shipxWebhookCapabilitySchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+const shipxWebhookIdentifierSchema = z.union([
+  z.string().trim().min(1).max(128),
+  z.number().int().safe().positive().transform(String),
+]);
+
+const shipxWebhookPayloadDataSchema = z.object({
+  shipment_id: shipxWebhookIdentifierSchema,
+  status: z.string().trim().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional(),
+  tracking_number: z.string().trim().min(1).max(128).optional(),
+  return_tracking_number: z.string().trim().min(1).max(128).optional(),
+}).passthrough();
+
+export const shipxWebhookPayloadSchema = z.object({
+  event_ts: z.string().trim().min(1).max(64),
+  event: z.string().trim().min(1).max(128),
+  organization_id: shipxWebhookIdentifierSchema,
+  payload: shipxWebhookPayloadDataSchema,
+}).passthrough();
+
+export type ShipxWebhookPayload = z.infer<typeof shipxWebhookPayloadSchema>;
+
 export const shipxEnvironmentForMode = (mode: StripeMode): ShipxEnvironment => (mode === 'live' ? 'production' : 'sandbox');
 
 export interface ShipxSlotSecretKeys {
@@ -41,6 +64,47 @@ export const SHIPX_SLOT_SECRET_KEYS: Readonly<Record<ShipxEnvironment, ShipxSlot
 };
 
 export const SHIPX_LEGACY_SECRET_KEYS: ShipxSlotSecretKeys = { organizationId: 'shipx.organizationId', token: 'shipx.token' };
+
+export const SHIPX_SLOT_KEYS = [
+  'shipx.sandbox.organizationId',
+  'shipx.sandbox.token',
+  'shipx.production.organizationId',
+  'shipx.production.token',
+] as const satisfies readonly TenantSecretKey[];
+
+export const SHIPX_WEBHOOK_SECRET_KEYS: Readonly<Record<ShipxEnvironment, TenantSecretKey>> = {
+  sandbox: 'shipx.sandbox.webhookSecret',
+  production: 'shipx.production.webhookSecret',
+};
+
+export const SHIPX_ORGANIZATION_KEYS = [
+  ...SHIPX_SLOT_KEYS,
+  ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
+] as const satisfies readonly TenantSecretKey[];
+
+export const SHIPX_WORKSPACE_CREDENTIAL_KEYS = [
+  ...SHIPX_SLOT_KEYS,
+  SHIPX_LEGACY_SECRET_KEYS.organizationId,
+  SHIPX_LEGACY_SECRET_KEYS.token,
+  ...Object.values(SHIPX_WEBHOOK_SECRET_KEYS),
+] as const satisfies readonly TenantSecretKey[];
+
+export type ShipxSlot<T> = Record<keyof ShipxSlotSecretKeys, T | null>;
+
+export const shipxSlotOf = <T>(
+  rows: Partial<Record<TenantSecretKey, T>>,
+  environment: ShipxEnvironment,
+  legacyEnvironment: ShipxEnvironment | null,
+): ShipxSlot<T> => {
+  const keys = SHIPX_SLOT_SECRET_KEYS[environment];
+  const organizationId = rows[keys.organizationId] ?? null;
+  const token = rows[keys.token] ?? null;
+  if ((organizationId !== null && token !== null) || legacyEnvironment !== environment) return { organizationId, token };
+  return {
+    organizationId: organizationId ?? rows[SHIPX_LEGACY_SECRET_KEYS.organizationId] ?? null,
+    token: token ?? rows[SHIPX_LEGACY_SECRET_KEYS.token] ?? null,
+  };
+};
 
 const SHIPX_SERVICES = ['inpost_locker_standard', 'inpost_courier_standard'] as const;
 
@@ -128,11 +192,20 @@ export const shipxSenderSchema = z.object({
 
 export type ShipxSender = z.output<typeof shipxSenderSchema>;
 
-const shipxOrganizationIdSchema = z.string().trim().regex(/^\d{1,20}$/, 'Organization id must be a number');
+export const shipxStoredOrganizationIdSchema = z.string().regex(/^\d{1,20}$/, 'Organization id must be a number');
+
+export const shipxStoredTokenSchema = z.string().min(1).max(4000).refine(
+  (value) => value.trim() === value,
+  'Token must not have leading or trailing whitespace',
+);
+
+export const shipxOrganizationIdSchema = z.string().trim().pipe(shipxStoredOrganizationIdSchema);
+
+export const shipxTokenSchema = z.string().trim().min(1).max(4000);
 
 const shipxSlotInputSchema = z.object({
   organizationId: shipxOrganizationIdSchema.optional(),
-  token: z.string().trim().min(1).max(4000).optional(),
+  token: shipxTokenSchema.optional(),
   clearCredentials: z.literal(true).optional(),
 }).strict();
 
@@ -164,7 +237,12 @@ const shipxWorkspaceSettingsSchema = z.object({
 
 export type ShipxWorkspaceSettings = z.infer<typeof shipxWorkspaceSettingsSchema>;
 
+export const shipxConfigSourceSchema = z.enum(['workspace', 'organization']);
+
+export type ShipxConfigSource = z.infer<typeof shipxConfigSourceSchema>;
+
 export const shipxSettingsViewSchema = shipxWorkspaceSettingsSchema.extend({
+  source: shipxConfigSourceSchema,
   sandbox: shipxSlotViewSchema,
   production: shipxSlotViewSchema,
 });
@@ -212,7 +290,14 @@ export type ShipxShipment = z.infer<typeof shipxShipmentSchema>;
 export const shipxAttemptUnconfirmed = (shipment: Pick<ShipxShipment, 'shipxShipmentId' | 'createAttemptedAt'>): boolean =>
   shipment.shipxShipmentId === null && shipment.createAttemptedAt !== null;
 
-export const SHIPX_SETUP_GAPS = ['credentials_missing'] as const;
+export const SHIPX_SETUP_GAPS = [
+  'credentials_missing',
+  'organization_credentials_missing',
+  'organization_sender_missing',
+  'organization_suspended',
+] as const;
+
+export type ShipxSetupGap = (typeof SHIPX_SETUP_GAPS)[number];
 
 const SHIPX_UNAVAILABLE_REASONS = ['not_inpost', 'not_to_pack', ...SHIPX_SETUP_GAPS] as const;
 
@@ -272,6 +357,7 @@ interface ShipxOffer {
 }
 
 export interface ShipxRemoteShipment {
+  updatedAt?: string;
   id: string;
   status: string;
   trackingNumber: string | null;
@@ -421,6 +507,7 @@ export const buildShipxShipmentRequest = (input: {
 } & ShipxWorkspaceSettings): Result<ShipxShipmentRequest, AppError> => {
   const service = shipxServiceFor(input.shipping);
   if (service === null) return err(validation('The order does not use an InPost delivery option'));
+  if (input.shipping.address.country !== 'PL') return err(validation('The delivery country must be Poland'));
   const method = resolveShipxSendingMethod(service, input, input.sendingMethod);
   if (!method.ok) return method;
   const phone = input.shipping.phone === null ? null : normalizeShipxPhone(input.shipping.phone);

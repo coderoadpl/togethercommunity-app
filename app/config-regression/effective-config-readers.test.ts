@@ -19,7 +19,7 @@ const READER_RULES: Readonly<Record<string, ReaderRule>> = {
     receiver: /^tenants$/,
     fileReads: /\b(?:invoicingProvider|invoiceSellerName|invoiceSellerAddress|ksefSubmissionMode)\b/,
   },
-  'workspace ShipX settings': { methods: ['find'], receiver: /^shipxSettings$/ },
+  'workspace ShipX settings': { methods: ['find', 'findSettings'], receiver: /^shipxSettings$/ },
   'workspace SES settings with footer fields': {
     methods: ['findByTenant'],
     receiver: /^(?:sesSettings|settings)$/,
@@ -28,9 +28,6 @@ const READER_RULES: Readonly<Record<string, ReaderRule>> = {
 };
 
 const PAYMENT_SOURCE = 'the workspace rule of a payment reader, applied only while the payment source reader answers the workspace';
-const O10 = 'O10 moves the invoicing readers to the effective seam';
-const O13 = 'O13 moves the ShipX readers to the effective seam';
-const O14 = 'O14 moves the e-mail transport readers to the effective seam';
 const O15 = 'O15 moves the telemetry readers to the effective seam';
 const WORKSPACE_ONLY = 'reads only per-workspace values on purpose';
 
@@ -50,26 +47,18 @@ const ALLOWED_DIRECT_READERS: Readonly<Record<string, { calls: number; reason: s
   'core/server/usecases/onboarding.ts tenantSecrets.findByKey': { calls: 1, reason: PAYMENT_SOURCE },
   'core/server/usecases/operator-tenant-readiness.ts tenantSecrets.listByTenant': { calls: 1, reason: `${PAYMENT_SOURCE}; storage rows never inherit` },
   'core/server/usecases/tenant-secrets.ts tenantSecrets.listByTenant': {
-    calls: 2,
-    reason: `${PAYMENT_SOURCE}; the SES identity check on save is moved by O14`,
+    calls: 1,
+    reason: `${WORKSPACE_ONLY}: masked private inventory, including the workspace payment slot`,
   },
   'core/server/usecases/tenant-setup-readiness.ts tenantSecrets.listByTenant': {
     calls: 1,
-    reason: `${PAYMENT_SOURCE}; O10 and O14 make the rest of the setup readiness source-aware`,
+    reason: PAYMENT_SOURCE,
   },
-  'core/server/usecases/invoices.ts tenantSecrets.findByKey': { calls: 2, reason: O10 },
-  'core/server/usecases/shipx.ts tenantSecrets.findByKey': { calls: 1, reason: O13 },
-  'core/server/usecases/shipx.ts tenantSecrets.listByTenant': { calls: 1, reason: O13 },
-  'core/server/usecases/marketing-management.ts secrets.listByTenant': { calls: 2, reason: O14 },
   'core/server/usecases/deep-health.ts tenantSecrets.listByTenant': {
     calls: 1,
-    reason: `${WORKSPACE_ONLY}: the storage health probe needs the s3.* rows, which never inherit`,
+    reason: `${WORKSPACE_ONLY}: the decryption integrity probe checks every stored workspace row, not effective transport readiness`,
   },
-  'core/server/usecases/invoices.ts tenants.findSettings': { calls: 4, reason: O10 },
-  'core/server/usecases/tenant-setup-readiness.ts tenants.findSettings': { calls: 1, reason: O10 },
-  'core/server/usecases/marketing-email.ts sesSettings.findByTenant': { calls: 5, reason: O14 },
-  'core/server/usecases/marketing-management.ts settings.findByTenant': { calls: 2, reason: O14 },
-  'core/server/usecases/marketing-ses-onboarding.ts settings.findByTenant': { calls: 3, reason: O14 },
+  'core/server/usecases/marketing-email.ts sesSettings.findByTenant': { calls: 1, reason: `${WORKSPACE_ONLY}: applyVerifiedSesEvent checks the tenant topic and tracking preference inside the inbox transaction, independently of outbound credentials` },
 };
 
 const runtimeFiles = (directory: string): string[] => readdirSync(join(appRoot, directory), { withFileTypes: true })
@@ -112,6 +101,11 @@ const readRuntimeSources = (): Map<string, string> => new Map(runtimeRoots.flatM
   .map((path) => [relative(appRoot, join(appRoot, path)).replaceAll('\\', '/'), readFileSync(join(appRoot, path), 'utf8')]));
 
 describe('direct readers of inheritable configuration', () => {
+  it('pins the remaining workspace reader inventory', () => {
+    expect(Object.keys(ALLOWED_DIRECT_READERS)).toHaveLength(12);
+    expect(Object.values(ALLOWED_DIRECT_READERS).reduce((sum, entry) => sum + entry.calls, 0)).toBe(17);
+  });
+
   it('lists every runtime reader that bypasses the effective configuration seam', () => {
     const allowed = Object.fromEntries(Object.entries(ALLOWED_DIRECT_READERS).map(([subject, { calls }]) => [subject, calls]));
     expect(collectDirectReaders(readRuntimeSources())).toEqual(allowed);

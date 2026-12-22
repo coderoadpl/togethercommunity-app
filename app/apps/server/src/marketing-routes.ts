@@ -147,6 +147,7 @@ const sendDeps = (deps: AppDeps, marketing: MarketingAppDeps) => {
     layouts: marketing.layouts,
     unsubscribes: marketing.unsubscribes,
     sesSettings: marketing.sesSettings,
+    emailTransport: marketing.emailTransport,
     ses: marketing.marketingSes,
     credentials: marketing.marketingCredentials,
     quotaReader: marketing.quotaReader,

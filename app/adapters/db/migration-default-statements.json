@@ -1,0 +1,102 @@
+[
+  [
+    "BEGIN ISOLATION LEVEL READ COMMITTED"
+  ],
+  [
+    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
+  ],
+  [
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
+    [
+      "300000ms"
+    ]
+  ],
+  [
+    "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [
+      "together:migrations"
+    ]
+  ],
+  [
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+    [
+      "0",
+      "0"
+    ]
+  ],
+  [
+    "\n      select\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'public' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as current,\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'drizzle' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as legacy\n    "
+  ],
+  [
+    "CREATE TABLE public.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)"
+  ],
+  [
+    "select count(*)::int as count from public.__drizzle_migrations"
+  ],
+  [
+    "\n      select count(*)::int as count\n      from pg_class c join pg_namespace n on n.oid = c.relnamespace\n      where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> '__drizzle_migrations'\n    "
+  ],
+  [
+    "COMMIT"
+  ],
+  [
+    "BEGIN ISOLATION LEVEL READ COMMITTED"
+  ],
+  [
+    "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout"
+  ],
+  [
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', '0', true)",
+    [
+      "300000ms"
+    ]
+  ],
+  [
+    "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [
+      "together:migrations"
+    ]
+  ],
+  [
+    "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+    [
+      "0",
+      "0"
+    ]
+  ],
+  [
+    "\n      select\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'public' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as current,\n        exists (\n          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace\n          where n.nspname = 'drizzle' and c.relname = '__drizzle_migrations' and c.relkind in ('r', 'p')\n        ) as legacy\n    "
+  ],
+  [
+    "select count(*)::int as count from public.__drizzle_migrations"
+  ],
+  [
+    "\n      select count(*)::int as count\n      from pg_class c join pg_namespace n on n.oid = c.relnamespace\n      where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> '__drizzle_migrations'\n    "
+  ],
+  [
+    "select created_at from public.__drizzle_migrations order by created_at desc limit 1"
+  ],
+  [
+    "CREATE TABLE runner_probe (id integer);"
+  ],
+  [
+    "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",
+    [
+      "a20f51e76b2c99ce32306b9516635ee2c44cc2a5c22fc8272bd4e1c55813e107",
+      1
+    ]
+  ],
+  [
+    "INSERT INTO runner_probe VALUES (1);"
+  ],
+  [
+    "insert into public.__drizzle_migrations (\"hash\", \"created_at\") values ($1, $2)",
+    [
+      "fe0f7c3ae3c3234399c268ba1f2778ba7780dfd7e590947d61683cb573684c17",
+      2
+    ]
+  ],
+  [
+    "COMMIT"
+  ]
+]

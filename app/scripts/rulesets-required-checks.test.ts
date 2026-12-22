@@ -291,7 +291,12 @@ jobs:
   });
 
   it('skips the workflows the ignore list names, and nothing else', () => {
-    expect(Object.keys(IGNORED_WORKFLOW_FILES)).toEqual(['chromatic.yml']);
+    expect(Object.keys(IGNORED_WORKFLOW_FILES)).toEqual(['chromatic.yml', 'oss-hygiene.yml']);
+    expect(IGNORED_WORKFLOW_FILES['oss-hygiene.yml']).toContain('pull_request_target');
+    expect(deriveCheckProducersFromWorkflowSources(
+      readWorkflowSources(repoRoot).filter((source) => source.file === 'oss-hygiene.yml'),
+      loadManifest(),
+    )).toEqual({ staging: [], main: [] });
     expect(workflow(`
 name: chromatic
 on:

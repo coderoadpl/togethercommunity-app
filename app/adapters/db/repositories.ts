@@ -72,6 +72,7 @@ import {
   type AppError,
   type Course,
   type CourseLesson,
+  type CourseLessonOutline,
   type LessonAttachment,
   type CourseModule,
   type CheckoutConsentCapture,
@@ -326,6 +327,13 @@ const parseLesson = (
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
+const courseLessonOutlineSchema = courseLessonSchema.omit({ contents: true });
+
+const parseLessonOutline = (
+  lesson: Omit<CourseLessonOutline, 'durationMinutes'> & { durationMinutes: number | null },
+): CourseLessonOutline =>
+  courseLessonOutlineSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
+
 export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
@@ -456,6 +464,7 @@ export const createProductRepository = (
           personalization: product.personalization ?? null,
           variantGroup: product.variantGroup ?? null,
           variantLabel: product.variantLabel ?? null,
+          variantPosition: product.variantPosition ?? null,
           priceCents: product.priceCents,
           vatRate: product.vatRate ?? null,
           vatExemptionBasis: product.vatExemptionBasis ?? null,
@@ -490,6 +499,7 @@ export const createProductRepository = (
         ...(product.personalization === undefined ? {} : { personalization: product.personalization }),
         variantGroup: product.variantGroup ?? null,
         variantLabel: product.variantLabel ?? null,
+        variantPosition: product.variantPosition ?? null,
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
@@ -695,6 +705,22 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
         .where(eq(courseLessons.tenantId, tenantId))
         .orderBy(asc(courseLessons.createdAt))
     ).map(parseLesson),
+  listOutlines: async (tenantId) =>
+    (
+      await db
+        .select({
+          id: courseLessons.id,
+          tenantId: courseLessons.tenantId,
+          name: courseLessons.name,
+          isPreview: courseLessons.isPreview,
+          durationMinutes: courseLessons.durationMinutes,
+          legacyId: courseLessons.legacyId,
+          createdAt: courseLessons.createdAt,
+        })
+        .from(courseLessons)
+        .where(eq(courseLessons.tenantId, tenantId))
+        .orderBy(asc(courseLessons.createdAt))
+    ).map(parseLessonOutline),
   listPreviews: async (tenantId) => {
     const [lessonRows, moduleRows] = await Promise.all([
       db
@@ -4252,6 +4278,17 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   },
 });
 
+const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId',
+  'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
+]);
+
+// A payment source switch locks the workspace row before it compares these rows, so a credential write or deletion
+// either commits before that comparison or waits until the switch has committed.
+const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
+  await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
+};
+
 export const createTenantSecretRepository = (db: Db): TenantSecretRepository => ({
   listByTenant: async (tenantId) =>
     (
@@ -4271,36 +4308,45 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
     return row ? parseSecret(row) : null;
   },
   upsert: async (tenantId, secret) => {
-    const rows = await db
-      .insert(tenantSecrets)
-      .values({
-        id: secret.id,
-        tenantId,
-        key: secret.key,
-        ciphertext: secret.ciphertext,
-        iv: secret.iv,
-        authTag: secret.authTag,
-        maskedPreview: secret.maskedPreview,
-        updatedAt: secret.updatedAt,
-      })
-      .onConflictDoUpdate({
-        target: [tenantSecrets.tenantId, tenantSecrets.key],
-        set: {
+    const write = async (executor: Db) => {
+      const rows = await executor
+        .insert(tenantSecrets)
+        .values({
+          id: secret.id,
+          tenantId,
+          key: secret.key,
           ciphertext: secret.ciphertext,
           iv: secret.iv,
           authTag: secret.authTag,
           maskedPreview: secret.maskedPreview,
           updatedAt: secret.updatedAt,
-        },
-      })
-      .returning();
-    const row = rows[0];
-    if (!row) throw new Error('tenant_secrets upsert returned no row');
-    return parseSecret(row);
+        })
+        .onConflictDoUpdate({
+          target: [tenantSecrets.tenantId, tenantSecrets.key],
+          set: {
+            ciphertext: secret.ciphertext,
+            iv: secret.iv,
+            authTag: secret.authTag,
+            maskedPreview: secret.maskedPreview,
+            updatedAt: secret.updatedAt,
+          },
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('tenant_secrets upsert returned no row');
+      return parseSecret(row);
+    };
+    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key)) return write(db);
+    return db.transaction(async (tx) => {
+      await shareWorkspaceRow(tx, tenantId);
+      return write(tx);
+    }, { isolationLevel: 'read committed' });
   },
   upsertMany: async (tenantId, secrets) => {
     if (secrets.length === 0) return [];
+    const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
     return db.transaction(async (tx) => {
+      if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({
@@ -4325,14 +4371,18 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
         })
         .returning();
       return rows.map(parseSecret);
-    });
+    }, needsWorkspaceLock ? { isolationLevel: 'read committed' } : undefined);
   },
   delete: async (tenantId, key) => {
-    const rows = await db
+    const remove = async (executor: Db) => (await executor
       .delete(tenantSecrets)
       .where(and(eq(tenantSecrets.tenantId, tenantId), eq(tenantSecrets.key, key)))
-      .returning({ id: tenantSecrets.id });
-    return rows.length > 0;
+      .returning({ id: tenantSecrets.id })).length > 0;
+    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(key)) return remove(db);
+    return db.transaction(async (tx) => {
+      await shareWorkspaceRow(tx, tenantId);
+      return remove(tx);
+    }, { isolationLevel: 'read committed' });
   },
 });
 
@@ -4344,13 +4394,15 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
         .from(tenantSecrets)
         .orderBy(asc(tenantSecrets.tenantId), asc(tenantSecrets.key))
     ).map(parseSecret),
-  deleteById: async (id) => {
-    const rows = await db
+  deleteById: async (id) => db.transaction(async (tx) => {
+    const [stored] = await tx.select({ tenantId: tenantSecrets.tenantId, key: tenantSecrets.key }).from(tenantSecrets).where(eq(tenantSecrets.id, id));
+    if (stored !== undefined && WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
+    const rows = await tx
       .delete(tenantSecrets)
       .where(eq(tenantSecrets.id, id))
       .returning({ id: tenantSecrets.id });
     return rows.length > 0;
-  },
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentEventRepository => {
@@ -4368,7 +4420,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
   return {
     claim: async (tenantId, event, lease) => {
       try {
-        const rows = await db
+        const rows = await db.transaction((tx) => tx
           .insert(processedPaymentEvents)
           .values({
             ...event,
@@ -4390,7 +4442,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
               and ${processedPaymentEvents.status} = 'processing'
               and ${processedPaymentEvents.leaseExpiresAt} <= ${lease.now}`,
           })
-          .returning({ id: processedPaymentEvents.id });
+          .returning({ id: processedPaymentEvents.id }));
         if (rows.length > 0) return 'claimed';
         return await settledOutcome(and(
           eq(processedPaymentEvents.tenantId, tenantId),
@@ -4405,23 +4457,29 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
         ));
       }
     },
-    finalize: async (tenantId, eventId, workerId, processedAt) => {
-      await db
+    finalize: (tenantId, eventId, workerId, now) => db.transaction(async (tx) => {
+      const claim = and(
+        eq(processedPaymentEvents.tenantId, tenantId),
+        eq(processedPaymentEvents.id, eventId),
+        eq(processedPaymentEvents.workerId, workerId),
+        eq(processedPaymentEvents.status, 'processing'),
+      );
+      const [locked] = await tx.select({ id: processedPaymentEvents.id }).from(processedPaymentEvents).where(claim).for('update');
+      if (locked === undefined) throw new Error('Payment event claim is no longer held');
+      const finalizedAt = now();
+      const [finalized] = await tx
         .update(processedPaymentEvents)
         .set({
           status: 'processed',
-          processedAt,
+          processedAt: finalizedAt,
           workerId: null,
           claimedAt: null,
           leaseExpiresAt: null,
         })
-        .where(and(
-          eq(processedPaymentEvents.tenantId, tenantId),
-          eq(processedPaymentEvents.id, eventId),
-          eq(processedPaymentEvents.workerId, workerId),
-          eq(processedPaymentEvents.status, 'processing'),
-        ));
-    },
+        .where(and(claim, gt(processedPaymentEvents.leaseExpiresAt, finalizedAt)))
+        .returning({ id: processedPaymentEvents.id });
+      if (finalized === undefined) throw new Error('Payment event claim is no longer held');
+    }),
     release: async (tenantId, eventId, workerId) => {
       await db
         .delete(processedPaymentEvents)

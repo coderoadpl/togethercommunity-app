@@ -72,7 +72,7 @@ describe('checkout return and cancel addresses', () => {
     expect(h.paymentInputs).toHaveLength(1);
     expect(h.paymentInputs[0]?.cancelUrl).toBe('https://shop.example.test/cart?step=2');
     expect(h.paymentInputs[0]?.successUrl).toBe(plain.paymentInputs[0]?.successUrl);
-    expect(h.paymentInputs[0]?.successUrl).toBe('https://acme.togethercommunity.app/checkout/poster-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}');
+    expect(h.paymentInputs[0]?.successUrl).toBe('https://acme.example.com/checkout/poster-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}');
     expect({ ...h.paymentInputs[0], cancelUrl: undefined }).toStrictEqual({ ...plain.paymentInputs[0], cancelUrl: undefined });
     expect(h.snapshotRows[0]?.returnUrl).toBe('https://shop.example.test/thanks?order=8812');
     expect({ ...h.snapshotRows[0], returnUrl: undefined }).toStrictEqual({ ...plain.snapshotRows[0], returnUrl: undefined });
@@ -118,7 +118,7 @@ describe('checkout return and cancel addresses', () => {
     expect((await cartCheckout(h, { ...posterCart, returnUrl: 'https://shop.example.test/thanks', cancelUrl: 'https://shop.example.test/cart' })).ok).toBe(true);
     expect(h.paymentInputs[0]?.cancelUrl).toBe('https://shop.example.test/cart');
     expect(h.paymentInputs[0]?.successUrl).toBe(plain.paymentInputs[0]?.successUrl);
-    expect(plain.paymentInputs[0]?.cancelUrl).toBe(`https://acme.togethercommunity.app/checkout/cart/pay?status=cancelled&lines=${CART_POSTER}.2`);
+    expect(plain.paymentInputs[0]?.cancelUrl).toBe(`https://acme.example.com/checkout/cart/pay?status=cancelled&lines=${CART_POSTER}.2`);
     expect(h.snapshotRows[0]?.returnUrl).toBe('https://shop.example.test/thanks');
   });
 

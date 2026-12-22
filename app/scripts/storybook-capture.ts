@@ -7,6 +7,7 @@ import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
 import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
+import { captureScreenshot } from './storybook-clip-capture.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { assertRasterPinActive, parseRasterizationFacts, rasterPinSwitch, type RasterizationFacts } from './storybook-raster-pin.js';
@@ -171,7 +172,7 @@ try {
           }
           if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
-        await page.screenshot({ path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [] });
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;
         if (size <= minBytes) failure = [failure, `${file} is only ${size} bytes (expected > ${minBytes})`].filter(Boolean).join('; ');

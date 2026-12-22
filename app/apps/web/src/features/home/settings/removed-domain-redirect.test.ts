@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
+import { isOnDomain, resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
 
 const removedDomain = 'courses.acme.example';
 const current = new URL(`https://${removedDomain}/panel/settings?source=studio#domains`);
+
+describe('isOnDomain', () => {
+  it.each([
+    ['https://courses.acme.example/panel', true],
+    ['https://COURSES.Acme.Example.:9443/panel', true],
+    ['https://acme.example/panel', false],
+    ['https://courses.acme.example.other.example/panel', false],
+    ['https://other.example/courses.acme.example', false],
+  ])('reads %s as on the domain: %s', (url, expected) => {
+    expect(isOnDomain(new URL(url), 'Courses.Acme.Example.')).toBe(expected);
+  });
+});
 
 describe('resolveRemovedDomainRedirect', () => {
   it.each([

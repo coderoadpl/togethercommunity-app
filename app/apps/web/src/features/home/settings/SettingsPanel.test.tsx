@@ -742,6 +742,7 @@ describe('SettingsPanel information architecture', () => {
 
     await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
     expect(await screen.findByText(en.tenantDomains.removeConfirmTitle)).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-domain-remove-current-address')).not.toBeInTheDocument();
     await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
 
@@ -772,6 +773,8 @@ describe('SettingsPanel information architecture', () => {
 
     const remove = await screen.findByTestId('tenant-domain-remove-courses.acme.example');
     await userEvent.click(remove);
+    expect(await screen.findByTestId('tenant-domain-remove-current-address'))
+      .toHaveTextContent(en.tenantDomains.removeConfirmCurrentAddress);
     await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
     expect(navigateFresh).not.toHaveBeenCalled();

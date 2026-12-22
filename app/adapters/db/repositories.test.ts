@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   NO_DM_BLOCKS,
@@ -151,6 +151,12 @@ const FUTURE = '1998-12-01T00:00:00.000Z';
 
 const ACME = 'tenant-acme';
 const GLOBEX = 'tenant-globex';
+
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
 
 let db: Db;
 let closeTestDatabase: () => Promise<void>;
@@ -1646,6 +1652,125 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(new Date(events[0]?.at ?? '').toISOString()).toBe(NOW);
   });
 
+  it('serializes competing workspace verifications, removes losers atomically and enforces verified uniqueness in SQL', async () => {
+    const repo = createTenantDomainRepository(db);
+    const at = '2026-09-04T00:00:00.000Z';
+    const domain = 'concurrent-claims.example.net';
+    const claims = [ACME, GLOBEX].map((tenantId) => tenantDomainFixture({
+      id: `${tenantId}-race-claim`, tenantId, domain, provider: 'dns', ownershipToken: `${tenantId}-proof`,
+      createdAt: '2026-09-03T00:00:00.000Z',
+    }));
+    await Promise.all(claims.map((row) => repo.insert(row.tenantId, row)));
+    expect(await repo.listByTenant(ACME)).toEqual(expect.arrayContaining([expect.objectContaining({ domain, verified: false })]));
+    expect(await repo.listByTenant(GLOBEX)).toEqual(expect.arrayContaining([expect.objectContaining({ domain, verified: false })]));
+    const patch = { records: [], verification: [], providerVerified: true, verifiedAt: at, lastCheckedAt: at,
+      lastError: null, ownershipVerifiedAt: at, routingVerifiedAt: at } satisfies Parameters<typeof repo.markVerified>[2];
+    const locked = deferred();
+    const release = deferred();
+    const blocker = db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'tenant-domain:' + domain}, 0))`);
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const activations = Promise.all(claims.map((row) => repo.markVerified(row.tenantId, row.id, patch,
+      { id: `${row.id}-verified`, actorUserId: null }, { provider: 'dns', ownershipToken: row.ownershipToken ?? '' })));
+    try {
+      await vi.waitFor(async () => {
+        const waiting = await db.execute(sql`select pid from pg_locks where locktype = 'advisory' and not granted
+          and database = (select oid from pg_database where datname = current_database())`);
+        expect(waiting).toMatchObject({ rows: [{ pid: expect.any(Number) }, { pid: expect.any(Number) }] });
+      }, { timeout: 5000, interval: 20 });
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    const results = await activations;
+    expect(results.filter((row) => row !== null)).toHaveLength(1);
+    const winner = results.find((row) => row !== null);
+    expect(await repo.findByDomain(domain)).toMatchObject({ id: winner?.id, verified: true });
+    const remaining = (await Promise.all(claims.map((row) => repo.listByTenant(row.tenantId)))).flat().filter((row) => row.domain === domain);
+    expect(remaining).toHaveLength(1);
+    const events = await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, domain));
+    expect(events.filter((event) => event.kind === 'domain_verified')).toHaveLength(1);
+    expect(events.filter((event) => event.kind === 'domain_superseded')).toMatchObject([{ actorUserId: null, detail: null }]);
+    await expect(db.execute(sql`insert into tenant_domains (id, tenant_id, domain, kind, verified)
+      values ('illegal-second-winner', ${ACME}, ${domain}, 'custom', true)`))
+      .rejects.toMatchObject({ cause: { constraint: 'tenant_domains_verified_domain_uidx' } });
+    expect(await repo.insert(GLOBEX, tenantDomainFixture({ id: 'late-claim', tenantId: GLOBEX, domain }))).toBeNull();
+  });
+
+  it('rolls back the winner and every losing claim if the supersession audit insert fails', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'audit-rollback.example.net';
+    const first = tenantDomainFixture({ id: 'rollback-winner', tenantId: ACME, domain, provider: 'dns', ownershipToken: 'first-token' });
+    const second = tenantDomainFixture({ id: 'rollback-loser', tenantId: GLOBEX, domain, provider: 'dns', ownershipToken: 'second-token' });
+    await repo.insert(ACME, first);
+    await repo.insert(GLOBEX, second);
+    await db.execute(sql`create function reject_domain_supersession() returns trigger language plpgsql as $$
+      begin if new.kind = 'domain_superseded' then raise exception 'synthetic audit failure'; end if; return new; end $$`);
+    await db.execute(sql`create trigger reject_domain_supersession before insert on tenant_domain_events
+      for each row execute function reject_domain_supersession()`);
+    try {
+      await expect(repo.markVerified(ACME, first.id, {
+        records: [], verification: [], providerVerified: true, verifiedAt: '2026-09-02T00:00:00.000Z',
+        lastCheckedAt: '2026-09-02T00:00:00.000Z', lastError: null,
+        ownershipVerifiedAt: '2026-09-02T00:00:00.000Z', routingVerifiedAt: '2026-09-02T00:00:00.000Z',
+      }, { id: 'rollback-activation', actorUserId: null }, { provider: 'dns', ownershipToken: 'first-token' })).rejects.toThrow();
+      expect(await repo.findByDomain(domain)).toBeNull();
+      expect(await repo.listByTenant(ACME)).toEqual(expect.arrayContaining([expect.objectContaining({ id: first.id, verified: false })]));
+      expect(await repo.listByTenant(GLOBEX)).toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id, verified: false })]));
+      expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, domain))).toEqual([]);
+    } finally {
+      await db.execute(sql`drop trigger reject_domain_supersession on tenant_domain_events`);
+      await db.execute(sql`drop function reject_domain_supersession()`);
+      await repo.remove(ACME, first.id);
+      await repo.remove(GLOBEX, second.id);
+    }
+  });
+
+  it('rejects activation at the expiry deadline and replaces only the callers expired attachment', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'deadline.example.net';
+    const createdAt = '2026-09-01T00:00:00.000Z';
+    const deadline = '2026-09-08T00:00:00.000Z';
+    const first = tenantDomainFixture({ id: 'deadline-first', tenantId: ACME, domain, createdAt, provider: 'dns', ownershipToken: 'expired-token' });
+    const other = tenantDomainFixture({ id: 'deadline-other', tenantId: GLOBEX, domain, createdAt });
+    await repo.insert(ACME, first);
+    await repo.insert(GLOBEX, other);
+    expect(await repo.markVerified(ACME, first.id, {
+      records: [], verification: [], providerVerified: true, verifiedAt: deadline, lastCheckedAt: deadline,
+      lastError: null, ownershipVerifiedAt: deadline, routingVerifiedAt: deadline,
+    }, { id: 'expired-verification', actorUserId: null }, { provider: 'dns', ownershipToken: 'expired-token' })).toBeNull();
+    expect(await repo.insert(ACME, { ...first, id: 'deadline-replacement', createdAt: deadline, ownershipToken: 'new-token' }))
+      .toMatchObject({ id: 'deadline-replacement', verified: false, ownershipToken: 'new-token' });
+    expect(await repo.listByTenant(GLOBEX)).toEqual(expect.arrayContaining([expect.objectContaining({ id: other.id })]));
+    expect(await repo.listByTenant(ACME)).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: first.id })]));
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, domain)))
+      .toMatchObject([{ kind: 'domain_expired', tenantId: ACME }]);
+    await repo.remove(ACME, 'deadline-replacement');
+    await repo.remove(GLOBEX, other.id);
+  });
+
+  it('expires only old pending custom rows in bounded batches with transactional audit', async () => {
+    const repo = createTenantDomainRepository(db);
+    const old = '1990-01-01T00:00:00.000Z';
+    const at = '1990-01-08T00:00:00.000Z';
+    const entries = [
+      tenantDomainFixture({ id: 'expiry-old', tenantId: ACME, domain: 'old-expiry.example.net', createdAt: old }),
+      tenantDomainFixture({ id: 'expiry-fresh', tenantId: ACME, domain: 'fresh-expiry.example.net', createdAt: at }),
+      tenantDomainFixture({ id: 'expiry-active', tenantId: GLOBEX, domain: 'active-expiry.example.net', createdAt: old, verified: true }),
+      tenantDomainFixture({ id: 'expiry-subdomain', tenantId: GLOBEX, domain: 'subdomain-expiry.example.net', createdAt: old, kind: 'subdomain' }),
+    ];
+    for (const row of entries) await repo.insert(row.tenantId, row);
+    expect(await repo.expirePending(old, at, 1)).toBe(1);
+    expect(await repo.findAnyByDomain(entries[0]?.domain ?? '')).toBeNull();
+    for (const row of entries.slice(1)) expect(await repo.findAnyByDomain(row.domain)).not.toBeNull();
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, 'old-expiry.example.net')))
+      .toMatchObject([{ kind: 'domain_expired', tenantId: ACME, actorUserId: null, detail: null }]);
+    for (const row of entries) await repo.remove(row.tenantId, row.id);
+  });
+
   it('inserts, patches, removes and leases custom domains one per tenant', async () => {
     const repo = createTenantDomainRepository(db);
     const events = createTenantDomainEventRepository(db);
@@ -1672,7 +1797,8 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       verification: [{ type: 'TXT', name: '_vercel.a.acme.test', value: 'vc-1' }],
     });
     expect(await repo.insert(GLOBEX, row({ id: 'dom-clash', tenantId: GLOBEX, domain: 'a.acme.test', lastCheckedAt: null })))
-      .toBeNull();
+      .not.toBeNull();
+    await repo.remove(GLOBEX, 'dom-clash');
     await repo.insert(ACME, row({ id: 'dom-2', tenantId: ACME, domain: 'b.acme.test', lastCheckedAt: '2026-09-02T00:00:00.000Z' }));
     await repo.insert(GLOBEX, row({ id: 'dom-3', tenantId: GLOBEX, domain: 'c.globex.test', lastCheckedAt: null }));
 

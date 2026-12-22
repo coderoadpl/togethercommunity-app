@@ -215,4 +215,44 @@ describe('DNS domain lifecycle at the server boundary', () => {
       { provider: 'dns', ownershipToken: original.ownershipToken })).toBeNull();
     expect(replacement?.lastCheckedAt).toBeNull();
   }, 30_000);
+
+  it('isolates ownership tokens across workspaces and admits only the DNS winner', async () => {
+    const domain = 'token-claims.example.net';
+    let publishedToken: string | null = null;
+    const dns = createDnsDomainProvisioner({ target: deps.customDomainTarget, secret: routingKey,
+      dns: { apex: async () => false, ownership: async (_host, token) => token === publishedToken ? 'match' : 'missing',
+        routingAddress: async () => ({ kind: 'address', address: '192.0.2.1' }) },
+      http: async (_address, authority, nonce) => {
+        const response = await app.request(`${DOMAIN_ROUTING_CHECK_PATH}?nonce=${nonce}`, { headers: {
+          host: authority, 'x-test-client-ip': '192.0.2.1',
+        } });
+        return response.status === 200 ? Buffer.from(await response.text()) : null;
+      },
+    });
+    vi.spyOn(deps.domainProvisioner, 'add').mockImplementation(dns.add);
+    vi.spyOn(deps.domainProvisioner, 'verify').mockImplementation(dns.verify);
+    await getRouting(await ownerAction(API_PATHS.tenantDomainAdd, domain, foreignOrigin, foreignBearer));
+    const added = await getRouting(await ownerAction(API_PATHS.tenantDomainAdd, domain));
+    const first = (await deps.tenantDomains.listByTenant('acme')).find((row) => row.domain === domain);
+    const second = (await deps.tenantDomains.listByTenant('studio')).find((row) => row.domain === domain);
+    if (!first?.ownershipToken || !second?.ownershipToken) throw new Error('Expected independent pending claims');
+    expect(first.ownershipToken).not.toBe(second.ownershipToken);
+    expect(JSON.stringify(added)).not.toContain(second.ownershipToken);
+    publishedToken = second.ownershipToken;
+    const refusedProof = await getRouting(await ownerAction(API_PATHS.tenantDomainCheck, domain));
+    expect(refusedProof.customDomains.find((row) => row.domain === domain)).toMatchObject({ verified: false, status: 'pending-dns' });
+    expect((await caddyAsk(domain)).status).toBe(404);
+    const winner = await getRouting(await ownerAction(API_PATHS.tenantDomainCheck, domain, foreignOrigin, foreignBearer));
+    expect(winner.customDomains.find((row) => row.domain === domain)).toMatchObject({ verified: true, status: 'active' });
+    expect(await deps.tenantDomains.findByDomain(domain)).toMatchObject({ tenantId: 'studio', id: second.id });
+    expect((await deps.tenantDomains.listByTenant('acme')).some((row) => row.domain === domain)).toBe(false);
+    expect((await ownerAction(API_PATHS.tenantDomainCheck, domain)).status).toBe(404);
+    expect((await ownerAction(API_PATHS.tenantDomainAdd, domain)).status).toBe(409);
+    expect((await caddyAsk(domain)).status).toBe(204);
+    expect(await database.db.query.tenantDomainEvents.findMany({ where: (event, { eq }) => eq(event.domain, domain) }))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'domain_verified', tenantId: 'studio' }),
+        expect.objectContaining({ kind: 'domain_superseded', tenantId: 'acme', actorUserId: null, detail: null }),
+      ]));
+  });
 });

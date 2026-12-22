@@ -22,7 +22,10 @@ const routeNames = new Map(
   ]),
 );
 
-const timelinePurposes = new Map([
+const routePurposes = new Map([
+  [API_ROUTES.tenantDomainAdd.path, 'Attach a pending custom domain with an independent ownership proof'],
+  [API_ROUTES.tenantDomainCheck.path, 'Verify the owned attachment and atomically supersede competing pending claims'],
+  [API_ROUTES.tenantDomainDispatch.path, 'Expire pending custom domains and dispatch bounded verification checks'],
   [API_ROUTES.orderTimeline.path, 'Staff session: buyer timeline (order:read)'],
   [API_ROUTES.contactTimeline.path, 'Staff session: buyer timeline (order:read and marketing:contact:read)'],
   [API_ROUTES.orderNoteAdd.path, 'Staff session: add internal note (order:write)'],
@@ -35,7 +38,7 @@ const purposeFor = (route) => {
   if (route.method === API_ROUTES.tenantSettings.method && route.path === API_ROUTES.tenantSettings.path) {
     return 'staff-only tenant settings';
   }
-  return timelinePurposes.get(route.path) ?? routeNames.get(`${route.method} ${route.path}`)
+  return routePurposes.get(route.path) ?? routeNames.get(`${route.method} ${route.path}`)
     ?? route.path
       .replaceAll(/[:*]/g, '')
       .split('/')

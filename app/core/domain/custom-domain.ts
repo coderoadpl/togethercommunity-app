@@ -7,6 +7,10 @@ import { validation, type AppError } from './errors.js';
 export const MAX_CUSTOM_DOMAINS_PER_TENANT = 3;
 export const CUSTOM_DOMAIN_ADDS_PER_HOUR = 10;
 export const CUSTOM_DOMAIN_CHECKS_PER_HOUR = 60;
+export const CUSTOM_DOMAIN_PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const pendingDomainExpired = (domain: { verified: boolean; createdAt: string }, now: string): boolean =>
+  !domain.verified && Date.parse(domain.createdAt) + CUSTOM_DOMAIN_PENDING_TTL_MS <= Date.parse(now);
 
 export const dnsRecordSchema = z.object({
   type: z.enum(['CNAME', 'TXT', 'A']),
@@ -32,6 +36,8 @@ export type TenantDomainEventKind =
   | 'domain_verified'
   | 'domain_check_failed'
   | 'domain_removed'
+  | 'domain_expired'
+  | 'domain_superseded'
   | 'ses_webhook_resubscribed'
   | 'ses_webhook_resubscribe_failed';
 
@@ -40,6 +46,7 @@ export const tenantDomainStatusSchema = z.enum([
   'pending-dns',
   'provider-verification',
   'error',
+  'expired',
 ]);
 
 export type TenantDomainStatus = z.infer<typeof tenantDomainStatusSchema>;

@@ -1,4 +1,5 @@
 export const DNS_DOMAIN_REASONS = {
+  pendingExpired: 'This pending domain has expired. Add it again.',
   enterDomain: 'Enter a domain',
   domainTooLong: 'A domain cannot be longer than 253 characters',
   punycodeRequired: 'Enter the punycode (xn--) form of an international domain',

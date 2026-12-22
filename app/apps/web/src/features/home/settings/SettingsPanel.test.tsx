@@ -149,7 +149,7 @@ const domainRequestSchema = z.object({ domain: z.string() });
 
 const customDomainEntry = (input: {
   domain: string;
-  status: 'active' | 'pending-dns' | 'provider-verification' | 'error';
+  status: 'active' | 'pending-dns' | 'provider-verification' | 'error' | 'expired';
   storageCorsStatus?: 'ok' | 'blocked' | 'unknown';
 }) => ({
   domain: input.domain,
@@ -221,7 +221,7 @@ const installSettingsBackend = (
       routingState = {
         ...routingState,
         customDomains: [
-          ...routingState.customDomains,
+          ...routingState.customDomains.filter((entry) => entry.domain !== body.domain),
           customDomainEntry({ domain: body.domain, status: 'pending-dns' }),
         ],
       };
@@ -692,6 +692,29 @@ describe('SettingsPanel information architecture', () => {
       .toHaveTextContent('cname.vercel-dns.com');
     expect(domainCalls).toEqual(['add:shop.acme.example']);
     expect(await findToast('success')).toHaveTextContent(en.common.saved);
+  });
+
+  it.each(['en', 'pl'] as const)('explains an expired claim in %s, hides stale instructions and re-adds it', async (language) => {
+    const domain = 'expired.example.net';
+    const routing = {
+      ...initialRouting(),
+      customDomains: [{ ...customDomainEntry({ domain, status: 'expired' }), lastError: 'Stale provider error' }],
+    };
+    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { routing, language });
+    const messages = language === 'pl' ? pl : en;
+    const entry = await screen.findByTestId(`tenant-domain-${domain}`);
+    expect(within(entry).getByText(messages.tenantDomains.statusExpired)).toBeInTheDocument();
+    expect(within(entry).getByText(messages.tenantDomains.expiredHint)).toBeInTheDocument();
+    expect(within(entry).queryByText('Stale provider error')).not.toBeInTheDocument();
+    expect(within(entry).queryByTestId(`dns-record-CNAME-${domain}`)).not.toBeInTheDocument();
+    expect(within(entry).queryByTestId(`tenant-domain-check-${domain}`)).not.toBeInTheDocument();
+    await userEvent.click(within(entry).getByRole('button', { name: messages.tenantDomains.readd }));
+    await waitFor(() => { expect(domainCalls).toEqual([`add:${domain}`]); });
+    await waitFor(() => {
+      expect(screen.getByTestId(`tenant-domain-status-${domain}`)).toHaveTextContent(messages.tenantDomains.statusPendingDns);
+    });
+    expect(screen.getAllByTestId(`tenant-domain-${domain}`)).toHaveLength(1);
+    expect(screen.queryByTestId(`tenant-domain-readd-${domain}`)).not.toBeInTheDocument();
   });
 
   it('checks a pending domain and shows it as active', async () => {

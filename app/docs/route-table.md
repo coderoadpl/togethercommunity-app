@@ -95,12 +95,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/internal/dispatch-email` | self-authenticating | read | api internal dispatch-email |
 | `POST /api/internal/dispatch-auto-invoices` | self-authenticating | mutating | auto invoice dispatch |
 | `GET /api/internal/dispatch-auto-invoices` | self-authenticating | read | api internal dispatch-auto-invoices |
-| `POST /api/internal/domain-check` | self-authenticating | mutating | tenant domain dispatch |
+| `POST /api/internal/domain-check` | self-authenticating | mutating | Expire pending custom domains and dispatch bounded verification checks |
 | `POST /api/internal/reseed-acme` | self-authenticating | mutating | smoke tenant reseed |
 | `POST /api/internal/sanitize-staging-secrets` | self-authenticating | mutating | sanitize staging secrets |
 | `GET /api/internal/auth-send-log/latest` | self-authenticating | read | auth send log latest |
 | `GET /api/internal/secret-fingerprints` | self-authenticating | read | secret fingerprints |
-| `GET /api/internal/domain-check` | self-authenticating | read | api internal domain-check |
+| `GET /api/internal/domain-check` | self-authenticating | read | Expire pending custom domains and dispatch bounded verification checks |
 | `POST /api/internal/dispatch-ksef` | self-authenticating | mutating | ksef dispatch |
 | `GET /api/internal/dispatch-ksef` | self-authenticating | read | api internal dispatch-ksef |
 | `GET /api/internal/scheduler-runs` | self-authenticating | read | global scheduler runs |
@@ -529,8 +529,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/tenant/redirects/update` | authenticated | mutating | tenant redirect update |
 | `POST /api/tenant/redirects/remove` | authenticated | mutating | tenant redirect delete |
 | `GET /api/tenant/routing` | authenticated | read | tenant routing |
-| `POST /api/tenant/domains` | authenticated | mutating | tenant domain add |
-| `POST /api/tenant/domains/check` | authenticated | mutating | tenant domain check |
+| `POST /api/tenant/domains` | authenticated | mutating | Attach a pending custom domain with an independent ownership proof |
+| `POST /api/tenant/domains/check` | authenticated | mutating | Verify the owned attachment and atomically supersede competing pending claims |
 | `POST /api/tenant/domains/storage-cors/check` | authenticated | mutating | tenant domain storage cors check |
 | `POST /api/tenant/domains/remove` | authenticated | mutating | tenant domain remove |
 | `POST /api/tenant/settings` | authenticated | mutating | tenant settings update |

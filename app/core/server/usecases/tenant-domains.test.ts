@@ -436,7 +436,7 @@ describe('addTenantDomain', () => {
     expect(events.map((event) => event.kind)).toEqual(['domain_added']);
   });
 
-  it('detaches the domain at the provider when the row cannot be stored', async () => {
+  it('keeps a shared provider attachment when the row cannot be stored', async () => {
     const provisioner = new FakeProvisioner();
     const { deps } = harness({
       provisioner,
@@ -449,7 +449,6 @@ describe('addTenantDomain', () => {
       .rejects.toThrow('insert failed');
     expect(provisioner.calls).toEqual([
       'add:course.acme.example',
-      'remove:course.acme.example',
     ]);
   });
 
@@ -486,7 +485,7 @@ describe('addTenantDomain', () => {
 
   it('refuses a domain another workspace already uses without naming that workspace', async () => {
     const { deps } = harness({
-      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example' })],
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example', verified: true })],
     });
 
     const result = await addTenantDomain(ctx, { domain: 'COURSE.acme.example' }, deps);
@@ -526,7 +525,7 @@ describe('addTenantDomain', () => {
 
   it('spends the budget before it reveals that another workspace holds the domain', async () => {
     const { deps } = harness({
-      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example' })],
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example', verified: true })],
       rateLimit: { claim: async () => false, purgeExpired: async () => 0 },
     });
 
@@ -720,7 +719,7 @@ describe('checkTenantDomain', () => {
 
   it('refuses a domain that belongs to another workspace', async () => {
     const { deps } = harness({
-      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example' })],
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-globex', domain: 'course.acme.example', verified: true })],
     });
 
     const result = await checkTenantDomain(ctx, { domain: 'course.acme.example' }, deps);
@@ -993,7 +992,7 @@ describe('removeTenantDomain', () => {
 
   it('keeps the row when the provider refuses to detach the domain', async () => {
     const { deps, rows } = harness({
-      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })],
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true })],
       provisioner: new FakeProvisioner({ failure: 'domain is locked' }),
     });
 
@@ -1463,5 +1462,166 @@ describe('DNS proof transitions and provider isolation', () => {
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, verified: 0, failed: 0, alerted: 1 } });
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, alerted: 0 } });
     expect(notifications.map((notice) => notice.kind)).toEqual(['tenant-domain-error']);
+  });
+});
+
+describe('pending domain claims', () => {
+  const domain = 'courses.example.org';
+  const now = '2026-09-08T00:00:00.000Z';
+  const otherCtx = { identity: { ...identity, userId: 'other-owner', tenantId: 't-other', tenantSlug: 'other' } };
+  const pending = (tenantId: string, createdAt = '2026-09-07T00:00:00.000Z') => tenantDomainFixture({
+    id: `${tenantId}-claim`, tenantId, domain, provider: 'dns', ownershipToken: `${tenantId}-token`, createdAt,
+  });
+  const provisioner = () => {
+    let next = 0;
+    let publishedToken: string | null = null;
+    const verify = vi.fn<DomainProvisioner['verify']>(async (_domain, options) => {
+      const verified = options?.ownershipToken === publishedToken;
+      return ok({ records: [], verification: [], verified, misconfigured: !verified,
+        dnsProof: { ownership: verified, routing: verified, pendingMessage: verified ? null : 'Publish the TXT record shown below.' } });
+    });
+    return {
+      provider: 'dns' as const,
+      publish: (token: string) => { publishedToken = token; },
+      add: vi.fn<DomainProvisioner['add']>(async () => {
+        const token = `new-token-${String(++next)}`;
+        return ok({ verified: false, ownershipToken: token,
+          verification: [{ type: 'TXT', name: `_together.${domain}`, value: token }],
+          records: [{ type: 'TXT', name: `_together.${domain}`, value: token, purpose: 'ownership' }] });
+      }),
+      verify, status: verify,
+      remove: vi.fn<DomainProvisioner['remove']>(async () => ok(undefined)),
+    };
+  };
+
+  it('coexists with another pending claim without exposing it in the add response', async () => {
+    const dns = provisioner();
+    const { deps, rows } = harness({ now, provisioner: dns, rows: [pending('t-other')] });
+    const clean = harness({ now, provisioner: provisioner() });
+    const result = await addTenantDomain(ctx, { domain }, deps);
+    expect(result).toEqual(await addTenantDomain(ctx, { domain }, clean.deps));
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(result)).not.toContain('t-other');
+    expect(JSON.stringify(result)).not.toContain('t-other-token');
+  });
+
+  it('keeps the existing add budget before allowing a competing pending claim', async () => {
+    const dns = provisioner();
+    const claim = vi.fn<PublicRateLimitRepository['claim']>(async () => false);
+    const { deps, rows } = harness({ now, provisioner: dns, rows: [pending('t-other')],
+      rateLimit: { claim, purgeExpired: async () => 0 } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
+    expect(claim).toHaveBeenCalledWith(expect.objectContaining({ scope: 'tenant-domain-add', key: 't-acme', limit: 10 }));
+    expect(dns.add).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(1);
+  });
+
+  it('shows expiry at exactly seven days and replaces only the caller’s expired claim with a fresh token', async () => {
+    const dns = provisioner();
+    const { deps, rows, events } = harness({ now, provisioner: dns,
+      rows: [pending('t-acme', '2026-09-01T00:00:00.000Z'), pending('t-other')] });
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: {
+      canAddCustomDomain: true, customDomains: [{ status: 'expired', verified: false }],
+    } });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(dns.verify).not.toHaveBeenCalled();
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ status: 'pending-dns' }] } });
+    expect(rows.find((row) => row.tenantId === 't-acme')?.ownershipToken).not.toBe('t-acme-token');
+    expect(rows.find((row) => row.tenantId === 't-other')?.id).toBe('t-other-claim');
+    expect(events.map((event) => event.kind)).toEqual(['domain_expired', 'domain_added']);
+  });
+
+  it('does not count expired claims toward the workspace allowance', async () => {
+    const expired = ['one.example.net', 'two.example.net', 'three.example.net'].map((host, index) => ({
+      ...pending('t-acme', '2026-09-01T00:00:00.000Z'), id: `expired-${String(index)}`, domain: host,
+    }));
+    const { deps } = harness({ now, provisioner: provisioner(), rows: expired });
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { canAddCustomDomain: true } });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+  });
+
+  it('sweeps expired rows for every provider in manual mode without deleting verified or younger rows', async () => {
+    const rows = ['manual', 'vercel', 'dns'].map((provider) => tenantDomainFixture({
+      ...pending(`t-${provider}`, '2026-09-01T00:00:00.000Z'),
+      provider: provider === 'manual' ? 'manual' : provider === 'vercel' ? 'vercel' : 'dns',
+    }));
+    const active = { ...pending('t-active', '2026-01-01T00:00:00.000Z'), verified: true };
+    const fresh = pending('t-fresh', '2026-09-01T00:00:00.001Z');
+    const { deps, events } = harness({ now, rows: [...rows, active, fresh], provisioner: new FakeProvisioner({ provider: 'manual' }) });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 0 } });
+    expect(await deps.tenantDomains.listVerifiedDomains()).toEqual([active]);
+    for (const row of rows) expect(await deps.tenantDomains.listByTenant(row.tenantId)).toEqual([]);
+    expect(await deps.tenantDomains.listByTenant('t-fresh')).toEqual([fresh]);
+    expect(events.map((event) => event.kind)).toEqual(['domain_expired', 'domain_expired', 'domain_expired']);
+    await runTenantDomainChecks(deps);
+    expect(events).toHaveLength(3);
+  });
+
+  it('never accepts another workspace’s TXT token and atomically removes the losing claims', async () => {
+    const dns = provisioner();
+    dns.publish('t-other-token');
+    const { deps, rows, events, notifications } = harness({ now, provisioner: dns, rows: [pending('t-acme'), pending('t-other')] });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: false }] } });
+    expect(dns.verify).toHaveBeenLastCalledWith(domain, { ownershipToken: 't-acme-token', signal: expect.any(AbortSignal) });
+    expect(await checkTenantDomain(otherCtx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: true }] } });
+    expect(rows).toMatchObject([{ tenantId: 't-other', verified: true }]);
+    expect(events.map((event) => event.kind)).toEqual(['domain_verified', 'domain_superseded']);
+    expect(events[1]).toMatchObject({ tenantId: 't-acme', actorUserId: null, detail: null });
+    expect(notifications).toHaveLength(1);
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { code: 'conflict', message: 'This domain cannot be connected' } });
+  });
+
+  it('commits only one of two successful cross-workspace checks and does not restore the losing row', async () => {
+    const dns = provisioner();
+    const entered = deferred();
+    const release = deferred();
+    const success = ok({ records: [], verification: [], verified: true, misconfigured: false,
+      dnsProof: { ownership: true, routing: true, pendingMessage: null } });
+    dns.verify.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return success; })
+      .mockResolvedValue(success);
+    const { deps, rows, events, notifications } = harness({ now, provisioner: dns, rows: [pending('t-acme'), pending('t-other')] });
+    const slow = checkTenantDomain(ctx, { domain }, deps);
+    await entered.promise;
+    try {
+      expect(await checkTenantDomain(otherCtx, { domain }, deps)).toMatchObject({ ok: true });
+    } finally { release.resolve(); }
+    expect(await slow).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(rows).toMatchObject([{ tenantId: 't-other', verified: true }]);
+    expect(events.filter((event) => event.kind === 'domain_verified')).toHaveLength(1);
+    expect(events.filter((event) => event.kind === 'domain_superseded')).toHaveLength(1);
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('rejects activation when the row expires during the DNS request', async () => {
+    const dns = provisioner();
+    let time = '2026-09-07T23:59:59.999Z';
+    dns.verify.mockImplementationOnce(async () => {
+      time = now;
+      return ok({ records: [], verification: [], verified: true, misconfigured: false,
+        dnsProof: { ownership: true, routing: true, pendingMessage: null } });
+    });
+    const { deps, rows, events } = harness({ provisioner: dns, clock: { nowIso: () => time },
+      rows: [pending('t-acme', '2026-09-01T00:00:00.000Z')] });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ status: 'expired', verified: false }] } });
+    expect(rows[0]?.verified).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it('does not use a shared legacy-provider proof to win a competing claim', async () => {
+    const { deps, rows, events } = harness({ now, rows: [
+      tenantDomainFixture({ id: 'legacy', tenantId: 't-acme', domain, provider: 'vercel', createdAt: now }), pending('t-other'),
+    ], provisioner: new FakeProvisioner({ status: { verified: true, misconfigured: false, verification: [] } }) });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: false }] } });
+    expect(rows.every((row) => !row.verified)).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  it('does not detach a shared provider attachment when removing a pending row', async () => {
+    const shared = new FakeProvisioner();
+    const { deps } = harness({ now, provisioner: shared, rows: [
+      tenantDomainFixture({ id: 'legacy', tenantId: 't-acme', domain, provider: 'vercel', createdAt: now }), pending('t-other'),
+    ] });
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(shared.calls).toEqual([]);
   });
 });

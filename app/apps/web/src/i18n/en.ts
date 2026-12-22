@@ -4675,6 +4675,7 @@ export const en: Messages = {
   },
   tenantDomains: {
     dnsReasons: {
+      pendingExpired: 'This pending domain has expired. Add it again.',
       enterDomain: 'Enter a domain',
       domainTooLong: 'A domain cannot be longer than 253 characters',
       punycodeRequired: 'Enter the punycode (xn--) form of an international domain',
@@ -4711,6 +4712,9 @@ export const en: Messages = {
     statusPendingDns: 'Waiting for DNS',
     statusProviderVerification: 'Provider verification',
     statusError: 'Error',
+    statusExpired: 'Expired',
+    expiredHint: 'This pending connection expired after 7 days. Add the domain again and publish the new ownership record.',
+    readd: 'Add again',
     recordsHeading: 'DNS records',
     recordsSummary: ({ count }) => format('DNS records ({count}) ✓', { count }),
     recordVerified: 'Verified ✓',

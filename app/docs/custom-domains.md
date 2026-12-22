@@ -76,7 +76,7 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
    normalises it (lowercase, no scheme, no port, no trailing dot), refuses
    addresses under the platform's own base domain, refuses international
    domains that are not in punycode (`xn--…`) form, and refuses a domain that
-   any workspace already holds.
+   is already verified for a workspace. Pending attachments do not reserve a name.
 2. The platform asks its domain provider to attach the host and stores the row
    as *pending* together with the DNS records the provider asks for. A new row
    is never stored as verified, even when the provider already holds the name:
@@ -99,7 +99,8 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
    added, the owner gets a single warning notification.
    The address also appears in the [storage CORS configuration](storage.md);
    Settings keeps a reminder beside it until the bucket accepts its preflight.
-6. **Remove** detaches the domain at the provider and deletes the row. If you
+6. **Remove** deletes the row and detaches a verified legacy domain at the provider.
+   Pending removals do not detach a shared provider attachment. If you
    are on the removed domain, the confirmation dialog says so, and Studio then
    opens the workspace's new canonical address, keeping the path, query and
    fragment; you may need to sign in again.
@@ -112,6 +113,7 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
 | Provider verification | Vercel returned an ownership record that must be published before it will serve the domain. |
 | Active | The app admits the custom hostname. DNS, HTTPS and the workspace must still be operational for visitors to reach it. |
 | Error | The last legacy-provider check failed; the provider message is shown under the domain. |
+| Expired | The pending attachment reached its seven-day deadline. Add it again and publish the new ownership record; old instructions cannot activate it. |
 
 An ownership record can show **Verified** while a domain is still pending.
 In DNS mode, this means the last proof attempt found the expected TXT value,
@@ -261,13 +263,64 @@ writes it again.
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;
 - IP addresses and names ending in an all-numeric label are refused;
-- a pending domain holds the name against every other workspace until it is
-  removed, so a workspace that adds a domain it does not own blocks the real
-  owner. There is no automatic expiry yet; the platform operator deletes the
-  stale row (`DELETE FROM tenant_domains WHERE domain = '…' AND verified = false`)
-  after checking who controls the name.
+- unverified custom-domain attachments expire seven days after creation, using
+  `CUSTOM_DOMAIN_PENDING_TTL_MS`. Checking them does not extend their lifetime.
 
-Every add, verification and removal is appended to `tenant_domain_events`,
+## Pending attachments and ownership
+
+A pending attachment never reserves a hostname against another workspace, even
+before its deadline. Each workspace may hold one attachment per hostname. Add
+responses contain only the caller's attachment and never report another pending
+attachment or workspace. The existing generic conflict remains for verified names.
+The add-attempt budget is still spent before checking the verified-name conflict.
+
+DNS ownership values are generated independently for each attachment. Publishing
+one workspace's value cannot verify another workspace's attachment. The first
+successful fresh TXT and HTTP proof to commit wins. The same transaction marks
+that row verified, removes every other pending attachment for the hostname and
+appends a `domain_superseded` event for each removed row. These events identify
+neither the winning workspace nor its actor in the losing workspace's trail.
+A partial unique database index enforces one verified row per hostname; an
+already verified row is never displaced. Shared legacy-provider proof cannot
+activate a hostname while competing attachments exist; use DNS mode for this
+ownership flow. Expired competing rows do not prevent legacy activation.
+
+### API outcomes
+
+The existing routes and error codes are unchanged. Studio translates the
+`pendingExpired` reason from `DNS_DOMAIN_REASONS` in both supported languages.
+
+| Operation | Outcome | HTTP | CLI exit |
+|---|---|---|---|
+| Add when only another workspace's pending claim exists | Normal caller-only pending routing response | 200 | 0 |
+| Add a verified hostname or duplicate live claim in the caller's workspace | `conflict`: `This domain cannot be connected` | 409 | 6 |
+| Check the caller's expired attachment before cleanup | `validation`: `This pending domain has expired. Add it again.` | 400 | 2 |
+| Check an attachment already removed by expiry or supersession | `not_found`, without another workspace's details | 404 | 5 |
+| Add or check after its existing hourly budget is exhausted | `rate_limited` | 429 | 12 |
+
+At the deadline, Studio shows **Expired** and **Add again** while the row still
+exists. Adding again replaces the caller's expired row with a new attachment and
+new DNS ownership value. Expired rows do not consume the three-domain allowance
+and cannot activate, even if a DNS response started before the deadline arrives
+later. The scheduled job removes expired pending custom rows in bounded batches
+across all providers, including manual mode, and appends `domain_expired` events
+in the deletion transaction. After cleanup the attachment disappears from Studio;
+the normal add form remains available. No operator deletion is needed.
+
+Pending cleanup and failed database inserts never detach a provider hostname:
+provider attachments can be shared by multiple pending rows or a concurrent
+winner. DNS mode has no external provider attachment to clean up.
+
+Migration **0204_pending_domain_claims.sql** implements the index change. Its
+number is provisional until the serialized merge queue assigns the next
+contiguous number. This is a `window` migration:
+apply it with writers paused, because old application versions still use the
+removed global unique index as their insert conflict target. The replacement
+verified and per-workspace indexes are created before that index is dropped;
+no domain rows are deleted or reclassified by the migration. Index creation
+locks writes, so schedule a maintenance window appropriate to the table size.
+
+Every add, verification, expiry, supersession and removal is appended to `tenant_domain_events`,
 which is never updated or deleted. The table is evidence for the platform
 operator and has no in-app reader; it is queried directly:
 
@@ -319,10 +372,15 @@ installation, an operator can approve a manual row:
 
 ```sql
 UPDATE tenant_domains SET verified = true, verified_at = now()
-WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false;
+WHERE id = 'attachment-id' AND tenant_id = 'workspace-id'
+  AND domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual'
+  AND verified = false AND created_at > now() - interval '7 days';
 ```
 
-Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
-in manual mode. For unrelated custom hostnames, the bundled Caddy configuration
+Select the attachment ID and workspace explicitly; a hostname alone can match
+multiple pending rows. The verified-name unique index rejects a second winner.
+Manual SQL approval does not run the automatic DNS supersession transaction.
+Do not use SQL to approve a DNS-mode attachment. Scheduled checks in manual mode
+only expire old pending rows; they never verify a domain. For unrelated custom hostnames, the bundled Caddy configuration
 requires a verified row at the private `/internal/domain-check` endpoint before
 issuing a certificate.

@@ -4,6 +4,8 @@ import {
   customDomainRecords,
   CUSTOM_DOMAIN_ADDS_PER_HOUR,
   CUSTOM_DOMAIN_CHECKS_PER_HOUR,
+  CUSTOM_DOMAIN_PENDING_TTL_MS,
+  pendingDomainExpired,
   err,
   MAX_CUSTOM_DOMAINS_PER_TENANT,
   mergeDomainRecords,
@@ -44,6 +46,7 @@ import { canonicalTenantDomain, customDomainOrigin, tenantOriginUrl, tenantUrl, 
 import { resolveStorageConfiguration } from './storage-assets.js';
 
 export interface TenantRoutingDeps {
+  clock: Clock;
   tenantDomains: TenantDomainRepository;
   storageCorsCache?: StorageCorsCache | undefined;
   routing: TenantUrlDeps;
@@ -59,7 +62,6 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
   tenantAccess: TenantAccessReader;
   realtimeBus: RealtimeBusPort;
   ids: IdGenerator;
-  clock: Clock;
   storage: StorageProvider;
   secretResolver: TenantSecretResolver;
   logger?: { warn(message: string): void } | undefined;
@@ -121,7 +123,8 @@ const routingView = async (
     customDomains: custom.map((domain) => ({
       domain: domain.domain,
       verified: domain.verified,
-      status: domain.provider === 'dns' && !domain.verified ? 'pending-dns' : tenantDomainStatus(domain),
+      status: pendingDomainExpired(domain, deps.clock.nowIso()) ? 'expired'
+        : domain.provider === 'dns' && !domain.verified ? 'pending-dns' : tenantDomainStatus(domain),
       records: domainRecords(domain, deps).map((record) => ({
         ...record,
         status: recordIsVerified(domain, record) ? 'verified' as const : 'pending' as const,
@@ -135,7 +138,7 @@ const routingView = async (
     })),
     customDomainTarget: deps.customDomainTarget,
     apexDomainsSupported: deps.customDomainApexARecord !== undefined,
-    canAddCustomDomain: custom.length < MAX_CUSTOM_DOMAINS_PER_TENANT,
+    canAddCustomDomain: custom.filter((domain) => !pendingDomainExpired(domain, deps.clock.nowIso())).length < MAX_CUSTOM_DOMAINS_PER_TENANT,
   };
 };
 
@@ -294,24 +297,6 @@ const claimHourlyBudget = async (
   });
 };
 
-/**
- * The host is attached at the provider before any row references it, so a failing
- * insert would leave it attached forever — only an existing row is ever detached.
- * A `null` insert is not such a case: another workspace won the uniqueness race and
- * its row now references the same attachment.
- */
-const insertOrDetach = async (
-  deps: TenantDomainDeps,
-  row: TenantDomain,
-): Promise<TenantDomain | null> => {
-  try {
-    return await deps.tenantDomains.insert(row.tenantId, row);
-  } catch (cause) {
-    if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
-    throw cause;
-  }
-};
-
 export const addTenantDomain = async (
   ctx: Ctx,
   input: { domain: string },
@@ -332,7 +317,7 @@ export const addTenantDomain = async (
     return err(validation('That address already belongs to the platform'));
   }
   const owned = await deps.tenantDomains.listByTenant(tenant.value);
-  if (owned.filter((row) => row.kind === 'custom').length >= MAX_CUSTOM_DOMAINS_PER_TENANT) {
+  if (owned.filter((row) => row.kind === 'custom' && !pendingDomainExpired(row, deps.clock.nowIso())).length >= MAX_CUSTOM_DOMAINS_PER_TENANT) {
     return err(appError(
       'conflict',
       `A workspace can hold at most ${String(MAX_CUSTOM_DOMAINS_PER_TENANT)} custom domains`,
@@ -347,7 +332,8 @@ export const addTenantDomain = async (
   if (!budget) {
     return err(rateLimited('Too many domains added in the last hour. Try again later.'));
   }
-  if (await deps.tenantDomains.findAnyByDomain(domain) !== null) {
+  if (await deps.tenantDomains.findByDomain(domain) !== null ||
+    owned.some((row) => row.domain === domain && !pendingDomainExpired(row, deps.clock.nowIso()))) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
   const added = await deps.provisioner.add(domain, {
@@ -361,7 +347,7 @@ export const addTenantDomain = async (
   // A provider reports `verified` as soon as the platform account owns the name, which
   // says nothing about where its DNS points. Only a check that also sees `misconfigured`
   // false may flip a row, because a verified row is a trusted auth origin.
-  const inserted = await insertOrDetach(deps, {
+  const inserted = await deps.tenantDomains.insert(tenant.value, {
     id: deps.ids.nextId(),
     tenantId: tenant.value,
     domain,
@@ -537,6 +523,7 @@ const refreshTenantDomain = async (
   actorUserId: string | null,
   deadline: AbortSignal,
 ): Promise<Result<TenantDomain, AppError>> => {
+  if (pendingDomainExpired(row, deps.clock.nowIso())) return err(validation(DNS_DOMAIN_REASONS.pendingExpired));
   const dnsSelected = deps.provisioner.provider === 'dns';
   const dnsRow = row.provider === 'dns';
   if (row.verified && (dnsRow || dnsSelected)) return ok(row);
@@ -611,7 +598,7 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound('This domain is not connected to your workspace'));
-  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
+  if (row.verified && row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
     const removed = await deps.provisioner.remove(row.domain);
     if (!removed.ok) return removed;
   }
@@ -668,6 +655,10 @@ export const runTenantDomainChecks = async (
   deps: TenantDomainDeps,
 ): Promise<Result<TenantDomainCheckResult, AppError>> => {
   const result: TenantDomainCheckResult = { checked: 0, verified: 0, failed: 0, alerted: 0 };
+  const now = deps.clock.nowIso();
+  await deps.tenantDomains.expirePending(
+    new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString(), now, TENANT_DOMAIN_CHECK_BATCH,
+  );
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);

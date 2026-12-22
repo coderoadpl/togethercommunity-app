@@ -4733,6 +4733,7 @@ export const pl: Messages = {
   },
   tenantDomains: {
     dnsReasons: {
+      pendingExpired: 'Oczekujące połączenie domeny wygasło. Dodaj domenę ponownie.',
       enterDomain: 'Wpisz domenę',
       domainTooLong: 'Domena nie może mieć więcej niż 253 znaki',
       punycodeRequired: 'Wpisz międzynarodową domenę w formacie punycode (xn--)',
@@ -4769,6 +4770,9 @@ export const pl: Messages = {
     statusPendingDns: 'Czeka na DNS',
     statusProviderVerification: 'Weryfikacja u dostawcy',
     statusError: 'Błąd',
+    statusExpired: 'Wygasła',
+    expiredHint: 'Oczekujące połączenie wygasło po 7 dniach. Dodaj domenę ponownie i opublikuj nowy rekord potwierdzający własność.',
+    readd: 'Dodaj ponownie',
     recordsHeading: 'Rekordy DNS',
     recordsSummary: ({ count }) => format('Rekordy DNS ({count}) ✓', { count }),
     recordVerified: 'Zweryfikowany ✓',

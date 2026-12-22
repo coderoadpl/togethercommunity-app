@@ -98,6 +98,7 @@ jobs:
         timeout-minutes: 10
       - name: Check the web bundle budget
         run: pnpm run build:web
+        timeout-minutes: 10
       - name: Adapt the default Kubernetes Caddy configuration
         timeout-minutes: 2
         shell: bash

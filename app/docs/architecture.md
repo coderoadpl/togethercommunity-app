@@ -80,6 +80,8 @@ the same chunk reaches the route error view instead of reloading again.
 `pnpm run build:web` fails when the build exceeds the budget in
 `apps/web/build/web-bundle-budget.ts`: a gzip limit for the initial JavaScript,
 a limit per named lazy chunk and a default for every other lazy chunk. It also
-fails when a feature module, the editor, the QR code encoder, the tree view or
-the data grid reaches the initial chunks. Raise a limit in the same change that
-needs it and state the measured size in the pull request.
+fails when a module of the `home`, `checkout`, `member` or `auth` features, the
+editor, the QR code encoder, the tree view or the data grid reaches the initial
+chunks; the three search and filter validators listed in
+`apps/web/build/bundle-budget.ts` are the only exceptions. Raise a limit in the
+same change that needs it and state the measured size in the pull request.

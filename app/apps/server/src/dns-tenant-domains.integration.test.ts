@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { createDnsDomainProvisioner } from '#adapters/domains/dns.js';
+import { createPublicRateLimitRepository } from '#adapters/db/repositories.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { API_PATHS, TENANT_HEADER, envelopeSchema, tenantRoutingOutputSchema } from '#core/contract/index.js';
@@ -57,7 +58,7 @@ const getRouting = async (response: Response) => {
 };
 const caddyAsk = (domain: string) => buildCaddyDomainCheckApp(deps.tenantDomains, deps.tenants, {
   appBaseUrl: base, baseDomain: 'localhost', singleTenantMode: false,
-}).request(`/internal/domain-check?domain=${domain}`);
+}, { clock: deps.clock, buckets: deps.rateLimitBuckets }).request(`/internal/domain-check?domain=${domain}`);
 const deferred = () => {
   let resolve: () => void = () => undefined;
   const promise = new Promise<void>((settle) => { resolve = settle; });
@@ -215,4 +216,38 @@ describe('DNS domain lifecycle at the server boundary', () => {
       { provider: 'dns', ownershipToken: original.ownershipToken })).toBeNull();
     expect(replacement?.lastCheckedAt).toBeNull();
   }, 30_000);
+
+  it('shares the PostgreSQL admission allowance across replicas without blocking their cached positives', async () => {
+    let time = Date.parse('2026-09-11T12:00:00.000Z');
+    const clock = { nowIso: () => new Date(time).toISOString() };
+    const domain = tenantDomainFixture({ id: 'shared-admission', tenantId: 'studio', domain: 'cached.example.net', verified: true, verifiedAt: fixedTime });
+    await deps.tenantDomains.insert('studio', domain);
+    const domains = { findByDomain: vi.fn(deps.tenantDomains.findByDomain) };
+    const config = { appBaseUrl: base, baseDomain: 'localhost', singleTenantMode: false };
+    const first = buildCaddyDomainCheckApp(domains, deps.tenants, config, { clock, buckets: deps.rateLimitBuckets });
+    const second = buildCaddyDomainCheckApp(domains, deps.tenants, config, { clock, buckets: createPublicRateLimitRepository(database.db) });
+    const ask = (replica: typeof first, name: string) => replica.request(`/internal/domain-check?domain=${name}`);
+    expect((await ask(first, domain.domain)).status).toBe(204);
+    expect((await ask(second, domain.domain)).status).toBe(204);
+    await deps.tenantDomains.remove('studio', domain.id);
+    for (let index = 0; index < 118; index += 1) {
+      expect((await ask(index % 2 === 0 ? first : second, `unknown-${index}.example.net`)).status).toBe(404);
+    }
+    expect((await ask(first, 'exhausted-first.example.net')).status).toBe(404);
+    expect((await ask(second, 'exhausted-second.example.net')).status).toBe(404);
+    expect(domains.findByDomain).toHaveBeenCalledTimes(120);
+    for (const replica of [first, second]) {
+      expect((await ask(replica, 'blocked.example.net')).status).toBe(404);
+      expect((await ask(replica, domain.domain)).status).toBe(204);
+      expect((await ask(replica, 'localhost')).status).toBe(204);
+    }
+    expect(domains.findByDomain).toHaveBeenCalledTimes(120);
+    time += 59_999;
+    expect((await ask(first, domain.domain)).status).toBe(204);
+    expect((await ask(second, domain.domain)).status).toBe(204);
+    time += 1;
+    expect((await ask(first, domain.domain)).status).toBe(404);
+    expect((await ask(second, domain.domain)).status).toBe(404);
+    expect(domains.findByDomain).toHaveBeenCalledTimes(122);
+  });
 });

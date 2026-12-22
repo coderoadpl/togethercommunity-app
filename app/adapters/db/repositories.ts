@@ -10,7 +10,7 @@ import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers,
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -4263,8 +4263,11 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
         count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
-        sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
+        lt(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        and(
+          eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+          sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
+        ),
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });
     return row !== undefined;

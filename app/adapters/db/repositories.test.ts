@@ -1880,6 +1880,22 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await buckets.purgeExpired('1998-07-14T11:00:00.000Z')).toBe(1);
   });
 
+  it('keeps the shared public rate-limit window monotonic across repository instances', async () => {
+    const first = createPublicRateLimitRepository(db);
+    const second = createPublicRateLimitRepository(db);
+    const previous = {
+      scope: 'certificate-admission', key: 'unknown-hosts', windowStartedAt: NOW,
+      expiresAt: '1998-07-14T10:01:00.000Z', limit: 2,
+    };
+    const current = { ...previous, windowStartedAt: '1998-07-14T10:01:00.000Z', expiresAt: '1998-07-14T10:02:00.000Z' };
+    expect(await first.claim(previous)).toBe(true);
+    const claims = await Promise.all([first.claim(current), second.claim(current), first.claim(current)]);
+    expect(claims.filter(Boolean)).toHaveLength(2);
+    expect(await second.claim(previous)).toBe(false);
+    expect(await first.claim(current)).toBe(false);
+    expect(await second.claim({ ...current, windowStartedAt: '1998-07-14T10:02:00.000Z', expiresAt: '1998-07-14T10:03:00.000Z' })).toBe(true);
+  });
+
   it('appends and tenant-scopes import audit events', async () => {
     const apiKeys = createTenantApiKeyRepository(db);
     await apiKeys.create(ACME, {

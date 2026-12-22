@@ -36,6 +36,8 @@ const harness = vi.hoisted(() => {
     close: vi.fn(async () => undefined),
     tenantDomains: { marker: 'tenant-domains' },
     tenants: { marker: 'tenants' },
+    clock: { nowIso: () => '2026-09-10T00:00:00.000Z' },
+    rateLimitBuckets: { marker: 'rate-limit-buckets' },
     appBaseUrl: 'http://localhost:47100',
     baseDomain: 'localhost',
     singleTenantMode: true,
@@ -405,6 +407,9 @@ describe('entry.node composition', () => {
 
     await importEntry();
 
+    expect(harness.buildCaddyDomainCheckApp).toHaveBeenCalledWith(harness.deps.tenantDomains, harness.deps.tenants, {
+      appBaseUrl: harness.deps.appBaseUrl, baseDomain: harness.deps.baseDomain, singleTenantMode: harness.deps.singleTenantMode,
+    }, { clock: harness.deps.clock, buckets: harness.deps.rateLimitBuckets });
     expect([...signalHandlers.keys()]).toEqual(['SIGTERM', 'SIGINT']);
     expect(once).not.toHaveBeenCalled();
     signalHandlers.get('SIGTERM')?.('SIGTERM');

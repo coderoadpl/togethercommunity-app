@@ -575,11 +575,26 @@ request object from runtime logs, including HTTP errors.
 
 ## Known limits
 
-- The certificate-admission check at `/internal/domain-check` caches nothing.
-  Every TLS handshake for an unknown name makes the edge ask again, and each
-  ask is a database lookup, so a flood of handshakes with random names becomes
-  a flood of database queries. Rate limiting or negative caching in front of it
-  is planned, not built.
+- The private certificate-admission check at `/internal/domain-check` caches
+  positive answers for 60 seconds and negative answers for 30 seconds from the
+  start of the lookup, without extending expiry on hits. Each app replica keeps
+  at most 512 entries of each answer class; negative traffic cannot evict
+  positive entries. A removed domain stops passing on every replica within
+  60 seconds, independently of invalidation. Already issued edge certificates
+  are not revoked by removal.
+  Cache misses share one PostgreSQL-backed allowance of 120 lookups per fixed
+  60-second window across all app replicas, not per host or client address.
+  Configured hosts and unexpired positive answers bypass this allowance.
+  An uncached verified host can be temporarily refused under exhaustion; retry
+  in the next window. Each replica serializes cache-miss work, coalescing requests
+  for the same normalized name and rejecting other concurrent misses without
+  queuing them. Once a replica discovers exhaustion, it makes no further database
+  queries for unknown names until the window ends; other replicas discover the
+  same exhausted allowance independently. Limiter errors fail closed for that
+  window without affecting configured hosts or unexpired positive answers.
+  Negative entries and positive entries may be evicted at capacity; eviction
+  can cause an earlier lookup but cannot extend the removal window. Cache state
+  is not shared and a restart starts cold, but does not reset the shared allowance.
 - Social and search crawlers reach the server on every path on the hosted
   platform. Here a crawler request outside the paths above that the server does
   not answer still gets the web app document.

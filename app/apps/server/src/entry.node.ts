@@ -49,7 +49,7 @@ const internalServer = env.INTERNAL_PORT === undefined
         appBaseUrl: deps.appBaseUrl,
         baseDomain: deps.baseDomain,
         singleTenantMode: deps.singleTenantMode,
-      }).fetch, pendingWork),
+      }, { clock: deps.clock, buckets: deps.rateLimitBuckets }).fetch, pendingWork),
       port: env.INTERNAL_PORT,
       hostname: '0.0.0.0',
     });

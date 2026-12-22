@@ -595,6 +595,8 @@ export interface Messages {
     messageFulfilmentConflict: string;
     messageShipxUnavailable: string;
     messageShipxRejected: string;
+    messageExchangeRateUnavailable: string;
+    messageCrossBorderRateMissing: string;
     messageSlugReserved: (params: { slug: string }) => string;
     messageInternal: string;
     messageUnknown: string;

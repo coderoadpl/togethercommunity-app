@@ -6,13 +6,12 @@ Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses T
 
 ## Currency limitation
 
-Checkout and order ledgers retain the selected currency, but the current invoice
-paths do not issue non-PLN orders automatically. iFirma rejects an order whose
-ledger currency is not PLN in `adapters/invoicing/ifirma.ts`, and the KSeF path
-rejects it in `core/server/usecases/invoices.ts` before generating the FA(3)
-summary, whose currency schema is PLN in `core/domain/fa3.ts`. Staff should
-therefore treat an EUR or USD invoice request as requiring handling outside these
-automatic paths; this feature does not convert amounts or change tax handling.
+Checkout and order ledgers retain the selected currency. iFirma rejects an order
+whose ledger currency is not PLN in `adapters/invoicing/ifirma.ts`. The KSeF
+path issues a non-PLN invoice only when the workspace has enabled cross-border
+VAT: the invoice keeps the order currency and states VAT in PLN at the NBP rate
+described in [Cross-border VAT rules](cross-border-vat.md). With cross-border VAT
+off, the KSeF path rejects a non-PLN order as before.
 
 ## Connect iFirma
 

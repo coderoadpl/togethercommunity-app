@@ -130,7 +130,7 @@ const exemptionBasisKindSchema = z.enum([
 const EXEMPTION_BASIS_MAX_LENGTH = 256;
 
 export type ExemptionBasisKind = z.infer<typeof exemptionBasisKindSchema>;
-const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
+export const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rate'),
     percent: z.union([z.literal(5), z.literal(8), z.literal(23)]),

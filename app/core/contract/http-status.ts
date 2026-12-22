@@ -42,6 +42,8 @@ export const HTTP_STATUS_BY_ERROR_CODE: Record<ErrorCode, number> = {
   workspace_quota_exceeded: 409,
   organization_managed: 409,
   erasure_key_mismatch: 412,
+  exchange_rate_unavailable: 503,
+  cross_border_rate_missing: 422,
   internal: 500,
 };
 
@@ -87,5 +89,7 @@ export const EXIT_CODE_BY_ERROR_CODE: Record<ErrorCode, number> = {
   workspace_quota_exceeded: 31,
   organization_managed: 32,
   erasure_key_mismatch: 41,
+  exchange_rate_unavailable: 43,
+  cross_border_rate_missing: 44,
   internal: 10,
 };

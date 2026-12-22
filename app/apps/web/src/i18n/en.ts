@@ -559,6 +559,8 @@ export const en: Messages = {
     messageFulfilmentConflict: 'This order has already been marked as shipped.',
     messageShipxUnavailable: 'InPost is not answering right now. Try again in a moment.',
     messageShipxRejected: 'InPost rejected the request.',
+    messageExchangeRateUnavailable: 'The NBP exchange rate for this invoice is not available yet. Try again later.',
+    messageCrossBorderRateMissing: 'This product cannot be sold to the buyer\'s country yet: no destination VAT rate is configured for it.',
     messageSlugReserved: ({ slug }) =>
       format('The `{slug}` address is reserved by the platform. Pick another one — adding your brand name usually works.', { slug }),
     messageInternal: 'Something went wrong on our end. Please try again in a moment.',

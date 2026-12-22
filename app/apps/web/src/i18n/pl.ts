@@ -566,6 +566,8 @@ export const pl: Messages = {
     messageFulfilmentConflict: 'To zamówienie zostało już oznaczone jako wysłane.',
     messageShipxUnavailable: 'InPost nie odpowiada. Spróbuj ponownie za chwilę.',
     messageShipxRejected: 'InPost odrzucił żądanie.',
+    messageExchangeRateUnavailable: 'Kurs NBP dla tej faktury nie jest jeszcze dostępny. Spróbuj ponownie później.',
+    messageCrossBorderRateMissing: 'Tego produktu nie można jeszcze sprzedać do kraju nabywcy: brak stawki VAT kraju przeznaczenia.',
     messageSlugReserved: ({ slug }) =>
       format('Adres „{slug}” jest zarezerwowany przez Together. Wybierz inny — np. dodaj nazwę marki.', { slug }),
     messageInternal: 'Coś poszło nie tak po naszej stronie. Spróbuj ponownie za chwilę.',

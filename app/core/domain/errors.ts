@@ -42,6 +42,8 @@ export const ERROR_CODES = [
   'workspace_quota_exceeded',
   'organization_managed',
   'erasure_key_mismatch',
+  'exchange_rate_unavailable',
+  'cross_border_rate_missing',
   'internal',
 ] as const;
 
@@ -95,6 +97,8 @@ const DESCRIBES_THE_REQUEST: Record<ErrorCode, boolean> = {
   workspace_quota_exceeded: true,
   organization_managed: true,
   erasure_key_mismatch: false,
+  exchange_rate_unavailable: false,
+  cross_border_rate_missing: true,
   internal: false,
 };
 

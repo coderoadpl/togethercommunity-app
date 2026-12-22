@@ -73,6 +73,7 @@ const commonHandlers = () => {
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/reports', () =>
       HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 3 } })),
     http.get('/api/dm-reports', () =>

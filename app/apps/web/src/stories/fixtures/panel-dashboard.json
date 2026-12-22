@@ -755,6 +755,68 @@
         "openCount": 1
       }
     },
+    "listStaffSpaces:[]": {
+      "ok": true,
+      "value": {
+        "spaces": [
+          {
+            "archivedAt": null,
+            "createdAt": "2026-06-01T12:00:00.000Z",
+            "description": "An open space for all members. Introduce yourself and connect with other learners.",
+            "id": "space-studio-community",
+            "name": "Community",
+            "position": 0,
+            "productIds": [],
+            "publicReadOnly": true,
+            "slug": "community",
+            "stats": {
+              "followers": 3,
+              "posts": 3
+            },
+            "tenantId": "tenant-studio",
+            "visibility": "members"
+          },
+          {
+            "archivedAt": null,
+            "createdAt": "2026-06-01T12:00:00.000Z",
+            "description": "A space for full JavaScript course members to share projects, review code, and take on challenges.",
+            "id": "space-studio-club-js",
+            "name": "JavaScript Club",
+            "position": 1,
+            "productIds": [
+              "product-js-full"
+            ],
+            "publicReadOnly": false,
+            "slug": "club-js",
+            "stats": {
+              "followers": 2,
+              "posts": 2
+            },
+            "tenantId": "tenant-studio",
+            "visibility": "product"
+          },
+          {
+            "archivedAt": null,
+            "createdAt": "2026-06-01T12:00:00.000Z",
+            "description": "A space for React in Practice members to share projects, ask questions, and review code.",
+            "id": "space-studio-club-react",
+            "name": "React Club",
+            "position": 2,
+            "productIds": [
+              "product-react-full"
+            ],
+            "publicReadOnly": false,
+            "slug": "club-react",
+            "stats": {
+              "followers": 0,
+              "posts": 0
+            },
+            "tenantId": "tenant-studio",
+            "visibility": "product"
+          }
+        ]
+      }
+    },
     "me:[]": {
       "ok": true,
       "value": {

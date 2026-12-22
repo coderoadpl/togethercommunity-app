@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatDateTime, formatDateTimeWithUtc, formatFileSize, formatOfferPrice, formatOfferPriceTerms, formatPrice } from '../lib/format.js';
+import { formatDateTime, formatDateTimeWithUtc, formatElapsedTime, formatFileSize, formatOfferPrice, formatOfferPriceTerms, formatPrice } from '../lib/format.js';
 
 describe('formatDateTime', () => {
   it('uses an explicit time zone across daylight saving changes', () => {
@@ -90,5 +90,18 @@ describe('an instant with its zone, offset and UTC', () => {
     const shown = formatDateTimeWithUtc('2030-01-01T08:00:00.000Z', language, 'UTC');
     expect(shown).toMatch(/08:00 UTC$/u);
     expect(shown).not.toContain('(');
+  });
+});
+
+describe('formatElapsedTime', () => {
+  const nowMs = Date.parse('2026-07-01T12:00:00.000Z');
+
+  it('reads a past instant relative to now', () => {
+    expect(formatElapsedTime('2026-06-29T12:00:00.000Z', 'en', nowMs)).toBe('2 days ago');
+  });
+
+  it('never reads an instant ahead of the local clock as future time', () => {
+    expect(formatElapsedTime('2026-07-01T12:00:45.000Z', 'en', nowMs)).toBe('now');
+    expect(formatElapsedTime('2026-07-01T12:00:45.000Z', 'pl', nowMs)).toBe('teraz');
   });
 });

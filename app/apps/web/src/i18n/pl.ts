@@ -4747,6 +4747,8 @@ export const pl: Messages = {
     removeConfirmTitle: 'Usunąć własną domenę?',
     removeConfirm: ({ domain }) =>
       format('Usunąć {domain}? Adres przestanie prowadzić do tej platformy.', { domain }),
+    removeConfirmCurrentAddress:
+      'Korzystasz teraz z tego adresu. Po usunięciu ta sama strona otworzy się pod adresem platformy, który pozostanie; może być potrzebne ponowne zalogowanie.',
     removing: 'Usuwam…',
     removedRedirect: 'Ta domena została usunięta. Wróć na adres platformy:',
     lastChecked: ({ at }) => format('Ostatnie sprawdzenie: {at}', { at }),

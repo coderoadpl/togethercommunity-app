@@ -97,8 +97,8 @@ describe('email transport wizard', () => {
     expect(within(screen.getByText(en.marketing.identityVerified).closest('li') ?? document.body).getByText(en.marketing.blocked)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: en.marketing.ownSes }));
     expect(screen.getByLabelText(en.marketing.accessKeyLabel)).toBeVisible();
-    expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveAttribute('aria-expanded', 'true');
-    await waitFor(() => expect(screen.getByRole('button', { name: `1. ${en.marketing.ownSes}` })).toHaveFocus());
+    expect(screen.getByRole('button', { name: new RegExp(en.marketing.ownSes) })).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(screen.getByRole('button', { name: new RegExp(en.marketing.ownSes) })).toHaveFocus());
   });
 
   it('saves independent preferences immediately without submitting other unsaved drafts', async () => {
@@ -203,8 +203,8 @@ describe('email transport wizard', () => {
 
     await user.click(screen.getByRole('tab', { name: en.marketing.transactionalHeading }));
     expect(screen.getByText(en.marketing.authTransportNotice)).toBeVisible();
-    await user.click(screen.getByRole('button', { name: `2. ${en.marketing.ownSmtp}` }));
-    await user.click(screen.getByRole('button', { name: `3. ${en.marketing.ownResend}` }));
+    await user.click(screen.getByRole('button', { name: new RegExp(en.marketing.ownSmtp) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(en.marketing.ownResend) }));
     const testButtons = screen.getAllByRole('button', { name: "Send test to myself" });
     expect(testButtons).toHaveLength(3);
     for (const button of testButtons) await user.click(button);

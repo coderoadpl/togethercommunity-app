@@ -1734,6 +1734,11 @@ export interface Messages {
     brand: string;
     security: string;
     diagnostics: string;
+    intro: string;
+    teamPeople: string;
+    teamAccount: string;
+    teamActivity: string;
+    teamTabsAria: string;
   };
   buyerTimeline: {
     addNote: string;
@@ -2468,7 +2473,6 @@ export interface Messages {
     unknown: string;
     readinessUnverified: string;
     connectionHonesty: string;
-    backConnections: string;
     salesTask: string;
     filesTask: string;
     videoTask: string;
@@ -3956,6 +3960,14 @@ export interface Messages {
     administrator: string;
     you: string;
     removeConfirm: string;
+    count: (input: { count: number }) => string;
+    invite: string;
+    person: string;
+    role: string;
+    access: string;
+    active: string;
+    actions: string;
+    rowActions: (input: { email: string }) => string;
   };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
@@ -4481,6 +4493,19 @@ export interface Messages {
     poolTransport: string;
     ownSesRequired: string;
     sendsLink: string;
+    transportsHeading: string;
+    routeHeading: string;
+    routeOrders: string;
+    routeInvoices: string;
+    routeAccess: string;
+    routeLink: string;
+    configuredPill: string;
+    notConfiguredPill: string;
+    sesSubtitle: string;
+    sesSenderSubtitle: (input: { sender: string }) => string;
+    smtpSubtitle: string;
+    resendSubtitle: string;
+    poolSubtitle: string;
     contactProgress: (input: { candidates: number; skipped: number; queued: number; unresolved: number }) => string;
     campaignProgress: (input: { candidates: number; sent: number; waiting: number; skipped: number; failed: number }) => string;
     contactAudience: string;

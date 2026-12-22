@@ -119,6 +119,7 @@ const updateResource = async (
     compliance: storedProductCompliance(product.compliance),
     variantGroup: product.variantGroup ?? null,
     variantLabel: product.variantLabel ?? null,
+    variantPosition: product.variantPosition ?? null,
     salesChannel: product.salesChannel,
     ...(product.personalization === undefined ? {} : { personalization: product.personalization }),
     accessItems: product.accessItems,

@@ -592,6 +592,7 @@ const prepareProduct = async (
       ...(record.personalization === undefined ? {} : { personalization: record.personalization }),
       variantGroup: record.variantGroup ?? null,
       variantLabel: record.variantLabel ?? null,
+      variantPosition: record.variantPosition ?? null,
       published: false,
       accessItems: accessItems.value,
       checkoutConsentDefinitionIds: [],

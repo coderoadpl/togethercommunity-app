@@ -1,7 +1,7 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -207,6 +207,7 @@ const publicOfferSchema = z.object({
       description: z.string(),
       priceCents: z.number().int().nonnegative(),
       currency: z.string(),
+      variants: z.array(z.object({ productId: z.string(), slug: z.string(), label: z.string(), soldOut: z.boolean() })),
     }),
   ),
 });
@@ -530,6 +531,88 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
   );
   assert(published.product.published === true, 'publish should mark the product as published');
 
+  const variantGroup = `smoke-variants-${randomUUID().slice(0, 8)}`;
+  const createPublishedVariant = async (slug: string, label: string) => {
+    const variant = createSchema.parse(expectOk(
+      await cli([
+        '--json', '--api-url', url, '--tenant', 'acme', 'product', 'create',
+        '--title', `Smoke ${label}`, '--slug', slug, '--type', 'physical', '--price-cents', '1000',
+        '--variant-group', variantGroup, '--variant-label', label, '--variant-position', '7',
+      ], authedHome),
+      `create ${label} variant`,
+    ));
+    expectOk(await cli([
+      '--json', '--api-url', url, '--tenant', 'acme', 'price', 'add', '--product', variant.product.id,
+      '--kind', 'one_time', '--price-cents', '1000', '--currency', 'PLN',
+    ], authedHome), `add ${label} variant price`);
+    expectOk(await cli([
+      '--json', '--api-url', url, '--tenant', 'acme', 'product', 'publish', variant.product.id,
+    ], authedHome), `publish ${label} variant`);
+    return { ...variant.product, slug, label };
+  };
+  const oldestVariant = await createPublishedVariant(`${variantGroup}-oldest`, 'Oldest');
+  const middleVariant = await createPublishedVariant(`${variantGroup}-middle`, 'Middle');
+  const newestVariant = await createPublishedVariant(`${variantGroup}-newest`, 'Newest');
+  const variantKeyResult = await cli([
+    '--json', '--api-url', url, '--tenant', 'acme', 'api-key', 'shop-management', 'create', 'Variant smoke',
+    '--scope', 'shop:catalog:read', 'shop:catalog:write', '--expires-at', new Date(Date.now() + 3_600_000).toISOString(),
+  ], authedHome);
+  assert(variantKeyResult.code === 0, `create local variant smoke key: exit ${variantKeyResult.code}`);
+  let variantKeyEnvelope: unknown;
+  try { variantKeyEnvelope = JSON.parse(variantKeyResult.stdout); }
+  catch { fail('create local variant smoke key: invalid JSON envelope'); }
+  const parsedVariantKey = z.object({ ok: z.literal(true), data: z.object({ apiKey: z.object({ id: z.string() }), secret: z.string() }) }).safeParse(variantKeyEnvelope);
+  assert(parsedVariantKey.success, 'create local variant smoke key: invalid response');
+  const variantKey = parsedVariantKey.data.data;
+  const keyedVariantUpdate = await run(tsxBin, [
+    'apps/cli/src/main.ts', '--json', '--api-url', url, '--tenant', 'acme',
+    'shop', 'products', 'update', newestVariant.id, '--variant-position', '8',
+  ], { HOME: anonHome, TOGETHER_SHOP_KEY: variantKey.secret });
+  const keyedVariant = z.object({ product: z.object({ variantPosition: z.number() }) }).parse(expectOk(keyedVariantUpdate, 'shop-key variant update'));
+  assert(keyedVariant.product.variantPosition === 8, 'shop-key update did not persist the variant position');
+  expectOk(await cli([
+    '--json', '--api-url', url, '--tenant', 'acme', 'api-key', 'shop-management', 'revoke', variantKey.apiKey.id,
+  ], authedHome), 'revoke local variant smoke key');
+  const manifestPath = join(authedHome, 'variant-order.json');
+  writeFileSync(manifestPath, JSON.stringify({
+    version: 1,
+    shops: [{
+      workspace: 'acme',
+      products: [
+        { slug: oldestVariant.slug, title: oldestVariant.title, type: 'physical', variantGroup, variantLabel: oldestVariant.label, variantPosition: 2, price: { amountCents: 1000, currency: 'PLN' }, published: true },
+        { slug: middleVariant.slug, title: middleVariant.title, type: 'physical', variantGroup, variantLabel: middleVariant.label, variantPosition: 1, price: { amountCents: 1000, currency: 'PLN' }, published: true },
+        { slug: newestVariant.slug, title: newestVariant.title, type: 'physical', variantGroup, variantLabel: newestVariant.label, variantPosition: 0, price: { amountCents: 1000, currency: 'PLN' }, published: true },
+      ],
+    }],
+  }));
+  const publicOfferBeforeVariantApply = publicOfferSchema.parse(
+    expectOk(await cli(['--json', '--api-url', url, '--tenant', 'acme', 'public', 'offer'], anonHome), 'public offer before variant apply'),
+  );
+  const topLevelProductIdsBeforeVariantApply = publicOfferBeforeVariantApply.products.map((product) => product.id);
+  const productBeforeVariantApply = publicOfferBeforeVariantApply.products.find((product) => product.id === newestVariant.id);
+  assert(productBeforeVariantApply !== undefined, 'newest variant was missing before manifest apply');
+  assert(
+    JSON.stringify(productBeforeVariantApply.variants.map((variant) => variant.productId)) === JSON.stringify([oldestVariant.id, middleVariant.id, newestVariant.id]),
+    'variant positions and ties did not preserve the expected initial sibling order',
+  );
+  expectOk(await cli([
+    '--json', '--api-url', url, 'shop', 'apply', '--manifest', manifestPath, '--base-domain', 'localhost',
+  ], authedHome), 'shop manifest variant apply');
+  const publicOfferAfterVariantApply = publicOfferSchema.parse(
+    expectOk(await cli(['--json', '--api-url', url, '--tenant', 'acme', 'public', 'offer'], anonHome), 'public offer after variant apply'),
+  );
+  assert(
+    JSON.stringify(publicOfferAfterVariantApply.products.map((product) => product.id)) === JSON.stringify(topLevelProductIdsBeforeVariantApply),
+    'variant positioning changed top-level public product order',
+  );
+  const positionedProduct = publicOfferAfterVariantApply.products.find((product) => product.id === newestVariant.id);
+  assert(positionedProduct !== undefined, 'newest variant was missing from the public offer');
+  assert(
+    JSON.stringify(positionedProduct.variants.map((variant) => variant.productId)) === JSON.stringify([newestVariant.id, middleVariant.id, oldestVariant.id]),
+    'manifest-applied variant positions did not move the newest sibling first',
+  );
+  console.log('Variant ordering: session CLI create, shop-key update and manifest apply passed; siblings Oldest/Middle/Newest -> Newest/Middle/Oldest; top-level order unchanged.');
+
   const after = productsSchema.parse(
     expectOk(await cli(['--json', '--api-url', url, '--tenant', 'acme', 'product', 'list'], authedHome), 'product list (after)'),
   );
@@ -539,8 +622,8 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
     'the published product did not appear as published in the second list',
   );
   assert(
-    after.products.length === before.products.length + 1,
-    `expected exactly one more product (${before.products.length} -> ${after.products.length})`,
+    after.products.length === before.products.length + 4,
+    `expected exactly four more products (${before.products.length} -> ${after.products.length})`,
   );
 
   const publicOffer = publicOfferSchema.parse(

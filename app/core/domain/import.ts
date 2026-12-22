@@ -1,4 +1,4 @@
-import { productComplianceObjectSchema, requireResponsiblePerson, variantGroupSchema, variantLabelSchema } from './product-compliance.js';
+import { productComplianceObjectSchema, requireResponsiblePerson, variantGroupSchema, variantLabelSchema, variantPositionSchema } from './product-compliance.js';
 import { productVatFields } from './product-vat.js';
 import { z } from 'zod';
 
@@ -229,6 +229,7 @@ export const importProductRecordSchema = z
     }).superRefine(requireResponsiblePerson).nullable().optional(),
     variantGroup: variantGroupSchema.nullable().optional(),
     variantLabel: variantLabelSchema.nullable().optional(),
+    variantPosition: variantPositionSchema.nullable().optional(),
     salesChannel: productSalesChannelSchema.optional(),
     personalization: productPersonalizationSchema.nullable().optional(),
   })

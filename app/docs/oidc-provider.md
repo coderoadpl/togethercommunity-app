@@ -151,8 +151,8 @@ Register the exact callback URI supplied by each environment's operator.
 
 | Client environment | Example redirect URI | Together issuer environment | Host proof |
 | --- | --- | --- | --- |
-| Private test | `https://private-test.example/auth/oidc/callback` | Staging | Approved operator attestation if DNS TXT is unavailable |
-| Public staging | `https://staging-client.example/auth/oidc/callback` | Staging | DNS TXT, or separately approved operator attestation |
+| Non-production | `https://private-test.example/auth/oidc/callback` | Non-production | Approved operator attestation if DNS TXT is unavailable |
+| Pre-release | `https://staging-client.example/auth/oidc/callback` | Pre-release | DNS TXT, or separately approved operator attestation |
 | Production | `https://client.example/auth/oidc/callback` | Production | DNS TXT |
 
 Before registering a shared host, accept that its permanent reservation

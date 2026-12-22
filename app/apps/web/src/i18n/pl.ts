@@ -484,6 +484,7 @@ export const pl: Messages = {
     sourceOnlyHint: 'Ta treść zawiera tabelę, listę zadań lub surowy HTML, których edytor wizualny nie potrafi pokazać. Edycja zostaje w zakładce Markdown, aby nic nie przepadło.',
     characterCount: ({ used, limit }) => format('Wykorzystane znaki: {used} z {limit}', { used, limit }),
     overLimit: 'Ten tekst przekracza limit znaków. Skróć go, aby zapisać zmiany.',
+    loadFailed: 'Nie udało się wczytać edytora.',
   },
   pagination: {
     rowsPerPage: 'Wierszy na stronę:',
@@ -4227,6 +4228,10 @@ export const pl: Messages = {
     backToDiscussion: 'Wróć do całej dyskusji',
     backToAll: 'Wróć do wszystkich wątków',
     loadMore: 'Pokaż więcej wątków',
+    loadingMore: 'Wczytywanie…',
+    loadMoreFailed: 'Nie udało się wczytać kolejnych postów.',
+    loadedMorePosts: ({ count }) =>
+      format(plural(count, 'Wczytano {count} kolejny post.', 'Wczytano {count} kolejne posty.', 'Wczytano {count} kolejnych postów.'), { count }),
     searchLabel: 'Szukaj w tej dyskusji',
     searchHint: 'Szukaj w treści wpisów — wystarczy początek słowa.',
     searching: 'Szukanie…',

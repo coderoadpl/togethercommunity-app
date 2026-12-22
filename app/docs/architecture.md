@@ -62,3 +62,26 @@ edition. The desktop grid and its library load in a separate lazy chunk; the
 phone cards do not load that chunk. Studio implements its own column reordering,
 header filter menus and simultaneous server-side filters over Community's grid,
 without relying on the Pro column-reordering and multi-filter APIs.
+
+## Web bundle
+
+The web entry module holds the router, the theme, both dictionaries and the
+typed client. Route components load through TanStack Router's
+`lazyRouteComponent` from one facade module per area under
+`apps/web/src/routes/`; search validators stay in the entry so a route can
+validate its URL before its chunk arrives. Links preload their chunk on intent.
+The rich text editor and the QR code encoder load on first use.
+
+After a deployment a browser tab can still hold the previous entry and ask for
+chunk files that no longer exist. `apps/web/src/lib/stale-chunk-reload.ts`
+reloads the document once per missing chunk in that case; a second failure for
+the same chunk reaches the route error view instead of reloading again.
+
+`pnpm run build:web` fails when the build exceeds the budget in
+`apps/web/build/web-bundle-budget.ts`: a gzip limit for the initial JavaScript,
+a limit per named lazy chunk and a default for every other lazy chunk. It also
+fails when a module of the `home`, `checkout`, `member` or `auth` features, the
+editor, the QR code encoder, the tree view or the data grid reaches the initial
+chunks; the three search and filter validators listed in
+`apps/web/build/bundle-budget.ts` are the only exceptions. Raise a limit in the
+same change that needs it and state the measured size in the pull request.

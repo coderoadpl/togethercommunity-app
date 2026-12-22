@@ -2,10 +2,13 @@ import { eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { err, internal, memberSubscriptionSchema, ok, orderSchema } from '#core/domain/index.js';
-import { fulfillStripeWebhook, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent } from '#core/server/index.js';
+import { err, internal, memberSubscriptionSchema, ok, orderSchema, type Identity } from '#core/domain/index.js';
+import {
+  fulfillStripeWebhook, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type StripeWebhookDeps,
+} from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
+import { createConsumerSalesRepository } from './consumer-sales.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
 import { coupons, emailOutbox, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
@@ -200,7 +203,7 @@ it('settles only a failed order in its tenant with successful payment references
   const paidAt = '2026-12-15T12:00:00.000Z';
   expect(await paymentRefunds.markOrderPaid('another-tenant', 'order-failed-proration', { paymentIntent: 'pi_foreign' }, paidAt, settlement)).toBeNull();
   expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { paymentIntent: 'pi_paid', charge: 'ch_paid' }, paidAt, settlement))
-    .toMatchObject({ status: 'paid', paidAt, createdAt: paidAt, amountCents: 500, invoiceRequested: true,
+    .toMatchObject({ status: 'paid', paidAt, createdAt: legacyNow, amountCents: 500, invoiceRequested: true,
       providerObjectIds: { invoice: 'in_failed_proration', subscription: 'sub_proration', paymentIntent: 'pi_paid', charge: 'ch_paid' } });
   expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { charge: 'ch_replay' }, '2026-12-16T12:00:00.000Z', settlement)).toBeNull();
   expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_failed_proration' }, 'live'))
@@ -274,13 +277,17 @@ it('adds only missing payment references to a paid order and keeps the stored on
 const PERIOD_END = '2026-12-15T10:00:00.000Z';
 const NEXT_PERIOD_END = '2027-01-15T10:00:00.000Z';
 
-const invoiceFixture = async (name: string, coupon: Partial<{ couponId: string; couponDiscountCents: number; couponRecurringDuration: 'forever' }> = {}) => {
+const invoiceFixture = async (
+  name: string,
+  coupon: Partial<{ couponId: string; couponDiscountCents: number; couponRecurringDuration: 'forever' }> = {},
+  owner = { memberId: 'buyer', productId: 'course', priceId: 'monthly' },
+) => {
   const { db } = database;
   const subscriptions = createMemberSubscriptionRepository(db);
   const subscriptionId = `subscription-${name}`;
   const providerSubscriptionId = `sub_${name}`;
   await subscriptions.create(tenantId, memberSubscriptionSchema.parse({
-    id: subscriptionId, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', mode: 'live', provider: 'stripe',
+    id: subscriptionId, tenantId, ...owner, mode: 'live', provider: 'stripe',
     providerSubscriptionId, status: 'active', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false,
     couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: legacyNow, updatedAt: legacyNow, ...coupon,
   }));
@@ -301,9 +308,9 @@ const invoiceFixture = async (name: string, coupon: Partial<{ couponId: string; 
     orders: await db.select({ id: orders.id, status: orders.status, providerObjectIds: orders.providerObjectIds }).from(orders).where(sql`${orders.tenantId} = ${tenantId} and ${orders.providerObjectIds}->>'invoice' = ${invoiceId}`),
     notices: (await db.select({ id: emailOutbox.id }).from(emailOutbox).where(eq(emailOutbox.tenantId, tenantId))).length,
   });
-  const deliver = (input: PaymentWebhookEvent, paymentTransaction = deps.paymentTransaction) =>
-    fulfillStripeWebhook(legacyTenant, input, { ...deps, paymentTransaction });
-  return { h, deliver, event, state, providerSubscriptionId };
+  const deliver = (input: PaymentWebhookEvent, paymentTransaction = deps.paymentTransaction, overrides: Partial<StripeWebhookDeps> = {}) =>
+    fulfillStripeWebhook(legacyTenant, input, { ...deps, paymentTransaction, ...overrides });
+  return { h, deps, deliver, event, state, providerSubscriptionId, subscriptionId };
 };
 
 const eventStatus = async (eventId: string) => (await database.db.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents)
@@ -395,7 +402,7 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
     id: 'forever-coupon', tenantId, code: 'FOREVER', kind: 'amount', value: 1000, scope: { kind: 'all' }, appliesTo: 'recurring',
     recurringDuration: 'forever', createdAt: legacyNow,
   }).onConflictDoNothing();
-  const billing = { nip: '5555555555', companyName: 'Company', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const billing = { nip: null, companyName: 'Consumer', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
   const failedAt = '2026-11-15T10:00:00.000Z';
   const paidAt = '2026-12-01T10:00:00.000Z';
   const settle = async (path: 'direct' | 'retry') => {
@@ -422,9 +429,12 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
     const record = async () => {
       const [row] = await db.select().from(orders).where(invoiceOrder);
       const order = row ?? expect.fail('order missing');
-      const identityColumns = new Set(['id', 'verificationToken', 'providerObjectIds']);
+      const identityColumns = new Set(['id', 'verificationToken', 'providerObjectIds', 'createdAt']);
+      const consumerSalesIn = async (from: string, to: string) =>
+        (await createConsumerSalesRepository(db).listUninvoicedConsumers(tenantId, { from, to })).some((sale) => sale.id === order.id);
       return {
         ...Object.fromEntries(Object.entries(order).filter(([column]) => !identityColumns.has(column))),
+        consumerSales: { november: await consumerSalesIn('2026-11-01', '2026-11-30'), december: await consumerSalesIn('2026-12-01', '2026-12-31') },
         paidAt: order.paidAt === null ? null : new Date(order.paidAt).toISOString(),
         paymentIntent: order.providerObjectIds['paymentIntent'], charge: order.providerObjectIds['charge'],
         currentPeriodEnd: (await f.state(invoiceId)).subscription?.currentPeriodEnd,
@@ -437,16 +447,18 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
     expect(await f.deliver(paid(`evt_${name}_paid_again`))).toEqual(ok({ processed: false }));
     expect(await record()).toEqual(settled);
     expect(await eventStatus(`evt_${name}_paid_again`)).toBeUndefined();
-    return settled;
+    const [created] = await db.select({ createdAt: orders.createdAt }).from(orders).where(invoiceOrder);
+    return { settled, createdAt: created?.createdAt === undefined ? undefined : new Date(created.createdAt).toISOString() };
   };
-  const direct = await settle('direct');
+  const { settled: direct, createdAt: directCreatedAt } = await settle('direct');
+  expect(directCreatedAt).toBe(paidAt);
   expect(direct).toMatchObject({
-    status: 'paid', createdAt: paidAt, paidAt, amountCents: 1500, currency: 'PLN', billing, invoiceRequested: true,
+    status: 'paid', paidAt, consumerSales: { november: false, december: true }, amountCents: 1500, currency: 'PLN', billing, invoiceRequested: true,
     couponId: renewal ? 'forever-coupon' : null, discountCents: renewal ? 1000 : 0,
     lines: [expect.objectContaining({ grossCents: renewal ? 2500 : 1500 })],
     currentPeriodEnd: renewal ? NEXT_PERIOD_END : PERIOD_END,
   });
-  expect(await settle('retry')).toEqual(direct);
+  expect(await settle('retry')).toEqual({ settled: direct, createdAt: failedAt });
 });
 
 it('serializes the settlement of two failed invoices of one subscription on the payment settlement lock', async () => {
@@ -492,4 +504,85 @@ it('serializes the settlement of two failed invoices of one subscription on the 
   expect(await Promise.all([firstPaid, secondPaid])).toEqual([ok({ processed: true }), ok({ processed: true })]);
   expect(await f.state('in_concurrent_first')).toMatchObject({ subscription: { status: 'active' }, orders: [{ status: 'paid' }] });
   expect((await f.state('in_concurrent_second')).orders).toMatchObject([{ status: 'paid' }]);
+});
+
+const staffOwner = {
+  identity: {
+    userId: 'staff-owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, tenantAccess: 'staff', tenantId,
+    tenantSlug: legacyTenant.slug, tenantName: legacyTenant.name, staffRole: 'owner', memberId: null, image: null, memberDisplayName: null,
+    memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
+  } satisfies Identity,
+};
+
+it.each(['earlier', 'later'] as const)('keeps the later invoice as the latest subscription order after an earlier failed invoice is settled (refund of the %s invoice)', async (refunded) => {
+  const { db } = database;
+  const owner = { memberId: `latest-${refunded}-buyer`, productId: `latest-${refunded}-course`, priceId: `latest-${refunded}-monthly` };
+  await db.insert(user).values({ id: owner.memberId, email: `${owner.memberId}@example.test`, name: 'Buyer' });
+  await db.insert(members).values({ id: owner.memberId, tenantId, userId: owner.memberId, email: `${owner.memberId}@example.test`, createdAt: legacyNow });
+  await db.insert(products).values({ id: owner.productId, tenantId, type: 'course', slug: owner.productId, title: 'Course', description: '', priceCents: 2900, currency: 'PLN', createdAt: legacyNow });
+  await db.insert(productPrices).values({ id: owner.priceId, tenantId, productId: owner.productId, kind: 'recurring', interval: 'month', amountCents: 2900, currency: 'PLN', createdAt: legacyNow });
+  await db.insert(productGrants).values({
+    id: `grant-${owner.memberId}`, tenantId, memberId: owner.memberId, productId: owner.productId, source: 'stripe', startsAt: legacyNow,
+    expiresAt: null, createdAt: legacyNow,
+  });
+  const grantExpiry = async () => (await db.select({ expiresAt: productGrants.expiresAt }).from(productGrants)
+    .where(eq(productGrants.id, `grant-${owner.memberId}`)))[0]?.expiresAt;
+  const f = await invoiceFixture(`latest-${refunded}`, {}, owner);
+  const earlier = `in_latest_${refunded}_earlier`;
+  const later = `in_latest_${refunded}_later`;
+  const failedAt = '2026-11-15T10:00:00.000Z';
+  const settledAt = '2026-12-05T10:00:00.000Z';
+  f.h.setNow(failedAt);
+  expect(await f.deliver(f.event(`evt_${earlier}_failed`, 'invoice.payment_failed', earlier, { paymentIntentId: `pi_${earlier}_failed` }))).toEqual(ok({ processed: true }));
+  f.h.setNow('2026-12-01T10:00:00.000Z');
+  expect(await f.deliver(f.event(`evt_${later}_paid`, 'invoice.paid', later, { periodEnd: NEXT_PERIOD_END, paymentIntentId: `pi_${later}`, chargeId: `ch_${later}` })))
+    .toEqual(ok({ processed: true }));
+  f.h.setNow(settledAt);
+  expect(await f.deliver(f.event(`evt_${earlier}_paid`, 'invoice.paid', earlier, { renewsSubscription: false, paymentIntentId: `pi_${earlier}`, chargeId: `ch_${earlier}` })))
+    .toEqual(ok({ processed: true }));
+
+  const paymentRefunds = createPaymentRefundRepository(db);
+  const subscriptions = createMemberSubscriptionRepository(db);
+  const earlierOrder = await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: earlier }, 'live');
+  const laterOrder = await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: later }, 'live');
+  expect(earlierOrder).toMatchObject({ status: 'paid', paidAt: settledAt });
+  expect(laterOrder).toMatchObject({ status: 'paid' });
+  expect((await paymentRefunds.findLatestSubscriptionOrder(tenantId, f.providerSubscriptionId))?.id).toBe(laterOrder?.id);
+
+  const cancelsSubscription = async (orderId: string | undefined) => {
+    const preview = await previewStaffRefund(staffOwner, orderId ?? expect.fail('order missing'), {
+      orderDetails: createOrderRepository(db),
+      staffRefunds: {
+        platformCommittedCents: async () => 0, platformRefundedCents: async () => 0, hasLabel: async () => false, returnableStock: async () => [],
+        listByOrder: async () => [], refundedCentsByOrder: async () => new Map(), activeRefundByOrder: async () => new Map(), noteChargeRefunded: async () => [],
+        create: async () => { throw new Error('Not used'); },
+        applyExternalRefundFulfilment: async () => { throw new Error('Not used'); },
+        shipAnyway: async () => { throw new Error('Not used'); },
+      },
+      payment: { listRefunds: async () => ok([]) },
+      subscriptionOrders: paymentRefunds,
+      subscriptions,
+    });
+    return preview.ok ? preview.value.cancelsSubscription : expect.fail(preview.error.message);
+  };
+  expect({ earlier: await cancelsSubscription(earlierOrder?.id), later: await cancelsSubscription(laterOrder?.id) }).toEqual({ earlier: false, later: true });
+
+  const target = refunded === 'earlier' ? { invoiceId: earlier, chargeId: `ch_${earlier}` } : { invoiceId: later, chargeId: `ch_${later}` };
+  const cancellations: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];
+  const expiryBeforeRefund = await grantExpiry();
+  expect(expiryBeforeRefund === null || (expiryBeforeRefund ?? '') > settledAt).toBe(true);
+  const refund: PaymentWebhookEvent = {
+    id: `evt_refund_${target.invoiceId}`, type: 'charge.refunded', objectId: target.chargeId, mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { ...target, paymentIntentId: null, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+  };
+  expect(await f.deliver(refund, undefined, {
+    payment: { ...f.deps.payment, cancelSubscription: async (input) => { cancellations.push(input); return ok({ canceled: true, alreadySettled: false }); } },
+  })).toEqual(ok({ processed: true }));
+
+  expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: target.invoiceId }, 'live')).toMatchObject({ status: 'refunded' });
+  expect({ cancellations: cancellations.length, grantExpiresAt: await grantExpiry(), subscription: (await subscriptions.findById(tenantId, f.subscriptionId))?.status === 'canceled' })
+    .toEqual(refunded === 'earlier'
+      ? { cancellations: 0, grantExpiresAt: expiryBeforeRefund, subscription: false }
+      : { cancellations: 1, grantExpiresAt: settledAt, subscription: true });
+  expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: earlier }, 'live')).toMatchObject({ createdAt: failedAt });
 });

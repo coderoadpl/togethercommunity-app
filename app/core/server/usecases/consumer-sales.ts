@@ -1,5 +1,5 @@
 import {
-  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, SALES_LINK_TIME_ZONE, splitProductGross, validation,
+  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, orderSoldAt, SALES_LINK_TIME_ZONE, splitProductGross, validation,
   type AppError, type ConsumerSalesRate, type ConsumerSalesSummary, type OrderLine, type Result,
 } from '#core/domain/index.js';
 
@@ -50,7 +50,7 @@ export const summarizeUninvoicedConsumerSales = async (
   const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: SALES_LINK_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
   const orders = selected.map((order) => {
     const rates = sumLines(allocateLines(order.lines ?? [], order.amountCents));
-    return { id: order.id, date: dateFormat.format(new Date(order.createdAt)), grossCents: rates.reduce((sum, row) => sum + row.grossCents, 0), rates };
+    return { id: order.id, date: dateFormat.format(new Date(orderSoldAt(order))), grossCents: rates.reduce((sum, row) => sum + row.grossCents, 0), rates };
   });
   const rates = emptyRates().map((row) => orders.reduce((sum, order) => {
     const value = order.rates.find((entry) => entry.rate === row.rate);

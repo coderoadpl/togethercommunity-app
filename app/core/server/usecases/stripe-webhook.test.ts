@@ -381,7 +381,7 @@ const harness = (
         const providerObjectIds = { ...current.providerObjectIds };
         delete providerObjectIds.paymentIntent;
         delete providerObjectIds.charge;
-        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, createdAt: paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
+        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
         orders[index] = paid;
         return paid;
       },

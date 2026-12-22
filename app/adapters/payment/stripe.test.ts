@@ -1008,6 +1008,17 @@ describe('verifyWebhookEvent', () => {
       expect(await api.verify(payload)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
     });
 
+    it.each([
+      ['has_more: false', { has_more: false }], ['has_more: true', { has_more: true }], ['no has_more', {}],
+    ] as const)('extends access from the recognized subscription line of the read list when an embedded list with %s holds an unclassified line', async (_label, completeness) => {
+      const api = fetchedLinesProvider([fetchedProration, unclassifiedLine, { id: 'il_subscription', ...subscriptionInvoiceLine(false, 916_387_200) }]);
+      const payload = lineListWebhook({ data: [{ ...unclassifiedLine, period: { end: 2_000_000_000 } }], ...completeness });
+
+      const result = await api.verify(payload);
+      expect(result).toMatchObject({ ok: true, value: { invoiceLookupSucceeded: true, invoice: { periodEnd: '1999-01-15T08:00:00.000Z' } } });
+      if (result.ok) expect(result.value.invoice).not.toHaveProperty('renewsSubscription');
+    });
+
     it('extends an embedded list only from its recognized subscription line beside an unclassified one', async () => {
       const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
       const payload = lineListWebhook({ data: [

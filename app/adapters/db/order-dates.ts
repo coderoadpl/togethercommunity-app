@@ -1,4 +1,10 @@
+import { sql } from 'drizzle-orm';
+
 import type { Order } from '#core/domain/index.js';
+
+import { orders } from './schema.js';
+
+export const orderSoldAtSql = sql`coalesce(${orders.paidAt}, ${orders.createdAt}::timestamptz)`;
 
 export const normalizeOrderDates = ({ cancelReason, clientReference, ...order }: Order): Order => ({
   ...order,

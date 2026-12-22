@@ -3,7 +3,7 @@ import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-era
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
-import { normalizeOrderDates } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
@@ -3863,7 +3863,7 @@ export const createOrderRepository = (
             eq(orders.mode, 'live'),
             eq(orders.status, 'paid'),
             isNull(orders.cancelReason),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         )
         .groupBy(orders.currency),
@@ -3918,10 +3918,10 @@ export const createOrderRepository = (
               eq(orders.mode, 'live'),
               eq(orders.status, 'paid'),
               isNull(orders.cancelReason),
-              sql`${orders.createdAt} <= ${query.paidBefore}`,
+              sql`${orderSoldAtSql} <= ${query.paidBefore}::timestamptz`,
             ),
           )
-          .orderBy(desc(orders.createdAt), desc(orders.id))
+          .orderBy(desc(orderSoldAtSql), desc(orders.id))
           .limit(query.limit)
       ).map((row) => paidWithoutGrantRowSchema.parse(row)),
   };
@@ -4027,7 +4027,6 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .set({
         status: 'paid',
         paidAt,
-        createdAt: paidAt,
         providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb`,
         ...settlement,
         lines: sql`order_single_product_line(${orders.tenantId}, ${orders.productId}, ${settlement.amountCents + settlement.discountCents}::integer)`,

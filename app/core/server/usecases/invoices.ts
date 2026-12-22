@@ -17,6 +17,7 @@ import {
   ok,
   orderBillingDataSchema,
   orderLineQuantity,
+  orderSoldAt,
   renderFa3Invoice,
   resolveOrderVat,
   summarizeFa3Invoice,
@@ -149,7 +150,7 @@ const assembleFa3Invoice = (
 ): Fa3InvoiceInput => ({
   invoiceNumber,
   issueDate: warsawDate(generatedAt),
-  saleDate: warsawDate(order.paidAt ?? order.createdAt),
+  saleDate: warsawDate(orderSoldAt(order)),
   generatedAt,
   seller,
   buyer: billing === null

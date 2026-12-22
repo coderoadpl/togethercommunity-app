@@ -45,6 +45,12 @@ describe('summarizeUninvoicedConsumerSales', () => {
     } });
   });
 
+  it('dates an order paid after it was created by its payment time', async () => {
+    const settled = orderSchema.parse({ ...order('order-settled', [line(23, 1000, 230)]), createdAt: '2026-08-15T10:00:00.000Z', paidAt: '2026-09-01T22:30:00.000Z' });
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [settled] } });
+    expect(result).toMatchObject({ ok: true, value: { orders: [expect.objectContaining({ id: 'order-settled', date: '2026-09-02' })] } });
+  });
+
   it('emits four rate rows, a distinct-order TOTAL and a second order section in cents', async () => {
     const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => rows } });
     if (!result.ok) throw new Error('Summary failed');

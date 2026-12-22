@@ -2813,7 +2813,9 @@ to refund the payment in the Stripe Dashboard.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the
-  order is the latest invoice of a subscription that is still running, the
+  order is the latest invoice of a subscription that is still running (its most
+  recently created order; settling an earlier failed invoice later does not make
+  that order the latest, see [Payments](payments.md)), the
   handler also cancels that subscription at Stripe; the preview says so
   (`cancelsSubscription`) and the dialog and the CLI preview name it for a full
   refund. The handler also

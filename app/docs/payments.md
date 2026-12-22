@@ -726,15 +726,15 @@ subscription line: a line whose parent is a subscription item that is not a
 proration or, for a line without a parent, a line of type `subscription` that is
 not a proration. Known prorations, invoice items and other typed lines never
 extend it. When the embedded list holds no such line and is either not known to
-be complete or holds a line with neither a parent nor a type (both missing),
-Together also reads the complete paginated invoice line list, after the
+be complete or holds a line with neither a parent nor a type (both missing)
+that is not marked as a proration (`proration` not true), Together also reads the complete paginated invoice line list, after the
 ownership check, before deciding whether the payment renews the subscription.
 A renewal line on a later page supplies the paid period; a
 complete list containing only prorations, unrelated items or no lines does not
 extend the subscription period or its access grant. The invoice's own
 `period_end` is used only together with a non-proration subscription line.
 A read list with no non-proration subscription line that holds a line with
-neither a parent nor a type is not decided either way: the event stays
+neither a parent nor a type and not marked as a proration is not decided either way: the event stays
 unconsumed for retry with the invoice-lookup-failure rejection.
 A line lookup failure leaves the event unconsumed for retry and records the
 invoice-lookup-failure rejection that staff see, rather than treating an
@@ -754,13 +754,18 @@ In the same update the order takes what an immediately paid invoice would have
 recorded: the amount and currency of the paid invoice, the order lines for that
 amount, the billing snapshot and invoice request of the subscription's latest
 other order, and, for a renewal, the forever coupon and its discount.
-Its creation time also becomes the settlement time, as for an invoice paid at
-once, so the uninvoiced consumer sales summary, which dates an order by its
-creation time, reports a payment made in a later month than the failure in the
-month of payment. The failed attempt's time is not kept on the order; it stays
-recoverable from the `changed_at` of the order's first entry in the
-[order change log](data-atomicity.md#order-change-log), written when the failed
-order was recorded, and from the processing time of the stored failure event.
+Its creation time is not changed: it stays the time of the earliest recorded
+failure of that invoice, because the first failure event creates the order and
+later failure events of the same invoice leave it as it is. The latest order of
+a subscription is its most recently created order, so settling an older failed
+invoice never makes it the latest order, and refunds, access revocation and
+the billing snapshot copied to the next order keep following the newer order.
+A paid sale is dated by its payment time (`paid_at`), falling back to the
+creation time for an order paid before payment times were recorded. The
+uninvoiced consumer sales summary, the invoice sale date, the revenue total,
+the paid-without-grant reconciliation and the coupon statistics all use that
+sale time, so a payment made in a later month than the failure is reported once,
+in the month of payment.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
 does not clear an independent unpaid renewal. Neither recovery nor redelivery

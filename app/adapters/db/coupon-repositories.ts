@@ -30,6 +30,9 @@ import {
   productPrices,
   products,
 } from './app-schema.js';
+import { orderSoldAtSql } from './order-dates.js';
+
+const soldOnSql = sql`to_char(${orderSoldAtSql} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 
 export const createCouponRepository = (db: Db): CouponManagementRepository => ({
   findByCode: async (tenantId, normalizedCode) => {
@@ -357,15 +360,15 @@ export const createCouponStatsRepository = (db: Db): CouponStatsRepository => ({
             inArray(orders.couponId, ids),
             eq(orders.status, 'paid'),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${query.since}::timestamptz`,
-            sql`${orders.createdAt}::timestamptz <= ${query.through}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${query.since}::timestamptz`,
+            sql`${orderSoldAtSql} <= ${query.through}::timestamptz`,
           ),
         )
         .groupBy(orders.couponId, orders.currency),
       db
         .select({
           couponId: orders.couponId,
-          date: sql<string>`left(${orders.createdAt}, 10)`,
+          date: sql<string>`${soldOnSql}`,
           currency: orders.currency,
           redemptions: sql<number>`count(*)::int`,
           gross: sql<number>`coalesce(sum(${orders.amountCents}), 0)::int`,
@@ -378,12 +381,12 @@ export const createCouponStatsRepository = (db: Db): CouponStatsRepository => ({
             inArray(orders.couponId, ids),
             eq(orders.status, 'paid'),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${query.since}::timestamptz`,
-            sql`${orders.createdAt}::timestamptz <= ${query.through}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${query.since}::timestamptz`,
+            sql`${orderSoldAtSql} <= ${query.through}::timestamptz`,
           ),
         )
-        .groupBy(orders.couponId, sql`left(${orders.createdAt}, 10)`, orders.currency)
-        .orderBy(sql`left(${orders.createdAt}, 10)`),
+        .groupBy(orders.couponId, soldOnSql, orders.currency)
+        .orderBy(soldOnSql),
     ]);
     const items = visible.map((row) => {
       const redemptions =

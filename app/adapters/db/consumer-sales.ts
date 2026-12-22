@@ -5,7 +5,7 @@ import type { ConsumerSalesRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { invoices, orders } from './schema.js';
-import { normalizeOrderDates } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql } from './order-dates.js';
 
 export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository => ({
   listUninvoicedConsumers: async (tenantId, query) => (
@@ -14,7 +14,7 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
       eq(orders.mode, 'live'),
       eq(orders.status, 'paid'),
       sql`nullif(${orders.billing}->>'nip', '') IS NULL`,
-      sql`(${orders.createdAt}::timestamptz AT TIME ZONE ${SALES_LINK_TIME_ZONE})::date BETWEEN ${query.from}::date AND ${query.to}::date`,
+      sql`(${orderSoldAtSql} AT TIME ZONE ${SALES_LINK_TIME_ZONE})::date BETWEEN ${query.from}::date AND ${query.to}::date`,
       sql`NOT EXISTS (SELECT 1 FROM ${invoices}
         WHERE ${invoices.tenantId} = ${orders.tenantId}
           AND ${invoices.orderId} = ${orders.id}
@@ -24,6 +24,6 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
             OR (${invoices.provider} = 'ifirma' AND ${invoices.providerInvoiceId} IS NOT NULL)
             OR ${invoices.ksef}->>'ksefNumber' IS NOT NULL
             OR ${invoices.ksef}->>'originalKsefNumber' IS NOT NULL))`,
-    )).orderBy(asc(orders.createdAt), asc(orders.id))
+    )).orderBy(asc(orderSoldAtSql), asc(orders.id))
   ).map((row) => orderSchema.parse(normalizeOrderDates(row))),
 });

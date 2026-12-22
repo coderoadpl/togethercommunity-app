@@ -219,8 +219,11 @@ matrix suites are `auth`, `team-admins`, `poc`, `subs`, `marketing`, `coupon`,
 `image-assets`, `custom-domain`, and `meta-capi`. The `auth` job also runs
 `fixtures:check` and `visual:app`.
 `e2e:storage`, `e2e:ksef`, and coverage scripts exist but are not run by this
-workflow. These gates run for pushes and pull requests targeting `main` and
-`staging`.
+workflow. These gates run for pull requests targeting `main`, `staging`, and
+`staging-next`, and for pushes to `main` and `staging`. Pull requests into
+`staging-next` use the same dispatcher policy and job matrix as `staging`;
+this does not enable pushes, deployments, image publishing, or live-host smoke
+checks for `staging-next`.
 
 `pnpm run e2e:previous-release` checks whether an older server can read a
 shipped parcel-locker order, the staff refund notice, product safety data, and a

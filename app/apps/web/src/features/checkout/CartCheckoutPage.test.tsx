@@ -470,6 +470,24 @@ describe('hosted cart checkout', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it.each(['single', 'cart'] as const)('fills editable invoice fields without submitting the %s checkout', async (page) => {
+    const onSession = vi.fn();
+    serve({ onSession });
+    server.use(http.post('/api/public/checkout/billing-lookup', () => HttpResponse.json({ ok: true, data: {
+      companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL',
+    } })));
+    renderCheckoutRoutes(page === 'cart' ? `${HOSTED_CART_PATH}?lines=${ebook}.1` : '/checkout/ebook');
+    const row = await screen.findByRole('button', { name: en.checkout.invoiceReveal });
+    await userEvent.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.type(screen.getByLabelText(en.checkout.nipLabel), '0000000000');
+    await userEvent.click(screen.getByRole('button', { name: en.billingLookup.action }));
+    const address = await screen.findByDisplayValue('Example Street 12');
+    await userEvent.type(address, ' unit 2');
+    expect(address).toHaveValue('Example Street 12 unit 2');
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
   it.each(['single', 'cart'] as const)('drops and revalidates a stale coupon after the %s offer amount changes', async (page) => {
     const overrides = { [ebook]: { prices: [{ ...products[ebook].prices[0], amountCents: 9500 }] } };
     let amount = 9500;

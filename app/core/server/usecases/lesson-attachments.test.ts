@@ -166,6 +166,7 @@ const attachmentRepository = (): LessonAttachmentRepository & { rows: LessonAtta
 const lessons: CourseLessonRepository = {
   list: async () => [lesson],
   listPreviews: async () => [],
+  listOutlines: async () => [lesson],
   findById: async (tenantId, id) => tenantId === lesson.tenantId && id === lesson.id ? lesson : null,
   findByIds: async () => [lesson],
   create: async () => undefined,

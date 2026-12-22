@@ -122,6 +122,7 @@ const repos = (
   lessons: {
     list: async () => lessons,
     listPreviews: async () => [],
+    listOutlines: async () => lessons,
     findById: async (_t, id) => lessons.find((l) => l.id === id) ?? null,
     findByIds: async (_t, ids) => lessons.filter((l) => ids.includes(l.id)),
     create: async () => undefined,

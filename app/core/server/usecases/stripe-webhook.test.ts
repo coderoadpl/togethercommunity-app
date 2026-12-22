@@ -42,7 +42,7 @@ import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-che
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
-import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
+import { fulfillEnrollment, queueEnrollmentWelcome } from './fulfill-enrollment.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { simulateSubscriptionCycle, simulateSubscriptionFailure } from './subscription-simulate.js';
 
@@ -3385,6 +3385,45 @@ describe('Stripe payment mode isolation', () => {
     expect(h.events.size).toBe(eventsBefore);
     expect(h.sent).toHaveLength(1);
     expect(h.warnings.some((message) => message.includes('ignored'))).toBe(true);
+  });
+
+  it.each([
+    ['without a recorded order', undefined],
+    ['against a staff test order', 'cs-test'],
+  ] as const)('never provisions an anonymous buyer from a test-mode checkout %s', async (_case, objectId) => {
+    const { h } = await testCheckout();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+    const event = completedEvent({ id: 'evt-anonymous-test', objectId: objectId ?? 'cs-anonymous-test', paymentIntentId: 'pi-anonymous-test', email: 'anonymous@example.com' });
+    if (event.checkoutSession === null) throw new Error('Missing checkout');
+
+    expect(await fulfillStripeWebhook(tenantA, {
+      ...event, mode: 'test', livemode: false,
+      checkoutSession: { ...event.checkoutSession, metadata: { ...event.checkoutSession.metadata, memberEmail: 'anonymous@example.com' } },
+    }, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to create a member or account when test-mode fulfilment meets an unknown buyer', async () => {
+    const h = harness();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+
+    expect(await fulfillEnrollment(tenantA, {
+      mode: 'test', email: 'anonymous@example.com', productId: 'product-1', expiresAt: null,
+      language: null, source: 'stripe', sendEmail: true, allowUnpublished: true,
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect(h.members.size).toBe(0);
+    expect(h.grants.size).toBe(0);
+    expect(h.queued).toEqual([]);
   });
 
   it('fulfills a recorded test checkout and queues one invoice job without email or consent', async () => {

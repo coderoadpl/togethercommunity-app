@@ -652,7 +652,7 @@ const applyCheckoutCompleted = async (
   const memberName = metadata.directCheckout === true ? event.checkoutSession.customerName ?? null : null;
   let memberId: string;
   if (outOfStock) {
-    const member = await ensureMember(tenant.id, email, deps, memberName);
+    const member = await ensureMember(tenant.id, email, deps, memberName, { requireExisting: event.mode === 'test' });
     if (!member.ok) return member;
     memberId = member.value.id;
   } else {

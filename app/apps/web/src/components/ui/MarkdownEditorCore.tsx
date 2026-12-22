@@ -112,8 +112,20 @@ const hasUnrepresentableLinkOrImage = (prose: string, variant: 'full' | 'compact
   return false;
 };
 
+const textOutsideMatches = (value: string, pattern: RegExp): string => {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const match of value.matchAll(pattern)) {
+    parts.push(value.slice(offset, match.index));
+    offset = match.index + match[0].length;
+  }
+  parts.push(value.slice(offset));
+  return parts.join('');
+};
+
 const needsSourceOnlyEditing = (value: string, variant: 'full' | 'compact'): boolean => {
-  const prose = value.replace(codeSpans, '').replace(autolinks, '');
+  const outsideCode = textOutsideMatches(value, codeSpans);
+  const prose = textOutsideMatches(outsideCode, autolinks);
   return (
     tableDelimiterRow.test(prose) ||
     taskListItem.test(prose) ||

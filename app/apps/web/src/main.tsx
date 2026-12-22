@@ -64,7 +64,7 @@ import { renderRootErrorFallback } from './RootErrorFallback.js';
 import { RouteErrorFallback } from './RouteErrorFallback.js';
 import { validateAccountSearch } from './routes/member-search.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
-import { ThemeModeProvider } from './theme-mode.js';
+import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */
 const ReactQueryDevtools = lazy(() =>
@@ -598,7 +598,7 @@ initWebObservability();
 const container = document.getElementById('root');
 if (!container) throw new Error('Missing #root element');
 
-installStaleChunkReload(window);
+installStaleChunkReload(window, sessionFlag);
 
 createRoot(container).render(
   <StrictMode>

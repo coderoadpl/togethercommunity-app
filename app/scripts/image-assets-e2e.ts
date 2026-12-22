@@ -382,7 +382,7 @@ const validateFilesAndUploadCourse = async (
     `Course image field contained an unexpected asset path: ${assetPath}`,
   );
   await expectImageLoaded(page, 'course-image-preview', 'Course upload preview');
-  await page.getByTestId('course-details-section').locator('button[type="submit"]').click();
+  await page.getByTestId('editor-save-bar').getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByText('Course details saved.').waitFor(visible);
   return assetPath;
 };

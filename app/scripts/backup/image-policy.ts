@@ -65,7 +65,7 @@ export function assertBackupRootfs(files: Map<string, ImageFile>, inspect: unkno
   return { files: files.size, packages: packages.size };
 }
 
-export function assertBackupPackageInventory(inventory: string, allowlist: string): Set<string> {
+function assertBackupPackageInventory(inventory: string, allowlist: string): Set<string> {
   const allowed = new Set([...expectedPackages, ...allowlist.trim().split('\n').map((line) => line.split('\t')[0])]);
   const packages = new Set<string>();
   for (const row of inventory.trim().split('\n')) {

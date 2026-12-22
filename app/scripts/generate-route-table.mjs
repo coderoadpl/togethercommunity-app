@@ -46,7 +46,10 @@ const purposeFor = (route) => {
 export const collectRuntimeRoutes = () => buildApp(dependency).routes
   .filter((route) => route.method !== 'ALL');
 
-const mutatingAuthenticatedGets = [API_ROUTES.furgonetkaOAuthCallback];
+const mutatingAuthenticatedGets = [
+  API_ROUTES.furgonetkaOAuthCallback,
+  API_ROUTES.organizationFurgonetkaOAuthCallback,
+];
 
 const rows = () => [...new Set(collectRuntimeRoutes()
   .map((route) => {

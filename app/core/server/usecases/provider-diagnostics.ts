@@ -44,7 +44,8 @@ const resolveTestedTransport = async (
 ): Promise<{ transport: TestedTransport; email: EmailPort } | null> => {
   if (transport === undefined) {
     const tenant = await resolveTenantTransactionalTransport(tenantId, deps.emailTransports);
-    return tenant ?? { transport: 'platform', email: deps.email };
+    if (tenant.outcome === 'blocked') return null;
+    return tenant.outcome === 'selected' ? tenant : { transport: 'platform', email: deps.email };
   }
   const email = await deps.emailTransports.resolve(tenantId, transport);
   return email === null ? null : { transport, email };

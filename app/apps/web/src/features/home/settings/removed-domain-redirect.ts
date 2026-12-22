@@ -2,18 +2,20 @@ import { isLocalHostname } from '#core/domain/network.js';
 
 const normalizeHostname = (hostname: string): string => hostname.toLowerCase().replace(/\.$/, '');
 
+export const isOnDomain = (location: Pick<Location, 'hostname'>, domain: string): boolean =>
+  normalizeHostname(location.hostname) === normalizeHostname(domain);
+
 export const resolveRemovedDomainRedirect = (
   location: Pick<Location, 'hostname' | 'pathname' | 'search' | 'hash'>,
   removedDomain: string,
   canonicalOrigin: string,
 ): string | null => {
-  const removedHost = normalizeHostname(removedDomain);
-  if (normalizeHostname(location.hostname) !== removedHost) return null;
+  if (!isOnDomain(location, removedDomain)) return null;
   if (!/^https?:\/\/[^/\\?#@\s]+\/?$/i.test(canonicalOrigin) || !URL.canParse(canonicalOrigin)) return null;
 
   const target = new URL(canonicalOrigin);
   if (target.protocol === 'http:' && !isLocalHostname(target.hostname)) return null;
-  if (normalizeHostname(target.hostname) === removedHost) return null;
+  if (isOnDomain(target, removedDomain)) return null;
 
   target.pathname = location.pathname;
   target.search = location.search;

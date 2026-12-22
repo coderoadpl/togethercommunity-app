@@ -11,7 +11,8 @@ import { formatDateTime } from '../../../lib/format.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { sendSubjectLabel, sourceKindLabel } from './EmailSendSummary.js';
-import { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSearch } from './SendsPanel.js';
+import { validateSendDetailSearch, validateSendsSearch } from './marketing-search.js';
+import { SendDetailPage, SendsPanel } from './SendsPanel.js';
 
 const baseSend: EmailSendProjection = {
   id: 'send-1',
@@ -170,36 +171,16 @@ describe('sends panel delivery rendering', () => {
 
     const table = await screen.findByRole('table', { name: en.marketing.sendsTitle });
     expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
-      en.marketing.recipient,
-      en.marketing.messageKind,
-      en.marketing.subject,
-      en.marketing.deliveryStatusLabel,
-      en.marketing.campaignLabel,
-      en.marketing.sentTime,
-      '',
+      `${en.marketing.subject} / ${en.marketing.recipient}`, en.marketing.kind, en.marketing.statusLabel, en.marketing.sentTime, '',
     ]);
     expect(within(table).queryByRole('columnheader', { name: en.marketing.transportLabel })).not.toBeInTheDocument();
-    expect(within(table).queryByRole('columnheader', { name: en.marketing.kind })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: en.marketing.showSendLogDetails }));
-
-    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
-      en.marketing.recipient,
-      en.marketing.messageKind,
-      en.marketing.subject,
-      en.marketing.deliveryStatusLabel,
-      en.marketing.campaignLabel,
-      en.marketing.sentTime,
-      en.marketing.kind,
-      en.marketing.statusLabel,
-      en.marketing.transportLabel,
-      en.marketing.sourceApp,
-      '',
-    ]);
-    expect(within(table).getByRole('columnheader', { name: en.marketing.transportLabel })).toBeInTheDocument();
-    expect(within(table).getByRole('columnheader', { name: en.marketing.sourceApp })).toBeInTheDocument();
-    expect(within(table).getAllByText(en.marketing.sourceKindLabels.marketingCampaign).length).toBeGreaterThan(0);
-    expect(within(table).getAllByText(en.marketing.kindMarketing).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('email-send-inspector')).not.toBeInTheDocument();
+    fireEvent.click(within(table).getByRole('button', { name: en.marketing.sendDetails }));
+    const inspector = screen.getByTestId('email-send-inspector');
+    expect(inspector).toHaveTextContent(en.marketing.transportLabel);
+    expect(inspector).toHaveTextContent(en.marketing.sourceApp);
+    expect(within(inspector).getByRole('link', { name: `${en.marketing.sendDetails} →` })).toHaveAttribute('href', '/panel/marketing/sends/marketing/send-1');
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(5);
   });
 
   it('uses the localized subject in an erased buyer’s log row and detail heading', async () => {
@@ -219,8 +200,9 @@ describe('sends panel delivery rendering', () => {
     const label = en.marketing.sourceKindLabels.orderShipped;
     expect(within(row).getByTitle(label)).toHaveTextContent(label);
     expect(within(row).queryByTitle(erasedBuyerSend.subject)).not.toBeInTheDocument();
-    fireEvent.click(within(row).getByRole('link', { name: en.marketing.sendDetails }));
-    expect(await screen.findByRole('heading', { name: label })).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('button', { name: en.marketing.sendDetails }));
+    fireEvent.click(within(screen.getByTestId('email-send-inspector')).getByRole('link', { name: `${en.marketing.sendDetails} →` }));
+    expect(await screen.findByRole('heading', { name: label, level: 1 })).toBeInTheDocument();
   });
 
   it('truncates long subjects in the log while keeping the full title', async () => {

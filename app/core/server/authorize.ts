@@ -119,8 +119,13 @@ export const authorizeRequiredTenant = (
     : ok(ctx.identity.tenantId);
 };
 
+const ORGANIZATION_SUSPENDED_MESSAGE = 'This organization is suspended; only reads are allowed until it is reactivated';
+
 export const organizationSuspendedError = (): AppError =>
-  forbidden('This organization is suspended; only reads are allowed until it is reactivated');
+  forbidden(ORGANIZATION_SUSPENDED_MESSAGE);
+
+export const isOrganizationSuspendedError = (error: AppError): boolean =>
+  error.code === 'forbidden' && error.message === ORGANIZATION_SUSPENDED_MESSAGE;
 
 export const authorizeOrganization = (
   octx: OrganizationCtx,
@@ -136,6 +141,9 @@ export const authorizeOrganization = (
   if (!granted) return err(forbidden(`${capability} is not permitted`));
   if (membership.organizationStatus === 'suspended' && !isOrganizationReadCapability(capability)) {
     return err(organizationSuspendedError());
+  }
+  if (requiresVerifiedEmail(capability) && !octx.identity.emailVerified) {
+    return err(forbidden(`${capability} requires a verified email address`));
   }
   return ok({ organizationId, role: membership.role });
 };

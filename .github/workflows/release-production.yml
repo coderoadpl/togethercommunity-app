@@ -110,7 +110,7 @@ jobs:
           {
             printf '### Signed release %s\n\n' "$GITHUB_RUN_NUMBER"
             printf -- "- Commit: \`%s\`\n- App: \`%s@%s\`\n- Edge: \`%s@%s\`\n- Flux source: \`%s@%s\`\n" "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
-            printf -- "- Backup: \`%s@%s\`\n" "$BACKUP_IMAGE" "$backup"
+            printf -- "- Backup runner: \`%s@%s\`\n" "$BACKUP_IMAGE" "$backup"
             printf -- '- Edge mode: `%s`\n' "$EDGE_MODE"
             if [[ "$EDGE_MODE" == wildcard ]]; then
               printf '\nNo deployment was made. This DNS-01 wildcard artifact is for non-production rehearsal only. The delivery repository must reject it for production.\n'

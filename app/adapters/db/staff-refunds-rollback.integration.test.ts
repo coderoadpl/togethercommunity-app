@@ -145,7 +145,7 @@ beforeAll(async () => {
     tenants: { findById: async () => ({ id: 'tenant-a', slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }), findSettings: async () => null },
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'staff-a', email: 'owner@tenant-a.example.com', staffRole: 'owner' as const, language: 'en' as const }] },
     tenantDomains: createInMemoryTenantDomainRepository(), clock: { nowIso: () => now }, logger, dispatchEmail: () => undefined,
-    appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+    appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false,
   });
   if (!dispatched.ok || dispatched.value.processedCount !== 3) throw new Error('Expected three staff refunds to be dispatched');
   await database.db.update(orders).set({ status: 'refunded' }).where(eq(orders.id, 'order-full'));

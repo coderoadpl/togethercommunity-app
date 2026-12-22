@@ -16,6 +16,18 @@ const FOREVER = { code: 'ALWAYS', kind: 'amount', value: 100, currency: 'EUR', s
 const parse = (input: unknown) => couponCreateProposalInputSchema.safeParse(input);
 
 describe('the coupon proposal input', () => {
+  it.each(['whole_order', 'per_unit'])('round-trips the %s mode without widening the existing limits', (mode) => {
+    const request = { ...AMOUNT, scope: { kind: 'products', productIds: ['p-2', 'p-1'], mode } };
+    const first = couponCreateProposalInputSchema.parse(request);
+    expect(first.scope).toEqual({ kind: 'products', productIds: ['p-1', 'p-2'], mode });
+    expect(couponCreateFieldsOf(couponCreateProposalInputSchema.parse(JSON.parse(JSON.stringify(first)))).scope).toEqual(first.scope);
+    expect(parse({ ...PERCENT, scope: { kind: 'all', mode } }).success).toBe(false);
+    expect(parse({ ...request, value: 10_000_001 }).success).toBe(false);
+    expect(parse({ ...request, maxRedemptions: 100_001 }).success).toBe(false);
+    expect(parse({ ...request, maxRedemptionsPerMember: 1_001 }).success).toBe(false);
+    if (mode === 'per_unit') expect(parse({ ...request, appliesTo: 'recurring', recurringDuration: 'first_invoice' }).success).toBe(false);
+  });
+
   it.each([
     ['one-time percent', PERCENT, { ...PERCENT, code: 'SPRING10' }, { currency: null, recurringDuration: 'first_invoice', startsAt: null, maxRedemptions: null }],
     ['one-time amount', AMOUNT, { ...AMOUNT, scope: { kind: 'products', productIds: ['p-1', 'p-2'] } }, { currency: 'PLN', recurringDuration: 'first_invoice' }],

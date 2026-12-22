@@ -41,7 +41,7 @@ const webExternal =
   'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
 const cliExternal = 'node_modules/(commander|zod)(/|$)';
 const scriptsExternal =
-  'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|typescript|yaml|zod)(/|$)';
+  'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
 const scriptsTestExternal =
   'node_modules/(vitest|zod)(/|$)';
 

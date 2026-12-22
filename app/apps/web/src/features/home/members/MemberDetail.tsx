@@ -1,5 +1,5 @@
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import {
   Box,
   Button,
@@ -9,6 +9,8 @@ import {
   InputLabel,
   LinearProgress,
   Link as MuiLink,
+  IconButton,
+  Menu,
   MenuItem,
   OutlinedInput,
   Select,
@@ -43,12 +45,14 @@ import { PanelPage, SectionCard, StatusView } from '../../../components/layout/i
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
-import { EntryDate } from '../../../theme.js';
+import { DetailMeta, DetailTitle, EntryDate, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
 import { ViewAsMemberButton } from './ViewAsMemberButton.js';
 import { PanelBackLink } from '../PanelBackLink.js';
+import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
+import { MemberAvatar, MemberStatusPill } from './MemberIdentity.js';
 
 const toIsoOrNull = (localValue: string): string | null =>
   localValue.trim() === '' ? null : new Date(localValue).toISOString();
@@ -66,69 +70,6 @@ const grantSourceLabel = (source: GrantSource, t: Messages): string => {
   }
 };
 
-const GrantForm = ({ memberId, onGranted }: { memberId: string; onGranted: () => Promise<void> }) => {
-  const t = useTranslations();
-  const products = useQuery(actions.products);
-  const [productId, setProductId] = useState('');
-  const [expiresAt, setExpiresAt] = useState('');
-
-  const grant = useMutation({
-    ...actions.grantProductToMember,
-    onSuccess: async () => {
-      setProductId('');
-      setExpiresAt('');
-      await onGranted();
-    },
-  });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!productId) return;
-    grant.mutate({ memberId, productId, expiresAt: toIsoOrNull(expiresAt) });
-  };
-
-  return (
-    <SectionCard title={t.members.grantProduct} onSubmit={submit}>
-      {products.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} /> : null}
-      <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem" sx={{ alignItems: 'flex-end' }}>
-        <FormControl sx={{ flex: 1 }} size="small">
-          <FormLabel htmlFor="grant-product">{t.members.productLabel}</FormLabel>
-          <Select
-            id="grant-product"
-            displayEmpty
-            value={productId}
-            onChange={(event) => setProductId(event.target.value)}
-            inputProps={{ 'aria-label': t.members.productLabel }}
-          >
-            <MenuItem value="">
-              <em>{t.members.selectProduct}</em>
-            </MenuItem>
-            {(products.data?.products ?? []).map((product) => (
-              <MenuItem key={product.id} value={product.id}>
-                {product.title}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-        <FormControl sx={{ flex: 1 }} size="small">
-          <FormLabel htmlFor="grant-expiry">{t.members.expiresOptional}</FormLabel>
-          <OutlinedInput
-            id="grant-expiry"
-            type="datetime-local"
-            value={expiresAt}
-            onChange={(event) => setExpiresAt(event.target.value)}
-            inputProps={{ 'aria-label': t.members.expiresOptional }}
-          />
-        </FormControl>
-        <Button type="submit" variant="contained" disabled={grant.isPending || !productId}>
-          {grant.isPending ? t.members.granting : t.members.grant}
-        </Button>
-      </Stack>
-      {grant.isError ? <MutationError error={grant.error} /> : null}
-    </SectionCard>
-  );
-};
-
 const completionPercent = (completed: number, total: number): number =>
   total === 0 ? 0 : Math.round((completed / total) * 100);
 
@@ -138,6 +79,53 @@ const ActivityTime = ({ value }: { value: string }) => {
     <EntryDate component="time" dateTime={value}>
       {formatRelativeTime(value, language)}
     </EntryDate>
+  );
+};
+
+const HeaderMeta = ({ member }: { member: MemberWithProductIds }) => {
+  const t = useTranslations();
+  const { language } = useLanguage();
+  const summary = useQuery(actions.memberLearningSummary(member.id));
+  const lastActivityAt = summary.data?.summary.lastActivityAt ?? null;
+  return (
+    <DetailMeta>
+      <span>{member.email}</span>
+      <span className="DetailMeta-separator" aria-hidden>·</span>
+      <span>{t.members.headerJoined({ date: formatDate(member.createdAt, language) })}</span>
+      {lastActivityAt === null ? null : (
+        <>
+          <span className="DetailMeta-separator" aria-hidden>·</span>
+          <span>{t.members.headerLastActivity({ time: formatRelativeTime(lastActivityAt, language) })}</span>
+        </>
+      )}
+    </DetailMeta>
+  );
+};
+
+const ProgressRailCard = ({ memberId, onDetails }: { memberId: string; onDetails: () => void }) => {
+  const t = useTranslations();
+  const summary = useQuery(actions.memberLearningSummary(memberId));
+  const courses = summary.data?.summary.courses ?? [];
+  if (courses.length === 0) return null;
+  return (
+    <RailCard component="section" data-testid="member-progress-rail">
+      <div className="RailCard-header">
+        <h2>{t.members.progressTab}</h2>
+        <Button size="small" variant="text" onClick={onDetails}>{t.members.progressDetails}</Button>
+      </div>
+      {courses.map((course) => {
+        const percent = completionPercent(course.completedLessonCount, course.accessibleLessonCount);
+        return (
+          <Stack key={course.courseId} useFlexGap spacing="0.35rem">
+            <RailFact>
+              <dt>{course.courseName}</dt>
+              <dd>{percent}%</dd>
+            </RailFact>
+            <LinearProgress variant="determinate" value={percent} aria-label={`${course.courseName} — ${percent}%`} />
+          </Stack>
+        );
+      })}
+    </RailCard>
   );
 };
 
@@ -158,9 +146,6 @@ const AccountSummary = ({ member }: { member: MemberWithProductIds }) => {
           </EntryDate>
         </Typography>
         {member.deletedAt === null ? <MessageMemberButton memberId={member.id} /> : null}
-        {member.deletedAt === null ? (
-          <ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} />
-        ) : null}
       </Stack>
     </SectionCard>
   );
@@ -178,11 +163,8 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
   }
 
   return (
-    <Stack direction={{ xs: 'column', lg: 'row' }} useFlexGap spacing="1rem">
-      <Box component="section" sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
-          {t.members.purchasesHeading}
-        </Typography>
+    <Box sx={{ display: 'grid', gap: '1rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', xl: 'repeat(2, minmax(0, 1fr))' } }}>
+      <SectionCard title={t.members.purchasesHeading}>
         {commerce.data.purchases.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.members.purchasesEmpty }} />
         ) : (
@@ -216,12 +198,9 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
             </Table>
           </TableContainer>
         )}
-      </Box>
+      </SectionCard>
 
-      <Box component="section" sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
-          {t.members.subscriptionsHeading}
-        </Typography>
+      <SectionCard title={t.members.subscriptionsHeading}>
         {commerce.data.activeSubscriptions.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.members.subscriptionsEmpty }} />
         ) : (
@@ -260,8 +239,8 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
             </Table>
           </TableContainer>
         )}
-      </Box>
-    </Stack>
+      </SectionCard>
+    </Box>
   );
 };
 
@@ -535,7 +514,15 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   const queryClient = useQueryClient();
   const grants = useQuery(actions.memberGrants(member.id));
   const [mode, setMode] = useState<'all' | 'live' | 'test'>('all');
-  const [tab, setTab] = useState<'overview' | 'emails'>('overview');
+  const [tab, setTab] = useState<'overview' | 'progress' | 'timeline' | 'emails' | 'copies'>('overview');
+  const grantSearch = useGrantSearch();
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const commerce = useQuery(actions.memberCommerce(member.id));
+  const purchases = (commerce.data?.purchases ?? []).filter((item) => mode === 'all' || item.mode === mode);
+  const subscriptions = (commerce.data?.activeSubscriptions ?? []).filter((item) => mode === 'all' || item.mode === mode);
+  const hasCommerceRail = purchases.length > 0 || subscriptions.length > 0;
+  const learning = useQuery(actions.memberLearningSummary(member.id));
+  const hasRail = hasCommerceRail || (learning.data?.summary.courses.length ?? 0) > 0;
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),
     enabled: tab === 'emails',
@@ -569,7 +556,11 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
 
   return (
     <PanelPage
-      title={member.email}
+      width="studio"
+      title={<DetailTitle><MemberAvatar member={member} large /><span className="DetailTitle-text">{member.displayName ?? member.email}</span><MemberStatusPill member={member} /></DetailTitle>}
+      documentTitle={member.displayName ?? member.email}
+      description={<HeaderMeta member={member} />}
+      action={member.deletedAt === null ? <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}><OutlineIcon aria-hidden viewBox="0 0 24 24"><path d="M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" /></OutlineIcon></IconButton></Stack> : undefined}
       backTo={<PanelBackLink
         to="/panel/members"
         onClick={(event) => {
@@ -578,14 +569,21 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
         }}
       >{t.members.allMembersBack}</PanelBackLink>}
     >
-      <Tabs
-        value={tab}
-        onChange={(_event, value: string) => setTab(value === 'emails' ? 'emails' : 'overview')}
-        aria-label={t.members.heading}
-      >
-        <Tab value="overview" label={t.members.overviewTab} />
+      {setBanned.isError ? <MutationError error={setBanned.error} /> : null}
+      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}><MenuItem onClick={() => { setMenuAnchor(null); setConfirmingBan(true); }}>{member.bannedAt === null ? t.members.ban : t.members.unban}</MenuItem></Menu>
+      {grantSearch.open && member.deletedAt === null ? <GrantAccessDrawer members={[member]} memberIds={[member.id]} onClose={() => grantSearch.setOpen(false)} /> : null}
+      <Tabs value={tab} variant="scrollable" scrollButtons="auto" onChange={(_event, value: string) => setTab(value === 'emails' || value === 'progress' || value === 'timeline' || value === 'copies' ? value : 'overview')} aria-label={t.members.heading}>
+        <Tab value="overview" label={t.members.accessTab} />
+        <Tab value="progress" label={t.members.progressTab} />
+        <Tab value="timeline" label={t.members.timelineHeading} />
         <Tab value="emails" label={t.members.emailsTab} />
+        <Tab value="copies" label={t.members.copiesTab} />
       </Tabs>
+      <Box sx={{ display: 'grid', gap: '1.5rem', alignItems: 'start', gridTemplateColumns: hasRail ? { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 18rem' } : 'minmax(0, 1fr)' }}>
+      <Stack spacing="1.5rem" sx={{ minWidth: 0 }}>
+      {tab === 'progress' ? <LearningSummary memberId={member.id} /> : null}
+      {tab === 'timeline' ? <MemberTimeline memberId={member.id} /> : null}
+      {tab === 'copies' ? <DownloadCopies query={{ memberId: member.id }} /> : null}
 
       {tab === 'emails' ? (
         <Box component="section">
@@ -606,9 +604,8 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
             </Stack>
           )}
         </Box>
-      ) : (
+      ) : tab === 'overview' ? (
         <>
-          <AccountSummary member={member} />
           <FormControl size="small" sx={{ alignSelf: 'flex-start', minWidth: '12rem' }}>
             <InputLabel id="member-payment-mode-label">{t.sales.mode}</InputLabel>
             <Select labelId="member-payment-mode-label" label={t.sales.mode} value={mode} onChange={(event) => {
@@ -619,53 +616,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               <MenuItem value="test">{t.integrations.stripeTestMode}</MenuItem>
             </Select>
           </FormControl>
-          <CommerceSummary mode={mode} memberId={member.id} />
-          <DownloadCopies query={{ memberId: member.id }} />
-          <MemberTimeline memberId={member.id} />
-          {member.deletedAt === null ? (
-            <SectionCard title={t.members.moderationHeading}>
-              <Stack useFlexGap spacing="0.75rem">
-                <Typography variant="body2" color="text.secondary">{t.members.banVsRemoval}</Typography>
-                {member.bannedAt === null ? null : (
-                  <>
-                    <Chip
-                      color="warning"
-                      label={t.members.bannedSince({ date: formatDate(member.bannedAt, language) })}
-                      sx={{ alignSelf: 'flex-start' }}
-                    />
-                    {member.bannedReason === null ? null : <Typography variant="body2">{member.bannedReason}</Typography>}
-                  </>
-                )}
-                <Button
-                  color={member.bannedAt === null ? 'error' : 'primary'}
-                  variant="outlined"
-                  sx={{ alignSelf: 'flex-start' }}
-                  onClick={() => setConfirmingBan(true)}
-                >
-                  {member.bannedAt === null ? t.members.ban : t.members.unban}
-                </Button>
-                {setBanned.isError ? <MutationError error={setBanned.error} /> : null}
-              </Stack>
-            </SectionCard>
-          ) : null}
-          <LearningSummary memberId={member.id} />
-
-          {member.deletedAt === null ? (
-            <>
-              <GrantForm memberId={member.id} onGranted={refresh} />
-              <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
-            </>
-          ) : (
-            <StatusView
-              state={{ kind: 'empty', title: t.members.tombstoneNotice }}
-              data-testid="member-tombstone-notice"
-            />
-          )}
-
-          <Box component="section">
-            <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
-              {t.members.grantedProducts}
-            </Typography>
+          <SectionCard title={t.members.grantedProducts}>
             {grants.isPending ? (
               <StatusView state={{ kind: 'loading', label: t.members.loadingGrants }} />
             ) : grants.isError ? (
@@ -696,11 +647,9 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                         </TableCell>
                         <TableCell>{grantSourceLabel(grant.source, t)}</TableCell>
                         <TableCell>
-                          <Chip
-                            variant="outlined"
-                            color={grant.active ? 'success' : 'default'}
-                            label={grant.active ? t.members.active : t.members.expired}
-                          />
+                          <StatusPill tone={grant.active ? 'positive' : 'neutral'}>
+                            {grant.active ? t.members.active : t.members.expired}
+                          </StatusPill>
                         </TableCell>
                         <TableCell align="right">
                           <Stack
@@ -729,8 +678,52 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               </TableContainer>
             )}
             {revoke.isError ? <MutationError error={revoke.error} /> : null}
-          </Box>
-
+          </SectionCard>
+          <AccountSummary member={member} />
+          <CommerceSummary mode={mode} memberId={member.id} />
+          {member.deletedAt === null ? (
+            <SectionCard title={t.members.moderationHeading}>
+              <Stack useFlexGap spacing="0.75rem">
+                <Typography variant="body2" color="text.secondary">{t.members.banVsRemoval}</Typography>
+                {member.bannedAt === null ? null : (
+                  <>
+                    <Chip
+                      color="warning"
+                      label={t.members.bannedSince({ date: formatDate(member.bannedAt, language) })}
+                      sx={{ alignSelf: 'flex-start' }}
+                    />
+                    {member.bannedReason === null ? null : <Typography variant="body2">{member.bannedReason}</Typography>}
+                  </>
+                )}
+              </Stack>
+            </SectionCard>
+          ) : null}
+          {member.deletedAt === null ? (
+            <>
+              <Typography variant="body2" color="text.secondary">{t.members.adoptionHint}</Typography>
+              <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
+            </>
+          ) : (
+            <StatusView
+              state={{ kind: 'empty', title: t.members.tombstoneNotice }}
+              data-testid="member-tombstone-notice"
+            />
+          )}
+        </>
+      ) : null}
+      </Stack>
+      {hasRail ? (
+        <Stack component="aside" useFlexGap spacing="1rem" sx={{ minWidth: 0 }}>
+          <ProgressRailCard memberId={member.id} onDetails={() => setTab('progress')} />
+          {hasCommerceRail ? (
+            <RailCard sx={{ display: { xs: 'none', lg: 'flex' } }}>
+              {subscriptions.length > 0 ? <><div className="RailCard-header"><h2>{t.members.subscriptionsHeading}</h2></div>{subscriptions.map((item) => <Stack key={item.id}><Typography variant="body2">{item.productTitle} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Typography><Typography variant="caption">{t.members.subscriptionStatuses[item.status]}</Typography></Stack>)}</> : null}
+              {purchases.length > 0 ? <><div className="RailCard-header"><h2>{t.members.purchasesHeading}</h2></div>{purchases.slice(0, 5).map((item) => <Button key={item.id} component={Link} to={`/panel/sales/${item.id}`} sx={{ justifyContent: 'flex-start' }}>{item.productTitle} · {formatPrice(item.amountCents, item.currency, language)} {item.mode === 'test' ? <Chip component="span" size="small" label={t.sales.testChip} /> : null}</Button>)}</> : null}
+            </RailCard>
+          ) : null}
+        </Stack>
+      ) : null}
+      </Box>
           <ConfirmDialog
             open={revoking !== null}
             title={t.members.revokeAccess}
@@ -770,8 +763,6 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               ...(member.bannedAt === null && banReason.trim() !== '' ? { reason: banReason } : {}),
             })}
           />
-        </>
-      )}
     </PanelPage>
   );
 };

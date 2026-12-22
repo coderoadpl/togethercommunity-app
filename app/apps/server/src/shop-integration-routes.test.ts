@@ -263,13 +263,13 @@ describe('Furgonetka configuration and browser OAuth', () => {
     const { url } = envelope(z.object({ url: z.string().url() })).parse(await response.json()).data;
     const callback = (target: string) => app.request(target, { headers: { host: acmeHost, cookie: ownerCookie } });
     const duplicate = await callback(`${url}&code=another-code`);
-    expect(duplicate.headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    expect(duplicate.headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
     const connected = await callback(url);
     expect(connected.status).toBe(303);
-    expect(connected.headers.get('location')).toBe('/panel/settings?furgonetka=connected#shipping');
+    expect(connected.headers.get('location')).toBe('/panel/integrations?furgonetka=connected#carriers');
     expect(connected.headers.get('cache-control')).toContain('no-store');
     expect(connected.headers.get('referrer-policy')).toBe('no-referrer');
-    expect((await callback(url)).headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    expect((await callback(url)).headers.get('location')).toBe('/panel/integrations?furgonetka=failed#carriers');
     const services = await ownerRequest('GET', `${API_ROUTES.furgonetkaServices.path}?slot=${slot}`);
     expect(services.status).toBe(200);
     const companyId = slot === 'sandbox' ? 101 : 201;
@@ -379,6 +379,7 @@ describe('shop integration routes with a shop management key', () => {
     });
     expect(sandbox.status).toBe(200);
     expect(envelope(shopIntegrationContracts.shipxConfigure.output).parse(await sandbox.json()).data).toEqual({
+      source: 'workspace',
       sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: null, token: null, configured: false },
@@ -390,6 +391,7 @@ describe('shop integration routes with a shop management key', () => {
     expect(production.status).toBe(200);
     const view = envelope(shopIntegrationContracts.shipxConfigure.output).parse(await production.json()).data;
     expect(view).toEqual({
+      source: 'workspace',
       sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: { maskedPreview: '••••7890', updatedAt: now }, token: { maskedPreview: '••••wxyz', updatedAt: now }, configured: true },

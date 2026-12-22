@@ -24,37 +24,38 @@ const publicServerImports = publicApp
   .sort();
 
 const APPROVED_PUBLIC_SERVER_IMPORTS = [
-  'getPublicSurvey',
-  'submitSurvey',
   'authLinkBaseUrl',
   'buildCheckoutConsentCapture',
   'checkoutPaymentSource',
   'cleanUpFailedCheckout',
   'describeInstance',
   'ensureMember',
-  'hasStripeTestSession',
   'fulfillStripeWebhook',
-  'recordStripeWebhookOutcome',
   'getCheckoutSessionStatus',
   'getPaymentConfig',
   'getPlayableLesson',
-  'listLessonEditions',
   'getPublicCourseStructure',
   'getPublicImageAssetUrl',
   'getPublicNavigation',
   'getPublicOffer',
   'getPublicOrderQr',
   'getPublicSalesLink',
-  'listPublicSalesLinks',
   'getPublicSpaceEvent',
   'getPublicSpaceEvents',
   'getPublicSpaceFeed',
   'getPublicSpaceThread',
+  'getPublicSurvey',
+  'hasStripeTestSession',
+  'listLessonEditions',
+  'listPublicSalesLinks',
+  'lookupCheckoutBilling',
   'resolveCheckoutInvoiceRequest',
   'resolveIdentity',
   'resolveSignInMethods',
   'resolveTenant',
+  'routeWorkspaceStripeWebhook',
   'startCheckoutSession',
+  'submitSurvey',
   'testCheckoutRejection',
   'type PaymentWebhookEvent',
   'type ResolvedTenant',
@@ -62,7 +63,6 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'validateCartSelection',
   'validateCheckoutSelection',
   'validateCouponForCheckout',
-  'validateStripeInvoiceTenant',
   'validateTermsConsent',
 ].sort();
 
@@ -110,11 +110,12 @@ describe('public route manifest fail-closed probe', () => {
     ).not.toThrow();
   }, 15_000);
 
-  it('lists the Furgonetka OAuth callback as an authenticated write even though it uses GET', () => {
+  it('lists the Furgonetka OAuth callbacks as authenticated writes even though they use GET', () => {
     const callbackRows = read('docs', 'route-table.md').split('\n')
-      .filter((line) => line.includes('/api/integrations/furgonetka/oauth/callback`'));
+      .filter((line) => line.includes('/furgonetka/oauth/callback`'));
     expect(callbackRows).toEqual([
       '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | mutating | furgonetka oauth callback |',
+      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | mutating | organization furgonetka oauth callback |',
     ]);
   });
 });

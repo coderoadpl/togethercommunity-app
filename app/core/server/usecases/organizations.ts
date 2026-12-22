@@ -1,4 +1,5 @@
 import {
+  appError,
   err,
   notFound,
   ok,
@@ -6,6 +7,7 @@ import {
   validation,
   type AppError,
   type Organization,
+  organizationAuditEventSchema,
   type OrganizationAuditEvent,
   type OrganizationAuditEventListQuery,
   type OrganizationMemberAccount,
@@ -81,6 +83,9 @@ export const updateOrganization = async (
   });
   if (result === null) return err(notFound('Organization not found'));
   if (result.status === 'organization_suspended') return err(organizationSuspendedError());
+  if (result.status === 'config_inherited') {
+    return err(appError('conflict', 'A workspace takes shipping_carrier from the organization; switch it back to its own values before clearing the InPost sender'));
+  }
   const { organization, settings, changed } = result;
   return ok({ organization, settings, changed });
 };
@@ -102,5 +107,6 @@ export const listOrganizationAuditEvents = async (
 ): Promise<Result<{ events: OrganizationAuditEvent[] }, AppError>> => {
   const access = authorizeOrganization(octx, input.organizationId, 'organization:audit:read');
   if (!access.ok) return access;
-  return ok({ events: await deps.organizationAudit.list(access.value.organizationId, { limit: input.limit }) });
+  const events = await deps.organizationAudit.list(access.value.organizationId, { limit: input.limit });
+  return ok({ events: events.map((event) => organizationAuditEventSchema.parse(event)) });
 };

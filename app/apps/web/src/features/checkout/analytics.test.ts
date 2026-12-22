@@ -218,7 +218,7 @@ it('decodes JSON cookie values before checking consent', async () => {
   expect(scripts()).toHaveLength(1);
 });
 
-it.each(['togethercommunity.app', 'acme.togethercommunity.app', 'studio.togethercommunity.app', 'checkout.example.test'])('scopes GA4 cookies to the current host with a separate cookie name (%s)', async (hostname) => {
+it.each(['example.com', 'acme.example.com', 'studio.example.com', 'checkout.example.test'])('scopes GA4 cookies to the current host with a separate cookie name (%s)', async (hostname) => {
   vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, hostname });
   const { loadGoogleTag } = await import('./analytics.js');
   expect(loadGoogleTag(config)).toBe(true);

@@ -33,7 +33,8 @@ export const upsertMarketingContact = async (ctx: Ctx, input: unknown, deps: Mar
     await repos.contacts.lockAddress(tenant.value, parsed.data.email);
     const existing = await repos.contacts.findByEmail(tenant.value, parsed.data.email);
     if (new Set([...(existing?.tags ?? []), ...(parsed.data.tags ?? [])]).size > 50) return err(validation('Merged contact exceeds 50 tags'));
-    const result = await repos.contacts.upsertByEmail(tenant.value, parsed.data);
+    const source = parsed.data.source || (existing === null && ctx.capabilities === undefined ? 'studio' : undefined);
+    const result = await repos.contacts.upsertByEmail(tenant.value, { ...parsed.data, source });
     return ok({ contact: marketingContactPublicSchema.parse(result.contact), outcome: result.outcome });
   });
 };

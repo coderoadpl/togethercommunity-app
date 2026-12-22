@@ -52,7 +52,7 @@ const directCheckout = (h: Harness) => createDirectSalesLinkCheckout(legacyTenan
 
 const captureConsent = (h: Harness) => {
   h.captures.set('capture-1', {
-    termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+    termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
     selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: legacyNow, confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
   });
 };
@@ -86,8 +86,8 @@ const courseInput: PortInput = {
   checkoutSnapshotId: 'checkout-id-1',
   priceCents: 4900,
   currency: 'PLN',
-  successUrl: 'https://acme.togethercommunity.app/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
-  cancelUrl: 'https://acme.togethercommunity.app/checkout/course-1?status=cancelled',
+  successUrl: 'https://acme.example.com/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
+  cancelUrl: 'https://acme.example.com/checkout/course-1?status=cancelled',
   customerEmail: 'buyer@example.com',
   language: 'pl',
   checkoutConsentCaptureId: 'capture-1',
@@ -97,8 +97,8 @@ const courseParams = {
   branding_settings: { display_name: 'Acme', button_color: '#112233' },
   mode: 'payment',
   payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
-  success_url: 'https://acme.togethercommunity.app/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
-  cancel_url: 'https://acme.togethercommunity.app/checkout/course-1?status=cancelled',
+  success_url: 'https://acme.example.com/checkout/course-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
+  cancel_url: 'https://acme.example.com/checkout/course-1?status=cancelled',
   customer_email: 'buyer@example.com',
   locale: 'pl',
   line_items: [{ quantity: 1, price_data: { currency: 'pln', unit_amount: 4900, product_data: { name: 'Course One' } } }],
@@ -114,7 +114,7 @@ const courseParams = {
 };
 
 const courseBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.togethercommunity.app%2Fcheckout%2Fcourse-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Fcheckout%2Fcourse-1%3Fstatus%3Dcancelled&customer_email=buyer%40example.com&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=buyer%40example.com&metadata[language]=pl&metadata[checkoutConsentCaptureId]=capture-1',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fcourse-1%3Fstatus%3Dcancelled&customer_email=buyer%40example.com&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=buyer%40example.com&metadata[language]=pl&metadata[checkoutConsentCaptureId]=capture-1',
 ];
 
 const courseEvent: PaymentWebhookEvent = {
@@ -219,8 +219,8 @@ const printedInput: PortInput = {
   },
   priceCents: 2100,
   currency: 'PLN',
-  successUrl: 'https://acme.togethercommunity.app/checkout/printed-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
-  cancelUrl: 'https://acme.togethercommunity.app/checkout/printed-1?status=cancelled',
+  successUrl: 'https://acme.example.com/checkout/printed-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
+  cancelUrl: 'https://acme.example.com/checkout/printed-1?status=cancelled',
   customerEmail: 'buyer@example.com',
   language: 'en',
   priceId: 'price-printed-1',
@@ -245,8 +245,8 @@ const printedParams = {
   ],
   mode: 'payment',
   payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
-  success_url: 'https://acme.togethercommunity.app/checkout/printed-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
-  cancel_url: 'https://acme.togethercommunity.app/checkout/printed-1?status=cancelled',
+  success_url: 'https://acme.example.com/checkout/printed-1?status=success&purchase_kind=one_time&session_id={CHECKOUT_SESSION_ID}',
+  cancel_url: 'https://acme.example.com/checkout/printed-1?status=cancelled',
   expires_at: 1794738660,
   customer_email: 'buyer@example.com',
   locale: 'en',
@@ -263,7 +263,7 @@ const printedParams = {
 };
 
 const printedBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&shipping_address_collection[allowed_countries][0]=PL&phone_number_collection[enabled]=true&shipping_options[0][shipping_rate_data][type]=fixed_amount&shipping_options[0][shipping_rate_data][fixed_amount][amount]=1999&shipping_options[0][shipping_rate_data][fixed_amount][currency]=pln&shipping_options[0][shipping_rate_data][display_name]=Courier&shipping_options[0][shipping_rate_data][tax_behavior]=inclusive&shipping_options[0][shipping_rate_data][delivery_estimate][minimum][unit]=business_day&shipping_options[0][shipping_rate_data][delivery_estimate][minimum][value]=1&shipping_options[0][shipping_rate_data][delivery_estimate][maximum][unit]=business_day&shipping_options[0][shipping_rate_data][delivery_estimate][maximum][value]=3&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.togethercommunity.app%2Fcheckout%2Fprinted-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Fcheckout%2Fprinted-1%3Fstatus%3Dcancelled&expires_at=1794738660&customer_email=buyer%40example.com&locale=en&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=2100&line_items[0][price_data][product_data][name]=Printed%20book&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=printed-1&metadata[priceId]=price-printed-1&metadata[memberEmail]=buyer%40example.com&metadata[language]=en&metadata[checkoutConsentCaptureId]=capture-1',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&shipping_address_collection[allowed_countries][0]=PL&phone_number_collection[enabled]=true&shipping_options[0][shipping_rate_data][type]=fixed_amount&shipping_options[0][shipping_rate_data][fixed_amount][amount]=1999&shipping_options[0][shipping_rate_data][fixed_amount][currency]=pln&shipping_options[0][shipping_rate_data][display_name]=Courier&shipping_options[0][shipping_rate_data][tax_behavior]=inclusive&shipping_options[0][shipping_rate_data][delivery_estimate][minimum][unit]=business_day&shipping_options[0][shipping_rate_data][delivery_estimate][minimum][value]=1&shipping_options[0][shipping_rate_data][delivery_estimate][maximum][unit]=business_day&shipping_options[0][shipping_rate_data][delivery_estimate][maximum][value]=3&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fprinted-1%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Fcheckout%2Fprinted-1%3Fstatus%3Dcancelled&expires_at=1794738660&customer_email=buyer%40example.com&locale=en&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=2100&line_items[0][price_data][product_data][name]=Printed%20book&metadata[checkoutSnapshotId]=checkout-id-1&metadata[tenantId]=tenant-a&metadata[productId]=printed-1&metadata[priceId]=price-printed-1&metadata[memberEmail]=buyer%40example.com&metadata[language]=en&metadata[checkoutConsentCaptureId]=capture-1',
 ];
 
 const printedEvent: PaymentWebhookEvent = {
@@ -405,8 +405,8 @@ const bundleInput: PortInput = {
   checkoutSnapshotId: 'checkout-id-1',
   priceCents: 8400,
   currency: 'PLN',
-  successUrl: 'https://acme.togethercommunity.app/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
-  cancelUrl: 'https://acme.togethercommunity.app/offer/collection?status=cancelled&checkout=together&salesLinkId=link-1',
+  successUrl: 'https://acme.example.com/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
+  cancelUrl: 'https://acme.example.com/offer/collection?status=cancelled&checkout=together&salesLinkId=link-1',
   customerEmail: 'buyer@example.com',
   checkoutConsentCaptureId: 'capture-1',
   expiresAt: '2026-11-15T10:31:00.000Z',
@@ -417,8 +417,8 @@ const bundleParams = {
   branding_settings: { display_name: 'Acme', button_color: '#112233' },
   mode: 'payment',
   payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
-  success_url: 'https://acme.togethercommunity.app/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
-  cancel_url: 'https://acme.togethercommunity.app/offer/collection?status=cancelled&checkout=together&salesLinkId=link-1',
+  success_url: 'https://acme.example.com/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
+  cancel_url: 'https://acme.example.com/offer/collection?status=cancelled&checkout=together&salesLinkId=link-1',
   expires_at: 1794738660,
   customer_email: 'buyer@example.com',
   line_items: [
@@ -439,7 +439,7 @@ const bundleParams = {
 };
 
 const bundleBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26checkout%3Dtogether%26salesLinkId%3Dlink-1&expires_at=1794738660&customer_email=buyer%40example.com&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=buyer%40example.com&metadata[language]=&metadata[checkoutConsentCaptureId]=capture-1',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&success_url=https%3A%2F%2Facme.example.com%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26checkout%3Dtogether%26salesLinkId%3Dlink-1&expires_at=1794738660&customer_email=buyer%40example.com&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=buyer%40example.com&metadata[language]=&metadata[checkoutConsentCaptureId]=capture-1',
 ];
 
 const bundleEvent: PaymentWebhookEvent = {
@@ -541,12 +541,12 @@ const directInput: PortInput = {
   priceCents: 8400,
   currency: 'PLN',
   language: 'pl',
-  successUrl: 'https://acme.togethercommunity.app/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
-  cancelUrl: 'https://acme.togethercommunity.app/offer/collection?status=cancelled&salesLinkId=link-1',
+  successUrl: 'https://acme.example.com/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
+  cancelUrl: 'https://acme.example.com/offer/collection?status=cancelled&salesLinkId=link-1',
   directCheckout: {
-    termsUrl: 'https://acme.togethercommunity.app/terms',
-    privacyUrl: 'https://acme.togethercommunity.app/privacy',
-    termsAcceptanceMessage: 'pl: I accept the [Terms](https://acme.togethercommunity.app/terms) and the [Privacy policy](https://acme.togethercommunity.app/privacy).',
+    termsUrl: 'https://acme.example.com/terms',
+    privacyUrl: 'https://acme.example.com/privacy',
+    termsAcceptanceMessage: 'pl: I accept the [Terms](https://acme.example.com/terms) and the [Privacy policy](https://acme.example.com/privacy).',
   },
   checkoutBranding: { displayName: 'Acme', buttonColor: '#112233' },
   expiresAt: '2026-11-15T10:31:00.000Z',
@@ -560,14 +560,14 @@ const directParams = {
   consent_collection: { terms_of_service: 'required' },
   custom_text: {
     terms_of_service_acceptance: {
-      message: 'pl: I accept the [Terms](https://acme.togethercommunity.app/terms) and the [Privacy policy](https://acme.togethercommunity.app/privacy).',
+      message: 'pl: I accept the [Terms](https://acme.example.com/terms) and the [Privacy policy](https://acme.example.com/privacy).',
     },
   },
   tax_id_collection: { enabled: true },
   billing_address_collection: 'required',
   allow_promotion_codes: false,
-  success_url: 'https://acme.togethercommunity.app/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
-  cancel_url: 'https://acme.togethercommunity.app/offer/collection?status=cancelled&salesLinkId=link-1',
+  success_url: 'https://acme.example.com/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
+  cancel_url: 'https://acme.example.com/offer/collection?status=cancelled&salesLinkId=link-1',
   expires_at: 1794738660,
   locale: 'pl',
   line_items: [
@@ -576,8 +576,8 @@ const directParams = {
   ],
   metadata: {
     directCheckout: 'true',
-    termsUrl: 'https://acme.togethercommunity.app/terms',
-    privacyUrl: 'https://acme.togethercommunity.app/privacy',
+    termsUrl: 'https://acme.example.com/terms',
+    privacyUrl: 'https://acme.example.com/privacy',
     salesLinkId: 'link-1',
     checkoutSnapshotId: 'checkout-id-1',
     productIds: '["course-1","poster-1"]',
@@ -590,7 +590,7 @@ const directParams = {
 };
 
 const directBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&consent_collection[terms_of_service]=required&custom_text[terms_of_service_acceptance][message]=pl%3A%20I%20accept%20the%20[Terms]%28https%3A%2F%2Facme.togethercommunity.app%2Fterms%29%20and%20the%20[Privacy%20policy]%28https%3A%2F%2Facme.togethercommunity.app%2Fprivacy%29.&tax_id_collection[enabled]=true&billing_address_collection=required&allow_promotion_codes=false&success_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26salesLinkId%3Dlink-1&expires_at=1794738660&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[directCheckout]=true&metadata[termsUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fterms&metadata[privacyUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fprivacy&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=&metadata[language]=pl',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&consent_collection[terms_of_service]=required&custom_text[terms_of_service_acceptance][message]=pl%3A%20I%20accept%20the%20[Terms]%28https%3A%2F%2Facme.example.com%2Fterms%29%20and%20the%20[Privacy%20policy]%28https%3A%2F%2Facme.example.com%2Fprivacy%29.&tax_id_collection[enabled]=true&billing_address_collection=required&allow_promotion_codes=false&success_url=https%3A%2F%2Facme.example.com%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.example.com%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26salesLinkId%3Dlink-1&expires_at=1794738660&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[directCheckout]=true&metadata[termsUrl]=https%3A%2F%2Facme.example.com%2Fterms&metadata[privacyUrl]=https%3A%2F%2Facme.example.com%2Fprivacy&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=&metadata[language]=pl',
 ];
 
 const directEvent: PaymentWebhookEvent = {
@@ -616,8 +616,8 @@ const directEvent: PaymentWebhookEvent = {
       attribution: null,
       tenantId: 'tenant-a',
       directCheckout: true,
-      termsUrl: 'https://acme.togethercommunity.app/terms',
-      privacyUrl: 'https://acme.togethercommunity.app/privacy',
+      termsUrl: 'https://acme.example.com/terms',
+      privacyUrl: 'https://acme.example.com/privacy',
       productId: 'course-1',
       priceId: null,
       memberEmail: null,
@@ -685,6 +685,15 @@ const directOrders: Order[] = [
     createdAt: '2026-11-15T10:00:00.000Z',
   },
 ];
+
+it('serializes a fixed EUR amount without converting it at the payment boundary', async () => {
+  const h = createLegacyCheckoutHarness();
+  const stripe = withStripeAdapter(h);
+  expect(await stripe.provider.createCheckoutSession({ ...courseInput, currency: 'EUR', priceCents: 4500 })).toMatchObject({ ok: true });
+  const body = new URLSearchParams(stripe.bodies[0]);
+  expect(body.get('line_items[0][price_data][currency]')).toBe('eur');
+  expect(body.get('line_items[0][price_data][unit_amount]')).toBe('4500');
+});
 
 describe('Stripe parameters of legacy checkout requests', () => {
   it.each([

@@ -34,6 +34,7 @@ export const MarketingReadiness = ({
         {items.map((item) => (
           <ListItem key={item.label} disableGutters>
             <ListItemText primary={item.label} secondary={item.caption} />
+            {item.required === false && item.ready ? <Chip size="small" variant="outlined" label={optionalLabel} sx={{ mr: 1 }} /> : null}
             <Chip
               size="small"
               color={item.ready ? 'success' : item.required === false ? undefined : 'warning'}

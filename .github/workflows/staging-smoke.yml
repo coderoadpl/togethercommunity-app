@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 25
     env:
       STAGING_HOST_URL: https://${{ vars.STAGING_HOST || 'acme.staging.togethercommunity.app' }}
-      PRODUCTION_DATABASE_FINGERPRINT: ${{ vars.PRODUCTION_DATABASE_FINGERPRINT || '4ef296aa90bd' }}
+      PRODUCTION_DATABASE_FINGERPRINT: ${{ vars.PRODUCTION_DATABASE_FINGERPRINT }}
       STAGING_DATABASE_FINGERPRINT: ${{ vars.STAGING_DATABASE_FINGERPRINT }}
       ALIAS_POLL_ATTEMPTS: '45'
       ALIAS_POLL_SECONDS: '20'
@@ -146,6 +146,7 @@ jobs:
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           OPERATOR_SECRET: ${{ secrets.OPERATOR_SECRET_STAGING || secrets.STAGING_OPERATOR_SECRET }}
+          SMOKE_MEMBER_PASSWORD: ${{ secrets.STAGING_SMOKE_MEMBER_PASSWORD }}
           SANITIZED: ${{ steps.sanitize.outputs.sanitized }}
         run: |
           set -o pipefail

@@ -104,7 +104,7 @@ const authPortFor = (accounts: ReadonlyArray<{ userId: string; email: string; em
   revokeSessions: async () => undefined,
   ensureUser: async (email) => ({ userId: accounts.find((candidate) => candidate.email === email)?.userId ?? email, created: false }),
   requestMagicLink: async () => undefined,
-  createEnrollmentMagicLink: async () => ({ url: 'https://togethercommunity.app/sign-in' }),
+  createEnrollmentMagicLink: async () => ({ url: 'https://example.com/sign-in' }),
 });
 
 describe('derived workspace roles', () => {
@@ -228,7 +228,7 @@ describe('derived workspace roles', () => {
           tenantDomains: createTenantDomainRepository(database.db),
           tenantAccess: createTenantAccessReader(database.db),
           tenants: createTenantRepository(database.db),
-          baseDomain: 'togethercommunity.app',
+          baseDomain: 'example.com',
           platformHost: null,
           singleTenantMode: false,
         },
@@ -255,8 +255,8 @@ describe('derived workspace roles', () => {
       tenantDomains: createTenantDomainRepository(database.db),
       ids,
       clock,
-      appBaseUrl: 'https://togethercommunity.app',
-      baseDomain: 'togethercommunity.app',
+      appBaseUrl: 'https://example.com',
+      baseDomain: 'example.com',
       singleTenantMode: false,
     });
 

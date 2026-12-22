@@ -271,6 +271,7 @@ const productFields = (product: Product) => ({
   personalization: product.personalization ?? null,
   variantGroup: product.variantGroup ?? null,
   variantLabel: product.variantLabel ?? null,
+  variantPosition: product.variantPosition ?? null,
   vatRate: product.vatRate ?? null,
   vatExemptionBasis: product.vatExemptionBasis ?? null,
   accessItems: product.accessItems,
@@ -845,6 +846,7 @@ const salesLinkDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropos
 
 const settingsDeps = (scope: ChangeProposalTransactionScope, verifiedFurgonetkaBindings: FurgonetkaServiceCheck | undefined) => ({
   verifiedFurgonetkaBindings,
+  coupons: scope.repositories.coupons,
   tenants: scope.repositories.tenants,
   spaces: scope.repositories.spaces,
   products: scope.repositories.products,

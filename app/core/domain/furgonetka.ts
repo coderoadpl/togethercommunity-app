@@ -5,6 +5,8 @@ export const furgonetkaSlotSchema = z.enum(['sandbox', 'production']);
 export type FurgonetkaSlot = z.infer<typeof furgonetkaSlotSchema>;
 
 export const FURGONETKA_CALLBACK_PATH = '/api/integrations/furgonetka/oauth/callback';
+export const ORGANIZATION_FURGONETKA_CALLBACK_PATH = (organizationId: string): string =>
+  `/api/organizations/${encodeURIComponent(organizationId)}/furgonetka/oauth/callback`;
 
 export const FURGONETKA_APP_KEYS = {
   sandbox: { clientId: 'furgonetka.sandbox.clientId', clientSecret: 'furgonetka.sandbox.clientSecret' },
@@ -51,6 +53,12 @@ export const configureFurgonetkaSchema = z.object({
   map: z.object({ origin: siteOrigin, apiKey: credential }).strict().optional(),
 }).strict();
 
+export const organizationFurgonetkaConfigureSchema = z.object({
+  slot: furgonetkaSlotSchema,
+  app: furgonetkaAppSchema.optional(),
+  defaults: furgonetkaDefaultsSchema.nullable().optional(),
+}).strict();
+
 export const furgonetkaSlotViewSchema = z.object({
   status: z.enum(['not_configured', 'disconnected', 'connected', 'reconnect_required']),
   clientId: z.string().nullable(), clientSecret: z.string().nullable(),
@@ -60,10 +68,22 @@ export const furgonetkaSlotViewSchema = z.object({
 });
 export type FurgonetkaSlotView = z.infer<typeof furgonetkaSlotViewSchema>;
 
+export const organizationFurgonetkaSlotViewSchema = furgonetkaSlotViewSchema.omit({ map: true });
+export type OrganizationFurgonetkaSlotView = z.infer<typeof organizationFurgonetkaSlotViewSchema>;
+
 export const furgonetkaSettingsViewSchema = z.object({
+  source: z.enum(['workspace', 'organization']),
+  organizationStatus: z.enum(['active', 'suspended']).optional(),
   redirectUri: z.string().url(),
   slots: z.object({ sandbox: furgonetkaSlotViewSchema, production: furgonetkaSlotViewSchema }),
 });
+export type FurgonetkaSettingsView = z.infer<typeof furgonetkaSettingsViewSchema>;
+
+export const organizationFurgonetkaSettingsViewSchema = z.object({
+  redirectUri: z.string().url(),
+  slots: z.object({ sandbox: organizationFurgonetkaSlotViewSchema, production: organizationFurgonetkaSlotViewSchema }),
+});
+export type OrganizationFurgonetkaSettingsView = z.infer<typeof organizationFurgonetkaSettingsViewSchema>;
 
 export const furgonetkaServiceSchema = z.object({
   serviceId: z.number().int().safe().positive(),
@@ -83,6 +103,7 @@ export const furgonetkaTokensSchema = z.object({
 export const furgonetkaMapSchema = z.object({
   origin: z.string(), uuid: z.string().uuid().nullable(), envelope: furgonetkaEnvelopeSchema.nullable(),
   claimUntil: z.number().nullable(),
+  companyId: furgonetkaCompanyIdSchema.nullable().optional(),
 });
 
 export type FurgonetkaTokens = z.infer<typeof furgonetkaTokensSchema>;

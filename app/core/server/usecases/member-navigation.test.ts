@@ -361,6 +361,7 @@ const deps = (input: {
   const lessonsRepo: CourseLessonRepository = {
     list: async () => allLessons,
     listPreviews: async () => [],
+    listOutlines: async () => allLessons,
     findById: async (_t, id) => allLessons.find((row) => row.id === id) ?? null,
     findByIds: async (_t, ids) => allLessons.filter((row) => ids.includes(row.id)),
     create: async () => undefined,

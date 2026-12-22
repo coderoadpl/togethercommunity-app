@@ -11,7 +11,7 @@ import { VersionPreviewDialog } from './VersionPreviewDialog.js';
 
 const HISTORY_PAGE_SIZE = 20;
 
-export const HistoryPanel = (input: { courseId: string } | { lessonId: string }) => {
+export const HistoryPanel = (input: { courseId: string } | { lessonId: string; lessonName?: string }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const [offset, setOffset] = useState(0);
@@ -29,7 +29,7 @@ export const HistoryPanel = (input: { courseId: string } | { lessonId: string })
   return (
     <Paper elevation={1} sx={{ p: '1.1rem', display: 'grid', gap: '0.75rem' }} data-testid="history-panel">
       <Eyebrow variant="overline" component="h3">
-        {t.courses.historyHeading}
+        {'lessonId' in input && input.lessonName !== undefined ? t.studioEditor.history({ name: input.lessonName }) : t.courses.historyHeading}
       </Eyebrow>
       {history.isPending ? (
         <StatusView state={{ kind: 'loading', label: t.courses.historyLoading }} />

@@ -9,6 +9,7 @@ import {
   orderRefundIdempotencyKey,
   orderRefundTotals,
   refundableRemainderCents,
+  redactProviderCredentials,
   refundedAmountUnknown,
   resolveStaffRefundAmount,
   resolveStaffRefundChoices,
@@ -210,4 +211,9 @@ describe('staff refund rules', () => {
     expect(refundedAmountUnknown({ status: 'refunded', amountCents: 4099 }, 4099)).toBe(false);
     expect(refundedAmountUnknown({ status: 'partially_refunded', amountCents: 4099 }, 1000)).toBe(false);
   });
+});
+
+it('masks every segment of provider credentials without hiding object ids', () => {
+  expect(redactProviderCredentials('rk_live_candidate_private-tail whsec_fixture_private-tail cs_live_public pi_public'))
+    .toBe('[credential] [credential] cs_live_public pi_public');
 });

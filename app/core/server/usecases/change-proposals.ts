@@ -46,6 +46,7 @@ import {
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
+import { checkSettingsCouponRead } from './tenant-settings.js';
 import {
   type ApprovalOutcome,
   authorizeProposalFamily,
@@ -205,7 +206,12 @@ export const submitChangeProposal = async (
   if (!files.ok) return files;
 
   const dryRun = await fileRefusalAfterDryRun(await deps.changeProposalTransaction.dryRun<DryRunOutcome>(tenantId, async (scope) => {
-    const effect = await previewChangeProposal(prepared.value, tenantId, ownerEquivalent, scope, deps, null, { keyId, stage: 'submission' });
+    const couponRead = parsedRequest.data.operation === 'settings.update'
+      ? () => checkSettingsCouponRead(ctx, tenantId, input, scope.repositories.tenants)
+      : null;
+    const earlyCouponRead = await couponRead?.();
+    if (earlyCouponRead !== undefined && !earlyCouponRead.ok) return earlyCouponRead;
+    const effect = await previewChangeProposal(prepared.value, tenantId, ownerEquivalent, scope, deps, null, { keyId, stage: 'submission' }, couponRead);
     return effect.ok ? ok({ effect: effect.value }) : effect;
   }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;

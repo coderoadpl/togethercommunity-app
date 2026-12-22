@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, orderSchema } from '#core/domain/index.js';
 import type { OrderShipmentEmail } from '#core/server/index.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createMemberErasureRepository, createOrderRepository } from './repositories.js';
 import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, tenantAdmins, tenants, user } from './schema.js';
@@ -209,4 +210,33 @@ describe('order fulfilment storage', () => {
     expect(await shipped).toMatchObject({ ok: true });
     expect(await outboxFor([id])).toMatchObject([{ ownerMemberId: memberId, payload: { shipment: { delivery: { address: { line1: DELETED_MEMBER_DISPLAY } } } } }]);
   });
+});
+
+it.each(['automatic', 'manual race'] as const)('commits one dispatch, tracking outcome and buyer email under %s retries', async (scenario) => {
+  const orderId = `dispatch-${scenario.replace(' ', '-')}`;
+  const trackingNumber = 'TRACK12345';
+  await createOrderRepository(database.db).create('workspace', order(orderId));
+  await database.db.insert(orderShipments).values({
+    id: `label-${orderId}`, tenantId: 'workspace', orderId, provider: 'inpost_shipx', environment: 'production', organizationId: '1234',
+    providerShipmentId: orderId, status: 'collected_from_sender', trackingNumber, boughtAt: now, createdAt: now, updatedAt: now,
+  });
+  const tracking = createShipmentTrackingRepository(database.db);
+  const repo = createOrderFulfilmentRepository(database.db);
+  const trackingEventId = `observation-${orderId}`;
+  const attempt = (id: string) => ({ orderId, eventId: `${orderId}-${id}`, shipment: shipment('shipment-tracking', trackingNumber),
+    email: email(`mail-${orderId}-${id}`, trackingNumber), trackingEventId });
+  expect(await repo.ship('workspace', attempt('missing'))).toMatchObject({ ok: false, error: { code: 'fulfilment_conflict' } });
+  await tracking.record({ tenantId: 'workspace', orderId, provider: 'inpost_shipx', environment: 'production', providerShipmentId: orderId,
+    providerEventId: trackingEventId, rawStatus: 'collected_from_sender', status: 'dispatched', trackingNumber, source: 'poll',
+    occurredAt: now, receivedAt: now, details: {} });
+  const manual = { orderId, eventId: `${orderId}-manual`, shipment: shipment('first-staff', trackingNumber), email: email(`mail-${orderId}-manual`, trackingNumber) };
+  const inputs = [attempt('first'), attempt('second'), ...(scenario === 'automatic' ? [] : [manual])];
+  const results = await Promise.all(inputs.map((input) => repo.ship('workspace', input)));
+  expect(results.filter((result) => result.ok)).toHaveLength(1);
+  const events = await eventsFor(orderId);
+  expect(events).toHaveLength(1);
+  const automatic = events[0]?.actorUserId === 'shipment-tracking';
+  if (scenario === 'automatic') expect(automatic).toBe(true);
+  expect(await tracking.list('workspace', orderId)).toMatchObject([{ shipped: automatic, emailQueued: automatic }]);
+  expect(await outboxFor(inputs.map((input) => input.email.id))).toMatchObject([{ kind: 'order-shipped', status: 'queued' }]);
 });

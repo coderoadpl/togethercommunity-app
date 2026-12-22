@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, orderSchema, type Identity } from '#core/domain/index.js';
 import { correctInvoiceBilling, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
+import { workspaceInvoicingConfigReader } from '#core/server/testing/payment-source-fake.js';
 
 import { createFakeInvoicing } from '../invoicing/fake.js';
 
@@ -157,23 +158,26 @@ const overlapInvoiceOperations = async <A, B>(first: InvoiceOrderOperation<A>, s
 const issueDeps = () => {
   const invoicing = createFakeInvoicing();
   const issueInvoice = vi.fn(invoicing.issueInvoice);
+  const tenants = createTenantRepository(database.db);
+  const tenantSecrets = {
+    ...createTenantSecretRepository(database.db),
+    findByKey: async (tenantId: string, key: Parameters<InvoiceDeps['tenantSecrets']['findByKey']>[1]) => ({
+      id: key, tenantId, key, ciphertext: 'test-credential', iv: 'test-iv', authTag: 'test-tag',
+      maskedPreview: '', updatedAt: now,
+    }),
+  };
   return {
     issueInvoice,
     deps: {
       invoicing: { ...invoicing, issueInvoice },
       orderDetails: createOrderRepository(database.db),
-      tenants: createTenantRepository(database.db),
-      tenantSecrets: {
-        ...createTenantSecretRepository(database.db),
-        findByKey: async (tenantId, key) => ({
-          id: key, tenantId, key, ciphertext: 'test-credential', iv: 'test-iv', authTag: 'test-tag',
-          maskedPreview: '', updatedAt: now,
-        }),
-      },
+      tenants,
+      tenantSecrets,
       secretCrypto: {
         encrypt: (ciphertext) => ({ ciphertext, iv: 'test-iv', authTag: 'test-tag' }),
         decrypt: ({ ciphertext }) => ok(ciphertext),
       },
+      configSources: workspaceInvoicingConfigReader({ tenants, tenantSecrets }),
       ids: { nextId: () => crypto.randomUUID() },
       clock: { nowIso: () => now },
     } satisfies Omit<InvoiceDeps, 'invoices'>,

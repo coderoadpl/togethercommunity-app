@@ -25,7 +25,7 @@ import {
 } from './repositories.js';
 import {
   autoInvoiceJobs, checkoutConsentCaptures, checkoutConsentJobs, checkoutSnapshots, emailEvents, emailOutbox, marketingContacts, members, metaCapiOutbox, orderRefundJobs, orders, processedPaymentEvents, productGrants,
-  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants, user,
+  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenantAdmins, tenants, user,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
 import { waitForTestCondition } from './test-condition.js';
@@ -47,7 +47,6 @@ const harness = () => {
     grants: createProductGrantRepository(database.db),
     orders: createOrderRepository(database.db),
     emailOutbox: createEmailOutboxRepository(database.db),
-    tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner', language: 'en' }] },
   });
   return h;
 };
@@ -144,6 +143,8 @@ const waitForLockWaiters = async (observer: pg.Client, count: number) => {
 beforeAll(async () => {
   database = await createTestDatabase('together_checkout_out_of_stock', baseDatabaseUrl);
   await database.db.insert(tenants).values({ id: legacyTenant.id, slug: legacyTenant.slug, name: legacyTenant.name, createdAt: '2026-11-01T09:00:00.000Z' });
+  await database.db.insert(user).values({ id: 'owner', name: 'Owner', email: 'owner@example.com', emailVerified: true });
+  await database.db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId: legacyTenant.id, userId: 'owner', role: 'owner' });
   await database.db.insert(products).values(legacyProducts.map((product) => ({
     id: product.id, tenantId: product.tenantId, type: product.type, slug: product.slug, title: product.title, description: product.description,
     priceCents: product.priceCents, currency: product.currency, published: product.published, deliveryMethod: product.deliveryMethod ?? 'pickup',
@@ -161,7 +162,7 @@ beforeEach(async () => {
   await createCheckoutConsentCaptureRepository(database.db).create(legacyTenant.id, {
     id: 'capture-1', createdAt: '2026-11-15T10:00:00.000Z',
     capture: {
-      termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+      termsAccepted: true, termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy',
       selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: '2026-11-15T10:00:00.000Z', confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
     },
   });
@@ -294,7 +295,7 @@ describe('payment for goods that sold out after the hold ended', () => {
     expect(h.warnings.some((line) => line.includes('oversold'))).toBe(false);
     expect(await database.db.select({ email: consents.email, source: consents.source, termsUrl: consents.termsUrl, privacyUrl: consents.privacyUrl }).from(consents)
       .where(eq(consents.tenantId, legacyTenant.id))).toStrictEqual([
-      { email: 'buyer@example.com', source: 'checkout', termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy' },
+      { email: 'buyer@example.com', source: 'checkout', termsUrl: 'https://acme.example.com/terms', privacyUrl: 'https://acme.example.com/privacy' },
     ]);
     expect(await database.db.select({ orderId: checkoutConsentJobs.orderId }).from(checkoutConsentJobs).where(eq(checkoutConsentJobs.tenantId, legacyTenant.id))).toStrictEqual([]);
     expect(h.errors).toStrictEqual([]);

@@ -44,6 +44,7 @@ describe('AppShell', () => {
     );
 
     expect(screen.getByRole('banner')).toHaveTextContent('Acme header');
+    expect(getComputedStyle(screen.getByRole('banner').firstElementChild ?? screen.getByRole('banner')).minHeight).toBe('56px');
     expect(screen.getByRole('navigation')).toHaveTextContent('Products');
     expect(screen.getByRole('main')).toHaveTextContent('Panel content');
     expect(screen.getByRole('contentinfo')).toContainElement(screen.getByTestId('shell-footer'));

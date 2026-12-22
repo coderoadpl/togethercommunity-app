@@ -41,6 +41,7 @@ describe('Furgonetka shipment payload', () => {
     const unverified = orderShippingSchema.parse({ ...shipping, pickupPoint: { ...shipping.pickupPoint, verified: false } });
     expect(buildFurgonetkaPackage({ ...order, shipping: unverified }, defaults, input)).toMatchObject({ ok: false, error: { details: { field: 'pickupPoint' } } });
     expect(buildFurgonetkaPackage({ ...order, shipping: { ...shipping, phone: '+447000000000' } }, defaults, input)).toMatchObject({ ok: false, error: { details: { field: 'receiverPhone' } } });
+    expect(buildFurgonetkaPackage({ ...order, shipping: { ...shipping, address: { ...shipping.address, country: 'GB' } } }, defaults, input)).toMatchObject({ ok: false, error: { details: { field: 'receiverAddress' } } });
     expect(buildFurgonetkaPackage({ ...order, memberEmail: 'invalid' }, defaults, input)).toMatchObject({ ok: false, error: { details: { field: 'receiverEmail' } } });
     expect(buildFurgonetkaPackage(order, defaults, { orderId: 'order' })).toMatchObject({ ok: false, error: { details: { field: 'receiverCompany' } } });
     expect(buildFurgonetkaPackage(order, defaults, { ...input, parcel: { lengthCm: 20.2 } })).toMatchObject({ ok: false, error: { details: { field: 'parcel' } } });

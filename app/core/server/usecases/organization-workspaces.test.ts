@@ -149,7 +149,7 @@ describe('organization workspace link and unlink', () => {
     const h = harness();
     const octx = await h.octx('owner-1');
     await linkOrganizationWorkspace(octx, { organizationId: 'org-1', tenantId: 'acme' }, h.deps);
-    h.configSourceRows.push({ tenantId: 'acme', group: 'telemetry', source: 'organization', updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
+    h.configSourceRows.push({ tenantId: 'acme', group: 'telemetry', source: 'organization', subfolder: null, updatedAt: '2026-11-15T12:00:00.000Z', updatedByUserId: 'owner-1' });
     expect(await unlinkOrganizationWorkspace(octx, { organizationId: 'org-1', tenantId: 'acme' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(linkOf(h, 'acme')).toBe('org-1');
@@ -250,7 +250,7 @@ describe('unlinking from either side', () => {
 
   it('refuses both routes while a configuration group takes the organization source', async () => {
     const h = await linked('shared');
-    h.configSourceRows.push({ tenantId: 'shared', group: 'invoicing', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' });
+    h.configSourceRows.push({ tenantId: 'shared', group: 'invoicing', source: 'organization', subfolder: null, updatedAt: at, updatedByUserId: 'owner-1' });
     expect(await unlinkWorkspaceFromOrganization(h.ctx('outsider', 'shared', 'owner', 'direct'), h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(await unlinkOrganizationWorkspace(await h.octx('ws-admin'), { organizationId: 'org-1', tenantId: 'shared' }, h.deps))
@@ -269,8 +269,9 @@ describe('workspace configuration sources', () => {
     expect(before.ok && before.value.sources.map(({ group, source }) => [group, source])).toEqual([
       ['payments_live', 'workspace'], ['payments_test', 'workspace'], ['invoicing', 'workspace'],
       ['email_transport', 'workspace'], ['telemetry', 'workspace'], ['shipping_carrier', 'workspace'],
+      ['shipping_furgonetka', 'workspace'], ['storage', 'workspace'],
     ]);
-    h.configSourceRows.push({ tenantId: 'acme', group: 'invoicing', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' });
+    h.configSourceRows.push({ tenantId: 'acme', group: 'invoicing', source: 'organization', subfolder: null, updatedAt: at, updatedByUserId: 'owner-1' });
     const after = await getWorkspaceConfigSources(admin, { organizationId: 'org-1', tenantId: 'acme' }, h.deps);
     expect(after.ok && after.value.sources.find(({ group }) => group === 'invoicing'))
       .toEqual({ group: 'invoicing', source: 'organization', updatedAt: at, updatedByUserId: 'owner-1' });

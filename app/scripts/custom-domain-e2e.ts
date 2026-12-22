@@ -401,6 +401,7 @@ const runCustomHostPasskey = async (customBaseUrl: string): Promise<void> => {
 
     await page.getByTestId('section-settings').click();
     await page.getByRole('tab', { name: en.settingsNavigation.security }).click();
+    await page.getByRole('tab', { name: en.settingsNavigation.teamAccount }).click();
     await page.waitForURL(/#security$/);
     await page.getByTestId('passkey-name').fill('Custom Domain Passkey');
     await page.getByTestId('passkey-proof-password').fill(CREATOR_PASSWORD);
@@ -868,7 +869,7 @@ const runSelfServeAdd = async (input: {
     await page.waitForURL('**/start', { timeout: 20000 });
     await page.goto(`${input.tenantBaseUrl}/panel`, { waitUntil: 'networkidle' });
     await page.getByTestId('tenant-name').waitFor({ state: 'visible', timeout: 20000 });
-    await page.goto(`${input.tenantBaseUrl}/panel/settings#company`, { waitUntil: 'networkidle' });
+    await page.goto(`${input.tenantBaseUrl}/panel/settings#addresses`, { waitUntil: 'networkidle' });
 
     await page.getByTestId('tenant-domain-input').fill(`shop.acme.${PLATFORM_BASE_DOMAIN}`);
     await page.getByTestId('tenant-domain-add').click();
@@ -913,7 +914,7 @@ const runSelfServeAdd = async (input: {
     );
     console.log('custom-domain-e2e: operator flip made the self-serve host resolve OK');
 
-    await page.goto(`${input.tenantBaseUrl}/panel/settings#company`, { waitUntil: 'networkidle' });
+    await page.goto(`${input.tenantBaseUrl}/panel/settings#addresses`, { waitUntil: 'networkidle' });
     await page.getByTestId(`tenant-domain-remove-${SELF_SERVE_HOST}`).click();
     await page.getByTestId('tenant-domain-remove-confirm').click();
     await row.waitFor({ state: 'detached', timeout: 20000 });
@@ -940,7 +941,7 @@ const runStudioDomainStatus = async (tenantBaseUrl: string): Promise<void> => {
     await page.waitForURL('**/start', { timeout: 20000 });
     await page.goto(`${tenantBaseUrl}/panel`, { waitUntil: 'networkidle' });
     await page.getByTestId('tenant-name').waitFor({ state: 'visible', timeout: 20000 });
-    await page.goto(`${tenantBaseUrl}/panel/settings#company`, { waitUntil: 'networkidle' });
+    await page.goto(`${tenantBaseUrl}/panel/settings#addresses`, { waitUntil: 'networkidle' });
     const row = page.getByTestId(`tenant-domain-${CUSTOM_HOST}`);
     await row.waitFor({ state: 'visible', timeout: 20000 });
     assert(

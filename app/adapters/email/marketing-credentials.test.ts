@@ -1,6 +1,7 @@
+import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it } from 'vitest';
 
-import type { TenantSecret, TenantSecretKey } from '#core/domain/index.js';
+import { emailTransportStatus, ok, tenantSesSettingsSchema, type EmailTransportBundle, type TenantSecret, type TenantSecretKey } from '#core/domain/index.js';
 import { createMarketingTickFailures, type SecretCrypto, type TenantSecretRepository } from '#core/server/index.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
@@ -37,7 +38,7 @@ const sesSecrets = [
 describe('marketing SES credentials', () => {
   it('resolves all three stored secrets', async () => {
     const crypto = createSecretCrypto(masterKey(1));
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(storedSecrets(crypto, sesSecrets), crypto));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(storedSecrets(crypto, sesSecrets), crypto) }));
 
     expect(await credentials.resolve('tenant-1')).toEqual({
       ok: true,
@@ -48,7 +49,7 @@ describe('marketing SES credentials', () => {
   it('reports a missing secret as the tenant configuration gap', async () => {
     const crypto = createSecretCrypto(masterKey(1));
     const withoutRegion = sesSecrets.filter(([key]) => key !== 'ses.region');
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(storedSecrets(crypto, withoutRegion), crypto));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(storedSecrets(crypto, withoutRegion), crypto) }));
 
     expect(await credentials.resolve('tenant-1')).toEqual({
       ok: false,
@@ -58,7 +59,7 @@ describe('marketing SES credentials', () => {
 
   it('keeps a secret that fails integrity verification a platform failure the marketing tick logs and fails on', async () => {
     const stored = storedSecrets(createSecretCrypto(masterKey(1)), sesSecrets);
-    const credentials = createMarketingSesCredentialResolver(createTenantSecretResolver(stored, createSecretCrypto(masterKey(2))));
+    const credentials = createMarketingSesCredentialResolver(workspaceEmailTransport({ resolver: createTenantSecretResolver(stored, createSecretCrypto(masterKey(2))) }));
     const errors: string[] = [];
     const warnings: string[] = [];
     const failures = createMarketingTickFailures({
@@ -74,5 +75,39 @@ describe('marketing SES credentials', () => {
     expect(failures.tenantErrors()).toEqual([]);
     expect(warnings).toEqual([]);
     expect(errors).toEqual(['[marketing] tick failed tenant=tenant-1 step=campaign error=internal']);
+  });
+
+  it('resolves organization SES credentials for a covered unclaimed sender and fails closed when claimed', async () => {
+    const settings = tenantSesSettingsSchema.parse({
+      tenantId: 'tenant-1', fromName: 'Studio', fromAddress: 'news@studio.example.test', identity: 'studio.example.test',
+      webhookToken: 'studio-webhook-token-1234567', identityVerifiedAt: '2026-12-01T00:00:00.000Z', identityCheckedAt: null,
+      identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null,
+      snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: false, quotaRatePerSec: 0,
+      quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null,
+      footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
+    });
+    const secrets = {
+      'ses.accessKeyId': ok('AKIAORG'),
+      'ses.secretAccessKey': ok('org-secret'),
+      'ses.region': ok('eu-central-1'),
+    };
+    const openBundle: EmailTransportBundle = {
+      source: 'organization',
+      settings,
+      secrets,
+      claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['studio.example.test'],
+    };
+    const claimedBundle: EmailTransportBundle = { ...openBundle, claimedSenderIdentities: ['studio.example.test'] };
+    const unownedBundle: EmailTransportBundle = { ...openBundle, verifiedWorkspaceDomains: [] };
+
+    const openResolver = createMarketingSesCredentialResolver({ read: async () => openBundle, status: async () => emailTransportStatus(openBundle) });
+    expect(await openResolver.resolve('tenant-1')).toEqual(ok({ accessKeyId: 'AKIAORG', secretAccessKey: 'org-secret', region: 'eu-central-1' }));
+
+    const claimedResolver = createMarketingSesCredentialResolver({ read: async () => claimedBundle, status: async () => emailTransportStatus(claimedBundle) });
+    expect(await claimedResolver.resolve('tenant-1')).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
+
+    const unownedResolver = createMarketingSesCredentialResolver({ read: async () => unownedBundle, status: async () => emailTransportStatus(unownedBundle) });
+    expect(await unownedResolver.resolve('tenant-1')).toMatchObject({ ok: false, error: { code: 'ses_not_configured' } });
   });
 });

@@ -1,11 +1,12 @@
 import { and, eq, like, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { err, ok, orderListItemSchema, shipxRejected, type ShipxSender, type ShipxWorkspaceSettings, type TenantSecretKey } from '#core/domain/index.js';
+import { err, ok, orderListItemSchema, shipxRejected, type ShipxSender, type ShipxWorkspaceSettings } from '#core/domain/index.js';
 import { configureShipx, createInpostShipment, type CreateInpostShipmentDeps, type OrderFulfilmentRepository, type ShipxShipmentRepository } from '#core/server/index.js';
 import { createScriptedShipxClient, createShipxShipmentRepositoryFake, remoteShipment } from '#core/server/testing/shipx-fakes.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 import { createShipxHttpClient } from '../shipx/http.js';
-import { createProductRepository, createTenantSecretRepository } from './repositories.js';
+import { createEffectiveTenantConfigReader } from './organizations.js';
+import { createProductRepository } from './repositories.js';
 import { members, orders, products, tenantSecrets, tenants, user } from './schema.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -211,6 +212,24 @@ describe('ShipX shipment repository', () => {
     expect((await repository.listEvents('workspace', 'order-tracked')).filter((event) => event.actorUserId === 'viewer')).toEqual([]);
   });
 
+  it('refreshes a bought shipment after dispatch without changing its purchase state', async () => {
+    const repository = createShipxShipmentRepository(database.db);
+    await repository.acquire('workspace', { id: 'tracked-refresh-1', orderId: 'order-tracked-refresh', token: 'tracked-refresh', ...context, now, leaseExpiredBefore });
+    const boughtAt = '2026-11-08T10:01:00.000Z';
+    await repository.update('workspace', 'order-tracked-refresh', 'tracked-refresh', {
+      shipxShipmentId: '9101', status: 'confirmed', trackingNumber: '6002', boughtAt, updatedAt: boughtAt,
+    }, synced);
+    await repository.finishOperation('workspace', 'order-tracked-refresh', 'tracked-refresh', { ...finished, at: boughtAt, outcome: 'bought' });
+    const before = await readRow(repository, 'order-tracked-refresh');
+    const dispatchedAt = '2026-11-08T10:05:00.000Z';
+    expect(await repository.refreshTracked('workspace', 'order-tracked-refresh', leaseExpiredBefore, before, {
+      status: 'dispatched', trackingNumber: '6002', updatedAt: dispatchedAt,
+    }, 'poller')).toMatchObject({ status: 'dispatched', trackingNumber: '6002', boughtAt });
+    expect((await repository.listEvents('workspace', 'order-tracked-refresh')).at(-1)).toMatchObject({
+      type: 'status_refreshed', actorUserId: 'poller', details: { from: 'confirmed', to: 'dispatched', trackingNumber: '6002' }, createdAt: dispatchedAt,
+    });
+  });
+
   it('records a changed ShipX status as status_refreshed and writes nothing when the status is the same', async () => {
     const repository = createShipxShipmentRepository(database.db);
     const polled = '2026-11-08T10:00:10.000Z';
@@ -359,16 +378,26 @@ describe('InPost shipment use-case on the database', () => {
   const depsFor = (orderId: string, client: ReturnType<typeof createScriptedShipxClient>['client']): CreateInpostShipmentDeps => {
     const stored = order(orderId);
     const findById = async (tenantId: string, id: string) => (tenantId === 'workspace' && id === orderId ? stored : null);
-    const values: Partial<Record<TenantSecretKey, string>> = { 'shipx.production.organizationId': '1234', 'shipx.production.token': 'token' };
     const ids = { nextId: () => `${orderId}-${String(++sequence)}` };
     const clock = { nowIso: () => new Date().toISOString() };
+    const settings = createShipxSettingsRepository(database.db);
     return {
       orderDetails: { findById },
       products: createProductRepository(database.db),
       shipxShipments: createShipxShipmentRepository(database.db),
-      shipxSettings: createShipxSettingsRepository(database.db),
-      tenantSecrets: { findByKey: async () => null },
-      secrets: { resolve: async (_tenantId, key) => ok(values[key] ?? '') },
+      shipxConfig: {
+        readShipx: async (tenantId) => ({
+          source: 'workspace',
+          organizationStatus: null,
+          legacyEnvironment: null,
+          ...(await settings.findSettings(tenantId)),
+          secrets: {
+            'shipx.production.organizationId': { ciphertext: '1234', iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now },
+            'shipx.production.token': { ciphertext: 'token', iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now },
+          },
+        }),
+      },
+      secretCrypto: { decrypt: (input) => ok(input.ciphertext) },
       shipx: { real: client, fake: createScriptedShipxClient().client },
       ids,
       clock,
@@ -449,15 +478,26 @@ describe('InPost shipment use-case on the database', () => {
     });
     const shipmentRepository = createShipxShipmentRepositoryFake();
     const acquire = vi.spyOn(shipmentRepository.repository, 'acquire');
-    const values: Partial<Record<TenantSecretKey, string>> = {
-      'shipx.sandbox.organizationId': '5678', 'shipx.sandbox.token': 'fixture-sandbox',
-      'shipx.production.organizationId': '1234', 'shipx.production.token': 'fixture-production',
-    };
+    const settings = createShipxSettingsRepository(database.db);
+    const entry = (ciphertext: string) => ({ ciphertext, iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now });
     const deps = {
       ...depsFor(orderId, createShipxHttpClient({ fetchImpl })),
       orderDetails: { findById: async (requestedTenant: string, id: string) => requestedTenant === tenantId && id === orderId ? current : null },
       shipxShipments: shipmentRepository.repository,
-      secrets: { resolve: async (_tenantId: string, key: TenantSecretKey) => ok(values[key] ?? '') },
+      shipxConfig: {
+        readShipx: async (requestedTenant: string) => ({
+          source: 'workspace' as const,
+          organizationStatus: null,
+          legacyEnvironment: null,
+          ...(await settings.findSettings(requestedTenant)),
+          secrets: {
+            'shipx.sandbox.organizationId': entry('5678'),
+            'shipx.sandbox.token': entry('fixture-sandbox'),
+            'shipx.production.organizationId': entry('1234'),
+            'shipx.production.token': entry('fixture-production'),
+          },
+        }),
+      },
     };
     const ctx = { ...write, identity: { ...write.identity, tenantId } };
     const result = await createInpostShipment(ctx, { orderId, sendingMethod: override }, deps);
@@ -656,7 +696,7 @@ describe('ShipX slots on the database', () => {
   };
   const deps = () => ({
     shipxSettings: createShipxSettingsRepository(database.db),
-    tenantSecrets: createTenantSecretRepository(database.db),
+    shipxConfig: createEffectiveTenantConfigReader(database.db),
     secretCrypto: masterSecrets,
     ids: { nextId: () => `slot-secret-${String(++sequence)}` },
     clock: { nowIso: () => now },

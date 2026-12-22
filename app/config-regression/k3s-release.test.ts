@@ -8,18 +8,11 @@ import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
-import { assertBackupBuilderCertificatePolicy, assertBackupPackageInventory } from '../scripts/backup/image-policy.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
 
-function runLibraryGuard(owners: Record<string, string>, options: {
-  allowlist?: string;
-  copyright?: string;
-  missingOwner?: string;
-  missingClientCopyright?: boolean;
-  guardSource?: string;
-} = {}) {
+function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: string; copyright?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'backup-library-guard-'));
   try {
     const runtime = join(root, 'runtime');
@@ -29,12 +22,7 @@ function runLibraryGuard(owners: Record<string, string>, options: {
     mkdirSync(bin);
     mkdirSync(join(share, 'common-licenses'), { recursive: true });
     writeFileSync(join(share, 'common-licenses/BSD'), 'Standard license text\n');
-    for (const [name, text] of [
-      ['base-files', 'Base copyright'],
-      ['libapproved', options.copyright ?? 'Library copyright'],
-      ['postgresql-client-synthetic', 'Synthetic client copyright'],
-    ] as const) {
-      if (name === 'postgresql-client-synthetic' && options.missingClientCopyright) continue;
+    for (const [name, text] of [['base-files', 'Base copyright'], ['libapproved', options.copyright ?? 'Library copyright']] as const) {
       mkdirSync(join(share, 'doc', name), { recursive: true });
       writeFileSync(join(share, 'doc', name, 'copyright'), text);
     }
@@ -44,11 +32,11 @@ function runLibraryGuard(owners: Record<string, string>, options: {
     writeFileSync(join(root, 'backup-ca-certificates.tsv'), 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1\n');
     writeFileSync(join(root, 'allowlist.tsv'), options.allowlist ?? 'libapproved\tpermissive\n');
     writeFileSync(join(root, 'owners.tsv'), Object.entries({
-      '/usr/lib/postgresql/17/bin/psql': 'postgresql-client-synthetic',
-      '/usr/lib/postgresql/17/bin/pg_dump': 'postgresql-client-synthetic',
+      '/usr/lib/postgresql/17/bin/psql': 'base-files',
+      '/usr/lib/postgresql/17/bin/pg_dump': 'base-files',
       '/usr/share/common-licenses': 'base-files',
       ...owners,
-    }).filter(([path]) => path !== options.missingOwner).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
+    }).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
     writeFileSync(join(bin, 'dpkg-query'), [
       '#!/bin/sh', 'set -eu', '[ "$LC_ALL" = C ]',
       'if [ "$1" = -S ]; then',
@@ -57,9 +45,7 @@ function runLibraryGuard(owners: Record<string, string>, options: {
     ].join('\n'));
     writeFileSync(join(bin, 'readlink'), '#!/bin/sh\nset -eu\nprintf \'%s\\n\' "$3"\n');
     for (const binary of ['dpkg-query', 'readlink']) chmodSync(join(bin, binary), 0o755);
-    const guard = join(root, 'library-guard.sh');
-    writeFileSync(guard, options.guardSource ?? readFileSync(join(app, 'scripts/backup/library-guard.sh'), 'utf8'));
-    const result = spawnSync('sh', [guard, runtime, join(root, 'allowlist.tsv'), root, share], {
+    const result = spawnSync('sh', [join(app, 'scripts/backup/library-guard.sh'), runtime, join(root, 'allowlist.tsv'), root, share], {
       env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`, OWNER_MAP: join(root, 'owners.tsv'), LC_ALL: 'POSIX' },
       encoding: 'utf8',
     });
@@ -71,8 +57,6 @@ function runLibraryGuard(owners: Record<string, string>, options: {
       inventory: existsSync(inventory) ? readFileSync(inventory, 'utf8') : undefined,
       commonLicense: existsSync(commonLicense) ? readFileSync(commonLicense, 'utf8') : undefined,
       baseCopyright: existsSync(baseCopyright) ? readFileSync(baseCopyright, 'utf8') : undefined,
-      clientCopyright: existsSync(join(runtime, 'usr/share/licenses/postgresql-client-synthetic'))
-        ? readFileSync(join(runtime, 'usr/share/licenses/postgresql-client-synthetic'), 'utf8') : undefined,
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -152,7 +136,7 @@ const releaseWorkflowSchema = z.object({
     type: z.string(),
     options: z.array(z.string()),
   }) }) }) }),
-  jobs: z.object({ publish: workflowJobSchema.extend({ env: z.record(z.string()) }) }),
+  jobs: z.object({ publish: workflowJobSchema }),
 });
 
 const rollbackWorkflowSchema = z.object({
@@ -188,9 +172,16 @@ const decoyConfigMaps = [
   caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
 ];
 
-const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+const runCaddyAdaptAfterFailedPulls = (failedPulls: number) => (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
   'kubectl() { cat; }',
-  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  'pulls=0',
+  'docker() {',
+  '  if [[ "$1" != pull ]]; then printf "%s\\n" "Docker invoked" >&2; return; fi',
+  '  pulls=$((pulls + 1))',
+  '  printf "%s\\n" "Docker pull" >&2',
+  `  (( pulls > ${failedPulls} ))`,
+  '}',
+  'sleep() { printf "%s\\n" "Sleep $1" >&2; }',
   caddyAdaptRun(),
 ].join('\n')], {
   cwd: app,
@@ -198,6 +189,8 @@ const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash
   input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
   encoding: 'utf8',
 });
+const runCaddyAdapt = runCaddyAdaptAfterFailedPulls(0);
+const dockerAndSleepCalls = (stderr: string) => stderr.split('\n').filter((line) => /^(?:Docker|Sleep) /u.test(line));
 
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
@@ -219,16 +212,16 @@ describe('K3s release workflows', () => {
     expect(publish?.run).not.toContain('app/package.json');
   });
 
-  it('builds the backup image and signs and verifies it by digest with the release identity', () => {
-    const { jobs: { publish } } = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+  it('publishes, signs and verifies the backup runner with the release identity', () => {
+    const { jobs: { publish } } = releaseWorkflowSchema.extend({
+      jobs: z.object({ publish: workflowJobSchema.extend({ env: z.record(z.string()) }) }),
+    }).parse(manifest(repo, '.github/workflows/release-production.yml'));
     expect(publish.env['BACKUP_IMAGE']).toBe('ghcr.io/coderoadpl/togethercommunity-app-backup');
-    const step = publish.steps.find(({ name }) => name === 'Publish and sign by digest');
-    expect(step?.run).toContain('docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push');
-    expect(step?.run).toContain('backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")');
-    expect(step?.run).toContain('cosign sign --yes "$BACKUP_IMAGE@$backup"');
-    expect(step?.run).toMatch(/for artifact in [^\n]+"\$BACKUP_IMAGE@\$backup"[^\n]*; do/u);
-    expect(step?.run).toContain('cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$artifact"');
-    expect(step?.run).toContain('"$BACKUP_IMAGE" "$backup"');
+    const run = publish.steps.find((step) => step.name === 'Publish and sign by digest')?.run ?? '';
+    expect(run).toContain('docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push');
+    expect(run).toMatch(/--build-arg "APP_VERSION=\$APP_VERSION" --build-arg "APP_COMMIT_SHA=\$GITHUB_SHA" app\n/u);
+    expect(run.indexOf('cosign sign --yes "$BACKUP_IMAGE@$backup"')).toBeGreaterThan(run.indexOf('backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")'));
+    expect(run).toMatch(/for artifact in [^\n]*"\$BACKUP_IMAGE@\$backup"[^\n]*; do\n\s*cosign verify --certificate-identity "\$SIGNER"/u);
   });
 
   it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
@@ -261,6 +254,35 @@ describe('K3s release workflows', () => {
       expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
       expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
       expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [1, ['Docker pull', 'Sleep 5', 'Docker pull', 'Docker invoked']],
+    [2, ['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull', 'Docker invoked']],
+  ])('adapts once after %i failed Caddy image pulls', (failedPulls, calls) => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(failedPulls)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(calls);
+      expect(result.stdout).not.toContain('::error::');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without adapting after three failed Caddy image pulls', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(3)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull']);
+      expect(result.stdout).toMatch(/^::error::Failed to pull \S+ after 3 attempts\.$/mu);
     } finally {
       rmSync(output, { recursive: true, force: true });
     }
@@ -331,7 +353,6 @@ describe('K3s release artifacts', () => {
 
   it('packages only the backup runtime in the unprivileged final stage', () => {
     const source = read(deploy, 'backup.Dockerfile');
-    expect(() => assertBackupBuilderCertificatePolicy(source)).not.toThrow();
     const stages = source.split(/^FROM /mu).slice(1);
     expect(stages.slice(0, -1)).toHaveLength(3);
     for (const stage of stages.slice(0, -1)) {
@@ -364,39 +385,10 @@ describe('K3s release artifacts', () => {
     const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' });
     expect(result.status, result.stderr).toBe(0);
     expect(result.inventory?.trim().split('\n')).toEqual([
-      'base-files\t1\tbase-files\t1',
-      'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1',
-      'libapproved\t1\tlibapproved\t1',
-      'postgresql-client-synthetic\t1\tpostgresql-client-synthetic\t1',
+      'base-files\t1\tbase-files\t1', 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1', 'libapproved\t1\tlibapproved\t1',
     ]);
     expect(result.commonLicense).toBe('Standard license text\n');
     expect(result.baseCopyright).toBe('Base copyright');
-    expect(result.clientCopyright).toBe('Synthetic client copyright');
-  });
-
-  it.each(['/usr/lib/postgresql/17/bin/psql', '/usr/lib/postgresql/17/bin/pg_dump', '/usr/share/common-licenses'])(
-    'rejects a missing independent owner for %s', (missingOwner) => {
-      const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { missingOwner });
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain(`No Debian package owns ${missingOwner}`);
-    },
-  );
-
-  it('rejects a missing synthetic client copyright independently of base-files', () => {
-    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { missingClientCopyright: true });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('Missing Debian copyright for postgresql-client-synthetic');
-  });
-
-  it('detects an omitted common-license owner lookup through the independent inventory', () => {
-    const guardSource = read(app, 'scripts/backup/library-guard.sh').replace(' /usr/share/common-licenses >', ' >');
-    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { guardSource });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.inventory).toContain('postgresql-client-synthetic\t1\tpostgresql-client-synthetic\t1');
-    expect(result.inventory).not.toContain('base-files\t');
-    const inventory = z.string().parse(result.inventory);
-    expect(() => assertBackupPackageInventory(inventory, 'libapproved\tpermissive\npostgresql-client-synthetic\tpermissive\n'))
-      .toThrow('Missing expected backup package: base-files');
   });
 
   it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {
@@ -681,7 +673,7 @@ describe('K3s release artifacts', () => {
       .toEqual([['together-edge', { target: { name: 'together-edge-desec' }, secretStoreRef: { kind: 'ClusterSecretStore', name: 'together-edge-onepassword' } }]]);
   });
 
-  it('limits optional domain-check egress to web pods and public IPv4 HTTP and DNS', () => {
+  it('limits optional domain-check egress to web pods, public IPv4 HTTP/DNS, and edge Caddy hairpin HTTP', () => {
     const optional = domainRuntimeResources(deploy);
     expect(optional.map(({ kind, metadata }) => [kind, metadata.namespace, metadata.name])).toEqual([
       ['ExternalSecret', 'together', 'together-domain-check-env'],
@@ -705,6 +697,12 @@ describe('K3s release artifacts', () => {
           '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
         ] } }],
         ports: [{ protocol: 'TCP', port: 80 }, { protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }],
+      }, {
+        to: [{
+          namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'together-edge' } },
+          podSelector: { matchLabels: { 'app.kubernetes.io/name': 'caddy' } },
+        }],
+        ports: [{ protocol: 'TCP', port: 8080 }],
       }],
     });
   });

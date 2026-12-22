@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   SUBSCRIPTION_GRACE_DAYS,
   allocateOrderLineGross,
+  allocatePaidOrderLineGross,
   billingDataSchema,
   effectiveInvoiceBilling,
   needsInvoiceBillingDetails,
@@ -36,6 +37,48 @@ describe('allocateOrderLineGross', () => {
   it('returns zeros for a zero total', () => {
     expect(allocateOrderLineGross([{ grossCents: 0 }, { grossCents: 0 }], 100)).toEqual([0, 0]);
     expect(allocateOrderLineGross([], 100)).toEqual([]);
+  });
+});
+
+describe('paid order line discounts', () => {
+  const mixed = [
+    { productType: 'physical' as const, quantity: 3, grossCents: 7500, discountCents: 3000 },
+    { productType: 'course' as const, grossCents: 3500 },
+  ];
+
+  it('keeps an ineligible product at full price beside three discounted units and delivery', () => {
+    expect(allocatePaidOrderLineGross([...mixed, { productType: 'shipping', grossCents: 1499 }], 9499)).toEqual([4500, 3500, 1499]);
+  });
+
+  it('caps the recorded discount at the unit price without spreading it to the other product', () => {
+    expect(allocatePaidOrderLineGross([
+      { productType: 'physical', grossCents: 500, discountCents: 500 },
+      { productType: 'course', grossCents: 10000, discountCents: 1000 },
+    ], 9000)).toEqual([0, 9000]);
+  });
+
+  it('keeps the original proportional amounts when no line discount was recorded', () => {
+    const lines = mixed.map(({ productType, grossCents }) => ({ productType, grossCents }));
+    expect(allocatePaidOrderLineGross(lines, 8000)).toEqual([5455, 2545]);
+    expect(allocatePaidOrderLineGross(lines, 8000)).toEqual(allocateOrderLineGross(lines, 8000));
+  });
+
+  it('rescales discounted weights to a different paid amount with exact cumulative rounding', () => {
+    const amounts = allocatePaidOrderLineGross(mixed, 3999);
+    expect(amounts).toEqual([2249, 1750]);
+    expect(amounts.reduce((sum, amount) => sum + amount, 0)).toBe(3999);
+  });
+
+  it('never gives a negative allocation weight to an over-discounted line', () => {
+    expect(allocatePaidOrderLineGross([{ productType: 'physical', grossCents: 500, discountCents: 1000 }, { productType: 'course', grossCents: 3500 }], 3500)).toEqual([0, 3500]);
+  });
+
+  it('preserves a non-negative integer discount through order line parsing', () => {
+    const line = { productId: 'p1', name: 'Poster', productType: 'physical', grossCents: 7500, netCents: 6944, vatCents: 556, vatRate: 8, vatExemptionBasis: null, issuedCount: 0, quantity: 3 };
+    expect(orderLineSchema.parse({ ...line, discountCents: 3000 }).discountCents).toBe(3000);
+    expect(orderLineSchema.parse({ ...line, discountCents: 0 }).discountCents).toBe(0);
+    expect(orderLineSchema.parse(line)).not.toHaveProperty('discountCents');
+    for (const discountCents of [-1, 0.5]) expect(orderLineSchema.safeParse({ ...line, discountCents }).success).toBe(false);
   });
 });
 

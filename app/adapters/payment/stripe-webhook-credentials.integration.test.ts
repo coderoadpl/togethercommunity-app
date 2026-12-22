@@ -13,6 +13,8 @@ import { organizationSecrets, organizations, tenantConfigSources, tenantSecrets,
 import { createTestDatabase } from '../db/test-database-name.js';
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from './stripe.js';
 
+import { verifyAndEnrichStripeFixture } from './stripe-testing.js';
+
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const at = '2026-11-25T10:00:00.000Z';
 const webhookSecret = 'whsec_studio_live';
@@ -72,7 +74,7 @@ describe('invoice lookup while verifying an event delivered to a workspace endpo
     }),
   });
 
-  const verify = (provider: ReturnType<typeof createStripePaymentProvider>, tenantId: string) => provider.verifyWebhookEvent({
+  const verify = (provider: ReturnType<typeof createStripePaymentProvider>, tenantId: string) => verifyAndEnrichStripeFixture(provider, {
     tenantId, mode: 'live', payloadRaw: renewalInvoice, webhookSecret,
     signatureHeader: signer.webhooks.generateTestHeaderString({ payload: renewalInvoice, secret: webhookSecret }),
   });

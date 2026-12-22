@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { marketingSnsJsonValue } from '#core/domain/marketing-sns-inbox.js';
@@ -5,14 +6,17 @@ import type { MarketingDeliveryTransaction } from '#core/server/marketing-delive
 import { createContentHash } from '../crypto/content-hash.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
+import { createSmokeTenantSilencedCredentials, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
+import { createMarketingSesCredentialResolver } from '../email/marketing-credentials.js';
+import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import { ok } from '#core/domain/index.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 
 import { backfillAllChunks, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
+import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions, tenantSecrets } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
@@ -26,6 +30,24 @@ const receipt = (id: string, type = 'Delivery', recipient?: string) => {
 const worker = { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxEvents: 10 };
 
 describe('durable SNS inbox', () => {
+  it('confirms subscriptions using the transaction bundle without reading the outer connection', async () => {
+    fixture = await createDeliveryFixture();
+    const crypto = createSecretCrypto(Buffer.alloc(32, 1).toString('base64'));
+    await fixture.db.insert(tenantSecrets).values(([
+      ['ses.accessKeyId', 'example-key'], ['ses.secretAccessKey', 'example-secret'], ['ses.region', 'eu-central-1'],
+    ] as const).map(([key, value]) => ({ id: key, tenantId: 'delivery-a', key, ...crypto.encrypt(value), maskedPreview: 'masked', updatedAt: DELIVERY_NOW })));
+    const outerRead = vi.fn(async (): Promise<never> => { throw new Error('Outer transport reader must not be used'); });
+    const credentials = createSmokeTenantSilencedCredentials(createMarketingSesCredentialResolver({ read: outerRead, status: async (): Promise<never> => { throw new Error('Status must not be used'); } }));
+    const confirmSubscription = vi.fn(async () => ok(undefined));
+    const input = receipt('subscription-one');
+    await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { ...input.envelope, type: 'SubscriptionConfirmation', subscribeUrl: 'https://sns.eu-central-1.amazonaws.com/confirm' } }, fixture.deps);
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), worker, { ...fixture.deps, credentials, emailTransport: { ...fixture.deps.emailTransport, read: outerRead }, sns: { ...fixture.deps.sns, confirmSubscription } }))
+      .toEqual(ok({ processed: 1, retried: 0 }));
+    expect(outerRead).not.toHaveBeenCalled();
+    expect(confirmSubscription).toHaveBeenCalledExactlyOnceWith({ subscribeUrl: 'https://sns.eu-central-1.amazonaws.com/confirm', region: 'eu-central-1' });
+    expect(await fixture.deps.sesSettings.findByTenant('delivery-a')).toMatchObject({ snsSubscriptionConfirmedAt: DELIVERY_NOW });
+  });
+
   it('retains canonical verified content, deduplicates receipt IDs, and rejects conflicting content or tenants', async () => {
     fixture = await createDeliveryFixture();
     const input = receipt('sns-1');
@@ -45,7 +67,7 @@ describe('durable SNS inbox', () => {
     for (const to of ['signed@example.test', 'unrelated@example.test']) {
       await fixture.consent(to);
       await sendMarketingMessages(deliveryCtx(), [{ to, memberId: null, campaignId: null, source: 'api',
-        consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], fixture.deps);
+        consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
     }
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'sender', deadlineAt: worker.deadlineAt, maxSends: 10 }, fixture.deps);
     const sends = await fixture.db.select().from(campaignSends);
@@ -284,7 +306,7 @@ describe('durable SNS inbox', () => {
     await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), input, fixture.deps);
     expect((await processMarketingSnsInbox(deliveryWebhookCtx(), worker, fixture.deps))).toEqual({ ok: true, value: { processed: 0, retried: 1 } });
     await fixture.consent('member@example.test');
-    await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], fixture.deps);
+    await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'sender', deadlineAt: worker.deadlineAt, maxSends: 10 }, fixture.deps);
     const stored = (await fixture.deps.snsInbox.list('delivery-a'))[0];
     if (stored === undefined) throw new Error('Missing receipt');
@@ -354,7 +376,7 @@ describe('durable SNS inbox', () => {
   it('rolls back partial feedback application and reports a retryable worker failure', async () => {
     fixture = await createDeliveryFixture();
     await fixture.consent('member@example.test');
-    await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], fixture.deps);
+    await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps));
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'sender', deadlineAt: worker.deadlineAt, maxSends: 10 }, fixture.deps);
     await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), receipt('complaint', 'Complaint', 'member@example.test'), fixture.deps);
     const delivery = fixture.deps.delivery;

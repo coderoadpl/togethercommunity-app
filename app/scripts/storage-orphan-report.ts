@@ -4,9 +4,9 @@ import { parseArgs } from 'node:util';
 import { z } from 'zod';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
-import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createDb } from '#adapters/db/client.js';
-import { createTenantRepository, createTenantSecretRepository } from '#adapters/db/repositories.js';
+import { effectiveSecretResolverOver } from '#adapters/db/effective-secret-resolver.js';
+import { createTenantRepository } from '#adapters/db/repositories.js';
 import { createStorageReferenceRepository } from '#adapters/db/storage-references.js';
 import { createS3StorageProvider } from '#adapters/storage/s3.js';
 import { storageOrphanReportInputSchema } from '#core/domain/index.js';
@@ -56,9 +56,7 @@ const run = async (): Promise<void> => {
   const tenants = createTenantRepository(db);
   const tenant = await tenants.findById(args.input.tenantId) ?? await tenants.findBySlug(args.input.tenantId);
   if (tenant === null) throw new Error('Tenant not found');
-  const secretResolver = createTenantSecretResolver(
-    createTenantSecretRepository(db), createSecretCrypto(env.data.SECRETS_MASTER_KEY),
-  );
+  const secretResolver = effectiveSecretResolverOver(createSecretCrypto(env.data.SECRETS_MASTER_KEY))(db);
   const storage = createStorageReportProvider(secretResolver, process.env);
   const result = await reportStorageOrphans({ ...args.input, tenantId: tenant.id }, {
     references: createStorageReferenceRepository(db),

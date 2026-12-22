@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
+  appError,
   err,
   integrationUnavailable,
-  integrationNotConfigured,
   ok,
   renderFa3Invoice,
   validation,
@@ -18,6 +18,7 @@ import type { InvoiceDeps } from './invoices.js';
 import {
   autoIssueOnPayment,
   correctInvoiceBilling,
+  downloadInvoice,
   downloadInvoiceUpo,
   downloadMemberInvoice,
   previewKsefInvoice,
@@ -28,6 +29,7 @@ import {
   testKsefConnection,
 } from './invoices.js';
 import { dispatchAutoInvoiceJobs } from './dispatch-auto-invoice-jobs.js';
+import { workspaceInvoicingConfigReader } from '../testing/payment-source-fake.js';
 
 const now = '2026-07-27T10:00:00.000Z';
 const billing = {
@@ -210,7 +212,15 @@ const harness = (options: {
         id: key,
         tenantId: 'tenant-1',
         key,
-        ciphertext: key.endsWith('invoiceApiKey') ? 'key' : 'owner@example.com',
+        ciphertext: key === 'ifirma.invoiceApiKey'
+          ? 'key'
+          : key === 'ifirma.username'
+            ? 'owner@example.com'
+            : key === 'ksef.token' || key === 'ksef.test.token'
+              ? 'ksef-token'
+              : key === 'ksef.contextNip' || key === 'ksef.test.contextNip'
+                ? '5555555555'
+                : 'owner@example.com',
         iv: 'iv',
         authTag: 'tag',
         maskedPreview: '••••',
@@ -223,6 +233,12 @@ const harness = (options: {
     secretCrypto: {
       encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }),
       decrypt: (secret) => ok(secret.ciphertext),
+    },
+    configSources: {
+      readInvoicing: (tenantId) => workspaceInvoicingConfigReader({
+        tenants: { findSettings: (id) => deps.tenants.findSettings(id) },
+        tenantSecrets: { findByKey: (id, key) => deps.tenantSecrets.findByKey(id, key) },
+      }).readInvoicing(tenantId),
     },
     ids: { nextId: () => `id-${++ids}` },
     clock: { nowIso: () => options.nowIso ?? now },
@@ -326,6 +342,15 @@ const ctx = {
 };
 
 describe('previewKsefInvoice', () => {
+  it('refuses a non-PLN order ledger before freezing or issuing a KSeF invoice', async () => {
+    const h = harness({ provider: 'ksef' });
+    h.deps.orderDetails.findById = async () => ({ ...order(), currency: 'EUR' });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(err(validation('KSeF invoices require an order ledger amount in PLN')));
+    expect(h.invoices).toEqual([]);
+    expect(h.events).toEqual([]);
+    expect(h.frozenXml()).toBeNull();
+  });
+
   it('preserves the first 20 nonempty XSD diagnostics and limits each to 300 characters', async () => {
     const { deps } = harness({ provider: 'ksef' });
     if (deps.ksef === undefined) throw new Error('Expected KSeF test dependencies');
@@ -474,6 +499,22 @@ describe('correctInvoiceBilling', () => {
 });
 
 describe('requestInvoice', () => {
+  it.each(['ifirma', 'ksef'] as const)('uses the recorded per-unit line discount in mixed-rate %s positions', async (provider) => {
+    const h = harness({ provider });
+    h.deps.orderDetails.findById = async () => ({ ...order(), amountCents: 8000, discountCents: 3000, lines: [
+      { productId: 'p1', name: 'Eligible item', productType: 'physical', quantity: 3, grossCents: 7500, discountCents: 3000, netCents: 6944, vatCents: 556, vatRate: 8, vatExemptionBasis: null, issuedCount: 0 },
+      { productId: 'p2', name: 'Other item', productType: 'course', grossCents: 3500, netCents: 2846, vatCents: 654, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
+    ] });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    const expected = [
+      { name: 'Eligible item', quantity: 3, grossCents: 4500, netCents: 4167, vatCents: 333, vat: { kind: 'rate', percent: 8 } },
+      { name: 'Other item', grossCents: 3500, netCents: 2846, vatCents: 654, vat: { kind: 'rate', percent: 23 } },
+    ];
+    expect(h.events.find((event) => event.type === (provider === 'ksef' ? 'frozen' : 'requested'))?.meta.positions).toEqual(expected);
+    if (provider === 'ksef') expect(h.frozenXml()).toContain('<P_15>80.00</P_15>');
+    else expect(h.issuedPositions()).toEqual(expected);
+  });
+
   it.each(['ifirma', 'ksef'] as const)('freezes mixed-rate discounted positions for %s', async (provider) => {
     const h = harness({ provider });
     h.deps.orderDetails.findById = async () => ({ ...order(), amountCents: 20519, discountCents: 2281, lines: [
@@ -1105,6 +1146,66 @@ describe('dispatchAutoInvoiceJobs', () => {
       error: 'database unavailable',
     }]);
   });
+
+  it.each(['ifirma', 'ksef'] as const)('reschedules a %s auto-invoice job on configuration_changed without marking it complete', async (provider) => {
+    const h = harness({ auto: true, scope: 'all', provider });
+    if (provider === 'ifirma') {
+      const baseLock = h.deps.invoices.withInvoiceOrderLock;
+      if (baseLock === undefined) throw new Error('Expected invoice order lock');
+      h.deps.invoices.withInvoiceOrderLock = (tenantId, orderId, work) =>
+        baseLock(tenantId, orderId, (locked) => work({
+          ...locked,
+          lockInvoicingSource: async () => 'configuration_changed',
+        }));
+    } else {
+      if (h.deps.ksef === undefined) throw new Error('Expected KSeF dependencies');
+      h.deps.ksef.numbers.allocate = async () =>
+        err(appError('conflict', 'The invoicing configuration changed; retry the operation', { reason: 'configuration_changed' }));
+    }
+    let claimed = false;
+    const completed: string[] = [];
+    const rescheduled: Array<{ nextAttemptAt: string; error: string }> = [];
+    const result = await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        enqueue: async () => true,
+        claimDue: async () => {
+          if (claimed) return null;
+          claimed = true;
+          return {
+            id: 'job-1',
+            tenantId: 'tenant-1',
+            webhookEventId: 'event-1',
+            orderId: 'order-1',
+            status: 'running',
+            attempts: 1,
+            nextAttemptAt: now,
+            lockedAt: now,
+            lastError: null,
+            createdAt: now,
+          };
+        },
+        reschedule: async (_tenantId, _jobId, input) => {
+          rescheduled.push(input);
+        },
+        complete: async (_tenantId, jobId) => {
+          completed.push(jobId);
+        },
+      },
+    });
+
+    expect(result).toEqual(ok({ processed: true, processedCount: 1, orderId: 'order-1' }));
+    expect(completed).toEqual([]);
+    expect(h.invoices).toEqual([]);
+    expect(h.calls()).toBe(0);
+    expect(rescheduled).toEqual([{
+      nextAttemptAt: '2026-07-27T10:01:00.000Z',
+      error: provider === 'ifirma'
+        ? 'Invoicing configuration changed during issuance'
+        : 'The invoicing configuration changed; retry the operation',
+    }]);
+    await expect(autoIssueOnPayment('tenant-1', order(), h.deps)).resolves.toBeUndefined();
+  });
 });
 
 describe('testIfirmaConnection', () => {
@@ -1290,9 +1391,8 @@ describe('controlled KSeF submission', () => {
     const h = harness({ provider: 'ksef' });
     if (h.deps.ksef === undefined) throw new Error('KSeF test dependencies missing');
     h.deps.orderDetails.findById = async () => ({ ...order(), mode: 'test' });
-    h.deps.ksef.credentials.resolve = async (_tenantId, mode) => mode === 'test'
-      ? err(integrationNotConfigured('Test credentials are missing'))
-      : ok({ tenantId: 'tenant-1', credentialSlot: mode ?? 'live', token: 'live-token', contextNip: '5555555555' });
+    const findByKey = h.deps.tenantSecrets.findByKey;
+    h.deps.tenantSecrets.findByKey = async (tenantId, key) => key.startsWith('ksef.test.') ? null : findByKey(tenantId, key);
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
     expect(h.invoices).toEqual([]);
     expect(h.allocationCount()).toBe(0);
@@ -1352,5 +1452,206 @@ describe('controlled KSeF submission', () => {
       return ok({ diagnostic: 'Configured' });
     };
     expect(await testKsefConnection(ctx, h.deps, 'test')).toMatchObject({ ok: true });
+  });
+
+  it('fails closed on suspended organization invoicing for both KSeF and iFirma without workspace fallback', async () => {
+    const envelope = (ciphertext: string) => ({ ciphertext, iv: 'iv', authTag: 'tag' });
+    for (const provider of ['ksef', 'ifirma'] as const) {
+      const h = harness({ provider, auto: true });
+      let readCount = 0;
+      h.deps.configSources = {
+        readInvoicing: async () => {
+          readCount += 1;
+          return {
+            source: 'organization',
+            organizationStatus: 'suspended',
+            workspaceSettings: {
+              autoIssueInvoices: true,
+              autoIssueInvoiceScope: 'all',
+              invoiceVatMode: 'rate',
+              invoiceVatRatePercent: 23,
+              invoiceExemptionBasisKind: null,
+              invoiceExemptionBasis: null,
+              invoicingProvider: provider,
+              ksefSubmissionMode: 'automatic',
+              invoiceSellerName: 'Workspace Seller',
+              invoiceSellerAddress: 'Workspace Street 1, 00-001 Warsaw',
+            },
+            organizationSettings: null,
+            secrets: {
+              'ksef.token': envelope('ws-token'),
+              'ksef.contextNip': envelope('5555555555'),
+              'ifirma.invoiceApiKey': envelope('ws-key'),
+              'ifirma.username': envelope('ws-user'),
+            },
+          };
+        },
+      };
+      expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(h.invoices).toEqual([]);
+      expect(h.allocationCount()).toBe(0);
+      expect(h.calls()).toBe(0);
+      expect(readCount).toBe(1);
+
+      if (provider === 'ksef') {
+        expect(await previewKsefInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await sendInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        let pdfRenderCalls = 0;
+        const ksefInv: Invoice = {
+          id: 'ksef-inv-1', tenantId: 'tenant-1', orderId: 'order-1', status: 'issued', provider: 'ksef',
+          providerInvoiceId: 'ref-1', invoiceNumber: 'FV/ACME/2026/000001', pdfUrl: null, error: null, issuedAt: now, createdAt: now,
+          ksef: {
+            environment: 'test', credentialMode: 'live', schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
+            contextNip: '5555555555', sellerName: 'Org Seller', sellerAddress: 'Org Street 1',
+            p2: 'FV/ACME/2026/000001', invoiceType: 'VAT', issueDate: '2026-07-27',
+            xmlArtifactKey: 'invoice/ksef-inv-1/fa3.xml', xmlByteSize: 10, xmlSha256: 'a'.repeat(64),
+            state: 'succeeded', authConfigVersion: 1, sessionReference: 's-1', invoiceReference: 'ref-1',
+            ksefNumber: '5555555555-20260727-ABC-01', lastStatusCode: 200, lastStatusDescription: 'OK',
+            lastStatusDetails: [], lastStatusExtensions: {}, lastPolledAt: now, acquisitionAt: now,
+            invoicingAt: now, permanentStorageAt: now, upoArtifactKey: null, upoSha256: null,
+            upoRetrievedAt: null, originalSessionReference: null, originalKsefNumber: null,
+            lastTransportError: null, retryAt: null, attempt: 1, correlationChecks: 0, version: 1,
+          },
+        };
+        h.invoices.push(ksefInv);
+        h.deps.invoices.findByIdForMember = async (_tenantId, memberId, id) =>
+          memberId === 'member-1' && id === ksefInv.id ? ksefInv : null;
+        if (h.deps.ksef === undefined) throw new Error('Expected KSeF dependencies');
+        h.deps.ksef.artifacts.findByKey = async () => ({
+          key: 'invoice/ksef-inv-1/fa3.xml', tenantId: 'tenant-1', invoiceId: ksefInv.id, kind: 'fa3',
+          content: '<Faktura/>', sha256: 'a'.repeat(64), byteSize: 10, createdAt: now,
+        });
+        h.deps.ksef.pdf = {
+          render: () => {
+            pdfRenderCalls += 1;
+            return new TextEncoder().encode('%PDF-1.4');
+          },
+        };
+        const memberCtx = { identity: { ...ctx.identity, staffRole: null, memberId: 'member-1' } };
+        expect(await downloadInvoice(ctx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await downloadMemberInvoice(memberCtx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await refreshInvoiceStatus(ctx, ksefInv.id, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(pdfRenderCalls).toBe(0);
+      } else {
+        expect(await testIfirmaConnection(ctx, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        h.invoices.push({
+          id: 'inv-1', tenantId: 'tenant-1', orderId: 'order-1', status: 'issued', provider: 'ifirma',
+          providerInvoiceId: 'ifirma-1', invoiceNumber: 'IF/1', pdfUrl: null, error: null, issuedAt: now, createdAt: now,
+        });
+        expect(await downloadInvoice(ctx, 'inv-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+        expect(await refreshInvoiceStatus(ctx, 'inv-1', h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      }
+
+      await autoIssueOnPayment('tenant-1', order(), h.deps);
+      expect(h.events.at(-1)).toMatchObject({ type: 'skipped', meta: { reason: 'organization_suspended' } });
+    }
+  });
+
+  it('reads invoicing settings and credentials from one atomic snapshot per issuance', async () => {
+    const envelope = (ciphertext: string) => ({ ciphertext, iv: 'iv', authTag: 'tag' });
+    const ksefHarness = harness({ provider: 'ksef' });
+    let ksefReads = 0;
+    ksefHarness.deps.configSources = {
+      readInvoicing: async () => {
+        ksefReads += 1;
+        return {
+          source: 'organization',
+          organizationStatus: 'active',
+          workspaceSettings: {
+            autoIssueInvoices: false,
+            autoIssueInvoiceScope: 'b2b_only',
+            invoiceVatMode: 'rate',
+            invoiceVatRatePercent: 23,
+            invoiceExemptionBasisKind: null,
+            invoiceExemptionBasis: null,
+            invoicingProvider: 'ifirma',
+            ksefSubmissionMode: 'manual',
+            invoiceSellerName: 'Workspace Seller',
+            invoiceSellerAddress: 'Workspace Street 1',
+          },
+          organizationSettings: {
+            legalName: 'Org Seller',
+            legalAddress: 'Org Street 2, 00-002 Warsaw',
+            invoicingProvider: 'ksef',
+            ksefSubmissionMode: 'automatic',
+          },
+          secrets: {
+            'ksef.token': envelope('org-token'),
+            'ksef.contextNip': envelope('5260250274'),
+          },
+        };
+      },
+    };
+    const ksefIssued = await requestInvoice(ctx, 'order-1', ksefHarness.deps);
+    expect(ksefIssued).toMatchObject({
+      ok: true,
+      value: { ksef: { contextNip: '5260250274', sellerName: 'Org Seller' } },
+    });
+    expect(ksefReads).toBe(1);
+
+    const ifirmaHarness = harness({ provider: 'ifirma' });
+    let ifirmaReads = 0;
+    ifirmaHarness.deps.configSources = {
+      readInvoicing: async () => {
+        ifirmaReads += 1;
+        return {
+          source: 'organization',
+          organizationStatus: 'active',
+          workspaceSettings: {
+            autoIssueInvoices: false,
+            autoIssueInvoiceScope: 'b2b_only',
+            invoiceVatMode: 'rate',
+            invoiceVatRatePercent: 23,
+            invoiceExemptionBasisKind: null,
+            invoiceExemptionBasis: null,
+            invoicingProvider: 'ksef',
+            ksefSubmissionMode: 'automatic',
+            invoiceSellerName: 'Workspace Seller',
+            invoiceSellerAddress: 'Workspace Street 1',
+          },
+          organizationSettings: {
+            legalName: null,
+            legalAddress: null,
+            invoicingProvider: 'ifirma',
+            ksefSubmissionMode: 'automatic',
+          },
+          secrets: {
+            'ifirma.invoiceApiKey': envelope('org-key'),
+            'ifirma.username': envelope('org-user'),
+          },
+        };
+      },
+    };
+    expect(await requestInvoice(ctx, 'order-1', ifirmaHarness.deps)).toMatchObject({ ok: true, value: { provider: 'ifirma' } });
+    expect(ifirmaReads).toBe(1);
+  });
+
+  it('aborts iFirma claim when lockInvoicingSource reports a concurrent source change or suspension', async () => {
+    for (const outcome of ['configuration_changed', 'organization_suspended'] as const) {
+      const h = harness({ provider: 'ifirma' });
+      const baseLock = h.deps.invoices.withInvoiceOrderLock;
+      if (baseLock === undefined) throw new Error('Expected invoice order lock');
+      let seenExpected: string | null = null;
+      h.deps.invoices.withInvoiceOrderLock = (tenantId, orderId, work) =>
+        baseLock(tenantId, orderId, (locked) => work({
+          ...locked,
+          lockInvoicingSource: async (_scopedTenantId, expectedSource) => {
+            seenExpected = expectedSource;
+            return outcome;
+          },
+        }));
+      const result = await requestInvoice(ctx, 'order-1', h.deps);
+      expect(seenExpected).toBe('workspace');
+      if (outcome === 'configuration_changed') {
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: 'conflict', details: { reason: 'configuration_changed' } },
+        });
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      }
+      expect(h.invoices).toEqual([]);
+      expect(h.calls()).toBe(0);
+    }
   });
 });

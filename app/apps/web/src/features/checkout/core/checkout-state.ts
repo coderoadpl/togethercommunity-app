@@ -19,6 +19,7 @@ export interface CheckoutState {
   couponVisible: boolean;
   couponCode: string;
   shippingRateId: string | null;
+  shippingSelectionCleared: boolean;
   pickupPointCode: string;
   furgonetkaPoint: { rateKey: string; code: string; pointId?: string | undefined } | null;
   lockerPhone: string;
@@ -32,6 +33,7 @@ export const createCheckoutState = (couponCode: string): CheckoutState => ({
   couponVisible: couponCode !== '',
   couponCode,
   shippingRateId: null,
+  shippingSelectionCleared: false,
   pickupPointCode: '',
   furgonetkaPoint: null,
   lockerPhone: '',
@@ -62,8 +64,10 @@ export const reduceCheckoutState = (
       return { ...state, lockerPhone: event.phone, lockerPhoneValidationFailed: false };
     case 'lockerPhoneValidationFailed':
       return event.phone === state.lockerPhone ? { ...state, lockerPhoneValidationFailed: true } : state;
+    case 'shippingRateRemoved':
+      return { ...state, shippingRateId: null, shippingSelectionCleared: true, furgonetkaPoint: null };
     case 'shippingRateSelected':
-      return { ...state, shippingRateId: event.rateId, furgonetkaPoint: event.rateId === state.shippingRateId ? state.furgonetkaPoint : null };
+      return { ...state, shippingRateId: event.rateId, shippingSelectionCleared: false, furgonetkaPoint: event.rateId === state.shippingRateId ? state.furgonetkaPoint : null };
     case 'furgonetkaPointChanged':
       return { ...state, furgonetkaPoint: { rateKey: event.rateKey, code: event.code, pointId: event.pointId } };
     case 'pickupPointCodeChanged':
@@ -116,6 +120,7 @@ export const furgonetkaRateKey = (rate: PublicShippingRate): string => JSON.stri
 export const chosenShippingRate = (state: CheckoutState, rates: PublicShippingRate[]): PublicShippingRate | null => {
   const chosen = rates.find((rate) => rate.id === state.shippingRateId);
   if (chosen !== undefined) return chosen;
+  if (state.shippingRateId !== null || state.shippingSelectionCleared) return null;
   const [only, ...others] = rates;
   return only !== undefined && others.length === 0 ? only : null;
 };

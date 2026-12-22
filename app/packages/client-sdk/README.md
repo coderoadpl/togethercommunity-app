@@ -15,6 +15,15 @@ npmjs.com before the first publish.
 | `./domain` | Domain types, `ERROR_CODES`, and `Result` helpers |
 | `./auth-client` | Headless bearer authentication through `createCliAuthAdapter` |
 
+`validateCouponForCheckout` and `validateCartCouponForCheckout` return optional
+`unlockedShippingRates` in the public delivery-option shape. Merge these into the
+anonymous shipping list only while that same code remains valid for the buyer,
+products and currency, and send the code again with the checkout session request.
+Clear a selected unlocked option when validation is removed or fails. Staff and
+shop-management settings types preserve optional `unlockedByCouponIds` (1–20
+unique workspace coupon ids); a full rate-list replacement omitting that field
+removes its gate. See the [delivery rules and limits](https://github.com/coderoadpl/togethercommunity-app/blob/main/app/docs/shop.md#coupon-unlocked-delivery).
+
 The package is ESM-only and supports Node 20 or newer and modern bundlers. React
 Native projects can use Metro 0.82 or newer, which resolves the package's
 `imports` field natively.

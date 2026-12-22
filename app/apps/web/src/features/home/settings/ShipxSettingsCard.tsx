@@ -19,6 +19,7 @@ import {
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
@@ -60,6 +61,31 @@ const slotInput = (slot: SlotDraft): ConfigureShipxSlotInput | undefined => {
 
 const slotStored = (view: ShipxSlotView | undefined): boolean => view?.organizationId != null || view?.token != null;
 
+const TrackingWebhook = ({ environment }: { environment: ShipxEnvironment }) => {
+  const t = useTranslations();
+  const m = t.furgonetka;
+  const [confirm, setConfirm] = useState(false);
+  const webhook = useMutation({ ...actions.shipxWebhook, gcTime: 0, retry: false });
+  const url = webhook.data?.url;
+  const request = (rotate: boolean) => webhook.mutate({ environment, rotate });
+  return (
+    <Stack spacing="0.5rem">
+      <Typography variant="body2">{t.shipx.webhookHelp}</Typography>
+      {webhook.isError ? <Alert severity="error">{localizePanelError(webhook.error, t)}</Alert> : null}
+      {url == null ? null : <TextField label={m.webhookUrl} value={url} slotProps={{ htmlInput: { readOnly: true } }} />}
+      <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {url == null ? null : <Button onClick={() => void navigator.clipboard?.writeText(url)}>{m.copyWebhook}</Button>}
+        <Button disabled={webhook.isPending} onClick={() => url == null ? request(url === null) : setConfirm(true)}>
+          {url === undefined ? m.webhookHeading : url === null ? m.generateWebhook : m.rotateWebhook}
+        </Button>
+      </Stack>
+      <ConfirmDialog open={confirm} title={m.rotateWebhook} body={t.shipx.rotateWebhookWarning} cancelLabel={t.common.cancel}
+        confirmLabel={m.rotateWebhook} pending={webhook.isPending} onClose={() => setConfirm(false)}
+        onConfirm={() => { setConfirm(false); request(true); }} />
+    </Stack>
+  );
+};
+
 export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
@@ -79,6 +105,8 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   });
   useToastOutcome(save.isSuccess, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
   const disabled = !canEdit || !settings.isSuccess || save.isPending;
+  const inherited = settings.data?.source === 'organization';
+  const connectionDisabled = disabled || inherited;
   const senderLabels: Record<SenderField, string> = {
     name: t.shipx.senderName,
     company: t.shipx.senderCompany,
@@ -106,6 +134,13 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
       actions={canEdit ? <Button type="submit" variant="contained" disabled={disabled}>{t.shipx.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
+        if (inherited) {
+          save.mutate({
+            ...(value.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: value.lockerSendingMethod }),
+            ...(value.courierSendingMethod === undefined ? {} : { courierSendingMethod: value.courierSendingMethod }),
+          }, { onSuccess: () => setDraft(null) });
+          return;
+        }
         const sender = senderBlank(value.sender)
           ? null
           : shipxSenderSchema.safeParse({ ...value.sender, company: value.sender.company.trim() === '' ? null : value.sender.company });
@@ -138,7 +173,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
               <TextField
                 label={t.shipx.organizationId}
                 value={value.slots[slot].organizationId}
-                disabled={disabled}
+                disabled={connectionDisabled}
                 autoComplete="off"
                 helperText={credentialHelper(stored?.organizationId ?? null)}
                 onChange={(event) => changeSlot(slot, { organizationId: event.target.value })}
@@ -149,7 +184,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
                 type="password"
                 label={t.shipx.token}
                 value={value.slots[slot].token}
-                disabled={disabled}
+                disabled={connectionDisabled}
                 autoComplete="new-password"
                 helperText={credentialHelper(stored?.token ?? null)}
                 onChange={(event) => changeSlot(slot, { token: event.target.value })}
@@ -157,7 +192,8 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
                 sx={{ flex: 2 }}
               />
             </Stack>
-            {canEdit && slotStored(stored) ? (
+            {canEdit && stored?.configured === true ? <TrackingWebhook key={stored.organizationId?.updatedAt} environment={slot} /> : null}
+            {canEdit && !inherited && slotStored(stored) ? (
               <Stack direction="row">
                 <Button color="error" variant="outlined" disabled={disabled} onClick={() => clearSlot(slot)} data-testid={`shipx-${slot}-clear-credentials`}>
                   {t.shipx.clearCredentials}
@@ -190,6 +226,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         {SHIPX_COURIER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
       </TextField>
       <Typography variant="subtitle2" component="h3">{t.shipx.senderHeading}</Typography>
+      <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityShipx}</Typography>
       <Typography variant="body2" color="text.secondary" data-testid="shipx-sender-hint">{t.shipx.senderHint}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>
         {SENDER_FIELDS.map((field) => (
@@ -198,7 +235,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
             size="small"
             label={senderLabels[field]}
             value={value.sender[field]}
-            disabled={disabled}
+            disabled={connectionDisabled}
             onChange={(event) => change({ sender: { ...value.sender, [field]: event.target.value } })}
             slotProps={{ htmlInput: { 'data-testid': `shipx-sender-${field}` } }}
             sx={{ minWidth: '12rem', flex: 1 }}

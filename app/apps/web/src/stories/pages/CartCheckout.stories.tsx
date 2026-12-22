@@ -3,13 +3,15 @@ import { expect, userEvent, within } from 'storybook/test';
 
 import { CART_LINES_PARAM, HOSTED_CART_PATH } from '#core/domain/index.js';
 
+import { en } from '../../i18n/en.js';
+import { pl } from '../../i18n/pl.js';
 import checkout from '../fixtures/checkout.json';
 import { withPage } from '../page-decorators.js';
 
 const recordedOffer = checkout.calls['publicOffer:["product-studio-course-101"]'].value;
 const recordedProduct = recordedOffer.products[0];
 const recordedPaymentConfig = checkout.calls['publicPaymentConfig:[]'].value;
-const tenant = { ...recordedOffer.tenant, legal: { termsUrl: 'https://studio.togethercommunity.app/terms', privacyUrl: 'https://studio.togethercommunity.app/privacy' } };
+const tenant = { ...recordedOffer.tenant, legal: { termsUrl: 'https://studio.example.com/terms', privacyUrl: 'https://studio.example.com/privacy' } };
 const shippingRates = [
   { id: 'locker', label: 'InPost parcel locker', amountCents: 0, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 3 } },
   { id: 'courier', label: 'InPost courier', amountCents: 1000, carrier: 'inpost', pickupPoint: 'none', deliveryEstimateDays: { min: 1, max: 3 } },
@@ -31,6 +33,9 @@ const product = (key: CartProduct, change: Record<string, unknown>) => ({
   slug: key,
   coverUrl: '/icons/pwa-512.png',
   marketingConsents: [],
+  vatRate: 23,
+  variants: [],
+  images: [],
   stock: untracked,
   ...change,
 });
@@ -53,6 +58,7 @@ const cartFixture = (scenario: string, lines: readonly CartLineSpec[], extra: { 
   route: `${HOSTED_CART_PATH}?${CART_LINES_PARAM}=${lines.map((line) => `${ids[line.key]}.${String(line.quantity)}`).join('~')}${extra.code === undefined ? '' : `&code=${extra.code}`}`,
   calls: {
     ...checkout.calls,
+    'publicOffer:[]': { ok: true, value: { ...recordedOffer, tenant, products: Object.values(products) } },
     ...Object.fromEntries(lines.map((line) => [
       `publicOffer:["${ids[line.key]}"]`,
       { ok: true, value: { ...recordedOffer, tenant, products: [{ ...products[line.key], ...line.change }] } },
@@ -104,9 +110,30 @@ const discountFixture = cartFixture('together-cart-discount-delivery', discountL
   },
 });
 
+const perUnitLines: CartLineSpec[] = [{ key: 'stand', quantity: 1 }, { key: 'workbook', quantity: 3 }];
+const perUnitCode = 'EACH10';
+const perUnitCall = `validateCartCouponForCheckout:[{"couponCode":"${perUnitCode}","email":"${buyerEmail}","lines":[${perUnitLines
+  .map((line) => `{"productId":"${ids[line.key]}","quantity":${String(line.quantity)}}`).join(',')}]}]`;
+const perUnitFixture = cartFixture('together-cart-per-unit-discount', perUnitLines, {
+  code: perUnitCode,
+  calls: {
+    [perUnitCall]: { ok: true, value: {
+      recurringDuration: 'first_invoice',
+      breakdown: { couponId: 'coupon-each-10', code: perUnitCode, originalCents: 28500, discountCents: 3000, finalCents: 25500, lowestPriceLast30DaysCents: 28500, currency: 'PLN' },
+    } },
+  },
+});
+
+const revealSummary = async (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement);
+  await canvas.findByTestId('checkout-pay-cta');
+  const toggle = canvas.queryByTestId('checkout-summary-toggle');
+  if (toggle?.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+};
 const applyDiscountWithCourier = async (canvasElement: HTMLElement, emailLabel = 'Email') => {
   const canvas = within(canvasElement);
   await userEvent.type(await canvas.findByLabelText(emailLabel), buyerEmail);
+  await revealSummary(canvasElement);
   await canvas.findByTestId('cart-summary-discount', {}, { timeout: 5000 });
   await userEvent.click(await canvas.findByRole('radio', { name: /courier/u }));
   await expect(canvas.getByTestId('cart-summary-total')).toHaveTextContent('298');
@@ -165,7 +192,7 @@ export const LimitOneLineMobile: Story = withMobile(LimitOneLine);
 export const SummaryWithDiscountAndDelivery: Story = {
   parameters: {
     fixture: discountFixture,
-    docs: { description: { story: 'A discount code from the link and a paid courier: the summary above the pay button lists products, discount, delivery and the total to pay.' } },
+    docs: { description: { story: 'A discount code from the link and a paid courier: the cart summary lists products, discount, delivery and the total to pay.' } },
   },
   play: async ({ canvasElement }) => applyDiscountWithCourier(canvasElement),
 };
@@ -175,6 +202,25 @@ export const SummaryWithDiscountAndDeliveryPolish: Story = {
   parameters: { ...SummaryWithDiscountAndDelivery.parameters, locale: 'pl' },
   play: async ({ canvasElement }) => applyDiscountWithCourier(canvasElement, 'E-mail'),
 };
+const applyPerUnitWithCourier = async (canvasElement: HTMLElement, language: 'en' | 'pl') => {
+  const t = language === 'pl' ? pl : en;
+  const canvas = within(canvasElement);
+  await userEvent.type(await canvas.findByLabelText(t.checkout.emailLabel), buyerEmail);
+  await revealSummary(canvasElement);
+  await expect(await canvas.findByTestId('cart-summary-discount')).toHaveTextContent('30');
+  await userEvent.click(await canvas.findByRole('radio', { name: /courier/u }));
+  await userEvent.type(await canvas.findByLabelText(t.shipping.courierPhoneLabel), '500000000');
+  await expect(canvas.getByTestId('cart-summary-total')).toHaveTextContent('265');
+};
+export const PerUnitMixedCart: Story = {
+  parameters: { fixture: perUnitFixture, docs: { description: { story: 'EACH10 takes 10 PLN off each of three 42 PLN workbooks. The 159 PLN desk stand and 10 PLN courier are not discounted: 285 - 30 + 10 = 265 PLN.' } } },
+  play: async ({ canvasElement }) => applyPerUnitWithCourier(canvasElement, 'en'),
+};
+export const PerUnitMixedCartPolish: Story = {
+  parameters: { ...PerUnitMixedCart.parameters, locale: 'pl' },
+  play: async ({ canvasElement }) => applyPerUnitWithCourier(canvasElement, 'pl'),
+};
+
 export const GalleryLine: Story = {
   parameters: {
     fixture: galleryFixture,
@@ -190,6 +236,7 @@ export const EmptyCartNotice: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    await revealSummary(canvasElement);
     await userEvent.click(await canvas.findByRole('button', { name: /Together 101 Course/u }));
     await canvas.findByRole('heading', { level: 1, name: 'Your cart is empty' });
   },

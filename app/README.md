@@ -198,7 +198,7 @@ retains both driver branches, but `apps/server/src/env.ts` accepts only
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +
   `license-lint` + `migration-lint` + `tenant-scope-check` + `tenant-neutral-lint` +
-  `depcruise` + `knip` + `doc-lint` + `test` —
+  `depcruise` + `knip` + `doc-lint` + `language-lint` + `test` —
   the **static** gate.
 - `pnpm run smoke` is the runtime gate: a fresh isolated database, real server
   boot, and CLI roundtrips.
@@ -237,7 +237,11 @@ runs pull anonymously, so the quickstart smoke probe, Caddyfile test, and browse
 suites still pull images one at a time and retry on throttling and transient
 network failures.
 
-The Vitest projects discover <!--count:test-files-->1002<!--/count-->
+[Migration release classes](docs/migration-release-classes.md) declare scheduling
+constraints for every SQL migration. The existing migration lint validates them;
+they do not change the runner or authorize execution.
+
+The Vitest projects discover <!--count:test-files-->1079<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,
@@ -312,7 +316,7 @@ tenant-scoped `GET /api/notifications/stream` opens with `retry: 1000` and the
 unread count, then pushes each new notification or direct message for that
 recipient as it is delivered, with a heartbeat comment every 10 s. Every
 realtime chunk carries an `id:` of `createdAt|entityId`. The stream closes
-itself after 25 s, below the 30 s serverless function cap, and the browser
+itself after 25 s, below the 60 s serverless function cap, and the browser
 reconnects with `Last-Event-ID`; the server replays what the client missed
 from the persisted notification and conversation tables (up to 20 of each).
 The web app keeps its TanStack Query caches fresh from this stream and never

@@ -170,7 +170,9 @@ describe('backup', () => {
     const h = harness({ probe: 'f|on|backup_reader|f|170005' });
     expect(await h.job('backup', { ...writerEnv, BACKUP_SOURCE_KIND: 'single-node-read-only' })).toBe(0);
     for (const [, , connection] of h.effects.run.mock.calls.slice(0, 3)) {
-      expect(connection).toMatchObject({ PGSSLMODE: 'verify-full', PGTARGETSESSIONATTRS: 'read-only' });
+      expect(connection).toMatchObject({
+        PGSSLMODE: 'verify-full', PGTARGETSESSIONATTRS: 'read-only', PGOPTIONS: '-c default_transaction_read_only=on',
+      });
     }
     const body = h.put.mock.calls[2]?.[1];
     expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ source: 'single-node-read-only' });

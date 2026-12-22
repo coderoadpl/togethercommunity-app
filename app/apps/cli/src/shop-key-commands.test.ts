@@ -97,6 +97,7 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
+  source: 'workspace',
   lockerSendingMethod: 'parcel_locker',
   courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },
@@ -258,6 +259,15 @@ describe('shop key CLI', () => {
     expect(calls[0]?.headers.get('x-tenant')).toBe('acme');
     expect(calls[0]?.headers.has('authorization')).toBe(false);
     expect(h.clientOptions).toEqual([{ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret-from-env', tenant: 'acme' }]);
+  });
+
+  it('sends variant positions on product create and update', async () => {
+    await run('shop', 'products', 'create', '--title', 'Front booklet', '--price', '9', '--variant-group', 'booklets', '--variant-label', 'Front', '--variant-position', '0');
+    await run('shop', 'products', 'update', 'product-1', '--variant-position', '7');
+    expect(calls.map(({ path, body }) => ({ path, body }))).toEqual([
+      { path: '/api/m2m/shop/products', body: expect.objectContaining({ variantGroup: 'booklets', variantLabel: 'Front', variantPosition: 0 }) },
+      { path: '/api/m2m/shop/products/update', body: { id: 'product-1', variantPosition: 7 } },
+    ]);
   });
 
   it('sends --sales-channel on product create and update and refuses an unknown channel before any request', async () => {
@@ -2252,6 +2262,35 @@ describe('shop coupon CLI', () => {
       code: 'SPRING-25', kind: 'amount', value: 2500, currency: 'PLN', scope: { kind: 'products', productIds: ['product-1', 'product-2'] },
       appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T09:30:00.000Z', maxRedemptions: 100, maxRedemptionsPerMember: 2,
     });
+  });
+
+  it('prints the per-unit mode in coupon detail output', async () => {
+    h.fetchImpl = async () => Response.json({ ok: true, data: { coupon: {
+      ...catalogCoupon, appliesTo: 'one_time', recurringDuration: 'first_invoice', scope: { kind: 'all', mode: 'per_unit' },
+    } } });
+    await runPlain('shop', 'coupons', 'show', 'coupon-1');
+    expect(logSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain('each eligible unit (capped at its price)');
+  });
+
+  it.each([
+    ['amount', 'unknown', 'one_time'],
+    ['percent', 'per_unit', 'one_time'],
+    ['amount', 'per_unit', 'recurring'],
+    ['amount', 'per_unit', 'both'],
+  ])('refuses coupon kind %s with mode %s and purchase kind %s before a request', async (kind, mode, appliesTo) => {
+    await run('shop', 'coupons', 'create', '--code', 'EACH10', '--kind', kind, '--value', '20',
+      ...(kind === 'amount' ? ['--currency', 'PLN'] : []), '--mode', mode, '--all-products', '--applies-to', appliesTo,
+      ...(appliesTo === 'one_time' ? [] : ['--recurring-duration', 'first_invoice']));
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes a per-unit fixed coupon without dropping its scope mode', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', '--code', 'perunit', '--kind', 'amount', '--value', '1000', '--currency', 'PLN', '--mode', 'per_unit', '--all-products', '--applies-to', 'one_time');
+    expect(soleJson()).toMatchObject({ ok: true });
+    expect(calls[0]?.body).toEqual({ code: 'PERUNIT', kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'all', mode: 'per_unit' }, appliesTo: 'one_time' });
   });
 
   it('proposes a coupon for every product with --all-products', async () => {

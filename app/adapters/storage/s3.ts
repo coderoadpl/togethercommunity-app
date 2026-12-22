@@ -11,14 +11,15 @@ import {
   integrationUnavailable,
   notFound,
   ok,
-  storageConfigurationSchema,
+  resolvedStorageConfigurationSchema,
+  scopedStorageKey,
   storageDefiniteFailure,
   storageListInputSchema,
   validation,
   type AppError,
   type ProviderDiagnostic,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
   type StorageCorsProbeResult,
   type StorageProbeErrorCode,
 } from '#core/domain/index.js';
@@ -430,9 +431,9 @@ const storageCorsProbeStatus = (result: Result<undefined, AppError>): StorageCor
     : 'unknown';
 };
 
-const objectUrl = (configuration: StorageConfiguration, key: string): URL => {
+const bucketUrl = (configuration: ResolvedStorageConfiguration, bucketKey: string): URL => {
   const url = new URL(configuration.endpoint);
-  const keyPath = key.split('/').map(rfc3986).join('/');
+  const keyPath = bucketKey.split('/').map(rfc3986).join('/');
   if (configuration.provider === 'aws_s3') {
     if (!url.hostname.startsWith(`${configuration.bucket}.`)) {
       url.hostname = `${configuration.bucket}.${url.hostname}`;
@@ -445,8 +446,11 @@ const objectUrl = (configuration: StorageConfiguration, key: string): URL => {
   return url;
 };
 
+const objectUrl = (configuration: ResolvedStorageConfiguration, key: string): URL =>
+  bucketUrl(configuration, scopedStorageKey(configuration, key));
+
 const liveProbe = async (
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   fetchStorage: FetchStorage,
   now: () => Date,
   keyFactory: () => string,
@@ -623,7 +627,7 @@ const checkCredentials = async (resolver: TenantSecretResolver, tenantId: string
 const storedConfiguration = async (
   resolver: TenantSecretResolver,
   tenantId: string,
-): Promise<Result<StorageConfiguration | null, AppError>> => {
+): Promise<Result<ResolvedStorageConfiguration | null, AppError>> => {
   const stored = await resolver.resolve(tenantId, 's3.configuration');
   if (!stored.ok) return stored.error.code === 'not_found' ? ok(null) : stored;
   let decoded: unknown;
@@ -632,7 +636,7 @@ const storedConfiguration = async (
   } catch {
     return err(integrationNotConfigured('The stored S3 configuration is invalid.'));
   }
-  const parsed = storageConfigurationSchema.safeParse(decoded);
+  const parsed = resolvedStorageConfigurationSchema.safeParse(decoded);
   return parsed.success
     ? ok(parsed.data)
     : err(integrationNotConfigured('The stored S3 configuration is invalid.'));
@@ -698,7 +702,7 @@ export const createS3StorageProvider = (
       'cache-control': 'no-store',
       'content-disposition': 'attachment',
       'content-type': 'application/octet-stream',
-      'x-amz-copy-source': copySource(configuration.bucket, sourceKey),
+      'x-amz-copy-source': copySource(configuration.bucket, scopedStorageKey(configuration, sourceKey)),
       ...(sourceEtag === undefined ? {} : { 'x-amz-copy-source-if-match': sourceEtag }),
       'x-amz-metadata-directive': 'REPLACE',
     };
@@ -842,7 +846,7 @@ export const createS3StorageProvider = (
       ? [corsOrigin]
       : [...new Set(corsOrigins.map((origin) => new URL(origin).origin))];
   const probe = async (
-    input: StorageConfiguration,
+    input: ResolvedStorageConfiguration,
     corsOrigins?: string[],
   ): Promise<Result<ProviderDiagnostic, AppError>> => {
     const target = objectUrl(input, 'together-probe');
@@ -856,7 +860,7 @@ export const createS3StorageProvider = (
     }
   };
   const probeCors = async (
-    input: StorageConfiguration,
+    input: ResolvedStorageConfiguration,
     origins: string[],
   ): Promise<StorageCorsProbeResult[]> => {
     const normalizedOrigins = probeOrigins(origins);
@@ -887,10 +891,12 @@ export const createS3StorageProvider = (
       const parsed = storageListInputSchema.safeParse(input);
       if (!parsed.success) return err(validation('Invalid storage listing request'));
       const { configuration, prefix, continuationToken, limit } = parsed.data;
-      const target = objectUrl(configuration, '');
+      const scopedPrefix = scopedStorageKey(configuration, prefix);
+      const scopeLength = scopedPrefix.length - prefix.length;
+      const target = bucketUrl(configuration, '');
       target.searchParams.set('list-type', '2');
       target.searchParams.set('encoding-type', 'url');
-      target.searchParams.set('prefix', prefix);
+      target.searchParams.set('prefix', scopedPrefix);
       target.searchParams.set('max-keys', String(limit));
       if (continuationToken !== null) target.searchParams.set('continuation-token', continuationToken);
       const safeTarget = await validateProbeEndpoint(target.origin, allowPrivateEndpoints, lookupAddresses);
@@ -924,11 +930,15 @@ export const createS3StorageProvider = (
           }
           xml += decoder.decode();
           const page = parseListObjectsPage(xml);
-          if (page.ok && (page.value.objects.length > limit
-            || page.value.objects.some((object) => !object.key.startsWith(prefix)))) {
+          if (!page.ok) return page;
+          if (page.value.objects.length > limit
+            || page.value.objects.some((object) => !object.key.startsWith(scopedPrefix))) {
             return err(integrationUnavailable('S3 returned objects outside the requested listing.'));
           }
-          return page;
+          return ok({
+            ...page.value,
+            objects: page.value.objects.map((object) => ({ ...object, key: object.key.slice(scopeLength) })),
+          });
         } finally {
           reader.releaseLock();
         }

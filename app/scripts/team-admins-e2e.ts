@@ -148,8 +148,10 @@ const runInvitationJourney = async (
   await ownerPage.goto(`${webBaseUrl}/panel/settings#team`, { waitUntil: 'networkidle' });
   const team = ownerPage.getByTestId('team-settings');
   await team.waitFor({ state: 'visible', timeout: 15000 });
-  await team.getByLabel(en.auth.emailLabel, { exact: true }).fill(inviteeEmail);
-  await team.getByRole('button', { name: en.common.add, exact: true }).click();
+  await team.getByRole('button', { name: en.tenantTeam.invite, exact: true }).click();
+  const inviteDialog = ownerPage.getByRole('dialog', { name: en.tenantTeam.addAdministrator });
+  await inviteDialog.getByLabel(en.auth.emailLabel, { exact: true }).fill(inviteeEmail);
+  await inviteDialog.getByRole('button', { name: en.common.add, exact: true }).click();
   const invitedRow = team.getByRole('row').filter({ hasText: inviteeEmail });
   await invitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).waitFor({
     state: 'visible', timeout: 15000,

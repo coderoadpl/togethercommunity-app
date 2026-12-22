@@ -246,7 +246,9 @@ export class InvalidPathError extends Error {}
 
 export const isUtf8 = (bytes: Buffer): boolean => Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes);
 
-export const logLocation = (path: string, label = false): string => (label ? path : logPath(path));
+export type LogOrigin = 'file' | 'fixed' | 'fixed-or-file';
+export const logLocation = (path: string, origin: LogOrigin): string =>
+  origin === 'fixed' ? path : origin === 'file' ? logPath(path) : `${path} or ${logPath(path)}`;
 
 const invalidPath = (problem: string, bytes: Buffer) => new InvalidPathError(`OSS hygiene: ${problem}. Path bytes: ${logBytes(bytes)}`);
 
@@ -289,7 +291,7 @@ function extractedText(data: Buffer, includeWide = true): string {
 }
 
 type TreeEntry = { kind: string | undefined; oid: string; path: string };
-type Tree = { entries: TreeEntry[]; invalid: Map<string, { oid: string; bytes: Buffer }> };
+type Tree = { entries: TreeEntry[]; invalid: Map<string, { header: string; bytes: Buffer }> };
 const treeCache = new Map<string, Tree>();
 function gitTree(root: string, sha: string): Tree {
   const key = `${root}:${sha}`;
@@ -298,10 +300,11 @@ function gitTree(root: string, sha: string): Tree {
   const tree: Tree = { entries: [], invalid: new Map() };
   for (const entry of nulRecords(git(root, ['ls-tree', '-r', '-z', sha]))) {
     const separator = entry.indexOf('\t');
-    const [, kind, oid = ''] = entry.subarray(0, separator).toString().split(' ');
+    const header = entry.subarray(0, separator).toString();
+    const [, kind, oid = ''] = header.split(' ');
     const bytes = entry.subarray(separator + 1);
     if (isUtf8(bytes)) tree.entries.push({ kind, oid, path: bytes.toString('utf8') });
-    else tree.invalid.set(bytes.toString('hex'), { oid, bytes });
+    else tree.invalid.set(bytes.toString('hex'), { header, bytes });
   }
   treeCache.set(key, tree);
   return tree;
@@ -397,17 +400,18 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
     const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
-    const unchangedInvalid = (bytes: Buffer) => {
-      const oid = gitTree(root, to).invalid.get(bytes.toString('hex'))?.oid;
-      return revisions.some((revision) => gitTree(root, revision).invalid.get(bytes.toString('hex'))?.oid === oid);
+    const unchangedEntry = (bytes: Buffer) => {
+      const header = gitTree(root, to).invalid.get(bytes.toString('hex'))?.header;
+      return revisions.some((revision) => gitTree(root, revision).invalid.get(bytes.toString('hex'))?.header === header);
     };
     const records = nulRecords(git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', from, to, '--']));
+    if (records.length % 2 !== 0) throw new Error('Unexpected Git change listing');
     const changed: string[] = [];
     for (let index = 0; index + 1 < records.length; index += 2) {
       const status = records[index]?.toString();
       const bytes = records[index + 1] ?? Buffer.alloc(0);
       if (isUtf8(bytes)) changed.push(bytes.toString('utf8'));
-      else if (status !== 'D' && !unchangedInvalid(bytes)) {
+      else if (status !== 'D' && !unchangedEntry(bytes)) {
         throw invalidPath('a commit in this change adds or modifies a path that is not valid UTF-8; use a valid name in each such commit', bytes);
       }
     }
@@ -532,7 +536,7 @@ export function main(argv: readonly string[]): number {
     if (json) console.log(JSON.stringify({ ...report, findings: report.findings.map(({ path, line, detector, evidence }) => ({ path, line, detector, evidence })), summary, skipped: change.skipped }));
     else {
       console.log(`OSS_HYGIENE_PRIVATE_TERMS: ${privateTerms}`);
-      for (const finding of report.findings) console.log(`${logLocation(finding.path, finding.label)}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
+      for (const finding of report.findings) console.log(`${logLocation(finding.path, finding.label ? 'fixed' : 'file')}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
       if (report.privateTermCount) console.log(`Private-term matches: ${String(report.privateTermCount)}. Maintainers must run the scanner locally with the terms file.`);
       console.log(`Summary: ${String(findings.length)} findings; ${String(change.lines.length)} lines; ${String(change.skipped.length)} skipped`);
     }

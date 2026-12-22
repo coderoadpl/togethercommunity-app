@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -474,20 +474,25 @@ describe('OSS hygiene path bytes', () => {
     if (result.status !== 0) throw new Error('Fixture Git command failed');
     return result.stdout.toString().trim();
   };
-  const commitChange = (root: string, parent: string, files: [Buffer | string, string][], removed: (Buffer | string)[] = [], message = 'Generic example') => {
-    const index = { GIT_INDEX_FILE: join(mkdtempSync(join(tmpdir(), 'oss-hygiene-index-')), 'index') };
-    plumbing(root, ['read-tree', parent], undefined, index);
-    const record = (mode: string, oid: string, name: Buffer | string) => Buffer.concat([Buffer.from(`${mode} ${oid}\t`), Buffer.from(name), Buffer.from([0])]);
-    const info = [
-      ...removed.map((name) => record('0', '0'.repeat(40), name)),
-      ...files.map(([name, content]) => record('100644', plumbing(root, ['hash-object', '-w', '--stdin'], Buffer.from(content)), name)),
-    ];
-    plumbing(root, ['update-index', '-z', '--index-info'], Buffer.concat(info), index);
-    return plumbing(root, ['commit-tree', plumbing(root, ['write-tree'], undefined, index), '-p', parent, '-m', message]);
+  const withTemporaryDirectory = <T>(prefix: string, use: (directory: string) => T): T => {
+    const directory = mkdtempSync(join(tmpdir(), prefix));
+    try { return use(directory); } finally { rmSync(directory, { recursive: true, force: true }); }
   };
+  const commitChange = (root: string, parent: string, files: [Buffer | string, string, string?][], removed: (Buffer | string)[] = [], message = 'Generic example') =>
+    withTemporaryDirectory('oss-hygiene-index-', (directory) => {
+      const index = { GIT_INDEX_FILE: join(directory, 'index') };
+      plumbing(root, ['read-tree', parent], undefined, index);
+      const record = (mode: string, oid: string, name: Buffer | string) => Buffer.concat([Buffer.from(`${mode} ${oid}\t`), Buffer.from(name), Buffer.from([0])]);
+      const info = [
+        ...removed.map((name) => record('0', '0'.repeat(40), name)),
+        ...files.map(([name, content, mode = '100644']) => record(mode, plumbing(root, ['hash-object', '-w', '--stdin'], Buffer.from(content)), name)),
+      ];
+      plumbing(root, ['update-index', '-z', '--index-info'], Buffer.concat(info), index);
+      return plumbing(root, ['commit-tree', plumbing(root, ['write-tree'], undefined, index), '-p', parent, '-m', message]);
+    });
   const commitNames = (root: string, parent: string, names: Buffer[], content = 'Generic content\n') =>
     commitChange(root, parent, names.map((name) => [name, content]));
-  const cli = (root: string, args: string[]) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+  const cli = (root: string, args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '', ...env } });
   const review = (root: string, mode: string, env: Record<string, string>) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene-review.ts'), mode], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
   const c0 = Buffer.from([0x62, 0x61, 0x64, 0xc0, 0x2e, 0x74, 0x78, 0x74]);
   const c1 = Buffer.from([0x62, 0x61, 0x64, 0xc1, 0x2e, 0x74, 0x78, 0x74]);
@@ -597,6 +602,18 @@ describe('OSS hygiene path bytes', () => {
       expect(cli(root, ['--diff', base, restored]).stderr).toBe(blocked(String.raw`"bad\xc0.txt"`));
     });
 
+    it.each([['a mode change', '100755'], ['a change to a link', '120000'], ['a change to a submodule', '160000']])('fails closed on %s with the same object id, alone and when a later commit restores it', (_change, mode) => {
+      const { root, base } = based();
+      const changed = commitChange(root, base, [[c0, 'Generic content\n', mode]]);
+      const restored = commitChange(root, changed, [[c0, 'Generic content\n']]);
+      expect(plumbing(root, ['ls-tree', changed]).split(' ')[0]).toBe(mode);
+      expect(plumbing(root, ['diff', '--name-only', base, restored])).toBe('');
+      for (const head of [changed, restored]) {
+        const result = cli(root, ['--diff', base, head]);
+        expect([result.status, result.stdout, result.stderr]).toEqual([1, '', blocked(String.raw`"bad\xc0.txt"`)]);
+      }
+    });
+
     it('fails closed in tree mode', () => {
       const { root, base } = based();
       const result = cli(root, ['--tree', base]);
@@ -617,15 +634,37 @@ describe('OSS hygiene path bytes', () => {
   it('prints fixed labels unquoted and files of the same names quoted', () => {
     const { root, base } = repository();
     const head = commitChange(root, base, [['<commit-messages>', `${reference}\n`], ['<pull-request>', `${reference}\n`]], [], reference);
-    const pullRequest = join(mkdtempSync(join(tmpdir(), 'oss-hygiene-pr-')), 'pr.json');
-    writeFileSync(pullRequest, JSON.stringify({ title: reference, body: '' }));
-    const result = cli(root, ['--diff', base, head, '--pr-file', pullRequest]);
+    const [result, json] = withTemporaryDirectory('oss-hygiene-pr-', (directory) => {
+      const pullRequest = join(directory, 'pr.json');
+      writeFileSync(pullRequest, JSON.stringify({ title: reference, body: '' }));
+      return [cli(root, ['--diff', base, head, '--pr-file', pullRequest]), cli(root, ['--diff', base, head, '--pr-file', pullRequest, '--json'])];
+    });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout.split('\n').slice(1, -2)).toEqual(['"<commit-messages>"', '"<pull-request>"', '<commit-messages>', '<pull-request>'].map((location) => `${location}:1 secret-reference op:/…`));
-    const json = cli(root, ['--diff', base, head, '--pr-file', pullRequest, '--json']);
     expect(JSON.parse(json.stdout)).toHaveProperty('findings', ['<commit-messages>', '<pull-request>', '<commit-messages>', '<pull-request>'].map((path) => ({ path, line: 1, detector: 'secret-reference', evidence: 'op:/…' })));
     const stdin = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), '--stdin'], { cwd: root, input: `${reference}\n`, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
     expect(stdin.stdout.split('\n')[1]).toBe('<stdin>:1 secret-reference op:/…');
+  });
+
+  it('checks path rules once for a fixed label and once for a file of the same name', () => {
+    const custom: Policy = { ...policy, pathRules: [{ glob: '<pull-request>', message: 'Synthetic path rule.' }] };
+    const lines = [{ path: '<pull-request>', line: 1, text: '', label: true }, { path: '<pull-request>', line: 1, text: '' }];
+    expect(scanLines(lines, custom).filter((finding) => finding.detector === 'forbidden-path')).toEqual([
+      { path: '<pull-request>', line: 1, detector: 'forbidden-path', evidence: 'Synt…', label: true },
+      { path: '<pull-request>', line: 1, detector: 'forbidden-path', evidence: 'Synt…' },
+    ]);
+  });
+
+  it('fails closed on a change listing with an odd number of fields', () => {
+    const { root, base } = repository();
+    const head = commitChange(root, base, [['normal.txt', 'Generic content\n']]);
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    const result = withTemporaryDirectory('oss-hygiene-git-', (directory) => {
+      writeFileSync(join(directory, 'git'), `#!/bin/sh\n'${realGit}' "$@" || exit $?\ncase " $* " in *" --name-status "*) printf 'M\\0' ;; esac\n`);
+      chmodSync(join(directory, 'git'), 0o755);
+      return cli(root, ['--diff', base, head], { PATH: `${directory}:${process.env.PATH ?? ''}` });
+    });
+    expect([result.status, result.stdout, result.stderr]).toEqual([2, '', 'OSS hygiene usage or internal error; check arguments, policy, refs and private-term expressions.\n']);
   });
 
   it('logs a deterministic finding path in printable ASCII only', () => {

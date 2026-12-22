@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { collectDiff, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
-import type { Change, Patch } from './oss-hygiene.js';
+import type { Change, LogOrigin, Patch } from './oss-hygiene.js';
 
 export const INPUT_BYTE_CAP = 150_000;
 export const MAX_PARTS = 8;
@@ -207,7 +207,8 @@ function prepare(): void {
   console.log(`Prepared complete input part ${String(index + 1)} of ${String(parts.length)}.`);
 }
 
-type ReportedFinding = { kind: string; path: string; changePath: boolean };
+type ReportedFinding = { kind: string; path: string; origin: LogOrigin };
+const fixedLabels: readonly string[] = ['<commit-messages>', '<pull-request>'];
 
 function reportedFindings(raw: string, manifest: readonly string[]): ReportedFinding[] {
   const value: unknown = JSON.parse(raw);
@@ -216,9 +217,11 @@ function reportedFindings(raw: string, manifest: readonly string[]): ReportedFin
   return value.findings.map((finding: unknown) => {
     if (!record(finding)) throw new Error('Invalid finding report');
     const kind = typeof finding.kind === 'string' && categories.includes(finding.kind) ? finding.kind : 'deployment';
-    if (typeof finding.path === 'string' && manifest.includes(finding.path)) return { kind, path: finding.path, changePath: true };
-    const path = typeof finding.path === 'string' && ['<commit-messages>', '<pull-request>'].includes(finding.path) ? finding.path : '<unverified-path>';
-    return { kind, path, changePath: false };
+    const path = typeof finding.path === 'string' ? finding.path : '';
+    const file = manifest.includes(path);
+    const fixed = fixedLabels.includes(path);
+    if (!file && !fixed) return { kind, path: '<unverified-path>', origin: 'fixed' };
+    return { kind, path, origin: file && fixed ? 'fixed-or-file' : file ? 'file' : 'fixed' };
   });
 }
 
@@ -228,7 +231,7 @@ export function safeVerdictReport(raw: string, manifest: readonly string[]): str
 }
 
 function safeVerdictLog(raw: string, manifest: readonly string[]): string[] {
-  return reportedFindings(raw, manifest).map(({ kind, path, changePath }) => `OSS hygiene AI blocked finding: ${kind}: ${logLocation(path, !changePath)}`);
+  return reportedFindings(raw, manifest).map(({ kind, path, origin }) => `OSS hygiene AI blocked finding: ${kind}: ${logLocation(path, origin)}`);
 }
 
 export function executionVerdict(log: string): string {

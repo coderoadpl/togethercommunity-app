@@ -350,14 +350,17 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     ].join('\n') + '\n');
   });
 
-  it('quotes a change path named like a fixed label and prints the label itself unquoted', () => {
-    const raw = JSON.stringify({ verdict: 'block', findings: [{ path: '<pull-request>', line: 1, kind: 'deployment', reason: 'x' }] });
-    const named = classifyRuntime(raw, ['<pull-request>'], 'success', true);
-    const label = classifyRuntime(raw, ['docs/guide.md'], 'success', true);
-    expect(named.result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: deployment: "<pull-request>"\n');
-    expect(label.result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: deployment: <pull-request>\n');
-    expect(named.summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>deployment: &lt;pull-request&gt;</pre>\n');
-    expect(label.summary).toBe(named.summary);
+  it('names both readings when a change file is named like a fixed label and prints a bare label unquoted', () => {
+    const raw = JSON.stringify({ verdict: 'block', findings: ['<pull-request>', '<commit-messages>', 'docs/guide.md'].map((path) => ({ path, line: 1, kind: 'deployment', reason: 'x' })) });
+    const named = classifyRuntime(raw, ['<pull-request>', '<commit-messages>', 'docs/guide.md'], 'success', true);
+    const bare = classifyRuntime(raw, ['docs/guide.md'], 'success', true);
+    const commitFile = classifyRuntime(raw, ['<commit-messages>'], 'success', true);
+    const lines = (stdout: string) => stdout.split('\n').slice(1, -1).map((line) => line.replace('OSS hygiene AI blocked finding: deployment: ', ''));
+    expect(lines(named.result.stdout)).toEqual(['<pull-request> or "<pull-request>"', '<commit-messages> or "<commit-messages>"', '"docs/guide.md"']);
+    expect(lines(bare.result.stdout)).toEqual(['<pull-request>', '<commit-messages>', '"docs/guide.md"']);
+    expect(lines(commitFile.result.stdout)).toEqual(['<pull-request>', '<commit-messages> or "<commit-messages>"', '<unverified-path>']);
+    expect(named.summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>deployment: &lt;pull-request&gt;\ndeployment: &lt;commit-messages&gt;\ndeployment: docs/guide.md</pre>\n');
+    expect(bare.summary).toBe(named.summary);
   });
 
   const encodedPaths: [string, string, string][] = [

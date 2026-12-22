@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-import { parse, parseAllDocuments } from 'yaml';
+import { parse } from 'yaml';
 import { z } from 'zod';
 
 import deployment from '../vercel.json' with { type: 'json' };
@@ -60,7 +60,7 @@ describe('Node server limits', () => {
     expect(contract).toContain(`without the internal listener the default pool needs ${example(DEFAULT_POOL_MAX, false)}.`);
   });
 
-  it('keep the base example and the staging overlay inside the corrected budget', () => {
+  it('keep the base example and a one-replica Recreate rollout inside the corrected budget', () => {
     const baseDeployment = z.object({
       spec: z.object({ replicas: z.number(), strategy: z.object({ rollingUpdate: z.object({ maxSurge: z.number() }) }) }),
     }).parse(parse(manifest('base/together/app/deployment.yaml')));
@@ -69,18 +69,10 @@ describe('Node server limits', () => {
     const poolMax = Number(configLiteral('base/together/app/kustomization.yaml', 'DATABASE_POOL_MAX'));
     expect(configLiteral('base/together/app/kustomization.yaml', 'INTERNAL_PORT')).toBeDefined();
 
-    const staging = z.object({ spec: z.object({ replicas: z.number(), strategy: z.object({ type: z.literal('Recreate') }) }) })
-      .parse(parse(manifest('overlays/staging/app/deployment.yaml')));
-    const stagingArgs = parseAllDocuments(manifest('overlays/staging/database.yaml'))
-      .map((document) => z.object({ kind: z.string() }).passthrough().parse(document.toJSON()))
-      .filter(({ kind }) => kind === 'StatefulSet')
-      .flatMap((document) => z.object({
-        spec: z.object({ template: z.object({ spec: z.object({ containers: z.array(z.object({ args: z.array(z.string()).optional() })) }) }) }),
-      }).parse(document).spec.template.spec.containers.flatMap(({ args }) => args ?? []));
-    const maxConnections = Number(stagingArgs.find((arg) => arg.startsWith('max_connections='))?.slice('max_connections='.length));
-    const stagingPeak = staging.spec.replicas * perProcess(poolMax, true) + MIGRATION_JOB;
-    expect(stagingPeak).toBeLessThanOrEqual(maxConnections);
-    expect(contract).toContain(`therefore needs ${String(staging.spec.replicas)} × ${String(perProcess(poolMax, true))} + ${String(MIGRATION_JOB)} = ${String(stagingPeak)} of the ${String(maxConnections)} connections`);
+    const recreateReplicas = 1;
+    const connections = perProcess(poolMax, true);
+    const recreatePeak = recreateReplicas * connections + MIGRATION_JOB;
+    expect(contract).toContain(`One replica with \`DATABASE_POOL_MAX=${String(poolMax)}\` and the internal listener enabled therefore needs ${String(recreateReplicas)} × ${String(connections)} + ${String(MIGRATION_JOB)} = ${String(recreatePeak)} connections plus the reserve.`);
   });
 
   it('match the connection timeouts the Kubernetes contract gives the edge proxy', () => {

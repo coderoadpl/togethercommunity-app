@@ -489,9 +489,8 @@ needs 5 × 16 + 1 = 81 connections and the shipped `DATABASE_POOL_MAX=5` needs
 default pool needs 5 × 11 + 1 = 56.
 
 A `Recreate` Deployment removes its old pods before it starts new ones, so its
-peak is `replicas` pods. The staging overlay (one replica, `DATABASE_POOL_MAX=5`,
-internal listener enabled) therefore needs 1 × 11 + 1 = 12 of the 20
-connections its database allows.
+peak is `replicas` pods. One replica with `DATABASE_POOL_MAX=5` and the internal
+listener enabled therefore needs 1 × 11 + 1 = 12 connections plus the reserve.
 
 ## Client address
 

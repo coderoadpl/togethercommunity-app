@@ -429,15 +429,15 @@ base_delta = parse_name_status(git("diff", "--name-status", "-z", "--find-rename
     "summary": summary.splitlines(), "dirstat": dirstat.splitlines(), "base_to_head": base_delta,
 }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-merge_log = git("log", "--first-parent", "--merges", "--format=%H %s", f"{base}..{head}", text=True)
+merge_log = git("log", "--merges", "--format=%H %s", f"{base}..{head}", text=True)
 commit_log = git("log", "--first-parent", "--format=%H %P %s", f"{base}..{head}", text=True)
-candidates = []
+candidates = {}
 unmatched = []
 direct_commits = []
 for line in merge_log.splitlines():
     match = re.search(r"#([1-9][0-9]*)", line)
     if match:
-        candidates.append((line.split(" ", 1)[0], int(match.group(1))))
+        candidates.setdefault(int(match.group(1)), line.split(" ", 1)[0])
     else:
         unmatched.append(line)
 for line in commit_log.splitlines():
@@ -445,18 +445,15 @@ for line in commit_log.splitlines():
     if len(fields) >= 3 and not re.fullmatch(r"[0-9a-f]{40}", fields[2]):
         direct_commits.append(line)
 
-cache = {}
 merged = []
 incomplete = []
-for merge_sha, number in candidates:
+for number, merge_sha in candidates.items():
     try:
-        if number not in cache:
-            response = subprocess.run(
-                ["gh", "api", "--method", "GET", f"repos/{repo}/pulls/{number}"], check=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "GH_HOST": "github.com"},
-            )
-            cache[number] = json.loads(response.stdout)
-        item = cache[number]
+        response = subprocess.run(
+            ["gh", "api", "--method", "GET", f"repos/{repo}/pulls/{number}"], check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "GH_HOST": "github.com"},
+        )
+        item = json.loads(response.stdout)
         candidate_sha = item.get("merge_commit_sha")
         if item.get("merged_at") and item.get("base", {}).get("ref") in {"staging", "staging-next"} and candidate_sha:
             in_head = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, head], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode

@@ -981,6 +981,72 @@ const createPreparationFixture = (
   return { repository, baseRef, baseSha, headSha, headRef, mergeSha, sideSha, executionMarker };
 };
 
+const createIntegrationInventoryFixture = (integration: 'merge' | 'fast-forward', mergeStagingForward: boolean) => {
+  const fixture = createPreparationFixture('main');
+  const { repository } = fixture;
+  const candidates: Record<number, object> = {};
+  const mergePullRequest = (
+    baseRef: string,
+    number: number,
+    options: { sourceRef?: string; referenceNumber?: number } = {},
+  ) => {
+    const sourceRef = options.sourceRef ?? `feature-${number}`;
+    if (options.sourceRef === undefined) {
+      runGit(repository, 'checkout', '-b', sourceRef, baseRef);
+      writeFixtureFile(repository, `feature-${number}.txt`, `Feature ${number}\n`);
+      runGit(repository, 'add', `feature-${number}.txt`);
+      runGit(repository, 'commit', '-m', `Feature ${number}`);
+    }
+    runGit(repository, 'checkout', baseRef);
+    runGit(repository, 'merge', '--no-ff', sourceRef, '-m', `Merge pull request #${options.referenceNumber ?? number} from fixture/${sourceRef}`);
+    const mergeSha = runGit(repository, 'rev-parse', 'HEAD');
+    candidates[number] = {
+      number,
+      title: `Merged feature ${number}`,
+      body: '',
+      merged_at: '2026-09-01T00:00:00Z',
+      merge_commit_sha: mergeSha,
+      base: { ref: baseRef },
+    };
+    return mergeSha;
+  };
+
+  mergePullRequest('staging', 70);
+  fixture.baseSha = runGit(repository, 'rev-parse', 'staging');
+  runGit(repository, 'update-ref', 'refs/heads/main', fixture.baseSha);
+  runGit(repository, 'checkout', '-b', 'staging-next', 'staging');
+  runGit(repository, 'checkout', '-b', 'nested-feature');
+  mergePullRequest('nested-feature', 88);
+  const unmergedSha = mergePullRequest('nested-feature', 89);
+  candidates[89] = { merged_at: null, merge_commit_sha: unmergedSha, base: { ref: 'staging-next' } };
+  mergePullRequest('nested-feature', 90);
+  candidates[90] = { merged_at: '2026-09-01T00:00:00Z', merge_commit_sha: fixture.sideSha, base: { ref: 'staging' } };
+  mergePullRequest('nested-feature', 91, { referenceNumber: 70 });
+  mergePullRequest('nested-feature', 92, { referenceNumber: 77 });
+  const featureMergeSha = mergePullRequest('staging-next', 77, { sourceRef: 'nested-feature' });
+  mergePullRequest('staging-next', 78);
+  const expectedNumbers = [77, 78];
+
+  if (integration === 'merge' || mergeStagingForward) {
+    mergePullRequest('staging', 79);
+    expectedNumbers.push(79);
+  }
+  if (mergeStagingForward) {
+    mergePullRequest('staging-next', 80, { sourceRef: 'staging' });
+    expectedNumbers.push(80);
+  }
+  if (integration === 'merge') {
+    mergePullRequest('staging', 81, { sourceRef: 'staging-next' });
+    expectedNumbers.push(81);
+  } else {
+    runGit(repository, 'checkout', 'staging');
+    runGit(repository, 'merge', '--ff-only', 'staging-next');
+  }
+  fixture.headSha = runGit(repository, 'rev-parse', 'staging');
+  runGit(repository, 'update-ref', 'refs/pull/42/head', fixture.headSha);
+  return { fixture, candidates, expectedNumbers, featureMergeSha };
+};
+
 const pullMetadata = (
   fixture: PreparationFixture,
   changes: { headRef?: string; headRepo?: string; headSha?: string; title?: string } = {},
@@ -1009,6 +1075,7 @@ const runPreparation = (
     trustedRoot?: string;
     expectedHead?: string;
     candidate?: object;
+    candidates?: Record<number, object>;
     omitCandidate?: boolean;
     prepareMode?: 'prepare' | 'revalidate';
     environment?: NodeJS.ProcessEnv;
@@ -1037,6 +1104,9 @@ const runPreparation = (
     base: { ref: 'staging' },
   };
   if (!options.omitCandidate) writeFileSync(join(responses, 'pr-77.json'), JSON.stringify(candidate));
+  for (const [number, item] of Object.entries(options.candidates ?? {})) {
+    writeFileSync(join(responses, `pr-${number}.json`), JSON.stringify(item));
+  }
   writeExecutable(join(bin, 'git'), `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$GIT_STUB_CALLS"
@@ -1283,23 +1353,24 @@ describe('AI review preparation', () => {
     expect(context.completeness_errors).toEqual([]);
   });
 
-  it('includes reachable pull requests merged into staging-next in the promotion inventory', () => {
-    const fixture = createPreparationFixture('main', 3, true);
-    const result = runPreparation(fixture, pullMetadata(fixture), {
-      candidate: {
-        number: 77,
-        title: 'Merged integration feature',
-        body: '',
-        merged_at: '2026-09-01T00:00:00Z',
-        merge_commit_sha: fixture.mergeSha,
-        base: { ref: 'staging-next' },
-      },
-    });
+  it.each([
+    ['merge', false], ['fast-forward', false], ['merge', true], ['fast-forward', true],
+  ] as const)('inventories nested integration PRs exactly once after %s with staging forward-merge=%s', (integration, mergeStagingForward) => {
+    const { fixture, candidates, expectedNumbers, featureMergeSha } = createIntegrationInventoryFixture(integration, mergeStagingForward);
+    const result = runPreparation(fixture, pullMetadata(fixture), { candidates });
     expect(result.status, result.stderr).toBe(0);
-    const merged = JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8'));
-    expect(merged.merged_prs.map((entry: { number: number }) => entry.number)).toEqual([77]);
+    const merged = z.object({
+      merged_prs: z.array(z.object({ number: z.number(), merge_sha: z.string() })),
+      metadata_incomplete: z.array(z.unknown()),
+    }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
+    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedNumbers);
+    expect(merged.merged_prs.find((entry) => entry.number === 77)?.merge_sha).toBe(featureMergeSha);
     expect(merged.metadata_incomplete).toEqual([]);
-    expect(merged.unmatched_merges).toEqual([]);
+    expect(result.ghCalls.match(/repos\/coderoadpl\/togethercommunity-app\/pulls\/77\n/g)).toHaveLength(1);
+    if (integration === 'merge') {
+      const firstParentMerges = runGit(fixture.repository, 'rev-list', '--first-parent', '--merges', `${fixture.baseSha}..${fixture.headSha}`);
+      expect(firstParentMerges.split('\n')).not.toContain(featureMergeSha);
+    }
   });
 
   it('records a failed merged-PR GET as genuine incompleteness', () => {

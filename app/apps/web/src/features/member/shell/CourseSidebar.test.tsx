@@ -28,12 +28,16 @@ const structure: CourseStructureWithAccess = {
       name: '01 - Fundamentals',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      lessonCount: 2,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c1',
           name: 'Getting started',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct1',
@@ -58,12 +62,16 @@ const structure: CourseStructureWithAccess = {
       name: '02 - Functions',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 1,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c2',
           name: 'Declaring functions',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct3',

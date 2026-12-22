@@ -1971,8 +1971,8 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
-`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the
@@ -2140,6 +2140,29 @@ or signed redirect. Personalised files are private, `no-store` responses.
 Member erasure removes registry rows; see [copy identifiers](storage.md#copy-identifiers).
 A shop management key never reaches this path, which needs a member, and no
 shop route answers a signed link or the content of a product file.
+
+## Staff push devices
+
+Only an owner or admin of the resolved workspace registers a device, in their
+own session or with a bearer session token; machine keys and impersonation are
+refused, and a `tenantId` in the body must equal the resolved workspace. The
+device token is the primary key. A registration moves a token only between
+workspaces of the same person: it first deletes that person's own row for the
+token in other workspaces, and its upsert updates an existing row only when
+the row belongs to the same person and workspace. When the token belongs to
+another person, in any workspace, the registration answers `conflict` and
+leaves that row unchanged, so one workspace can neither cut off another
+workspace's alerts nor point another person's device at itself; the previous
+person must remove the device first with `POST /api/push/devices/remove`.
+No route returns stored tokens and logs show at most the first eight
+characters. Removal deletes only the caller's own row, and Apple's
+invalid-token answer deletes the row only in the workspace that sent to it.
+
+A notification carries the buyer name, or the buyer e-mail when there is no
+name, and the order total to Apple's push service and the registered device,
+together with the workspace and order ids. Nothing is sent until the operator
+sets the `APNS_*` credentials, and erasing a member deletes their devices in
+that workspace.
 
 ## Parcel locker lookup
 

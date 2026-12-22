@@ -1,4 +1,7 @@
 {
+  "0204_push_devices.sql": {
+    "class": "alone"
+  },
   "0203_product_variant_position.sql": {
     "class": "unknown-needs-review"
   },

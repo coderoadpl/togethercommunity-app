@@ -4,9 +4,6 @@ import {
   Button,
   Chip,
   Checkbox,
-  IconButton,
-  Menu,
-  MenuItem,
   Paper,
   Stack,
   Table,
@@ -24,9 +21,12 @@ import { ApiError } from '#core/client/index.js';
 import type { MemberExportFormat, MemberWithProductIds } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, ResponsiveTable, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, ResponsiveTable, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizeErrorCodeForPanel, localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
@@ -61,7 +61,6 @@ export const MembersPanel = () => {
   const grantSearch = useGrantSearch();
   const [selected, setSelected] = useState<string[]>([]);
   const [grantTargets, setGrantTargets] = useState<string[] | undefined>();
-  const [menu, setMenu] = useState<{ anchor: HTMLElement; member: MemberWithProductIds } | null>(null);
   const [bulkGrant, setBulkGrant] = useState(false);
   const openGrant = (targets?: string[], bulk = false) => { setGrantTargets(targets); setBulkGrant(bulk); grantSearch.setOpen(true); };
   const [exporting, setExporting] = useState<MemberExportFormat | null>(null);
@@ -125,10 +124,10 @@ export const MembersPanel = () => {
   const openCheckoutLinks = () =>
     void navigate({ to: '/panel/products', hash: 'product-actions' });
 
-  const visibleMembers = (members.data?.members ?? [])
+  const searchedMembers = (members.data?.members ?? [])
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .filter((member) => matchesQuery(query, member.email, member.displayName))
-    .filter((member) => matchesGrantFilter(member, grantFilter));
+    .filter((member) => matchesQuery(query, member.email, member.displayName));
+  const visibleMembers = searchedMembers.filter((member) => matchesGrantFilter(member, grantFilter));
   const paged = usePagedList(visibleMembers, `${query}|${grantFilter}`);
 
   return (
@@ -154,13 +153,10 @@ export const MembersPanel = () => {
           >
             {exporting === 'json' ? t.members.exporting : t.members.exportJson}
           </Button>
-          <Button id="invite-members" sx={{ scrollMarginTop: '1rem' }} variant="contained" onClick={() => setAdding(true)}>
-            {t.members.add}
-          </Button>
         </Stack>
       }
     >
-      <ListSection
+      <PanelListSection
         toolbar={{
           search: (
           <SearchField
@@ -172,27 +168,40 @@ export const MembersPanel = () => {
           />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.members.grantFilterAria}>
-              {GRANT_FILTERS.map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={grantFilter === value ? 'filled' : 'outlined'}
-                  color={grantFilter === value ? 'primary' : 'default'}
-                  label={grantFilterLabel(t, value)}
-                  aria-pressed={grantFilter === value}
-                  data-testid={`members-grant-filter-${value}`}
-                  onClick={() => setGrantFilter(value)}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.members.grantFilterAria}
+              value={grantFilter}
+              onChange={setGrantFilter}
+              options={GRANT_FILTERS.map((value) => ({
+                value,
+                label: grantFilterLabel(t, value),
+                count: members.isSuccess ? searchedMembers.filter((member) => matchesGrantFilter(member, value)).length : undefined,
+                'data-testid': `members-grant-filter-${value}`,
+              }))}
+            />
+          ),
+          actions: (
+            <Button id="invite-members" sx={{ scrollMarginTop: '1rem' }} variant="contained" onClick={() => setAdding(true)}>
+              {t.members.add}
+            </Button>
           ),
         }}
+        status={
+          members.isPending
+            ? { kind: 'loading', label: t.members.loading }
+            : members.isError
+              ? {
+                  kind: 'error',
+                  message: localizePanelError(members.error, t),
+                  retry: { label: t.common.retry, onRetry: () => void members.refetch() },
+                }
+              : undefined
+        }
         pagination={members.isSuccess && visibleMembers.length > 0 ? <ListPagination paged={paged} testId="members-pagination" /> : undefined}
         isEmpty={members.isSuccess && members.data.members.length === 0}
         empty={(
           <StatusView
+            surface={false}
             state={{
               kind: 'empty',
               title: t.members.empty,
@@ -206,12 +215,7 @@ export const MembersPanel = () => {
         )}
         noMatches={members.isSuccess && members.data.members.length > 0 && visibleMembers.length === 0 ? <Typography variant="body1">{t.members.noMatches}</Typography> : undefined}
       >
-        {members.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.members.loading }} />
-        ) : members.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(members.error, t), retry: { label: t.common.retry, onRetry: () => void members.refetch() } }} />
-        ) : (
-          <ResponsiveTable>
+        <ResponsiveTable>
             <TableContainer>
               <Table size="small" aria-label={t.members.heading}>
               <TableHead>
@@ -228,7 +232,7 @@ export const MembersPanel = () => {
                 {paged.pageItems.map((member) => (
                   <TableRow key={member.id} data-testid="member-row">
                     <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectMember({ email: member.email }) } }} checked={selected.includes(member.id)} disabled={member.deletedAt !== null} onChange={(_event, checked) => setSelected((ids) => checked ? [...ids, member.id] : ids.filter((id) => id !== member.id))} /></TableCell>
-                    <TableCell><Button component={Link} to={`/panel/members/${encodeURIComponent(member.id)}`}><Stack sx={{ alignItems: 'flex-start' }}><span>{member.displayName ?? member.email}</span>{member.displayName !== null ? <Typography component="span" variant="caption">{member.email}</Typography> : null}</Stack></Button></TableCell>
+                    <TableCell><Button component={Link} to={`/panel/members/${encodeURIComponent(member.id)}`} sx={{ px: 0, py: { md: 0 }, minHeight: { md: 0 } }}><Stack sx={{ alignItems: 'flex-start' }}><span>{member.displayName ?? member.email}</span>{member.displayName !== null ? <Typography component="span" variant="caption">{member.email}</Typography> : null}</Stack></Button></TableCell>
                     <TableCell>
                       {member.deletedAt !== null ? (
                         <Chip size="small" variant="outlined" label={t.members.deletedBadge} data-testid="member-deleted-badge" />
@@ -249,16 +253,27 @@ export const MembersPanel = () => {
                       </EntryDate>
                     </TableCell>
                     <TableCell align="right">
-                      <IconButton aria-label={t.members.rowActions({ email: member.email })} onClick={(event) => setMenu({ anchor: event.currentTarget, member })}>⋯</IconButton>
+                      <RowActionsMenu
+                        label={t.members.rowActions({ email: member.email })}
+                        actions={[
+                          { label: t.members.manage, to: `/panel/members/${encodeURIComponent(member.id)}` },
+                          member.deletedAt === null && { label: t.members.grantProduct, onSelect: () => openGrant([member.id]) },
+                          member.deletedAt === null && {
+                            label: t.members.remove,
+                            destructive: true,
+                            disabled: removeMember.isPending,
+                            onSelect: () => setRemoving(member),
+                          },
+                        ]}
+                      />
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
               </Table>
             </TableContainer>
-          </ResponsiveTable>
-        )}
-      </ListSection>
+        </ResponsiveTable>
+      </PanelListSection>
       {adding ? (
         <AddMemberDialog
           onClose={() => setAdding(false)}
@@ -270,11 +285,6 @@ export const MembersPanel = () => {
       ) : null}
       <ErasureRequestsSection />
       <Button component={Link} to="/panel/settings" hash="security">{t.members.auditSettingsLink}</Button>
-      <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={() => setMenu(null)}>
-        <MenuItem onClick={() => { if (menu) openMember(menu.member.id); setMenu(null); }}>{t.members.manage}</MenuItem>
-        {menu?.member.deletedAt === null ? <MenuItem onClick={() => { if (menu) openGrant([menu.member.id]); setMenu(null); }}>{t.members.grantProduct}</MenuItem> : null}
-        {menu?.member.deletedAt === null ? <MenuItem disabled={removeMember.isPending} onClick={() => { if (menu) setRemoving(menu.member); setMenu(null); }}>{t.members.remove}</MenuItem> : null}
-      </Menu>
       {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected, true)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
       {grantSearch.open ? <GrantAccessDrawer bulk={bulkGrant} members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); setGrantTargets((ids) => bulkGrant ? ids?.filter((entry) => entry !== id) : ids); }} /> : null}
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}

@@ -358,6 +358,7 @@ export const en: Messages = {
     unsavedChangesConfirm: 'You have unsaved changes. Leave this page and discard them?',
     saving: 'Saving…',
     saved: 'Saved.',
+    rowActions: ({ name }) => format('Actions: {name}', { name }),
   },
   copyField: {
     copy: 'Copy',
@@ -3551,7 +3552,6 @@ export const en: Messages = {
     moveDown: ({ index }) => format('Move block {index} down', { index }),
     removeBlock: ({ index }) => format('Remove block {index}', { index }),
     delete: 'Delete',
-    deleteAria: ({ name }) => format('Delete lesson {name}', { name }),
     deleteConfirmTitle: 'Delete lesson?',
     deleteConfirmIntro: ({ name }) => format('You are about to delete the lesson “{name}”. This cannot be undone.', { name }),
     deleteReferencesNone: 'Nothing references this lesson.',

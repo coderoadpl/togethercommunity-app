@@ -159,6 +159,7 @@ describe('spaces panel', () => {
 
     await renderPanel();
 
+    await userEvent.click(await screen.findByTestId('space-actions-s1'));
     await userEvent.click(await screen.findByTestId('space-archive-s1'));
     await userEvent.click(await screen.findByTestId('space-archive-confirm-s1'));
 

@@ -662,6 +662,17 @@ without a moment when it does not answer.
 
 - FR-30: `/internal/domain-check` must approve any verified domain row, cache answers
   (60 seconds positive, 30 seconds negative) and limit lookups for unknown names.
+  The admission cache may be per replica, with separate bounded positive and
+  negative entries keyed by normalized hostname. Expiry is absolute from the
+  start of the lookup and never extended by a cache hit; every replica must stop
+  approving a removed domain within 60 seconds without cross-replica invalidation.
+  The unknown-name lookup allowance is shared across replicas through the existing
+  rate-limit counters. Configured hosts and unexpired positive answers bypass it.
+  Above the limit, there is never a tenant-domain or workspace lookup. After
+  exhaustion, each replica makes at most one limiter query per window (the one
+  that discovers exhaustion), then rejects unknown names locally until that
+  window ends. Limiter failures also reject unknown names for the remaining
+  window, while configured hosts and unexpired positive answers still pass.
 - FR-31: Adding, assigning or removing a host must require no change to edge
   configuration.
 - FR-32: `strict_sni_host` and the HTTP challenge route at

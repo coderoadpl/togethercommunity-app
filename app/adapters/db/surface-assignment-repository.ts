@@ -16,7 +16,7 @@ import { tenantDomains, tenants } from './app-schema.js';
 import { surfaceAssignmentEvents, surfaceAssignments } from './surface-assignment-schema.js';
 
 export const lockSurfaceWorkspace = async (db: Db, tenantId: string): Promise<boolean> =>
-  (await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('update')).length > 0;
+  (await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update')).length > 0;
 
 const readAssignments = async (db: Db, tenantId: string): Promise<SurfaceAssignment[]> =>
   (await db.select({ role: surfaceAssignments.role, domainId: surfaceAssignments.domainId })

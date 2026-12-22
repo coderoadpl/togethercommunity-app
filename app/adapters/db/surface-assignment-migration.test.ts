@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { canonicalTenantDomain, customDomainOrigin, resolveTenantOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
 
 import { createTenantDomainRepository } from './repositories.js';
-import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
-import { surfaceAssignmentEvents, surfaceAssignments, tenantDomains, tenants } from './schema.js';
+import { createSurfaceAssignmentRepository, lockSurfaceWorkspace } from './surface-assignment-repository.js';
+import { surfaceAssignmentEvents, surfaceAssignments, tenantDomainEvents, tenantDomains, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -58,7 +58,7 @@ describe('surface assignment migration', () => {
     expect(migration).not.toMatch(/\b(?:email_outbox|notification_fanout_jobs|pg_notify)\b/u);
   });
 
-  it('preserves every existing canonical origin, including byte-order ties, timestamp precision and legacy rows, and is idempotent', async () => withDatabase(async (db) => {
+  it('backfills the application canonical domain choice, including byte-order ties, timestamp precision and legacy rows, and is idempotent', async () => withDatabase(async (db) => {
     await db.execute(sql`DROP TABLE surface_assignments, surface_assignment_events`);
     await db.insert(tenantDomains).values([
       domain('precision-early', primaryTenant, true, {
@@ -208,17 +208,48 @@ describe('surface assignment repository', () => {
     expect(await db.select().from(tenantDomains).where(eq(tenantDomains.id, 'shop'))).toEqual([]);
   }));
 
-  it('serializes assignment changes with domain removal without leaving a stale reference', async () => withDatabase(async (db) => {
+  it('allows workspace foreign-key inserts while holding the surface lock', async () => withDatabase(async (db) => {
+    await db.transaction(async (holder) => {
+      expect(await lockSurfaceWorkspace(holder, primaryTenant)).toBe(true);
+      await db.transaction(async (writer) => {
+        await writer.execute(sql`SET LOCAL lock_timeout = '2s'`);
+        await writer.insert(tenantDomainEvents).values({
+          id: 'verified', tenantId: primaryTenant, domain: 'main.example.net', kind: 'domain_verified', at,
+        });
+      });
+      expect(await holder.select({ id: tenantDomainEvents.id }).from(tenantDomainEvents)).toEqual([{ id: 'verified' }]);
+    });
+  }));
+
+  it.each(['assignment', 'removal'] as const)('serializes assignment changes with domain removal when %s holds the lock first', async (first) => withDatabase(async (db) => {
     await db.insert(tenantDomains).values(domain('main'));
     const repository = createSurfaceAssignmentRepository(db);
     const domains = createTenantDomainRepository(db);
-    await Promise.all([
-      repository.replace(primaryTenant, [{ role: 'main', domainId: 'main' }], change('assign')),
-      domains.remove(primaryTenant, 'main', change('remove')),
-    ]);
+    const assign = [{ role: 'main', domainId: 'main' }] as const;
+    const { pending } = await db.transaction(async (holder) => {
+      if (first === 'assignment') {
+        expect(await createSurfaceAssignmentRepository(holder).replace(primaryTenant, assign, change('assign'))).toEqual({ ok: true, value: undefined });
+      } else {
+        expect(await createTenantDomainRepository(holder).remove(primaryTenant, 'main', change('remove'))).toBe(true);
+      }
+      const pending = first === 'assignment'
+        ? domains.remove(primaryTenant, 'main', change('remove'))
+        : repository.replace(primaryTenant, assign, change('assign'));
+      await expect.poll(async () => db.select({ pid: sql<number>`pid` }).from(sql`pg_stat_activity`)
+        .where(sql`datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)).toHaveLength(1);
+      return { pending };
+    });
+    if (first === 'assignment') {
+      expect(await pending).toBe(true);
+    } else {
+      expect(await pending).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
     expect(await repository.listByTenant(primaryTenant)).toEqual([]);
     expect(await domains.listByTenant(primaryTenant)).toEqual([]);
-    const events = await repository.listEvents(primaryTenant);
-    expect(events.length === 0 || (events.length === 2 && events[1]?.newDomainId === null)).toBe(true);
+    expect((await repository.listEvents(primaryTenant)).map(({ previousDomainId, newDomainId }) => ({ previousDomainId, newDomainId })))
+      .toEqual(first === 'assignment' ? [
+        { previousDomainId: null, newDomainId: 'main' },
+        { previousDomainId: 'main', newDomainId: null },
+      ] : []);
   }));
 });

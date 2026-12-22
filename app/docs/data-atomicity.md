@@ -67,6 +67,12 @@ at all.
 - Domain verification: `TenantDomainRepository.markVerified` commits the
   compare-and-set verification update and the winner's `domain_verified` event
   in one transaction.
+- Surface assignments: `SurfaceAssignmentRepository.replace` validates the
+  replacement and commits its projection changes and append-only events under
+  the workspace row's `FOR NO KEY UPDATE` lock. `TenantDomainRepository.remove`
+  takes the same lock and commits domain deletion, assignment removal and the
+  assignment events together. The lock serializes both methods while allowing
+  concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and

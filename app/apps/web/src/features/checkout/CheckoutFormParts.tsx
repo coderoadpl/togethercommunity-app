@@ -28,7 +28,7 @@ import { actions } from '../../api.js';
 import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
+import { clearLookupFill, mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
 import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
@@ -82,16 +82,29 @@ export const checkoutSessionError = (error: unknown, t: Translations): string =>
   return (error instanceof ApiError ? checkoutRefusal(error.appError.message, t) : null) ?? localizeError(error, t);
 };
 
+const blankInvoiceDraft = { nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' };
+
 export const useInvoiceFields = () => {
   const t = useTranslations();
   const [visible, setVisible] = useState(false);
-  const [draft, setDraft] = useState({ nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' });
+  const [draft, setDraft] = useState(blankInvoiceDraft);
   const pendingLookup = useRef<{ nip: string; edited: Set<BillingLookupField> } | null>(null);
+  const lookupFill = useRef<{ nip: string; found: BillingLookupOutput } | null>(null);
+  const replacedLookupFill = (nip: string) => {
+    const fill = lookupFill.current;
+    return fill !== null && lookupNipSchema.safeParse(nip).data !== fill.nip ? fill : null;
+  };
   const fieldState = (field: keyof typeof draft) => ({
     value: draft[field],
     setValue: (value: string) => {
-      if (field !== 'nip') pendingLookup.current?.edited.add(field);
-      setDraft((current) => ({ ...current, [field]: value }));
+      const stale = field === 'nip' ? replacedLookupFill(value) : null;
+      if (field === 'nip') pendingLookup.current = null;
+      else pendingLookup.current?.edited.add(field);
+      if (stale !== null) lookupFill.current = null;
+      setDraft((current) => {
+        const updated = { ...current, [field]: value };
+        return stale === null ? updated : clearLookupFill(updated, stale.found, blankInvoiceDraft);
+      });
     },
   });
   const fields = {
@@ -110,7 +123,10 @@ export const useInvoiceFields = () => {
   const fillBilling = (billing: BillingLookupOutput) => {
     const pending = pendingLookup.current;
     pendingLookup.current = null;
-    if (pending !== null) setDraft((current) => mergeBillingLookup(current, pending, billing));
+    if (pending === null) return;
+    const filledNip = lookupNipSchema.safeParse(pending.nip);
+    if (filledNip.success) lookupFill.current = { nip: filledNip.data, found: billing };
+    setDraft((current) => mergeBillingLookup(current, pending, billing));
   };
   return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, startLookup, fillBilling };
 };

@@ -17,3 +17,11 @@ export const mergeBillingLookup = <T extends BillingDraft>(current: T, pending: 
   }
   return next;
 };
+
+export const clearLookupFill = <T extends BillingDraft>(current: T, found: LookupFields, blank: LookupFields): T => {
+  const next = { ...current };
+  for (const field of fields) {
+    if (found[field] !== '' && current[field] === found[field]) next[field] = blank[field];
+  }
+  return next;
+};

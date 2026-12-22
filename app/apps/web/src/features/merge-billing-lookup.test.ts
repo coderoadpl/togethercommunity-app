@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergeBillingLookup } from '../lib/merge-billing-lookup.js';
+import { clearLookupFill, mergeBillingLookup } from '../lib/merge-billing-lookup.js';
 
 const found = { companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL' };
 const draft = { nip: '0000000000', companyName: 'Draft Company', address: 'Draft Street 1', postalCode: '00-001', city: 'Draft City', country: 'PL' };
@@ -25,5 +25,13 @@ describe('mergeBillingLookup', () => {
 
   it('fills an untouched field with the found value', () => {
     expect(mergeBillingLookup(draft, { nip: draft.nip, edited: new Set() }, found)).toEqual({ ...found, nip: draft.nip });
+  });
+
+  it('resets only the fields that still hold the found value', () => {
+    const blank = { companyName: '', address: '', postalCode: '', city: '', country: 'PL' };
+    const current = { ...found, nip: '5260250274', city: 'Typed City' };
+    expect(clearLookupFill(current, { ...found, address: '' }, blank)).toEqual({
+      ...blank, nip: '5260250274', address: found.address, city: 'Typed City',
+    });
   });
 });

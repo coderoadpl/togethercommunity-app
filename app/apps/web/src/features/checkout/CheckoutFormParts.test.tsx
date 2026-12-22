@@ -122,6 +122,24 @@ describe('checkout NIP lookup', () => {
     expect(screen.getByLabelText(en.checkout.cityLabel)).toHaveValue(sample.city);
   });
 
+  it('clears the looked-up company details when the NIP is replaced after the lookup, keeping edited ones', async () => {
+    server.use(http.post('/api/public/checkout/billing-lookup', () => HttpResponse.json({ ok: true, data: sample })));
+    await openBilling();
+    await userEvent.type(taxId(), nip);
+    await userEvent.click(button());
+    expect(await screen.findByDisplayValue(sample.companyName)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText(en.checkout.cityLabel));
+    await userEvent.type(screen.getByLabelText(en.checkout.cityLabel), 'Typed City');
+    fireEvent.change(taxId(), { target: { value: '000-000-00-00' } });
+    expect(screen.getByLabelText(en.checkout.companyNameLabel)).toHaveValue(sample.companyName);
+    fireEvent.change(taxId(), { target: { value: '5260250274' } });
+    expect(screen.getByLabelText(en.checkout.companyNameLabel)).toHaveValue('');
+    expect(screen.getByLabelText(en.checkout.addressLabel)).toHaveValue('');
+    expect(screen.getByLabelText(en.checkout.postalCodeLabel)).toHaveValue('');
+    expect(screen.getByLabelText(en.checkout.cityLabel)).toHaveValue('Typed City');
+    expect(screen.getByLabelText(en.checkout.countryLabel)).toHaveValue('PL');
+  });
+
   it.each(['5260250274', '000-000-00-00'])('discards the pending response when the NIP field changes to %s', async (replacement) => {
     const answer = deferred<Awaited<ReturnType<typeof actions.lookupCheckoutBilling.mutationFn>>>();
     const request = vi.spyOn(actions.lookupCheckoutBilling, 'mutationFn').mockReturnValue(answer.promise);

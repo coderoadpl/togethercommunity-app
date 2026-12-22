@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { NativeValidationMessages } from '../../../components/ui/NativeValidationMessages.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -14,7 +15,7 @@ describe('DirectoryField native validation', () => {
   it('localizes an empty required field and clears the message on input', async () => {
     const user = userEvent.setup();
     languagePreference.save('en');
-    renderWithProviders(<LanguageProvider><Harness /></LanguageProvider>);
+    renderWithProviders(<LanguageProvider><NativeValidationMessages /><Harness /></LanguageProvider>);
     const input = screen.getByRole('textbox', { name: 'Name' });
     if (!(input instanceof HTMLInputElement)) throw new Error('Expected an input');
 

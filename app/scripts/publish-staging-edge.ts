@@ -21,6 +21,19 @@ const APP_COMMAND = ['node', 'apps/server/src/entry.node.js'];
 const APP_ENTRYPOINT = 'websecure';
 const ECHO_DEADLINE_SECONDS = 600;
 const REACH_DEADLINE_SECONDS = 300;
+export const KUBECTL_REQUEST_TIMEOUT = '--request-timeout=30s';
+export const COMMAND_DEADLINE_MS = 90_000;
+export const TIMED_OUT = 124;
+export const DIRECT_CURL = ['--disable', '--noproxy', '*'] as const;
+export const TRAEFIK_NOT_FOUND = '404 page not found\n';
+const PLAIN_WRITE_OUT = '\n%{http_code} %{redirect_url}';
+const PAGE_SIZE = 100;
+const PAGE_LIMIT = 6400;
+const REMOVAL_CHECKS = 30;
+const REMOVAL_PAUSE_MS = 2000;
+const SOLVER_NAME = /^cm-acme-http-solver-[a-z0-9]+$/u;
+const SOLVER_PORT = 8089;
+const PROBE_NONCE = /^[0-9a-f]{12}$/u;
 const TLS_ONLY_ANNOTATIONS = {
   'traefik.ingress.kubernetes.io/router.entrypoints': APP_ENTRYPOINT,
   'traefik.ingress.kubernetes.io/router.tls': 'true',
@@ -36,11 +49,12 @@ export type Tools = {
   resolve(host: string, type: 'A' | 'AAAA'): Promise<string[]>;
   servedCertificate(host: string, address: string): Promise<string>;
   sleep(milliseconds: number): Promise<void>;
+  pause(milliseconds: number): void;
   now(): Date;
   log(message: string): void;
   onInterrupt(cleanUp: () => readonly string[]): () => void;
 };
-export type PublishOptions = { context: string; clientIpv4: string; clientIpv6: string | null };
+export type PublishOptions = { context: string; cluster: string; clientIpv4: string; clientIpv6: string | null };
 
 export class EdgeRefusal extends Error {}
 function refuse(message: string): never {
@@ -56,18 +70,20 @@ export const parseArguments = (argv: readonly string[]): PublishOptions => {
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index] ?? '';
     const value = argv[index + 1];
-    if (!['--context', '--client-ipv4', '--client-ipv6'].includes(flag) || value === undefined || values.has(flag)) {
-      refuse('usage: publish-staging-edge.ts --context <kube-context> --client-ipv4 <address> [--client-ipv6 <address>]');
+    if (!['--context', '--cluster', '--client-ipv4', '--client-ipv6'].includes(flag) || value === undefined || values.has(flag)) {
+      refuse('usage: publish-staging-edge.ts --context <kube-context> --cluster <kube-system namespace UID> --client-ipv4 <address> [--client-ipv6 <address>]');
     }
     values.set(flag, value);
   }
   const context = values.get('--context') ?? '';
+  const cluster = values.get('--cluster') ?? '';
   const clientIpv4 = values.get('--client-ipv4') ?? '';
   const clientIpv6 = values.get('--client-ipv6') ?? null;
   if (context === '') refuse('--context must name the kube context of staging-1');
+  if (cluster === '') refuse('--cluster must be the recorded UID of the kube-system namespace of staging-1');
   if (isIP(clientIpv4) !== 4) refuse('--client-ipv4 must be the public IPv4 address this machine connects from');
   if (clientIpv6 !== null && isIP(clientIpv6) !== 6) refuse('--client-ipv6 must be the public IPv6 address this machine connects from');
-  return { context, clientIpv4, clientIpv6: clientIpv6 === null ? null : canonicalAddress(clientIpv6) };
+  return { context, cluster, clientIpv4, clientIpv6: clientIpv6 === null ? null : canonicalAddress(clientIpv6) };
 };
 
 const traefikServiceSchema = z.object({
@@ -122,26 +138,26 @@ export const edgeAddresses = (records: readonly HostRecords[], loadBalancer: rea
 
 const trustSchema = z.object({ insecure: z.boolean().optional(), trustedIPs: z.array(z.string()).nullable().optional() }).passthrough();
 const entryPointSchema = z.object({
-  name: z.string(),
-  address: z.string().default(''),
-  forwardedHeaders: trustSchema.optional(),
+  name: z.string().min(1),
+  address: z.string().min(1),
+  forwardedHeaders: trustSchema,
   proxyProtocol: trustSchema.optional(),
 }).passthrough();
 const routerSchema = z.object({
-  name: z.string(),
-  provider: z.string().default(''),
-  rule: z.string().default(''),
-  service: z.string().default(''),
-  entryPoints: z.array(z.string()).default([]),
+  name: z.string().min(1),
+  provider: z.string().min(1),
+  rule: z.string().min(1),
+  service: z.string().min(1),
+  entryPoints: z.array(z.string()).optional(),
   using: z.array(z.string()).optional(),
-  middlewares: z.array(z.string()).default([]),
+  middlewares: z.array(z.string()).optional(),
   tls: z.unknown().optional(),
-  status: z.string().default(''),
+  status: z.string().min(1),
 }).passthrough();
 const tcpRouterSchema = z.object({
-  name: z.string(),
-  rule: z.string().default(''),
-  entryPoints: z.array(z.string()).default([]),
+  name: z.string().min(1),
+  rule: z.string().min(1),
+  entryPoints: z.array(z.string()).optional(),
   using: z.array(z.string()).optional(),
 }).passthrough();
 export type EntryPoint = z.infer<typeof entryPointSchema>;
@@ -188,7 +204,12 @@ const claims = (rule: string, hosts: readonly string[]) => {
   const named = namedHosts(rule);
   return named === null || named.some((host) => hosts.includes(host));
 };
-const effectiveEntryPoints = (router: { entryPoints: string[]; using?: string[] | undefined }) => router.using ?? router.entryPoints;
+type Routed = { name: string; entryPoints?: string[] | undefined; using?: string[] | undefined };
+const entryPointsOf = (router: Routed): string[] => {
+  const entryPoints = router.using ?? router.entryPoints ?? [];
+  if (entryPoints.length === 0) refuse(`traefik reports no entry point for router ${router.name}, so where it serves is unknown`);
+  return entryPoints;
+};
 
 export type ExpectedRoute = { ingress: string; service: string; rules: Map<string, string> };
 export const expectedRoute = (ingress: string, hosts: readonly string[], path: string, pathType: 'Prefix' | 'Exact'): ExpectedRoute => ({
@@ -196,37 +217,94 @@ export const expectedRoute = (ingress: string, hosts: readonly string[], path: s
   service: `${NAMESPACE}-${ingress}-http`,
   rules: new Map(hosts.map((host) => [host, ingressRule(host, path, pathType)])),
 });
-const PROBE_RULE = /^Host\(`[^`]+`\) && Path\(`\/\.well-known\/together-edge-probe\/[0-9a-f]+`\)$/u;
-const SOLVER_RULE = /^Host\(`[^`]+`\) && Path(?:Prefix)?\(`\/\.well-known\/acme-challenge\/[\w-]+`\)$/u;
-const isTolerated = (router: Router) => router.provider === 'kubernetes' && (
-  (router.name.startsWith(`${NAMESPACE}-together-edge-probe-`) && PROBE_RULE.test(normalizedRule(router.rule)))
-  || (router.name.startsWith(`${NAMESPACE}-cm-acme-http-solver-`) && SOLVER_RULE.test(normalizedRule(router.rule))));
 const isExpected = (router: Router, route: ExpectedRoute, host: string) =>
   router.provider === 'kubernetes'
   && router.name.startsWith(`${NAMESPACE}-${route.ingress}-`)
   && router.service.replace(/@kubernetes$/u, '') === route.service
   && normalizedRule(router.rule) === route.rules.get(host);
 
+const ownerSchema = z.object({ apiVersion: z.string(), kind: z.string(), name: z.string(), uid: z.string() });
+const solverIngressSchema = z.object({
+  metadata: z.object({ name: z.string(), ownerReferences: z.array(ownerSchema).default([]) }),
+  spec: z.object({
+    rules: z.array(z.object({
+      host: z.string(),
+      http: z.object({ paths: z.array(z.object({
+        path: z.string(),
+        pathType: z.string(),
+        backend: z.object({ service: z.object({ name: z.string(), port: z.object({ number: z.number() }) }) }),
+      })) }),
+    })),
+  }),
+});
+const challengeSchema = z.object({
+  metadata: z.object({ name: z.string(), uid: z.string() }),
+  spec: z.object({ type: z.string(), dnsName: z.string(), token: z.string(), issuerRef: z.object({ name: z.string(), kind: z.string() }) }),
+});
+const itemsSchema = z.object({ items: z.array(z.unknown()) });
+const parsedItems = <S extends z.ZodTypeAny>(list: unknown, schema: S): z.infer<S>[] =>
+  itemsSchema.parse(list).items.flatMap((item) => {
+    const parsed = schema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+type Challenge = z.infer<typeof challengeSchema>;
+type SolverIngress = z.infer<typeof solverIngressSchema>;
+
+const isOurChallenge = (challenge: Challenge, hosts: readonly string[]) =>
+  challenge.spec.type === 'HTTP-01'
+  && hosts.includes(challenge.spec.dnsName)
+  && challenge.spec.issuerRef.name === 'letsencrypt'
+  && challenge.spec.issuerRef.kind === 'ClusterIssuer';
+
+const solverRoute = (ingress: SolverIngress, challenges: readonly Challenge[]): ExpectedRoute | null => {
+  const [owner, ...otherOwners] = ingress.metadata.ownerReferences;
+  if (!SOLVER_NAME.test(ingress.metadata.name) || owner === undefined || otherOwners.length > 0) return null;
+  if (owner.apiVersion !== 'acme.cert-manager.io/v1' || owner.kind !== 'Challenge') return null;
+  const challenge = challenges.find((candidate) => candidate.metadata.uid === owner.uid && candidate.metadata.name === owner.name);
+  const [rule, ...otherRules] = ingress.spec.rules;
+  const [path, ...otherPaths] = rule?.http.paths ?? [];
+  if (challenge === undefined || rule === undefined || path === undefined || otherRules.length > 0 || otherPaths.length > 0) return null;
+  const backend = path.backend.service;
+  if (rule.host !== challenge.spec.dnsName || path.path !== `/.well-known/acme-challenge/${challenge.spec.token}`) return null;
+  if (!SOLVER_NAME.test(backend.name) || backend.port.number !== SOLVER_PORT) return null;
+  return {
+    ingress: ingress.metadata.name,
+    service: `${NAMESPACE}-${backend.name}-${String(SOLVER_PORT)}`,
+    rules: new Map([[rule.host, ingressRule(rule.host, path.path, path.pathType === 'Exact' ? 'Exact' : 'Prefix')]]),
+  };
+};
+
+export const acmeSolverRoutes = (ingresses: unknown, challenges: unknown, hosts: readonly string[]): ExpectedRoute[] => {
+  const live = parsedItems(challenges, challengeSchema).filter((challenge) => isOurChallenge(challenge, hosts));
+  return parsedItems(ingresses, solverIngressSchema).flatMap((ingress) => solverRoute(ingress, live) ?? []);
+};
+
 export type RouteShape = { entryPoints: string[]; middlewares: string[]; tls: unknown; status: string };
 export const routeShape = (router: Router): RouteShape => ({
-  entryPoints: [...effectiveEntryPoints(router)].sort(),
-  middlewares: router.middlewares,
+  entryPoints: [...entryPointsOf(router)].sort(),
+  middlewares: router.middlewares ?? [],
   tls: router.tls ?? null,
   status: router.status,
 });
 
 export type RouteReport = { foreign: string[]; missing: string[]; shapes: RouteShape[] };
-export const inspectRoutes = (view: TraefikView, publicPoints: readonly string[], hosts: readonly string[], routes: readonly ExpectedRoute[]): RouteReport => {
-  const onPublicEntryPoint = (router: { entryPoints: string[]; using?: string[] | undefined }) =>
-    effectiveEntryPoints(router).some((entryPoint) => publicPoints.includes(entryPoint));
+export const inspectRoutes = (
+  view: TraefikView,
+  publicPoints: readonly string[],
+  hosts: readonly string[],
+  routes: readonly ExpectedRoute[],
+  tolerated: readonly ExpectedRoute[],
+): RouteReport => {
+  const servesPublicHosts = (router: Routed & { rule: string }) =>
+    claims(normalizedRule(router.rule), hosts) && entryPointsOf(router).some((entryPoint) => publicPoints.includes(entryPoint));
   const foreign: string[] = [];
   const found = new Map<string, Router[]>();
-  for (const router of view.routers.filter((candidate) => onPublicEntryPoint(candidate) && claims(normalizedRule(candidate.rule), hosts))) {
+  for (const router of view.routers.filter(servesPublicHosts)) {
     const match = routes.flatMap((route) => hosts.filter((host) => isExpected(router, route, host)).map((host) => `${route.ingress} ${host}`))[0];
-    if (match === undefined && !isTolerated(router)) foreign.push(`router ${router.name} (${normalizedRule(router.rule)})`);
-    else if (match !== undefined) found.set(match, [...(found.get(match) ?? []), router]);
+    if (match !== undefined) found.set(match, [...(found.get(match) ?? []), router]);
+    else if (!tolerated.some((route) => hosts.some((host) => isExpected(router, route, host)))) foreign.push(`router ${router.name} (${normalizedRule(router.rule)})`);
   }
-  for (const router of view.tcpRouters.filter((candidate) => onPublicEntryPoint(candidate) && claims(normalizedRule(candidate.rule), hosts))) {
+  for (const router of view.tcpRouters.filter(servesPublicHosts)) {
     foreign.push(`TCP router ${router.name} (${normalizedRule(router.rule)})`);
   }
   const missing: string[] = [];
@@ -358,6 +436,25 @@ export const checkEcho = (body: string, header: string, client: string, label: s
   }
 };
 
+const REDIRECT_CODES = ['301', '302', '307', '308'];
+export const plainHttpArguments = (host: string, address: string): string[] => [
+  '--silent', '--show-error', '--max-time', '10', '--proto', '=http', '--write-out', PLAIN_WRITE_OUT,
+  '--resolve', `${host}:80:${urlHost(address)}`, `http://${host}/api/health`,
+];
+
+export const checkPlainHttp = (result: CommandResult, host: string, where: string): string => {
+  if (result.status !== 0) refuse(`${where} gave no HTTP answer over plain HTTP (curl exit ${String(result.status)}: ${result.stderr.trim()})`);
+  const split = result.stdout.lastIndexOf('\n');
+  const body = split < 0 ? '' : result.stdout.slice(0, split);
+  const [code = '', location = ''] = result.stdout.slice(split + 1).split(' ');
+  if (code === '404' && body === TRAEFIK_NOT_FOUND) return 'the edge answers 404 itself';
+  if (REDIRECT_CODES.includes(code) && [`https://${host}/api/health`, `https://${host}:443/api/health`].includes(location)) {
+    return `${code} redirect to https://${host}/api/health`;
+  }
+  const answer = location === '' ? code : `${code} to ${location}`;
+  refuse(`${where} answers plain HTTP with ${answer || 'nothing readable'} instead of the edge's own 404 or a redirect to https://${host}/api/health`);
+};
+
 const outcomeSchema = z.enum(['connected', 'refused', 'timed out', 'failed']);
 const reachabilitySchema = z.object({
   control: outcomeSchema,
@@ -448,12 +545,64 @@ const ECHO_SERVER = [
 ].join('\n');
 
 export const probeLabels = (nonce: string) => ({ 'app.kubernetes.io/name': 'together-edge-probe', [PROBE_LABEL]: nonce });
+export const reachLabels = (nonce: string) => ({ 'app.kubernetes.io/name': 'together-reach-probe', [PROBE_LABEL]: nonce });
+const ECHO_PROBE_KINDS = ['Pod', 'Service', 'NetworkPolicy', 'Ingress'];
+const probeObjects = (name: string, kinds: readonly string[]) => kinds.map((kind) => `${kind.toLowerCase()}/${name}`);
+const echoProbePath = (nonce: string) => `/.well-known/together-edge-probe/${nonce}`;
+
+type ProbeKind = { namespace: string; prefix: string; kinds: readonly string[]; labels: (nonce: string) => Record<string, string> };
+const PROBE_KINDS: readonly ProbeKind[] = [
+  { namespace: NAMESPACE, prefix: 'together-edge-probe-', kinds: ECHO_PROBE_KINDS, labels: probeLabels },
+  { namespace: 'default', prefix: 'together-reach-probe-', kinds: ['Pod'], labels: reachLabels },
+];
+const labelledSchema = z.object({
+  kind: z.string(),
+  metadata: z.object({
+    name: z.string(),
+    labels: z.record(z.string(), z.string()).default({}),
+    ownerReferences: z.array(z.unknown()).default([]),
+  }),
+  spec: z.unknown(),
+});
+const probeIngressSpecSchema = z.object({
+  rules: z.array(z.object({ http: z.object({ paths: z.array(z.object({ path: z.string(), backend: z.object({ service: z.object({ name: z.string() }) }) })) }) })).min(1),
+});
+const sameLabels = (actual: Record<string, string>, expected: Record<string, string>) =>
+  Object.keys(actual).length === Object.keys(expected).length && Object.entries(expected).every(([key, value]) => actual[key] === value);
+const routesOnlyItsProbePath = (spec: unknown, name: string, nonce: string) => {
+  const parsed = probeIngressSpecSchema.safeParse(spec);
+  return parsed.success && parsed.data.rules.every((rule) => rule.http.paths.length > 0
+    && rule.http.paths.every((path) => path.path === echoProbePath(nonce) && path.backend.service.name === name));
+};
+
+export type Leftovers = { namespace: string; objects: string[]; foreign: string[]; nonces: string[] };
+export const classifyLeftovers = (namespace: string, list: unknown): Leftovers => {
+  const kind = PROBE_KINDS.find((candidate) => candidate.namespace === namespace);
+  if (kind === undefined) refuse(`no probe is ever created in namespace ${namespace}`);
+  const leftovers: Leftovers = { namespace, objects: [], foreign: [], nonces: [] };
+  for (const item of z.object({ items: z.array(labelledSchema) }).parse(list).items) {
+    const nonce = item.metadata.labels[PROBE_LABEL] ?? '';
+    const name = `${kind.prefix}${nonce}`;
+    const ours = PROBE_NONCE.test(nonce)
+      && kind.kinds.includes(item.kind)
+      && item.metadata.name === name
+      && sameLabels(item.metadata.labels, kind.labels(nonce))
+      && item.metadata.ownerReferences.length === 0
+      && (item.kind !== 'Ingress' || routesOnlyItsProbePath(item.spec, name, nonce));
+    if (!ours) leftovers.foreign.push(`${item.kind}/${item.metadata.name} in ${namespace}`);
+    else {
+      leftovers.objects.push(`${item.kind.toLowerCase()}/${name}`);
+      if (item.kind === 'Ingress') leftovers.nonces.push(nonce);
+    }
+  }
+  return leftovers;
+};
 
 export const echoProbe = (nonce: string, image: string, hosts: readonly string[], header: string) => {
   const name = `together-edge-probe-${nonce}`;
   const labels = probeLabels(nonce);
   const metadata = { name, namespace: NAMESPACE, labels };
-  const path = `/.well-known/together-edge-probe/${nonce}`;
+  const path = echoProbePath(nonce);
   const manifests = [
     {
       apiVersion: 'v1', kind: 'Pod', metadata,
@@ -461,6 +610,7 @@ export const echoProbe = (nonce: string, image: string, hosts: readonly string[]
         activeDeadlineSeconds: ECHO_DEADLINE_SECONDS,
         automountServiceAccountToken: false,
         restartPolicy: 'Never',
+        terminationGracePeriodSeconds: 1,
         securityContext: hardenedPod,
         containers: [{
           name: 'echo', image, command: ['node', '-e', ECHO_SERVER],
@@ -479,7 +629,7 @@ export const echoProbe = (nonce: string, image: string, hosts: readonly string[]
     },
     routedIngress(name, labels, {}, hosts.map((host) => ({ host, path, pathType: 'Exact', service: name }))),
   ];
-  return { name, path, yaml: toYaml(manifests), route: expectedRoute(name, hosts, path, 'Exact') };
+  return { name, path, yaml: toYaml(manifests), route: expectedRoute(name, hosts, path, 'Exact'), objects: probeObjects(name, ECHO_PROBE_KINDS) };
 };
 
 export const REACHABILITY_PROBE = [
@@ -500,6 +650,27 @@ export const REACHABILITY_PROBE = [
   '})();',
 ].join('\n');
 
+export const reachProbe = (nonce: string, image: string, targets: readonly string[]) => {
+  const name = `together-reach-probe-${nonce}`;
+  const pod = {
+    apiVersion: 'v1', kind: 'Pod',
+    metadata: { name, namespace: 'default', labels: reachLabels(nonce) },
+    spec: {
+      activeDeadlineSeconds: REACH_DEADLINE_SECONDS,
+      automountServiceAccountToken: false,
+      restartPolicy: 'Never',
+      terminationGracePeriodSeconds: 1,
+      securityContext: hardenedPod,
+      containers: [{
+        name: 'probe', image, command: ['node', '-e', REACHABILITY_PROBE, ...targets],
+        resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { cpu: '100m', memory: '64Mi' } },
+        securityContext: hardenedContainer,
+      }],
+    },
+  };
+  return { name, yaml: toYaml([pod]), objects: probeObjects(name, ['Pod']) };
+};
+
 const traefikPodsSchema = z.object({
   items: z.array(z.object({
     metadata: z.object({ name: z.string() }),
@@ -518,16 +689,31 @@ const retry = async (tools: Tools, attempts: number, attempt: () => boolean | Pr
 
 type Cleanup = { name: string; run: () => string | null };
 
+const zodProblems = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join('.') || '(root)'} ${issue.message}`).join('; ');
+const podPhase = (pod: unknown) => z.object({ status: z.object({ phase: z.string().optional() }).default({}) }).safeParse(pod).data?.status.phase ?? '';
+
 export const publish = async (options: PublishOptions, tools: Tools, overlay: string): Promise<void> => {
-  const kubectl = (args: readonly string[], input?: string) => tools.run('kubectl', ['--context', options.context, ...args], input);
+  const kubectl = (args: readonly string[], input?: string) =>
+    tools.run('kubectl', ['--context', options.context, KUBECTL_REQUEST_TIMEOUT, ...args], input);
+  const curl = (args: readonly string[]) => tools.run('curl', [...DIRECT_CURL, ...args]);
   const manualRemoval = `kubectl --context ${options.context} -n ${NAMESPACE} delete ingress ${PUBLIC_INGRESS}`;
   const unpublish = (): 'removed' | 'absent' | 'failed' => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const deleted = kubectl(['-n', NAMESPACE, 'delete', 'ingress', PUBLIC_INGRESS, '--ignore-not-found', '--request-timeout=30s']);
-      const left = kubectl(['-n', NAMESPACE, 'get', 'ingress', PUBLIC_INGRESS, '--ignore-not-found', '-o', 'name', '--request-timeout=30s']);
+      const deleted = kubectl(['-n', NAMESPACE, 'delete', 'ingress', PUBLIC_INGRESS, '--ignore-not-found']);
+      const left = kubectl(['-n', NAMESPACE, 'get', 'ingress', PUBLIC_INGRESS, '--ignore-not-found', '-o', 'name']);
       if (deleted.status === 0 && left.status === 0 && left.stdout.trim() === '') return deleted.stdout.trim() === '' ? 'absent' : 'removed';
     }
     return 'failed';
+  };
+  const remove = (namespace: string, objects: readonly string[]): string[] => {
+    let left: string[] = [...objects];
+    for (let check = 0; check < REMOVAL_CHECKS && left.length > 0; check += 1) {
+      if (check > 0) tools.pause(REMOVAL_PAUSE_MS);
+      kubectl(['-n', namespace, 'delete', ...objects, '--ignore-not-found', '--wait=false']);
+      const listed = kubectl(['-n', namespace, 'get', ...objects, '--ignore-not-found', '-o', 'name']);
+      left = listed.status === 0 ? listed.stdout.trim().split('\n').filter(Boolean) : [...objects];
+    }
+    return left;
   };
   const unpublishCleanup: Cleanup = {
     name: 'public Ingress',
@@ -537,14 +723,17 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       failed: `The public Ingress could NOT be removed and may still serve the app; remove it by hand: ${manualRemoval}`,
     })[unpublish()],
   };
-  const cleanups: Cleanup[] = [unpublishCleanup];
+  const cleanups: Cleanup[] = [];
   const cleanUp = (): string[] => cleanups.splice(0).reverse().flatMap((cleanup) => {
     const note = cleanup.run();
     return note === null ? [] : [note];
   });
-  const removing = (name: string, args: readonly string[], input?: string): Cleanup => ({
+  const removing = (name: string, namespace: string, objects: readonly string[]): Cleanup => ({
     name,
-    run: () => kubectl(args, input).status === 0 ? null : `The ${name} could not be removed; its pod stops at its deadline and the next run removes the rest.`,
+    run: () => {
+      const left = remove(namespace, objects);
+      return left.length === 0 ? null : `The ${name} was not confirmed removed; still present in ${namespace}: ${left.join(', ')}. Its pod stops at its deadline and the next run removes what is left.`;
+    },
   });
   const release = tools.onInterrupt(cleanUp);
 
@@ -557,14 +746,17 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     const result = kubectl(['apply', '-f', '-'], yaml);
     if (result.status !== 0) refuse(`could not apply ${what}: ${result.stderr.trim()}`);
   };
-  const traefikApi = <S extends z.ZodTypeAny>(pod: string, port: number, path: string, schema: S): z.infer<S> => {
-    const result = kubectl(['get', '--raw', `/api/v1/namespaces/kube-system/pods/${pod}:${String(port)}/proxy${path}`]);
-    if (result.status !== 0) {
-      refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
+  const traefikList = <S extends z.ZodTypeAny>(pod: string, port: number, path: string, item: S): z.infer<S>[] => {
+    for (let perPage = PAGE_SIZE; perPage <= PAGE_LIMIT; perPage *= 2) {
+      const result = kubectl(['get', '--raw', `/api/v1/namespaces/kube-system/pods/${pod}:${String(port)}/proxy${path}?page=1&per_page=${String(perPage)}`]);
+      if (result.status !== 0) {
+        refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
+      }
+      const parsed = z.array(item).safeParse(JSON.parse(result.stdout));
+      if (!parsed.success) refuse(`traefik pod ${pod} answered ${path} in an unknown shape: ${zodProblems(parsed.error)}`);
+      if (parsed.data.length < perPage) return parsed.data;
     }
-    const parsed = schema.safeParse(JSON.parse(result.stdout));
-    if (!parsed.success) refuse(`traefik pod ${pod} answered ${path} in an unknown shape`);
-    return parsed.data;
+    refuse(`traefik pod ${pod} lists more than ${String(PAGE_LIMIT)} entries at ${path}, so the list cannot be proven complete`);
   };
 
   let failure: unknown = null;
@@ -575,16 +767,30 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     const { baseDomain, image } = renderedSite(manifests);
     const hosts = publicHosts(baseDomain);
     const cluster = z.object({ metadata: z.object({ uid: z.string().min(1) }) }).parse(json(['get', 'namespace', 'kube-system'], 'the cluster identity')).metadata.uid;
+    if (cluster !== options.cluster) {
+      refuse(`context ${options.context} reaches the cluster whose kube-system namespace is ${cluster}, not ${options.cluster} given with --cluster; nothing was changed`);
+    }
     tools.log(`Publishing ${baseDomain} on cluster ${cluster} (context ${options.context})`);
 
+    const leftovers = PROBE_KINDS.map(({ namespace, kinds }) => classifyLeftovers(namespace, json(
+      ['-n', namespace, 'get', kinds.map((kind) => kind.toLowerCase()).join(','), '-l', PROBE_LABEL],
+      `objects labelled ${PROBE_LABEL} in ${namespace}`,
+    )));
+    const foreign = leftovers.flatMap((found) => found.foreign);
+    if (foreign.length > 0) {
+      refuse(`${foreign.join(', ')} carries the label ${PROBE_LABEL} but is not a probe this command creates; it was left untouched and nothing was changed`);
+    }
+
+    cleanups.push(unpublishCleanup);
     const earlier = unpublish();
     if (earlier === 'failed') refuse('the public Ingress of an earlier run could not be removed before the checks');
     if (earlier === 'removed') tools.log('Removed the public Ingress of an earlier run; it returns only if every check below passes');
-    for (const [namespace, kinds] of [[NAMESPACE, 'pod,service,networkpolicy,ingress'], ['default', 'pod']] as const) {
-      const swept = kubectl(['-n', namespace, 'delete', kinds, '-l', PROBE_LABEL, '--ignore-not-found', '--wait=false', '-o', 'name']);
-      if (swept.status !== 0) refuse(`could not remove probes of earlier runs: ${swept.stderr.trim()}`);
-      const removed = swept.stdout.trim().split('\n').filter(Boolean);
-      if (removed.length > 0) tools.log(`Removed probes of earlier runs in ${namespace}: ${removed.join(', ')}`);
+    const retired: ExpectedRoute[] = [];
+    for (const { namespace, objects, nonces } of leftovers.filter((found) => found.objects.length > 0)) {
+      const left = remove(namespace, objects);
+      if (left.length > 0) refuse(`probes of earlier runs in ${namespace} were not confirmed removed; still present: ${left.join(', ')}`);
+      tools.log(`Removed probes of earlier runs in ${namespace}: ${objects.join(', ')}`);
+      retired.push(...nonces.map((nonce) => expectedRoute(`together-edge-probe-${nonce}`, hosts, echoProbePath(nonce), 'Exact')));
     }
 
     const service = traefikService(json(['-n', 'kube-system', 'get', 'service', 'traefik'], 'the traefik Service'));
@@ -601,18 +807,26 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       if (port === undefined) refuse(`traefik pod ${name} has no port named traefik for its internal entry point`);
       return {
         pod: name,
-        entryPoints: traefikApi(name, port, '/api/entrypoints', z.array(entryPointSchema)),
-        routers: traefikApi(name, port, '/api/http/routers', z.array(routerSchema)),
-        tcpRouters: traefikApi(name, port, '/api/tcp/routers', z.array(tcpRouterSchema)),
+        entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
+        routers: traefikList(name, port, '/api/http/routers', routerSchema),
+        tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
       };
     });
-    const routeReports = (routes: readonly ExpectedRoute[]) => readTraefik().map((view) => {
-      const problems = entryPointTrustProblems(view.entryPoints.find((entryPoint) => entryPoint.name === APP_ENTRYPOINT));
-      if (problems.length > 0) refuse(`traefik pod ${view.pod}: ${problems.join('; ')}`);
-      const report = inspectRoutes(view, publicEntryPoints(view, service), hosts, routes);
-      if (report.foreign.length > 0) refuse(`traefik pod ${view.pod} serves the public hosts through ${report.foreign.join(', ')}`);
-      return report;
-    });
+    const solverRoutes = () => acmeSolverRoutes(
+      json(['-n', NAMESPACE, 'get', 'ingress', '-l', 'acme.cert-manager.io/http01-solver=true'], 'the HTTP-01 solver Ingresses'),
+      json(['-n', NAMESPACE, 'get', 'challenges.acme.cert-manager.io'], 'the ACME challenges'),
+      hosts,
+    );
+    const routeReports = (routes: readonly ExpectedRoute[]) => {
+      const tolerated = [...retired, ...solverRoutes()];
+      return readTraefik().map((view) => {
+        const problems = entryPointTrustProblems(view.entryPoints.find((entryPoint) => entryPoint.name === APP_ENTRYPOINT));
+        if (problems.length > 0) refuse(`traefik pod ${view.pod}: ${problems.join('; ')}`);
+        const report = inspectRoutes(view, publicEntryPoints(view, service), hosts, routes, tolerated);
+        if (report.foreign.length > 0) refuse(`traefik pod ${view.pod} serves the public hosts through ${report.foreign.join(', ')}`);
+        return report;
+      });
+    };
     routeReports([]);
 
     if (!isReady(json(['get', 'clusterissuer', 'letsencrypt'], 'ClusterIssuer letsencrypt'), false)) refuse('ClusterIssuer letsencrypt is not Ready');
@@ -642,10 +856,12 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
 
     const nonce = randomBytes(6).toString('hex');
     const probe = echoProbe(nonce, image, hosts, header);
-    const removeProbe = removing('edge probe', ['delete', '--ignore-not-found', '--wait=false', '-f', '-'], probe.yaml);
+    const removeProbe = removing('edge probe', NAMESPACE, probe.objects);
     cleanups.push(removeProbe);
     apply(probe.yaml, 'the edge probe');
-    if (kubectl(['-n', NAMESPACE, 'wait', '--for=condition=Ready', `pod/${probe.name}`, '--timeout=180s']).status !== 0) refuse('the edge probe did not become ready');
+    if (!await retry(tools, 36, () => isReady(json(['-n', NAMESPACE, 'get', 'pod', probe.name], `pod ${probe.name}`), false))) {
+      refuse('the edge probe did not become ready within three minutes');
+    }
     let probeShapes: RouteShape[] = [];
     if (!await retry(tools, 24, () => {
       const reports = routeReports([probe.route]);
@@ -659,7 +875,7 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
           const label = `${echoCase.name} through ${host} at ${address}`;
           let body = '';
           await retry(tools, 12, () => {
-            const response = tools.run('curl', [
+            const response = curl([
               '--silent', '--show-error', '--fail', '--max-time', '10', '--proto', '=https',
               '--resolve', `${host}:443:${urlHost(address)}`,
               ...echoCase.headers.flatMap((line) => ['--header', line]),
@@ -672,22 +888,30 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
         }
       }
     }
-    if (removeProbe.run() !== null) refuse('the edge probe could not be removed');
     cleanups.splice(cleanups.indexOf(removeProbe), 1);
+    const probeLeft = removeProbe.run();
+    if (probeLeft !== null) refuse(probeLeft);
+    retired.push(probe.route);
 
-    const reachProbe = `together-reach-probe-${nonce}`;
-    const removeReachProbe = removing('reachability probe', ['-n', 'default', 'delete', 'pod', reachProbe, '--ignore-not-found', '--wait=false']);
-    cleanups.push(removeReachProbe);
-    const reach = kubectl(['-n', 'default', 'run', reachProbe, `--image=${image}`, '--restart=Never', '--rm', '-i', '--quiet',
-      `--labels=${PROBE_LABEL}=${nonce}`, '--pod-running-timeout=3m',
-      '--overrides', JSON.stringify({ spec: { activeDeadlineSeconds: REACH_DEADLINE_SECONDS, automountServiceAccountToken: false, securityContext: hardenedPod } }),
-      '--command', '--', 'node', '-e', REACHABILITY_PROBE,
+    const reach = reachProbe(nonce, image, [
       `together-app.${NAMESPACE}.svc.cluster.local:${String(APP_PORT)}`,
-      ...appEndpoints.map((endpoint) => `${urlHost(endpoint.address)}:${String(APP_PORT)}`)]);
-    if (reach.status !== 0) refuse(`the reachability probe did not run: ${reach.stderr.trim()}`);
-    tools.log(`App port from outside the namespace: ${checkReachability(reach.stdout).join(', ')}`);
-    if (removeReachProbe.run() !== null) refuse('the reachability probe could not be removed');
+      ...appEndpoints.map((endpoint) => `${urlHost(endpoint.address)}:${String(APP_PORT)}`),
+    ]);
+    const removeReachProbe = removing('reachability probe', 'default', reach.objects);
+    cleanups.push(removeReachProbe);
+    apply(reach.yaml, 'the reachability probe');
+    let phase = '';
+    await retry(tools, 60, () => {
+      phase = podPhase(json(['-n', 'default', 'get', 'pod', reach.name], `pod ${reach.name}`));
+      return phase === 'Succeeded' || phase === 'Failed';
+    });
+    if (phase !== 'Succeeded') refuse(`the reachability probe did not complete (phase ${phase || 'unknown'})`);
+    const reachLog = kubectl(['-n', 'default', 'logs', `pod/${reach.name}`, '-c', 'probe']);
+    if (reachLog.status !== 0) refuse(`could not read the reachability probe's answer: ${reachLog.stderr.trim()}`);
+    tools.log(`App port from outside the namespace: ${checkReachability(reachLog.stdout).join(', ')}`);
     cleanups.splice(cleanups.indexOf(removeReachProbe), 1);
+    const reachLeft = removeReachProbe.run();
+    if (reachLeft !== null) refuse(reachLeft);
 
     const renderedPolicies = manifests.filter((manifest) => manifest.kind === 'NetworkPolicy');
     const appliedPolicies = z.object({ items: z.array(z.object({ metadata: z.object({ name: z.string() }) })) })
@@ -711,16 +935,14 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     for (const { host, addresses } of edge) {
       for (const address of addresses) {
         const where = `${host} at ${address}`;
-        const https = (path: string, extra: readonly string[] = []) => tools.run('curl', [
+        const https = (path: string, extra: readonly string[] = []) => curl([
           '--silent', '--max-time', '10', '--proto', '=https', '--output', '/dev/null', '--write-out', '%{http_code}',
           '--resolve', `${host}:443:${urlHost(address)}`, ...extra, `https://${host}${path}`,
         ]).stdout.trim();
         if (!await retry(tools, 12, async () => https('/api/health') === '200' && await tools.servedCertificate(host, address).then((leaf) => leaf === issuedLeaf, () => false))) {
           refuse(`${where} does not answer /api/health over HTTPS with the certificate issued into Secret ${TLS_SECRET}`);
         }
-        const plain = tools.run('curl', ['--silent', '--max-time', '10', '--output', '/dev/null', '--write-out', '%{http_code}',
-          '--resolve', `${host}:80:${urlHost(address)}`, `http://${host}/api/health`]).stdout.trim();
-        if (/^2/u.test(plain)) refuse(`${where} serves the app over plain HTTP`);
+        tools.log(`Plain HTTP at ${where}: ${checkPlainHttp(curl(plainHttpArguments(host, address)), host, where)}`);
         for (const echoCase of cases) {
           const status = https('/api/internal/secret-fingerprints', echoCase.headers.flatMap((line) => ['--header', line]));
           if (status !== '404') refuse(`${where} answers /api/internal/ ${echoCase.name} with ${status} instead of 404`);
@@ -743,13 +965,33 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
   throw new EdgeRefusal([reason.replace(/\.?$/u, '.'), ...notes].join(' '));
 };
 
+const PROXY_VARIABLE = /^(?:all|ftp|https?|no)_proxy$/iu;
+export const directEnvironment = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(environment).filter(([key]) => !PROXY_VARIABLE.test(key)));
+
+export type CommandOptions = { input?: string | undefined; deadlineMs: number; environment: NodeJS.ProcessEnv };
+export const runCommand = (program: string, args: readonly string[], options: CommandOptions): CommandResult => {
+  const result = spawnSync(program, args, {
+    encoding: 'utf8',
+    input: options.input,
+    env: options.environment,
+    timeout: options.deadlineMs,
+    killSignal: 'SIGKILL',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error !== undefined && 'code' in result.error && result.error.code === 'ETIMEDOUT') {
+    return { status: TIMED_OUT, stdout: '', stderr: `${program} did not finish within ${String(options.deadlineMs / 1000)} s and was stopped` };
+  }
+  return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr || (result.error?.message ?? '') };
+};
+
+export const systemRun = (program: 'kubectl' | 'curl', args: readonly string[], input?: string, environment: NodeJS.ProcessEnv = process.env): CommandResult =>
+  runCommand(program, args, { input, deadlineMs: COMMAND_DEADLINE_MS, environment: program === 'curl' ? directEnvironment(environment) : environment });
+
 const resolver = new Resolver();
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
 const systemTools: Tools = {
-  run: (program, args, input) => {
-    const result = spawnSync(program, args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 });
-    return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr || (result.error?.message ?? '') };
-  },
+  run: (program, args, input) => systemRun(program, args, input),
   resolve: async (host, type) => {
     try {
       return type === 'A' ? await resolver.resolve4(host) : await resolver.resolve6(host);
@@ -771,6 +1013,9 @@ const systemTools: Tools = {
     });
   }),
   sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  pause: (milliseconds) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+  },
   now: () => new Date(),
   log: (message) => process.stdout.write(`${message}\n`),
   onInterrupt: (cleanUp) => {

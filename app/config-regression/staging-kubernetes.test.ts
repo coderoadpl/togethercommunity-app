@@ -285,6 +285,16 @@ describe('offline staging-1 preparation', () => {
   });
 });
 
+const declaresIngress = (source: string): boolean => {
+  const visit = (value: unknown): boolean => {
+    if (typeof value === 'string') return value.length < source.length && /\bkind\b/u.test(value) && declaresIngress(value);
+    if (Array.isArray(value)) return value.some(visit);
+    if (typeof value !== 'object' || value === null) return false;
+    return Object.entries(value).some(([key, entry]) => (key === 'kind' && entry === 'Ingress') || visit(entry));
+  };
+  return parseAllDocuments(source).some((document) => visit(document.toJSON()));
+};
+
 describe('opt-in public staging edge', () => {
   it('publishes nothing from the plain staging overlay', () => {
     expect(workloads.filter((item) => item.kind === 'Ingress')).toEqual([]);
@@ -297,7 +307,22 @@ describe('opt-in public staging edge', () => {
         .filter((file) => /\.ya?ml$/u.test(file))
         .map((file) => join(directory, file)));
     expect(sources.length).toBeGreaterThan(10);
-    expect(sources.filter((file) => /^kind:\s*Ingress\s*$/mu.test(read(file)))).toEqual([]);
+    expect(sources.filter((file) => declaresIngress(read(file)))).toEqual([]);
+  });
+
+  it.each<[string, boolean]>([
+    ['kind: Ingress', true],
+    ['kind: "Ingress"', true],
+    ["kind: 'Ingress' # published", true],
+    ['---\nkind: Service\n---\n{kind: Ingress}', true],
+    ['patches:\n  - patch: |\n      kind: Ingress\n      metadata: {name: x}', true],
+    ['resources: [{kind: List, items: [{kind: Ingress}]}]', true],
+    ['kind: IngressClass', false],
+    ['# kind: Ingress\nkind: Service', false],
+    ['description: the kind of thing', false],
+    ['the kind of thing', false],
+  ])('reads %j as declaring an Ingress: %s', (source, declared) => {
+    expect(declaresIngress(source)).toBe(declared);
   });
 
   it('adds only the certificate and its solver policy to the staging overlay', () => {

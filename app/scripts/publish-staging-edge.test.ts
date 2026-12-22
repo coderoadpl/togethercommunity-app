@@ -1,14 +1,26 @@
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import {
   APP_SETTINGS_PROBE,
+  checkPlainHttp,
+  DIRECT_CURL,
+  directEnvironment,
   EdgeRefusal,
   namedHosts,
   parseArguments,
   parseManifests,
   publish,
+  runCommand,
+  systemRun,
+  TIMED_OUT,
   toYaml,
+  TRAEFIK_NOT_FOUND,
   type CommandResult,
   type Tools,
 } from './publish-staging-edge.js';
@@ -68,14 +80,23 @@ const ingressSchema = z.object({
 type Ingress = z.infer<typeof ingressSchema>;
 const podSchema = z.object({
   kind: z.literal('Pod'),
-  metadata: z.object({ name: z.string() }),
-  spec: z.object({ activeDeadlineSeconds: z.number(), containers: z.array(z.object({ env: z.array(z.object({ name: z.string(), value: z.string() })) })) }),
+  metadata: z.object({ name: z.string(), labels: z.record(z.string(), z.string()) }),
+  spec: z.object({
+    activeDeadlineSeconds: z.number(),
+    terminationGracePeriodSeconds: z.number(),
+    containers: z.array(z.object({ command: z.array(z.string()), env: z.array(z.object({ name: z.string(), value: z.string() })).default([]) })),
+  }),
 });
-type Pod = z.infer<typeof podSchema>;
 const labelsSchema = z.object({ metadata: z.object({ labels: z.record(z.string(), z.string()) }) });
+const storedSchema = z.object({
+  kind: z.string(),
+  metadata: z.object({ name: z.string(), namespace: z.string().optional(), labels: z.record(z.string(), z.string()).default({}) }).passthrough(),
+}).passthrough();
+type Stored = z.infer<typeof storedSchema>;
 
 type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null> };
 type Json = Record<string, unknown>;
+type Removal = 'works' | 'errors' | 'is ignored';
 type Cluster = {
   service: Json;
   nodes: string[];
@@ -93,20 +114,21 @@ type Cluster = {
   routerChange: (router: Json, ingress: string) => Json;
   otherRouters: Json[];
   tcpRouters: Json[];
+  solverIngresses: Json[];
+  challenges: Json[];
   echo: (observedHeader: string, forged: readonly string[], client: string) => string;
+  echoReady: boolean;
   reach: string;
-  reachStatus: number;
+  reachPhase: string;
   appliedPolicies: string[];
   diff: number;
   health: string;
   servedLeaf: string;
-  plain: string;
+  plain: (host: string) => CommandResult;
   internal: (forged: readonly string[]) => string;
-  leftovers: { together: string[]; default: string[] };
-  ingressRemoval: 'works' | 'errors' | 'is ignored';
-  probeRemovalStatus: number;
-  ingresses: Map<string, Ingress>;
-  probePods: Map<string, Pod>;
+  ingressRemoval: Removal;
+  probeRemoval: Removal;
+  objects: Map<string, Stored>;
 };
 
 const traefikEcho = (observedHeader: string, forged: readonly string[], client: string) => {
@@ -125,6 +147,24 @@ const traefikServiceSpec = (externalTrafficPolicy: string, ports: readonly Json[
   spec: { type: 'LoadBalancer', externalTrafficPolicy, ports },
   status: { loadBalancer: { ingress: [{ ip: EDGE }, { ip: EDGE_V6 }] } },
 });
+const plainAnswer = (code: string, body = '', location = ''): CommandResult => ({ status: 0, stdout: `${body}\n${code} ${location}`, stderr: '' });
+const SOLVER_TOKEN = 'Zt9-token';
+const solverIngress = (owner: Json = { apiVersion: 'acme.cert-manager.io/v1', kind: 'Challenge', name: 'together-app-tls-1-2345', uid: 'challenge-uid-1' }) => ({
+  metadata: { name: 'cm-acme-http-solver-x7k2p', labels: { 'acme.cert-manager.io/http01-solver': 'true' }, ownerReferences: [owner] },
+  spec: { rules: [{ host: DOMAIN, http: { paths: [{
+    path: `/.well-known/acme-challenge/${SOLVER_TOKEN}`, pathType: 'ImplementationSpecific',
+    backend: { service: { name: 'cm-acme-http-solver-q4m8n', port: { number: 8089 } } },
+  }] } }] },
+});
+const challenge = (spec: Json = {}) => ({
+  metadata: { name: 'together-app-tls-1-2345', uid: 'challenge-uid-1' },
+  spec: { type: 'HTTP-01', dnsName: DOMAIN, token: SOLVER_TOKEN, issuerRef: { group: 'cert-manager.io', kind: 'ClusterIssuer', name: 'letsencrypt' }, ...spec },
+});
+const SOLVER_ROUTER = {
+  name: 'together-cm-acme-http-solver-x7k2p-staging-example-test-well-known-acme-challenge-Zt9-token@kubernetes', provider: 'kubernetes',
+  rule: `Host("${DOMAIN}") && PathPrefix("/.well-known/acme-challenge/${SOLVER_TOKEN}")`,
+  service: 'together-cm-acme-http-solver-q4m8n-8089', entryPoints: ['web', 'websecure'], status: 'enabled',
+};
 
 const healthy = (): Cluster => ({
   service: traefikServiceSpec('Local', [{ port: 80, targetPort: 'web' }, { port: 443, targetPort: 'websecure' }]),
@@ -151,33 +191,42 @@ const healthy = (): Cluster => ({
   routerChange: (router) => router,
   otherRouters: [
     { name: 'dashboard@internal', provider: 'internal', rule: 'PathPrefix(`/dashboard`)', service: 'dashboard@internal', entryPoints: ['traefik'], status: 'enabled' },
-    {
-      name: 'together-cm-acme-http-solver-x7k2p-staging-example-test@kubernetes', provider: 'kubernetes',
-      rule: `Host("${DOMAIN}") && PathPrefix("/.well-known/acme-challenge/Zt9-token")`,
-      service: 'together-cm-acme-http-solver-x7k2p-8089', entryPoints: ['web', 'websecure'], status: 'enabled',
-    },
+    SOLVER_ROUTER,
   ],
   tcpRouters: [],
+  solverIngresses: [solverIngress()],
+  challenges: [challenge()],
   echo: traefikEcho,
+  echoReady: true,
   reach: JSON.stringify({ control: 'connected', targets: [
     { target: 'together-app.together.svc.cluster.local:48730', outcome: 'timed out' },
     { target: '10.42.0.7:48730', outcome: 'refused' },
   ] }),
-  reachStatus: 0,
+  reachPhase: 'Succeeded',
   appliedPolicies: POLICIES,
   diff: 0,
   health: '200',
   servedLeaf: ISSUED_LEAF,
-  plain: '404',
+  plain: () => plainAnswer('404', TRAEFIK_NOT_FOUND),
   internal: () => '404',
-  leftovers: { together: [], default: [] },
   ingressRemoval: 'works',
-  probeRemovalStatus: 0,
-  ingresses: new Map(),
-  probePods: new Map(),
+  probeRemoval: 'works',
+  objects: new Map(),
 });
 
-const routersOf = (cluster: Cluster): Json[] => [...cluster.ingresses.values()]
+const QUALIFIED_KIND: Record<string, string> = { networkpolicy: 'networkpolicy.networking.k8s.io', ingress: 'ingress.networking.k8s.io' };
+const objectKey = (namespace: string, kind: string, name: string) => `${namespace}/${kind.toLowerCase()}/${name}`;
+const store = (cluster: Cluster, manifest: unknown) => {
+  const stored = storedSchema.parse(manifest);
+  cluster.objects.set(objectKey(stored.metadata.namespace ?? 'together', stored.kind, stored.metadata.name), stored);
+};
+const storedIn = (cluster: Cluster, namespace: string, kind: string) => [...cluster.objects.entries()]
+  .filter(([key]) => key.startsWith(`${namespace}/${kind.toLowerCase()}/`)).map(([, value]) => value);
+const ingressesOf = (cluster: Cluster): Ingress[] => storedIn(cluster, 'together', 'Ingress').map((value) => ingressSchema.parse(value));
+const isPublished = (cluster: Cluster) => cluster.objects.has('together/ingress/together-app');
+const probesOf = (cluster: Cluster) => [...cluster.objects.keys()].filter((key) => /-(?:edge|reach)-probe-/u.test(key));
+
+const routersOf = (cluster: Cluster): Json[] => ingressesOf(cluster)
   .filter((ingress) => cluster.routersAppear(ingress.metadata.name))
   .flatMap((ingress) => ingress.spec.rules.flatMap((rule) => rule.http.paths.map((path) => {
     const quoted = (value: string) => `${cluster.quote}${value}${cluster.quote}`;
@@ -197,14 +246,26 @@ const routersOf = (cluster: Cluster): Json[] => [...cluster.ingresses.values()]
   })));
 
 type Call = { program: string; args: string[]; input?: string };
-type HarnessOptions = { interruptAfter?: (call: Call) => boolean; failAfter?: (call: Call) => boolean };
+type HarnessOptions = {
+  interruptAfter?: (call: Call) => boolean;
+  failAfter?: (call: Call) => boolean;
+  hangAt?: (call: Call) => boolean;
+  cluster?: string;
+};
+const KUBECTL_PREFIX = ['--context', CONTEXT, '--request-timeout=30s'];
 const headerArguments = (call: Call) => call.args.flatMap((arg, index) => call.args[index - 1] === '--header' ? [arg] : []);
 const isEcho = (call: Call) => call.program === 'curl' && (call.args.at(-1) ?? '').includes('/.well-known/together-edge-probe/');
-const isIngressRemoval = (call: Call) => call.args.join(' ').endsWith('delete ingress together-app --ignore-not-found --request-timeout=30s');
+const isIngressRemoval = (call: Call) => call.args.join(' ').endsWith('-n together delete ingress together-app --ignore-not-found');
+const isDelete = (call: Call) => call.program === 'kubectl' && call.args.includes('delete');
 const isProbeApply = (call: Call) => call.args.includes('apply') && call.input?.includes('together-edge-probe-') === true;
-const isProbeRemoval = (call: Call) => call.args.includes('delete') && call.input?.includes('together-edge-probe-') === true;
-const isReachRun = (call: Call) => call.args.includes('run');
+const isProbeRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-edge-probe-'));
+const isReachApply = (call: Call) => call.args.includes('apply') && call.input?.includes('together-reach-probe-') === true;
+const isReachRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-reach-probe-'));
 const isPublicApply = (call: Call) => call.args.includes('apply') && call.input?.includes('edge-verified-at') === true;
+const rawPaths = (calls: readonly Call[]) => calls.flatMap((call) => {
+  const raw = call.args[call.args.indexOf('--raw') + 1];
+  return call.args.includes('--raw') && raw !== undefined ? [raw.replace(/^.*\/proxy/u, '')] : [];
+});
 
 const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   const calls: Call[] = [];
@@ -215,89 +276,109 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   let exitNotes: readonly string[] | null = null;
   let released = false;
   const ok = (stdout = ''): CommandResult => ({ status: 0, stdout, stderr: '' });
-  const failed = (stderr: string): CommandResult => ({ status: 1, stdout: '', stderr });
+  const failed = (stderr: string, status = 1): CommandResult => ({ status, stdout: '', stderr });
   const json = (value: unknown) => ok(JSON.stringify(value));
-  const published = () => cluster.ingresses.has('together-app');
 
+  const page = (list: readonly unknown[], query: URLSearchParams): CommandResult => {
+    const number = Number(query.get('page') ?? '1');
+    const size = Number(query.get('per_page') ?? '100');
+    if (!(size > 0)) return failed('invalid request: per_page must be positive');
+    const start = (number - 1) * size;
+    if (start !== 0 && start >= list.length) return failed('invalid request: page out of range', 1);
+    return json(list.slice(start, start + size));
+  };
   const traefikApi = (path: string): CommandResult => {
     if (!cluster.api) return failed('the server could not find the requested resource');
-    if (path === '/api/entrypoints') return json(cluster.entryPoints);
-    if (path === '/api/http/routers') return json([...cluster.otherRouters, ...routersOf(cluster)]);
-    if (path === '/api/tcp/routers') return json(cluster.tcpRouters);
+    const url = new URL(path, 'http://traefik.test');
+    if (url.pathname === '/api/entrypoints') return page(cluster.entryPoints, url.searchParams);
+    if (url.pathname === '/api/http/routers') return page([...cluster.otherRouters, ...routersOf(cluster)], url.searchParams);
+    if (url.pathname === '/api/tcp/routers') return page(cluster.tcpRouters, url.searchParams);
     return failed(`unexpected traefik path ${path}`);
   };
 
   const removeIngress = (): CommandResult => {
-    if (!published()) return ok();
+    if (!isPublished(cluster)) return ok();
     if (cluster.ingressRemoval === 'errors') return failed('the server is currently unable to handle the request');
-    if (cluster.ingressRemoval === 'works') cluster.ingresses.delete('together-app');
+    if (cluster.ingressRemoval === 'works') cluster.objects.delete('together/ingress/together-app');
     return ok('ingress.networking.k8s.io/together-app');
   };
-
-  const applyManifests = (input: string) => {
-    for (const manifest of parseManifests(input)) {
-      const ingress = ingressSchema.safeParse(manifest);
-      if (ingress.success) cluster.ingresses.set(ingress.data.metadata.name, ingress.data);
-      const pod = podSchema.safeParse(manifest);
-      if (pod.success) cluster.probePods.set(pod.data.metadata.name, pod.data);
-    }
-    return ok('configured');
+  const deleteObjects = (namespace: string, refs: readonly string[]) => {
+    if (cluster.probeRemoval === 'errors') return failed('forbidden');
+    if (cluster.probeRemoval === 'works') for (const ref of refs) cluster.objects.delete(`${namespace}/${ref}`);
+    return ok();
   };
-
-  const deleteManifests = (input: string) => {
-    if (cluster.probeRemovalStatus !== 0) return failed('forbidden');
-    for (const manifest of parseManifests(input)) {
-      cluster.ingresses.delete(manifest.metadata.name);
-      cluster.probePods.delete(manifest.metadata.name);
-    }
-    return ok('deleted');
+  const listObjects = (namespace: string, refs: readonly string[]) => cluster.probeRemoval === 'errors' ? failed('forbidden') : ok(refs
+    .filter((ref) => cluster.objects.has(`${namespace}/${ref}`))
+    .map((ref) => {
+      const [kind = '', name = ''] = ref.split('/');
+      return `${QUALIFIED_KIND[kind] ?? kind}/${name}`;
+    })
+    .join('\n'));
+  const labelled = (namespace: string, kinds: string) => json({ items: kinds.split(',')
+    .flatMap((kind) => storedIn(cluster, namespace, kind))
+    .filter((object) => 'togethercommunity.app/edge-probe' in object.metadata.labels) });
+  const podStatus = (namespace: string, name: string) => {
+    const pod = cluster.objects.get(objectKey(namespace, 'Pod', name));
+    if (pod === undefined) return failed(`pods "${name}" not found`);
+    if (namespace === 'default') return json({ status: { phase: cluster.reachPhase } });
+    return json({ status: { phase: 'Running', conditions: [{ type: 'Ready', status: cluster.echoReady ? 'True' : 'False' }] } });
+  };
+  const applyManifests = (input: string) => {
+    for (const manifest of parseManifests(input)) store(cluster, manifest);
+    return ok('configured');
   };
 
   const kubectl = (args: readonly string[], input?: string): CommandResult => {
     if (args[0] === 'kustomize') return args[1] === OVERLAY ? ok(RENDER) : failed(`unexpected overlay ${args[1] ?? ''}`);
-    if (args[0] !== '--context' || args[1] !== CONTEXT) throw new Error(`kubectl without --context ${CONTEXT}: ${args.join(' ')}`);
-    const rest = args.slice(2);
+    if (JSON.stringify(args.slice(0, 3)) !== JSON.stringify(KUBECTL_PREFIX)) throw new Error(`kubectl without ${KUBECTL_PREFIX.join(' ')}: ${args.join(' ')}`);
+    const rest = args.slice(3);
+    const namespace = rest[0] === '-n' ? rest[1] ?? '' : '';
     if (rest[2] === 'exec') {
       const pod = cluster.appPods[(rest[3] ?? '').replace(/^pod\//u, '')];
       if (pod === undefined) return failed('pod not found');
       if (rest.at(-1) === APP_SETTINGS_PROBE) return ok(`${JSON.stringify({ command: pod.command, settings: pod.settings })}\n`);
       return { status: pod.health, stdout: '', stderr: '' };
     }
-    if (rest[2] === 'run') return { status: cluster.reachStatus, stdout: cluster.reach, stderr: cluster.reachStatus === 0 ? '' : 'pod timed out' };
     const command = rest.join(' ');
     const raw = /^get --raw \/api\/v1\/namespaces\/kube-system\/pods\/traefik-0:9000\/proxy(\/.+)$/u.exec(command);
     if (raw !== null) return traefikApi(raw[1] ?? '');
+    const removal = /^-n (together|default) delete ((?:[a-z]+\/[a-z0-9-]+ )+)--ignore-not-found --wait=false$/u.exec(command);
+    if (removal !== null) return deleteObjects(namespace, (removal[2] ?? '').trim().split(' '));
+    const listing = /^-n (together|default) get ((?:[a-z]+\/[a-z0-9-]+ )+)--ignore-not-found -o name$/u.exec(command);
+    if (listing !== null) return listObjects(namespace, (listing[2] ?? '').trim().split(' '));
+    const pod = /^-n (together|default) get pod (together-(?:edge|reach)-probe-[0-9a-f]{12}) -o json$/u.exec(command);
+    if (pod !== null) return podStatus(namespace, pod[2] ?? '');
+    if (/^-n default logs pod\/together-reach-probe-[0-9a-f]{12} -c probe$/u.test(command)) return ok(`${cluster.reach}\n`);
     switch (command) {
       case 'get namespace kube-system -o json': return json({ metadata: { uid: CLUSTER_UID } });
       case 'get nodes -o json': return json({ items: [{ status: { addresses: cluster.nodes.map((address) => ({ type: 'InternalIP', address })) } }] });
       case '-n kube-system get service traefik -o json': return json(cluster.service);
       case '-n kube-system get pods -l app.kubernetes.io/name=traefik -o json': return json({ items: cluster.traefikPods });
+      case '-n together get ingress -l acme.cert-manager.io/http01-solver=true -o json': return json({ items: cluster.solverIngresses });
+      case '-n together get challenges.acme.cert-manager.io -o json': return json({ items: cluster.challenges });
       case 'get clusterissuer letsencrypt -o json': return json(cluster.issuerReady ? ready : {});
       case '-n together get certificate together-app-tls -o json': return json(cluster.certificate);
       case '-n together get secret together-app-tls -o jsonpath={.data.tls\\.crt}': return ok(cluster.secretCertificate);
       case '-n together get endpointslices -l kubernetes.io/service-name=together-app -o json': return json({ items: [{
         ports: [{ port: 48730 }],
-        endpoints: Object.entries(cluster.appPods).map(([name, pod]) => ({ addresses: [pod.address], conditions: { ready: true }, targetRef: { kind: 'Pod', name } })),
+        endpoints: Object.entries(cluster.appPods).map(([name, appPodValue]) => ({ addresses: [appPodValue.address], conditions: { ready: true }, targetRef: { kind: 'Pod', name } })),
       }] });
       case '-n together get networkpolicy -o json': return json({ items: cluster.appliedPolicies.map((name) => ({ metadata: { name } })) });
+      case '-n together get pod,service,networkpolicy,ingress -l togethercommunity.app/edge-probe -o json': return labelled('together', 'pod,service,networkpolicy,ingress');
+      case '-n default get pod -l togethercommunity.app/edge-probe -o json': return labelled('default', 'pod');
       case 'diff -f -': return { status: cluster.diff, stdout: cluster.diff === 1 ? 'policy differs' : '', stderr: '' };
-      case '-n together delete ingress together-app --ignore-not-found --request-timeout=30s': return removeIngress();
-      case '-n together get ingress together-app --ignore-not-found -o name --request-timeout=30s':
-        return ok(published() ? 'ingress.networking.k8s.io/together-app' : '');
-      case '-n together delete pod,service,networkpolicy,ingress -l togethercommunity.app/edge-probe --ignore-not-found --wait=false -o name':
-        return ok(cluster.leftovers.together.join('\n'));
-      case '-n default delete pod -l togethercommunity.app/edge-probe --ignore-not-found --wait=false -o name':
-        return ok(cluster.leftovers.default.join('\n'));
+      case '-n together delete ingress together-app --ignore-not-found': return removeIngress();
+      case '-n together get ingress together-app --ignore-not-found -o name': return ok(isPublished(cluster) ? 'ingress.networking.k8s.io/together-app' : '');
       case 'apply -f -': return applyManifests(input ?? '');
-      case 'delete --ignore-not-found --wait=false -f -': return deleteManifests(input ?? '');
-      default:
-        if (/^-n together wait --for=condition=Ready pod\/together-edge-probe-[0-9a-f]{12} --timeout=180s$/u.test(command)) return ok();
-        if (/^-n default delete pod together-reach-probe-[0-9a-f]{12} --ignore-not-found --wait=false$/u.test(command)) return ok();
-        throw new Error(`unexpected kubectl ${command}`);
+      default: throw new Error(`unexpected kubectl ${command}`);
     }
   };
 
-  const curl = (args: readonly string[]): CommandResult => {
+  const curl = (allArgs: readonly string[]): CommandResult => {
+    if (JSON.stringify(allArgs.slice(0, DIRECT_CURL.length)) !== JSON.stringify(DIRECT_CURL)) {
+      throw new Error(`curl may read a proxy from .curlrc or the environment: ${allArgs.join(' ')}`);
+    }
+    const args = allArgs.slice(DIRECT_CURL.length);
     const url = args.at(-1) ?? '';
     const resolved = args[args.indexOf('--resolve') + 1] ?? '';
     const client = resolved.includes('[') ? CLIENT_V6 : CLIENT;
@@ -305,13 +386,13 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     const { host, pathname } = new URL(url);
     if (!resolved.startsWith(`${host}:${url.startsWith('https:') ? '443' : '80'}:`)) throw new Error(`curl without --resolve for ${url}`);
     if (pathname.startsWith('/.well-known/together-edge-probe/')) {
-      const probe = [...cluster.probePods.values()][0];
-      const routed = [...cluster.ingresses.values()].some((ingress) => ingress.spec.rules.some((rule) => rule.http.paths.some((path) => path.path === pathname)));
-      if (probe === undefined || !routed) return { status: 22, stdout: '', stderr: 'The requested URL returned error: 404' };
-      return ok(cluster.echo(probe.spec.containers[0]?.env[0]?.value ?? '', forged, client));
+      const probe = podSchema.safeParse(storedIn(cluster, 'together', 'Pod').find((pod) => pod.metadata.name.startsWith('together-edge-probe-')));
+      const routed = ingressesOf(cluster).some((ingress) => ingress.spec.rules.some((rule) => rule.http.paths.some((path) => path.path === pathname)));
+      if (!probe.success || !routed) return { status: 22, stdout: '', stderr: 'The requested URL returned error: 404' };
+      return ok(cluster.echo(probe.data.spec.containers[0]?.env[0]?.value ?? '', forged, client));
     }
-    if (url.startsWith('http://')) return ok(cluster.plain);
-    if (!published()) return ok('404');
+    if (url.startsWith('http://')) return cluster.plain(host);
+    if (!isPublished(cluster)) return ok('404');
     if (pathname === '/api/health') return ok(cluster.health);
     if (pathname.startsWith('/api/internal/')) return ok(cluster.internal(forged));
     throw new Error(`unexpected curl ${url}`);
@@ -325,6 +406,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
         throw new Error('the process has exited');
       }
       calls.push(call);
+      if (options.hangAt?.(call) === true) return failed(`${program} did not finish within 90 s and was stopped`, TIMED_OUT);
       const result = program === 'curl' ? curl(args) : kubectl(args, input);
       if (options.failAfter?.(call) === true) throw new Error('lost the connection to the API server');
       if (handler !== null && options.interruptAfter?.(call) === true) {
@@ -338,9 +420,10 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     resolve: (host, type) => Promise.resolve(cluster.records[host]?.[type] ?? []),
     servedCertificate: (host, address) => {
       certificateChecks.push(`${host} ${address}`);
-      return Promise.resolve(published() ? cluster.servedLeaf : 'TRAEFIK DEFAULT CERT');
+      return Promise.resolve(isPublished(cluster) ? cluster.servedLeaf : 'TRAEFIK DEFAULT CERT');
     },
     sleep: () => Promise.resolve(),
+    pause: () => undefined,
     now: () => NOW,
     log: (message) => {
       logs.push(message);
@@ -354,7 +437,8 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     },
   };
 
-  const run = (clientIpv6: string | null = null, clientIpv4 = CLIENT) => publish({ context: CONTEXT, clientIpv4, clientIpv6 }, tools, OVERLAY);
+  const run = (clientIpv6: string | null = null, clientIpv4 = CLIENT) =>
+    publish({ context: CONTEXT, cluster: options.cluster ?? CLUSTER_UID, clientIpv4, clientIpv6 }, tools, OVERLAY);
   const refusal = async (clientIpv6: string | null = null, clientIpv4 = CLIENT): Promise<string> => {
     const failure: unknown = await run(clientIpv6, clientIpv4).then(() => null, (cause: unknown) => cause);
     expect(failure).toBeInstanceOf(EdgeRefusal);
@@ -376,37 +460,65 @@ const withCluster = (change: (cluster: Cluster) => void) => {
   return cluster;
 };
 const earlierIngress = (cluster: Cluster) => {
-  cluster.ingresses.set('together-app', ingressSchema.parse({
+  store(cluster, {
     kind: 'Ingress',
-    metadata: { name: 'together-app' },
+    metadata: { name: 'together-app', namespace: 'together' },
     spec: { rules: HOSTS.map((host) => ({ host, http: { paths: [{ path: '/', pathType: 'Prefix', backend: { service: { name: 'together-app' } } }] } })) },
-  }));
+  });
+};
+const LEFTOVER = '0a1b2c3d4e5f';
+const leftoverEchoProbe = (cluster: Cluster) => {
+  const name = `together-edge-probe-${LEFTOVER}`;
+  const labels = { 'app.kubernetes.io/name': 'together-edge-probe', 'togethercommunity.app/edge-probe': LEFTOVER };
+  for (const kind of ['Pod', 'Service', 'NetworkPolicy']) store(cluster, { kind, metadata: { name, namespace: 'together', labels } });
+  store(cluster, {
+    kind: 'Ingress',
+    metadata: { name, namespace: 'together', labels },
+    spec: { rules: HOSTS.map((host) => ({ host, http: { paths: [{ path: `/.well-known/together-edge-probe/${LEFTOVER}`, pathType: 'Exact', backend: { service: { name } } }] } })) },
+  });
+  store(cluster, {
+    kind: 'Pod',
+    metadata: { name: `together-reach-probe-${LEFTOVER}`, namespace: 'default', labels: { 'app.kubernetes.io/name': 'together-reach-probe', 'togethercommunity.app/edge-probe': LEFTOVER } },
+  });
 };
 const forgedHeaderNames = (call: Call) => headerArguments(call).map((line) => line.slice(0, line.indexOf(':')));
 
+const without = (object: Json, field: string): Json => Object.fromEntries(Object.entries(object).filter(([key]) => key !== field));
+const unrelatedRouters = (count: number) => Array.from({ length: count }, (_, index) => ({
+  name: `unrelated-${String(index)}@file`, provider: 'file', rule: `Host(\`site-${String(index)}.example.org\`)`,
+  service: 'unrelated@file', entryPoints: ['websecure'], status: 'enabled',
+}));
+const leftoverRouter = {
+  name: `together-together-edge-probe-${LEFTOVER}-staging-example-test--well-known-together-edge-probe-${LEFTOVER}@kubernetes`, provider: 'kubernetes',
+  rule: `Host("${DOMAIN}") && Path("/.well-known/together-edge-probe/${LEFTOVER}")`,
+  service: `together-together-edge-probe-${LEFTOVER}-http`, entryPoints: ['websecure'], using: ['websecure'], tls: {}, status: 'enabled',
+};
+
 describe('publish-staging-edge', () => {
-  it('publishes the Ingress last, built in memory, with every kubectl call pinned to the context', async () => {
+  it('publishes the Ingress last, built in memory, with every kubectl call pinned to the context and a deadline', async () => {
     const cluster = healthy();
     const { calls, applied, indexOf, run, released } = harness(cluster);
     await run();
     expect(applied()).toEqual([
       'NetworkPolicy/staging-acme-solver-ingress', 'Certificate/together-app-tls',
       'Pod/together-edge-probe-*', 'Service/together-edge-probe-*', 'NetworkPolicy/together-edge-probe-*', 'Ingress/together-edge-probe-*',
+      'Pod/together-reach-probe-*',
       'Ingress/together-app',
     ]);
-    expect([...cluster.ingresses.keys()]).toEqual(['together-app']);
-    expect(cluster.ingresses.get('together-app')?.metadata.annotations).toEqual({
+    expect(ingressesOf(cluster).map((ingress) => ingress.metadata.name)).toEqual(['together-app']);
+    expect(ingressesOf(cluster)[0]?.metadata.annotations).toEqual({
       'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
       'traefik.ingress.kubernetes.io/router.tls': 'true',
       'togethercommunity.app/edge-verified-at': '2026-12-22T10:00:00Z',
       'togethercommunity.app/edge-verified-cluster': CLUSTER_UID,
     });
-    expect(cluster.probePods.size).toBe(0);
+    expect(probesOf(cluster)).toEqual([]);
     const kubectlCalls = calls.filter((call) => call.program === 'kubectl');
     expect(kubectlCalls.filter((call) => call.args[0] === 'kustomize')).toEqual([{ program: 'kubectl', args: ['kustomize', OVERLAY] }]);
-    expect(kubectlCalls.filter((call) => call.args[0] !== 'kustomize').every((call) => call.args[0] === '--context' && call.args[1] === CONTEXT)).toBe(true);
+    expect(kubectlCalls.filter((call) => call.args[0] !== 'kustomize').every((call) => JSON.stringify(call.args.slice(0, 3)) === JSON.stringify(KUBECTL_PREFIX))).toBe(true);
+    expect(calls.filter((call) => call.program === 'curl').every((call) => JSON.stringify(call.args.slice(0, 3)) === JSON.stringify(['--disable', '--noproxy', '*']))).toBe(true);
     expect(indexOf((call) => call.args.includes('certificate'))).toBeLessThan(indexOf(isPublicApply));
-    expect(indexOf(isReachRun)).toBeLessThan(indexOf(isPublicApply));
+    expect(indexOf(isReachApply)).toBeLessThan(indexOf(isPublicApply));
     expect(released()).toBe(true);
   });
 
@@ -439,8 +551,8 @@ describe('publish-staging-edge', () => {
     expect(certificateChecks.sort()).toEqual(HOSTS.flatMap((host) => [`${host} ${EDGE}`, `${host} ${EDGE_V6}`]).sort());
   });
 
-  it('proves the published route for every host and address: issued leaf, no app over plain HTTP, internal route refused with forged headers', async () => {
-    const { calls, certificateChecks, indexOf, run } = harness(healthy());
+  it('proves the published route for every host and address: issued leaf, the edge answering plain HTTP itself, internal route refused with forged headers', async () => {
+    const { calls, certificateChecks, indexOf, logs, run } = harness(healthy());
     await run();
     const afterPublication = calls.slice(indexOf(isPublicApply) + 1);
     expect(certificateChecks).toEqual(HOSTS.map((host) => `${host} ${EDGE}`));
@@ -448,7 +560,16 @@ describe('publish-staging-edge', () => {
       expect(afterPublication.filter((call) => call.args.at(-1) === `http://${host}/api/health` && call.args.includes(`${host}:80:${EDGE}`))).toHaveLength(1);
       expect(afterPublication.filter((call) => call.args.at(-1) === `https://${host}/api/internal/secret-fingerprints`).map(forgedHeaderNames))
         .toEqual([[], ['x-forwarded-for'], ['x-forwarded-for'], ['x-forwarded-for', 'X-FORWARDED-FOR']]);
+      expect(logs).toContain(`Plain HTTP at ${host} at ${EDGE}: the edge answers 404 itself`);
     }
+  });
+
+  it('accepts a redirect to HTTPS on plain HTTP', async () => {
+    const { logs, run } = harness(withCluster((value) => {
+      value.plain = (host) => plainAnswer('308', '', `https://${host}/api/health`);
+    }));
+    await run();
+    for (const host of HOSTS) expect(logs).toContain(`Plain HTTP at ${host} at ${EDGE}: 308 redirect to https://${host}/api/health`);
   });
 
   it('accepts the router rules of both traefik major versions', async () => {
@@ -458,36 +579,124 @@ describe('publish-staging-edge', () => {
     await expect(run()).resolves.toBeUndefined();
   });
 
-  it('removes leftovers of earlier runs at start and says what it removed', async () => {
+  it('removes the probes of earlier runs it recognises, confirms they are gone and says what it removed', async () => {
     const cluster = withCluster((value) => {
-      value.leftovers = {
-        together: ['pod/together-edge-probe-0a1b2c3d4e5f', 'ingress.networking.k8s.io/together-edge-probe-0a1b2c3d4e5f'],
-        default: ['pod/together-reach-probe-0a1b2c3d4e5f'],
-      };
+      leftoverEchoProbe(value);
       earlierIngress(value);
     });
-    const { logs, indexOf, run } = harness(cluster);
+    const { calls, logs, indexOf, run } = harness(cluster);
     await run();
     expect(logs).toEqual(expect.arrayContaining([
       'Removed the public Ingress of an earlier run; it returns only if every check below passes',
-      'Removed probes of earlier runs in together: pod/together-edge-probe-0a1b2c3d4e5f, ingress.networking.k8s.io/together-edge-probe-0a1b2c3d4e5f',
-      'Removed probes of earlier runs in default: pod/together-reach-probe-0a1b2c3d4e5f',
+      `Removed probes of earlier runs in together: pod/together-edge-probe-${LEFTOVER}, service/together-edge-probe-${LEFTOVER}, `
+        + `networkpolicy/together-edge-probe-${LEFTOVER}, ingress/together-edge-probe-${LEFTOVER}`,
+      `Removed probes of earlier runs in default: pod/together-reach-probe-${LEFTOVER}`,
     ]));
-    expect(indexOf(isIngressRemoval)).toBeLessThan(indexOf((call) => call.args.includes('service') && call.args.includes('traefik')));
+    expect(probesOf(cluster)).toEqual([]);
+    const leftoverRemoval = indexOf((call) => isDelete(call) && call.args.includes(`pod/together-edge-probe-${LEFTOVER}`));
+    expect(calls[leftoverRemoval + 1]?.args.slice(3)).toEqual([
+      '-n', 'together', 'get', `pod/together-edge-probe-${LEFTOVER}`, `service/together-edge-probe-${LEFTOVER}`,
+      `networkpolicy/together-edge-probe-${LEFTOVER}`, `ingress/together-edge-probe-${LEFTOVER}`, '--ignore-not-found', '-o', 'name',
+    ]);
+    expect(indexOf((call) => call.args.includes('-l') && call.args.includes('togethercommunity.app/edge-probe'))).toBeLessThan(indexOf(isIngressRemoval));
+    expect(indexOf(isIngressRemoval)).toBeLessThan(leftoverRemoval);
+    expect(leftoverRemoval).toBeLessThan(indexOf((call) => call.args.includes('service') && call.args.includes('traefik')));
+  });
+
+  it('tolerates the router of a probe it just removed while traefik catches up, and nothing else', async () => {
+    const lagging = withCluster((value) => {
+      leftoverEchoProbe(value);
+      value.otherRouters.push(leftoverRouter);
+    });
+    await expect(harness(lagging).run()).resolves.toBeUndefined();
+    const unknown = withCluster((value) => {
+      value.otherRouters.push(leftoverRouter);
+    });
+    expect(await harness(unknown).refusal()).toContain(`router ${leftoverRouter.name}`);
+  });
+
+  it.each<[string, (cluster: Cluster) => void, string]>([
+    ['a Service named like a probe', (cluster) => {
+      store(cluster, { kind: 'Service', metadata: { name: 'together-edge-probe-cache', namespace: 'together', labels: { 'togethercommunity.app/edge-probe': 'cache' } } });
+    }, 'Service/together-edge-probe-cache in together'],
+    ['a probe-shaped Pod owned by a controller', (cluster) => {
+      store(cluster, {
+        kind: 'Pod',
+        metadata: {
+          name: `together-edge-probe-${LEFTOVER}`, namespace: 'together',
+          labels: { 'app.kubernetes.io/name': 'together-edge-probe', 'togethercommunity.app/edge-probe': LEFTOVER },
+          ownerReferences: [{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'other', uid: 'replica-uid' }],
+        },
+      });
+    }, `Pod/together-edge-probe-${LEFTOVER} in together`],
+    ['a probe-named Ingress that routes the site', (cluster) => {
+      store(cluster, {
+        kind: 'Ingress',
+        metadata: { name: `together-edge-probe-${LEFTOVER}`, namespace: 'together', labels: { 'app.kubernetes.io/name': 'together-edge-probe', 'togethercommunity.app/edge-probe': LEFTOVER } },
+        spec: { rules: [{ host: DOMAIN, http: { paths: [{ path: '/', pathType: 'Prefix', backend: { service: { name: 'together-app' } } }] } }] },
+      });
+    }, `Ingress/together-edge-probe-${LEFTOVER} in together`],
+    ['a reach-probe Pod with an extra label', (cluster) => {
+      store(cluster, {
+        kind: 'Pod',
+        metadata: {
+          name: `together-reach-probe-${LEFTOVER}`, namespace: 'default',
+          labels: { 'app.kubernetes.io/name': 'together-reach-probe', 'togethercommunity.app/edge-probe': LEFTOVER, team: 'platform' },
+        },
+      });
+    }, `Pod/together-reach-probe-${LEFTOVER} in default`],
+  ])('stops before any change and names %s that carries the probe label', async (_case, change, named) => {
+    const cluster = withCluster((value) => {
+      earlierIngress(value);
+      change(value);
+    });
+    const before = [...cluster.objects.keys()];
+    const { calls, refusal } = harness(cluster);
+    const reason = await refusal();
+    expect(reason).toContain(`${named} carries the label togethercommunity.app/edge-probe but is not a probe this command creates; it was left untouched and nothing was changed.`);
+    expect(calls.filter(isDelete)).toEqual([]);
+    expect(calls.filter((call) => call.args.includes('apply'))).toEqual([]);
+    expect([...cluster.objects.keys()]).toEqual(before);
+  });
+
+  it('stops before any change when the context reaches another cluster than --cluster names', async () => {
+    const cluster = withCluster(earlierIngress);
+    const { calls, refusal } = harness(cluster, { cluster: 'cluster-uid-2' });
+    const reason = await refusal();
+    expect(reason).toBe(`context ${CONTEXT} reaches the cluster whose kube-system namespace is ${CLUSTER_UID}, not cluster-uid-2 given with --cluster; nothing was changed.`);
+    expect(calls.filter((call) => call.program === 'kubectl' && call.args[0] !== 'kustomize').map((call) => call.args.slice(3).join(' ')))
+      .toEqual(['get namespace kube-system -o json']);
+    expect(isPublished(cluster)).toBe(true);
+  });
+
+  it('refuses when probes of earlier runs are not confirmed removed', async () => {
+    const cluster = withCluster((value) => {
+      leftoverEchoProbe(value);
+      value.probeRemoval = 'is ignored';
+    });
+    const reason = await harness(cluster).refusal();
+    expect(reason).toContain(`probes of earlier runs in together were not confirmed removed; still present: pod/together-edge-probe-${LEFTOVER}, `
+      + `service/together-edge-probe-${LEFTOVER}, networkpolicy.networking.k8s.io/together-edge-probe-${LEFTOVER}, ingress.networking.k8s.io/together-edge-probe-${LEFTOVER}.`);
+    expect(reason).toContain('No public Ingress exists.');
   });
 
   it('labels every probe, bounds its life and removes the edge probe right after the observation', async () => {
     const { calls, indexOf, run } = harness(healthy());
     await run();
     const manifests = parseManifests(calls.find(isProbeApply)?.input ?? '');
-    expect(manifests.map((manifest) => labelsSchema.parse(manifest).metadata.labels['togethercommunity.app/edge-probe']))
-      .toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^[0-9a-f]{12}$/u)));
-    expect(podSchema.parse(manifests[0]).spec.activeDeadlineSeconds).toBe(600);
+    const nonces = manifests.map((manifest) => labelsSchema.parse(manifest).metadata.labels['togethercommunity.app/edge-probe']);
+    expect(nonces).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^[0-9a-f]{12}$/u)));
+    const echo = podSchema.parse(manifests[0]);
+    expect(echo.spec.activeDeadlineSeconds).toBe(600);
+    expect(echo.spec.terminationGracePeriodSeconds).toBe(1);
     expect(indexOf(isProbeRemoval)).toBe(calls.findLastIndex(isEcho) + 1);
-    const reach = calls.find(isReachRun)?.args ?? [];
-    expect(reach).toEqual(expect.arrayContaining([expect.stringMatching(/^--labels=togethercommunity\.app\/edge-probe=[0-9a-f]{12}$/u)]));
-    const overrides = z.object({ spec: z.object({ activeDeadlineSeconds: z.number() }) }).parse(JSON.parse(reach[reach.indexOf('--overrides') + 1] ?? '{}'));
-    expect(overrides.spec.activeDeadlineSeconds).toBe(300);
+    expect(calls[indexOf(isProbeRemoval) + 1]?.args.slice(3, 6)).toEqual(['-n', 'together', 'get']);
+    const reach = podSchema.parse(parseManifests(calls.find(isReachApply)?.input ?? '')[0]);
+    expect(reach.metadata.labels).toEqual({ 'app.kubernetes.io/name': 'together-reach-probe', 'togethercommunity.app/edge-probe': nonces[0] });
+    expect(reach.spec.activeDeadlineSeconds).toBe(300);
+    expect(reach.spec.terminationGracePeriodSeconds).toBe(1);
+    expect(reach.spec.containers[0]?.command.slice(-2)).toEqual(['together-app.together.svc.cluster.local:48730', '10.42.0.7:48730']);
+    expect(calls[indexOf(isReachRemoval) + 1]?.args.slice(3, 6)).toEqual(['-n', 'default', 'get']);
   });
 
   it('reports whether the app port refused or dropped the probe from outside the namespace', async () => {
@@ -502,8 +711,8 @@ describe('publish-staging-edge', () => {
     });
     const { calls, refusal } = harness(cluster);
     await refusal();
-    expect(calls.findLastIndex((call) => call.args.join(' ').includes('-n default delete pod together-reach-probe-')))
-      .toBeGreaterThan(calls.findIndex(isReachRun));
+    expect(calls.findLastIndex(isReachRemoval)).toBeGreaterThan(calls.findIndex(isReachApply));
+    expect(probesOf(cluster)).toEqual([]);
   });
 
   it.each<[string, (cluster: Cluster) => void, string, { clientIpv4?: string }?]>([
@@ -534,9 +743,43 @@ describe('publish-staging-edge', () => {
         rule: `Host("start.${DOMAIN}")`, service: 'together-legacy-http', entryPoints: ['web'], status: 'enabled',
       });
     }, 'router together-legacy-start-staging-example-test@kubernetes'],
+    ['a router for a public host sits beyond the first page of the API', (cluster) => {
+      cluster.otherRouters.push(...unrelatedRouters(100), { name: 'shadow@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'shadow@file', entryPoints: ['websecure'], status: 'enabled' });
+    }, 'router shadow@file'],
+    ['the API lists more routers than can be read completely', (cluster) => {
+      cluster.otherRouters.push(...unrelatedRouters(6400));
+    }, 'lists more than 6400 entries at /api/http/routers, so the list cannot be proven complete'],
+    ['a router for a public host reports no entry point', (cluster) => {
+      cluster.otherRouters.push({ name: 'stray@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'stray@file', status: 'enabled' });
+    }, 'traefik reports no entry point for router stray@file'],
+    ['a router for a public host reports an empty entry point list', (cluster) => {
+      cluster.otherRouters.push({ name: 'stray@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'stray@file', entryPoints: [], using: [], status: 'enabled' });
+    }, 'traefik reports no entry point for router stray@file'],
     ['a TCP router passes TLS through for every host', (cluster) => {
       cluster.tcpRouters = [{ name: 'passthrough@kubernetescrd', rule: 'HostSNI(`*`)', entryPoints: ['websecure'] }];
     }, 'TCP router passthrough@kubernetescrd'],
+    ['a TCP router for every host reports no entry point', (cluster) => {
+      cluster.tcpRouters = [{ name: 'passthrough@kubernetescrd', rule: 'HostSNI(`*`)' }];
+    }, 'traefik reports no entry point for router passthrough@kubernetescrd'],
+    ['an HTTP-01 solver router has no live challenge behind it', (cluster) => {
+      cluster.challenges = [];
+    }, `router ${SOLVER_ROUTER.name}`],
+    ['the solver challenge belongs to another issuer', (cluster) => {
+      cluster.challenges = [challenge({ issuerRef: { kind: 'Issuer', name: 'letsencrypt' } })];
+    }, `router ${SOLVER_ROUTER.name}`],
+    ['the solver challenge is for another token', (cluster) => {
+      cluster.challenges = [challenge({ token: 'other-token' })];
+    }, `router ${SOLVER_ROUTER.name}`],
+    ['the solver challenge is for a host outside the site', (cluster) => {
+      cluster.challenges = [challenge({ dnsName: 'other.example.org' })];
+    }, `router ${SOLVER_ROUTER.name}`],
+    ['the solver Ingress is owned by another object of that name', (cluster) => {
+      cluster.solverIngresses = [solverIngress({ apiVersion: 'acme.cert-manager.io/v1', kind: 'Challenge', name: 'together-app-tls-1-2345', uid: 'challenge-uid-2' })];
+    }, `router ${SOLVER_ROUTER.name}`],
+    ['the solver Ingress is not a cert-manager solver', (cluster) => {
+      const shadow = solverIngress();
+      cluster.solverIngresses = [{ ...shadow, metadata: { ...shadow.metadata, name: 'site-shadow' } }];
+    }, `router ${SOLVER_ROUTER.name}`],
     ['the entry point runs a middleware before the probe', (cluster) => {
       cluster.entryPointMiddlewares = ['rewrite-headers@file'];
     }, 'runs middlewares rewrite-headers@file'],
@@ -547,6 +790,9 @@ describe('publish-staging-edge', () => {
     ['traefik never picks up the probe', (cluster) => {
       cluster.routersAppear = () => false;
     }, 'did not pick up the edge probe routers'],
+    ['the edge probe never becomes ready', (cluster) => {
+      cluster.echoReady = false;
+    }, 'the edge probe did not become ready within three minutes'],
     ['traefik sees node addresses', (cluster) => {
       cluster.service = traefikServiceSpec('Cluster', []);
     }, 'LoadBalancer/Local'],
@@ -607,18 +853,24 @@ describe('publish-staging-edge', () => {
     ['the edge probe never answers', (cluster) => {
       cluster.echo = () => 'gateway timeout';
     }, 'no readable answer'],
-    ['the edge probe cannot be removed', (cluster) => {
-      cluster.probeRemovalStatus = 1;
-    }, 'the edge probe could not be removed'],
+    ['the edge probe removal errors', (cluster) => {
+      cluster.probeRemoval = 'errors';
+    }, 'The edge probe was not confirmed removed; still present in together: pod/together-edge-probe-'],
+    ['the edge probe removal is ignored', (cluster) => {
+      cluster.probeRemoval = 'is ignored';
+    }, 'networkpolicy.networking.k8s.io/together-edge-probe-'],
     ['another namespace reaches the app port', (cluster) => {
       cluster.reach = JSON.stringify({ control: 'connected', targets: [{ target: '10.42.0.7:48730', outcome: 'connected' }] });
     }, 'reached 10.42.0.7:48730'],
     ['the reachability probe has no network at all', (cluster) => {
       cluster.reach = JSON.stringify({ control: 'timed out', targets: [{ target: '10.42.0.7:48730', outcome: 'timed out' }] });
     }, 'could not reach cluster DNS'],
-    ['the reachability probe does not run', (cluster) => {
-      cluster.reachStatus = 1;
-    }, 'did not run: pod timed out'],
+    ['the reachability probe fails', (cluster) => {
+      cluster.reachPhase = 'Failed';
+    }, 'the reachability probe did not complete (phase Failed)'],
+    ['the reachability probe never finishes', (cluster) => {
+      cluster.reachPhase = 'Pending';
+    }, 'the reachability probe did not complete (phase Pending)'],
     ['a foreign policy is applied', (cluster) => {
       cluster.appliedPolicies = [...POLICIES, 'allow-same-namespace'];
     }, 'allow-same-namespace'],
@@ -635,8 +887,85 @@ describe('publish-staging-edge', () => {
     expect(reason).toContain(message);
     expect(reason).toContain('No public Ingress exists.');
     expect(applied()).not.toContain('Ingress/together-app');
-    expect(cluster.ingresses.has('together-app')).toBe(false);
+    expect(isPublished(cluster)).toBe(false);
     expect(calls.some(isProbeRemoval)).toBe(calls.some(isProbeApply));
+    if (cluster.probeRemoval === 'works') expect(probesOf(cluster)).toEqual([]);
+  });
+
+  it.each<[string, (router: Json) => Json, string]>([
+    ['name', (router) => without(router, 'name'), '0.name'],
+    ['provider', (router) => without(router, 'provider'), '0.provider'],
+    ['rule', (router) => without(router, 'rule'), '0.rule'],
+    ['service', (router) => without(router, 'service'), '0.service'],
+    ['status', (router) => without(router, 'status'), '0.status'],
+    ['an empty rule', (router) => ({ ...router, rule: '' }), '0.rule'],
+  ])('refuses a router whose %s is missing instead of assuming a default', async (_field, change, path) => {
+    const cluster = withCluster((value) => {
+      value.otherRouters = value.otherRouters.map((router, index) => index === 0 ? change(router) : router);
+    });
+    const reason = await harness(cluster).refusal();
+    expect(reason).toContain(`answered /api/http/routers in an unknown shape: ${path}`);
+    expect(reason).toContain('No public Ingress exists.');
+  });
+
+  it.each<[string, string]>([['name', '1.name'], ['address', '1.address'], ['forwardedHeaders', '1.forwardedHeaders']])(
+    'refuses an entry point whose %s is missing',
+    async (field, path) => {
+      const cluster = withCluster((value) => {
+        value.entryPoints = value.entryPoints.map((entryPoint, index) => index === 1 ? without(entryPoint, field) : entryPoint);
+      });
+      expect(await harness(cluster).refusal()).toContain(`answered /api/entrypoints in an unknown shape: ${path}`);
+    },
+  );
+
+  it.each<[string]>([['name'], ['rule']])('refuses a TCP router whose %s is missing', async (field) => {
+    const cluster = withCluster((value) => {
+      value.tcpRouters = [without({ name: 'database@kubernetescrd', rule: 'HostSNI(`db.example.org`)', entryPoints: ['postgres'] }, field)];
+    });
+    expect(await harness(cluster).refusal()).toContain(`answered /api/tcp/routers in an unknown shape: 0.${field}`);
+  });
+
+  it.each<[string, (cluster: Cluster) => void]>([
+    ['a router without entry points serves only other hosts', (cluster) => {
+      cluster.otherRouters.push({ name: 'other-site@file', provider: 'file', rule: 'Host(`other.example.org`)', service: 'other@file', status: 'enabled' });
+    }],
+    ['routers report no middlewares field', (cluster) => {
+      cluster.routerChange = (router) => without(router, 'middlewares');
+    }],
+    ['routers report only entryPoints and not using', (cluster) => {
+      cluster.routerChange = (router) => without(router, 'using');
+    }],
+    ['a hundred unrelated routers fill the first page', (cluster) => {
+      cluster.otherRouters.push(...unrelatedRouters(100));
+    }],
+  ])('publishes when %s', async (_case, change) => {
+    const cluster = withCluster(change);
+    const { calls, run } = harness(cluster);
+    await run();
+    expect(isPublished(cluster)).toBe(true);
+    expect(rawPaths(calls).every((path) => path.includes('?page=1&per_page='))).toBe(true);
+  });
+
+  it('reads further pages of the edge API until a page comes back short', async () => {
+    const cluster = withCluster((value) => {
+      value.otherRouters.push(...unrelatedRouters(250));
+    });
+    const { calls, run } = harness(cluster);
+    await run();
+    const routerReads = rawPaths(calls).filter((path) => path.startsWith('/api/http/routers'));
+    expect(routerReads.slice(0, 3)).toEqual(['/api/http/routers?page=1&per_page=100', '/api/http/routers?page=1&per_page=200', '/api/http/routers?page=1&per_page=400']);
+  });
+
+  it.each<[string, (call: Call) => boolean, string]>([
+    ['the edge API', (call) => rawPaths([call]).some((path) => path.startsWith('/api/entrypoints')), 'kubectl did not finish within 90 s and was stopped'],
+    ['the public Ingress apply', isPublicApply, 'could not apply the public Ingress: kubectl did not finish within 90 s and was stopped'],
+    ['the plain HTTP check', (call) => call.program === 'curl' && (call.args.at(-1) ?? '').startsWith('http://'), 'gave no HTTP answer over plain HTTP (curl exit 124: curl did not finish within 90 s'],
+  ])('ends the run with a refusal when a command at %s does not return in time', async (_case, hangAt, message) => {
+    const cluster = healthy();
+    const reason = await harness(cluster, { hangAt }).refusal();
+    expect(reason).toContain(message);
+    expect(isPublished(cluster)).toBe(false);
+    expect(probesOf(cluster)).toEqual([]);
   });
 
   it.each<[string, (cluster: Cluster) => void, string]>([
@@ -647,8 +976,14 @@ describe('publish-staging-edge', () => {
       cluster.health = '502';
     }, 'does not answer /api/health over HTTPS'],
     ['plain HTTP serves the app', (cluster) => {
-      cluster.plain = '200';
-    }, 'serves the app over plain HTTP'],
+      cluster.plain = () => plainAnswer('200', 'ok');
+    }, `answers plain HTTP with 200 instead of the edge's own 404 or a redirect to https://${DOMAIN}/api/health`],
+    ['plain HTTP redirects to plain HTTP', (cluster) => {
+      cluster.plain = () => plainAnswer('301', '', `http://${DOMAIN}/api/health`);
+    }, `answers plain HTTP with 301 to http://${DOMAIN}/api/health`],
+    ['plain HTTP gets no answer', (cluster) => {
+      cluster.plain = () => ({ status: 7, stdout: '\n000 ', stderr: 'Failed to connect' });
+    }, 'gave no HTTP answer over plain HTTP (curl exit 7: Failed to connect)'],
     ['an internal route answers once a forwarding header is forged', (cluster) => {
       cluster.internal = (forged) => forged.length > 0 ? '401' : '404';
     }, 'answers /api/internal/ with a forged x-forwarded-for with 401 instead of 404'],
@@ -664,7 +999,7 @@ describe('publish-staging-edge', () => {
     const reason = await refusal();
     expect(reason).toContain(message);
     expect(reason).toContain('The public Ingress was removed.');
-    expect(cluster.ingresses.size).toBe(0);
+    expect(ingressesOf(cluster)).toEqual([]);
     expect(calls.findLastIndex(isIngressRemoval)).toBeGreaterThan(indexOf(isPublicApply));
   });
 
@@ -672,7 +1007,7 @@ describe('publish-staging-edge', () => {
     const cluster = healthy();
     const { afterExit, exitNotes, run } = harness(cluster, { interruptAfter: isPublicApply });
     await run().catch(() => undefined);
-    expect(cluster.ingresses.size).toBe(0);
+    expect(ingressesOf(cluster)).toEqual([]);
     expect(exitNotes()).toEqual(['The public Ingress was removed.']);
     expect(afterExit).toEqual([]);
   });
@@ -681,10 +1016,25 @@ describe('publish-staging-edge', () => {
     const cluster = healthy();
     const { afterExit, exitNotes, run } = harness(cluster, { interruptAfter: isEcho });
     await run().catch(() => undefined);
-    expect(cluster.ingresses.size).toBe(0);
-    expect(cluster.probePods.size).toBe(0);
+    expect(ingressesOf(cluster)).toEqual([]);
+    expect(probesOf(cluster)).toEqual([]);
     expect(exitNotes()).toEqual(['No public Ingress exists.']);
     expect(afterExit).toEqual([]);
+  });
+
+  it('names what is left when the reachability probe cannot be confirmed removed on interruption', async () => {
+    const cluster = healthy();
+    const { exitNotes, run } = harness(cluster, {
+      interruptAfter: (call) => {
+        if (isReachApply(call)) cluster.probeRemoval = 'is ignored';
+        return isReachApply(call);
+      },
+    });
+    await run().catch(() => undefined);
+    expect(exitNotes()).toEqual([
+      expect.stringMatching(/^The reachability probe was not confirmed removed; still present in default: pod\/together-reach-probe-[0-9a-f]{12}\. Its pod stops at its deadline/u),
+      'No public Ingress exists.',
+    ]);
   });
 
   it('removes the published Ingress when an unexpected error follows the apply', async () => {
@@ -692,17 +1042,17 @@ describe('publish-staging-edge', () => {
     const reason = await harness(cluster, { failAfter: isPublicApply }).refusal();
     expect(reason).toContain('lost the connection to the API server.');
     expect(reason).toContain('The public Ingress was removed.');
-    expect(cluster.ingresses.size).toBe(0);
+    expect(ingressesOf(cluster)).toEqual([]);
   });
 
   it.each<['errors' | 'is ignored']>([['errors'], ['is ignored']])('names the manual command and claims no removal when deleting the Ingress %s', async (removal) => {
     const cluster = withCluster((value) => {
-      value.plain = '200';
+      value.plain = () => plainAnswer('200', 'ok');
       value.ingressRemoval = removal;
     });
     const { calls, indexOf, refusal } = harness(cluster);
     const reason = await refusal();
-    expect(reason).toContain('serves the app over plain HTTP.');
+    expect(reason).toContain('answers plain HTTP with 200');
     expect(reason).toContain(`The public Ingress could NOT be removed and may still serve the app; remove it by hand: ${MANUAL_REMOVAL}`);
     expect(reason).not.toContain('was removed');
     expect(calls.slice(indexOf(isPublicApply)).filter(isIngressRemoval)).toHaveLength(3);
@@ -727,7 +1077,35 @@ describe('publish-staging-edge', () => {
     });
     const reason = await harness(cluster).refusal();
     expect(reason).toContain('ClusterIssuer letsencrypt is not Ready. No public Ingress exists.');
-    expect(cluster.ingresses.size).toBe(0);
+    expect(ingressesOf(cluster)).toEqual([]);
+  });
+});
+
+describe('plain HTTP answer', () => {
+  const where = `${DOMAIN} at ${EDGE}`;
+  it.each<[string, CommandResult, string]>([
+    ['the edge 404', plainAnswer('404', TRAEFIK_NOT_FOUND), 'the edge answers 404 itself'],
+    ['a permanent redirect to HTTPS', plainAnswer('308', '', `https://${DOMAIN}/api/health`), `308 redirect to https://${DOMAIN}/api/health`],
+    ['a redirect to HTTPS with the explicit port', plainAnswer('301', '<html>moved</html>', `https://${DOMAIN}:443/api/health`), `301 redirect to https://${DOMAIN}/api/health`],
+    ['a temporary redirect to HTTPS', plainAnswer('307', '', `https://${DOMAIN}/api/health`), `307 redirect to https://${DOMAIN}/api/health`],
+  ])('accepts %s', (_case, result, summary) => {
+    expect(checkPlainHttp(result, DOMAIN, where)).toBe(summary);
+  });
+
+  it.each<[string, CommandResult, string]>([
+    ['the app health answer', plainAnswer('200', 'ok'), 'answers plain HTTP with 200 instead'],
+    ['a 404 with another body', plainAnswer('404', '{"error":"not found"}'), 'answers plain HTTP with 404 instead'],
+    ['a 404 without a body', plainAnswer('404'), 'answers plain HTTP with 404 instead'],
+    ['a redirect to plain HTTP', plainAnswer('302', '', `http://${DOMAIN}/api/health`), `with 302 to http://${DOMAIN}/api/health`],
+    ['a redirect to another host', plainAnswer('301', '', 'https://other.example.org/api/health'), 'with 301 to https://other.example.org/api/health'],
+    ['a redirect to another path', plainAnswer('301', '', `https://${DOMAIN}/`), `with 301 to https://${DOMAIN}/ instead`],
+    ['a 303 to HTTPS', plainAnswer('303', '', `https://${DOMAIN}/api/health`), 'with 303 to'],
+    ['an unavailable edge', plainAnswer('503', 'no available server'), 'answers plain HTTP with 503'],
+    ['no write-out at all', { status: 0, stdout: '', stderr: '' }, 'answers plain HTTP with nothing readable'],
+    ['a refused connection', { status: 7, stdout: '\n000 ', stderr: 'Failed to connect' }, 'gave no HTTP answer over plain HTTP (curl exit 7: Failed to connect)'],
+    ['a timeout', { status: 28, stdout: '\n000 ', stderr: 'Operation timed out' }, 'gave no HTTP answer over plain HTTP (curl exit 28: Operation timed out)'],
+  ])('refuses %s', (_case, result, message) => {
+    expect(() => checkPlainHttp(result, DOMAIN, where)).toThrow(message);
   });
 });
 
@@ -745,12 +1123,57 @@ describe('router host claims', () => {
 });
 
 describe('arguments', () => {
-  it('requires a pinned context and the public client address', () => {
-    expect(parseArguments(['--context', CONTEXT, '--client-ipv4', CLIENT, '--client-ipv6', '2001:DB8:1:0::50']))
-      .toEqual({ context: CONTEXT, clientIpv4: CLIENT, clientIpv6: CLIENT_V6 });
-    expect(() => parseArguments(['--client-ipv4', CLIENT])).toThrow('--context');
-    expect(() => parseArguments(['--context', CONTEXT])).toThrow('--client-ipv4');
-    expect(() => parseArguments(['--context', CONTEXT, '--client-ipv4', '2001:db8::1'])).toThrow('--client-ipv4');
-    expect(() => parseArguments(['--context', 'a', '--context', 'b', '--client-ipv4', CLIENT])).toThrow('usage');
+  it('requires a pinned context, the recorded cluster and the public client address', () => {
+    expect(parseArguments(['--context', CONTEXT, '--cluster', CLUSTER_UID, '--client-ipv4', CLIENT, '--client-ipv6', '2001:DB8:1:0::50']))
+      .toEqual({ context: CONTEXT, cluster: CLUSTER_UID, clientIpv4: CLIENT, clientIpv6: CLIENT_V6 });
+    expect(() => parseArguments(['--cluster', CLUSTER_UID, '--client-ipv4', CLIENT])).toThrow('--context');
+    expect(() => parseArguments(['--context', CONTEXT, '--client-ipv4', CLIENT])).toThrow('--cluster must be the recorded UID');
+    expect(() => parseArguments(['--context', CONTEXT, '--cluster', CLUSTER_UID])).toThrow('--client-ipv4');
+    expect(() => parseArguments(['--context', CONTEXT, '--cluster', CLUSTER_UID, '--client-ipv4', '2001:db8::1'])).toThrow('--client-ipv4');
+    expect(() => parseArguments(['--context', 'a', '--context', 'b', '--cluster', CLUSTER_UID, '--client-ipv4', CLIENT])).toThrow('usage');
+  });
+});
+
+describe('commands', () => {
+  it('stops a command that does not return within its deadline', () => {
+    const started = Date.now();
+    const result = runCommand(process.execPath, ['-e', 'setTimeout(() => undefined, 1e6)'], { deadlineMs: 500, environment: process.env });
+    expect(result.status).toBe(TIMED_OUT);
+    expect(result.stderr).toContain('did not finish within 0.5 s and was stopped');
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it('keeps proxy variables away from curl only', () => {
+    const environment = { PATH: '/usr/bin', http_proxy: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', All_Proxy: 'x', no_proxy: '', KUBECONFIG: '/kube' };
+    expect(directEnvironment(environment)).toEqual({ PATH: '/usr/bin', KUBECONFIG: '/kube' });
+  });
+
+  it('sends curl straight to the address it resolves even when the environment and .curlrc send it elsewhere', async () => {
+    const servers = spawn(process.execPath, ['-e', [
+      "const http = require('node:http');",
+      "const serve = (answer) => new Promise((resolve) => { const server = http.createServer((_request, response) => response.end(answer)); server.listen(0, '127.0.0.1', () => resolve(server.address().port)); });",
+      "Promise.all([serve('direct'), serve('proxy')]).then(([direct, proxy]) => console.log(JSON.stringify({ direct, proxy })));",
+    ].join('\n')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const home = mkdtempSync(join(tmpdir(), 'curl-home-'));
+    try {
+      const ports = z.object({ direct: z.number(), proxy: z.number() }).parse(JSON.parse(await new Promise<string>((resolve) => {
+        servers.stdout.once('data', (chunk: Buffer) => resolve(chunk.toString()));
+      })));
+      const proxy = `http://127.0.0.1:${String(ports.proxy)}`;
+      writeFileSync(join(home, '.curlrc'), `connect-to = "::127.0.0.1:${String(ports.proxy)}"\n`);
+      const clean = directEnvironment(process.env);
+      const proxyVariables = { http_proxy: proxy, ALL_PROXY: proxy, all_proxy: proxy, no_proxy: '', NO_PROXY: '' };
+      const curlrcOnly = { ...clean, CURL_HOME: home, HOME: home, XDG_CONFIG_HOME: home };
+      const hostile = { ...curlrcOnly, ...proxyVariables };
+      const args = ['--silent', '--max-time', '5', '--resolve', `edge.test:${String(ports.direct)}:127.0.0.1`, `http://edge.test:${String(ports.direct)}/`];
+      const answer = (result: CommandResult) => `${String(result.status)} ${result.stdout}`;
+      expect(answer(runCommand('curl', args, { deadlineMs: 10_000, environment: { ...clean, ...proxyVariables } }))).toBe('0 proxy');
+      expect(answer(runCommand('curl', args, { deadlineMs: 10_000, environment: curlrcOnly }))).toBe('0 proxy');
+      expect(answer(systemRun('curl', args, undefined, hostile))).toBe('0 proxy');
+      expect(answer(systemRun('curl', [...DIRECT_CURL, ...args], undefined, hostile))).toBe('0 direct');
+    } finally {
+      servers.kill();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

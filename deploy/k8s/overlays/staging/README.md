@@ -198,37 +198,78 @@ Run from the repository root with the site addresses prepared (below) and the
 staging overlay applied:
 
 ```sh
-pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging-1 kube context> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
+pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging-1 kube context> --cluster <kube-system namespace UID> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
 ```
+
+`--cluster` is the UID of the cluster's `kube-system` namespace, recorded once
+from a context the operator has verified
+(`kubectl --context <context> get namespace kube-system -o jsonpath='{.metadata.uid}'`).
+The command reads that UID before its first change and refuses, having
+changed nothing, when the context reaches a different cluster.
+
+Every run takes the public site offline from its start until its final apply:
+the first change it makes is removing the Ingress, and the site is published
+again only after every check before the apply has passed.
 
 Every cluster call uses the given context. The command needs `kubectl` and
 `curl` on the applying machine, and the probe pods need to pull the app image
-in `together` and `default`. It stops at the first failed step:
+in `together` and `default`. Each `kubectl` request has
+`--request-timeout=30s`, and every `kubectl` or `curl` process is stopped after
+90 seconds and counts as a failed step. `curl` runs with
+`--disable --noproxy '*'` and without the proxy variables of the environment,
+so it ignores `.curlrc` and proxies and connects directly to the address it is
+given. It stops at the first failed step:
 
 | Step | Refuses when |
 | --- | --- |
-| Unpublish and sweep | an Ingress `together-app` left by an earlier run cannot be removed in three attempts, or objects labelled `togethercommunity.app/edge-probe` left by an earlier run cannot be removed; what it removed is printed |
+| Pin the cluster | the `kube-system` UID differs from `--cluster` |
+| Inspect earlier probes (read-only) | an object labelled `togethercommunity.app/edge-probe` in `together` or `default` is not exactly a probe this command creates (name from its label, kind, the full label set, no owner, and for an Ingress only its own probe path and Service); the object is named, left untouched, and nothing is changed |
+| Unpublish and sweep | an Ingress `together-app` left by an earlier run cannot be removed in three attempts, or the probes of earlier runs are not confirmed gone within a minute after their removal; what it removed is printed |
 | Inspect the Traefik Service | it is not `LoadBalancer` with `externalTrafficPolicy: Local`, or has no address |
 | Check the client addresses | `--client-ipv4` or `--client-ipv6` equals a node or load-balancer address |
 | Resolve the three hosts | a host has no A record, an A or AAAA record is not a Traefik address, or an AAAA record exists without `--client-ipv6` |
-| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy: the API does not answer; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver |
+| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy, reading every page of the entrypoint, HTTP router and TCP router lists (a list longer than 6400 entries cannot be proven complete and is refused): the API does not answer, or an answer lacks a field a decision depends on (router name, provider, rule, service and status; entrypoint name, address and `forwardedHeaders`; TCP router name and rule); a router for the three hosts reports no entrypoint; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver. A solver router is accepted only when its Ingress is named `cm-acme-http-solver-*`, has exactly one owner, a live `acme.cert-manager.io/v1` Challenge of type HTTP-01 for one of the three hosts from the `letsencrypt` ClusterIssuer, and routes exactly that host and `/.well-known/acme-challenge/<token>` to a `cm-acme-http-solver-*` Service on 8089; anything less specific could hide a foreign router behind a solver's name |
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
 | Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
 | Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
-| Edge probe | an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
-| Negative control | a one-off pod in `default`, run from the app image, cannot reach cluster DNS, or reaches the app Service or any app pod on 48730 |
+| Edge probe | the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
+| Negative control | a one-off pod in `default`, run from the app image, does not complete within five minutes, cannot reach cluster DNS, reaches the app Service or any app pod on 48730, or is not confirmed removed afterwards |
 | Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |
-| Apply the Ingress, then check | Traefik does not show the app routers within two minutes, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`, plain HTTP answers 2xx, or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
+| Apply the Ingress, then check | Traefik does not show the app routers within two minutes, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`; plain HTTP to `/api/health` gives any outcome other than the accepted set below, a failed connection included; or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
+
+Plain HTTP is accepted only as Traefik's own not-found answer (status 404 with
+the body `404 page not found`, meaning no router serves the host on the
+plain-HTTP entrypoint) or as a 301, 302, 307 or 308 redirect to
+`https://<host>/api/health` or `https://<host>:443/api/health`. Any other
+status, a redirect elsewhere, an empty answer, a timeout or a refused
+connection is a refusal, since it proves neither that the app is unreachable
+over plain HTTP nor that the client is sent to HTTPS.
+
+The internal-route check expects 404 rather than 401 because Traefik writes
+`X-Forwarded-For` with the client address on every request it forwards, the
+app's trusted header. The app answers 404 to any internal route that carries
+that header (`app/apps/server/src/app.ts:154`, registered before the secret
+check on the fingerprint route at `app/apps/server/src/app.ts:178`), so through
+the edge the secret check is never reached. A 401 there would mean that
+the request reached the app without the header, which is the port-forward path;
+`app/apps/server/src/app.test.ts` checks both answers. Each of the four header
+cases (none, forged, forged chain, repeated) must therefore answer 404.
 
 The time of the run and the cluster (the `kube-system` namespace UID) are
 written onto the Ingress annotations. The probe pods carry
 `activeDeadlineSeconds` (600 for the echo, 300 for the negative control), and
 the echo backend is removed as soon as its last request has been checked.
+Each removal is confirmed by listing what is left; a probe that is not
+confirmed gone is named in the refusal, stops at its deadline, and the next
+run removes it. Until Traefik drops their routers, routers of removed probes
+are accepted only by their exact route.
 
 ### On refusal and interruption
 
-The command registers the removal of the public Ingress before it applies it
-and drops that registration only after every check after the apply has passed.
+Once the cluster is pinned and the earlier probes are inspected, the command
+registers the removal of the public Ingress, before its first change, and drops
+that registration only after every check after the apply has passed. A refusal
+before that point changes nothing.
 Any refusal, unexpected error, SIGINT, SIGTERM or SIGHUP therefore removes the
 Ingress, retrying three times, and the message says which of these is true: the
 Ingress was removed, none exists, or it could not be removed, with the command

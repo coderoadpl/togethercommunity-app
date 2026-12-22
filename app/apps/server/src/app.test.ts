@@ -12443,13 +12443,23 @@ describe('operator provisioning public-surface regression', () => {
       });
       expect(response.status, `${route.method} ${route.path}`).toBe(404);
     }
-    expect(warn).toHaveBeenCalledWith('Refused POST /api/internal/reseed-acme: internal routes are not served through the proxy');
+    expect(warn).toHaveBeenCalledWith('Refused POST "/api/internal/reseed-acme": internal routes are not served through the proxy');
     expect(warn.mock.calls.flat().join('\n')).not.toContain('203.0.113.7');
     const operator = { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' };
     expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}', headers: operator }))
       .toHaveProperty('status', 200);
     expect(await app.request(API_PATHS.health, { headers: { 'x-forwarded-for': '203.0.113.7' } }))
       .toHaveProperty('status', 200);
+  });
+
+  it('answers the edge publication check on the fingerprint route with 404 before any secret check, and a port-forward with 401', async () => {
+    const app = buildApp({ ...deps(), internalRoutesProxyHeader: 'x-forwarded-for' });
+    const asTheEdgeForwardsAClientThatSentNoHeader = { 'x-forwarded-for': '198.51.100.20' };
+    expect(await app.request(API_PATHS.secretFingerprints, { headers: asTheEdgeForwardsAClientThatSentNoHeader })).toHaveProperty('status', 404);
+    expect(await app.request(API_PATHS.secretFingerprints, {
+      headers: { ...asTheEdgeForwardsAClientThatSentNoHeader, [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    })).toHaveProperty('status', 404);
+    expect(await app.request(API_PATHS.secretFingerprints)).toHaveProperty('status', 401);
   });
 
   it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {

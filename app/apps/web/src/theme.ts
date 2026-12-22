@@ -2871,7 +2871,93 @@ export const CheckoutDeliveryPrice = styled('span')(({ theme }) => ({
   fontWeight: 600,
 }));
 
-export const CheckoutFieldset = styled('fieldset')({ border: 0, margin: 0, padding: 0, minWidth: 0 });
+export const checkoutDesktopQuery = '(min-width: 56rem)';
+const checkoutDesktop = `@media ${checkoutDesktopQuery}`;
+
+export const CheckoutColumns = styled('fieldset')(({ theme }) => ({
+  '--gutter': 'clamp(1rem, 4vw, 3.5rem)',
+  '--cart-tint': theme.palette.mode === 'dark' ? '#202126' : '#f5f6f8',
+  display: 'grid',
+  gridTemplateAreas: '"brand" "summary" "buyer"',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  alignContent: 'start',
+  gap: '1.5rem',
+  minWidth: 0,
+  minHeight: '100dvh',
+  margin: 0,
+  border: 0,
+  padding: '1.25rem var(--gutter) 3rem',
+  background: theme.palette.background.paper,
+  overflowWrap: 'anywhere',
+  '& header img': { minWidth: 0, maxWidth: '45%' },
+  '& .MuiOutlinedInput-root, & .MuiButton-root, & .MuiPaper-outlined': { borderRadius: '0.5rem' },
+  '& .MuiOutlinedInput-root': { backgroundColor: theme.palette.background.paper },
+  '& .MuiOutlinedInput-input': { padding: '0.8125rem' },
+  '& .MuiButton-contained': { minHeight: '3.25rem', fontWeight: 650, fontSize: '1rem' },
+  '& #checkout-delivery-label, & .MuiTypography-h2': { color: theme.palette.text.primary, fontSize: '1.125rem', fontWeight: 650, letterSpacing: '-0.02em' },
+  '& h1': { fontSize: '1.125rem', lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em' },
+  [checkoutDesktop]: {
+    '--split': 'calc(50% + min(4vw, 3rem))',
+    gridTemplateAreas: '". brand summary ." ". buyer summary ."',
+    gridTemplateColumns: '1fr minmax(0, min(38rem, var(--split))) minmax(0, min(32rem, calc(100% - var(--split)))) 1fr',
+    gridTemplateRows: 'auto 1fr',
+    columnGap: 0,
+    padding: '0 var(--gutter)',
+    background: `linear-gradient(to right, ${theme.palette.background.paper} var(--split), var(--cart-tint) var(--split))`,
+    '& > header': { marginTop: '2.5rem', marginRight: 'var(--gutter)' },
+    '& > :last-child': { marginRight: 'var(--gutter)', paddingBottom: '3rem' },
+  },
+}));
+
+export const CheckoutRail = styled('aside')(({ theme }) => ({
+  gridArea: 'summary',
+  background: 'var(--cart-tint)',
+  marginInline: 'calc(-1 * var(--gutter))',
+  padding: '0.875rem var(--gutter)',
+  minWidth: 0,
+  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' },
+  [checkoutDesktop]: {
+    alignSelf: 'start',
+    position: 'sticky',
+    top: 0,
+    marginInline: 0,
+    padding: '2.75rem 0.5rem 2.75rem var(--gutter)',
+    maxHeight: '100dvh',
+    overflowY: 'auto',
+    scrollbarWidth: 'thin',
+  },
+}));
+
+export const CheckoutConsentLabel = styled('span')({
+  display: 'flex', flexDirection: 'column', gap: '0.2rem', paddingTop: '0.5625rem', lineHeight: '1.5rem',
+  '& a': { alignSelf: 'flex-start', textDecorationColor: 'currentColor', textUnderlineOffset: '0.15em' },
+});
+
+export const CheckoutLineTitle = styled(Typography)<AsElement>({
+  fontSize: '1rem', fontWeight: 650, lineHeight: 1.3, letterSpacing: '-0.02em', overflowWrap: 'anywhere',
+});
+
+export const CheckoutThumb = styled('div')(({ theme }) => ({
+  width: '3.75rem',
+  height: '3.75rem',
+  position: 'relative',
+  '& > :first-of-type:not(output)': {
+    aspectRatio: '1', height: '100%', width: '100%', padding: 0, border: `1px solid ${theme.palette.divider}`,
+    borderRadius: '0.5rem', overflow: 'hidden', objectFit: 'cover',
+  },
+  '& > div > :first-of-type': { fontSize: '1rem' },
+  '& > div > span:nth-of-type(2)': { display: 'none' },
+  '& > output': {
+    position: 'absolute', right: '-0.4rem', top: '-0.4rem', padding: '0 0.3rem',
+    minWidth: '1.25rem', textAlign: 'center', fontSize: '0.75rem', lineHeight: '1.25rem',
+    borderRadius: '1rem', background: theme.palette.text.primary, color: theme.palette.background.paper,
+  },
+}));
+
+export const CheckoutAddOn = styled(Paper)(({ theme }) => ({
+  display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gap: '0.875rem', alignItems: 'center', padding: '0.875rem',
+  '& p': { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', color: theme.palette.text.secondary },
+}));
 
 export const CheckoutLockerChosen = styled(Stack, {
   shouldForwardProp: (prop) => prop !== 'rejected',
@@ -2978,10 +3064,6 @@ export const OfferTaxList = styled('dl')(({ theme }) => ({
 
 export const CheckoutTitle = styled(CardTitle)({ wordSpacing: '0.12em' });
 
-export const CheckoutDisclosureButton = styled(Button)(({ theme }) => ({
-  color: theme.palette.text.primary,
-}));
-
 export const CheckoutStepList = styled('ol')(({ theme }) => ({
   display: 'flex',
   flexWrap: 'wrap',
@@ -3036,15 +3118,16 @@ export const CheckoutSummaryTotal = styled('span')(({ theme }) => ({
 export const CheckoutBreakdownList = styled('dl')(({ theme }) => ({
   display: 'grid',
   gridTemplateColumns: '1fr auto',
-  rowGap: '0.25rem',
+  rowGap: '0.625rem',
   margin: 0,
   fontSize: '0.875rem',
   '& dt': { margin: 0, color: theme.palette.text.secondary },
   '& dd': { margin: 0, paddingLeft: '1rem', textAlign: 'right', whiteSpace: 'nowrap', fontFamily: theme.numericFontFamily, fontVariantNumeric: 'tabular-nums' },
+  '& > [data-discount] > *': { color: theme.palette.success.main, fontWeight: 650 },
   '& > :last-of-type > *': {
-    paddingTop: '0.375rem',
+    paddingTop: '0.875rem',
     borderTop: `1px solid ${theme.palette.divider}`,
-    fontSize: '1rem',
+    fontSize: '1.25rem',
     fontWeight: 650,
     color: theme.palette.text.primary,
   },

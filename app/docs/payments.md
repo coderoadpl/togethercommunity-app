@@ -422,9 +422,14 @@ Together page and cannot restart the automatic redirect.
 
 ### Terms acceptance on the Together checkout page
 
-When the workspace has both a terms URL and a privacy URL, the Together page
-(`/checkout/<productRef>` and `/offer/<slug>?checkout=together`) does not ask for
-the terms or the email before a paid order. Stripe collects both: the session sets
+When the workspace has both a terms URL and a privacy URL, a paid hosted
+checkout (`/checkout/<productRef>` or `/offer/<slug>?checkout=together`)
+normally leaves terms acceptance to Stripe. Anonymous buyers can enter an
+optional email under **Contact** to prefill Stripe or leave it blank for
+Stripe to collect. Prefill is not page consent and does not send
+`termsAccepted`. Marketing choices and invoice details stay on the form;
+the code and totals sit in the [order summary](shop.md#layout-of-the-together-checkout-page).
+The session sets
 `consent_collection.terms_of_service: 'required'`, the same
 `custom_text.terms_of_service_acceptance` links as the direct handoff (in the
 checkout language, falling back to the workspace default language), and

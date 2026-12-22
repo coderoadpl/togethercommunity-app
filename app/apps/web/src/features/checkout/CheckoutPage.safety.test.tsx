@@ -440,6 +440,15 @@ describe('checkout variant chips', () => {
     expect(chips.compareDocumentPosition(screen.getByTestId('checkout-pay-cta')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('switches in place when the enclosing route uses memory history', async () => {
+    serve([product('black', { variants }), product('white', { variants })]);
+    renderCheckout('stand-black');
+    await userEvent.click(await screen.findByRole('link', { name: 'White · PLA' }));
+    expect(await screen.findByRole('heading', { name: 'Printed stand white' })).toBeVisible();
+    expect(window.location.pathname).toBe('/checkout/stand-white');
+    expect(window.location.search).toBe('?utm_source=newsletter');
+  });
+
   it('renders no chips without at least two variants', async () => {
     serve([product('black', { variants: variants.slice(0, 1) })]);
     renderCheckout('stand-black');

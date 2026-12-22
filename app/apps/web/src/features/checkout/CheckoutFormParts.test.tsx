@@ -7,7 +7,7 @@ import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
-import { InvoiceFields, InvoiceInputs, useInvoiceFields } from './CheckoutFormParts.js';
+import { InvoiceFields, useInvoiceFields } from './CheckoutFormParts.js';
 
 const sample = { companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL' };
 const nip = '0000000000';
@@ -20,40 +20,37 @@ const deferred = <T,>() => {
   return { promise, resolve };
 };
 
-const CheckoutBillingHarness = ({ cart, submit }: { cart: boolean; submit: (value: unknown) => void }) => {
+const CheckoutBillingHarness = ({ submit }: { submit: (value: unknown) => void }) => {
   const invoice = useInvoiceFields();
   return (
     <form onSubmit={(event) => { event.preventDefault(); submit(invoice.request); }}>
-      {cart ? <InvoiceFields invoice={invoice} /> : <>
-        <button type="button" onClick={invoice.toggle}>{en.checkout.invoiceReveal}</button>
-        {invoice.visible ? <InvoiceInputs invoice={invoice} /> : null}
-      </>}
+      <InvoiceFields invoice={invoice} />
       <button type="submit">Continue</button>
     </form>
   );
 };
 
-const openBilling = async (cart = false) => {
+const openBilling = async () => {
   const submit = vi.fn();
-  renderWithProviders(<CheckoutBillingHarness cart={cart} submit={submit} />);
+  renderWithProviders(<CheckoutBillingHarness submit={submit} />);
   await userEvent.click(screen.getByRole('button', { name: en.checkout.invoiceReveal }));
   return submit;
 };
 
 describe('checkout NIP lookup', () => {
-  it.each([false, true])('fills editable billing data without submitting (cart: %s)', async (cart) => {
+  it.each([nip, '000-000 00-00'])('fills editable billing data without submitting for NIP %s', async (input) => {
     const lookedUp = vi.fn();
     const answer = deferred<Response>();
     server.use(http.post('/api/public/checkout/billing-lookup', async ({ request }) => {
       lookedUp(await request.json());
       return answer.promise;
     }));
-    const submit = await openBilling(cart);
+    const submit = await openBilling();
     expect(button()).toBeDisabled();
     await userEvent.type(taxId(), '0000000001');
     expect(button()).toBeDisabled();
     await userEvent.clear(taxId());
-    await userEvent.type(taxId(), '000-000 00-00');
+    await userEvent.type(taxId(), input);
     await userEvent.type(screen.getByLabelText(en.checkout.companyNameLabel), 'Draft Company');
     await userEvent.clear(screen.getByLabelText(en.checkout.countryLabel));
     await userEvent.type(screen.getByLabelText(en.checkout.countryLabel), 'DE');

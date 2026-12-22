@@ -201,7 +201,7 @@ const captureBuyerJourney = async (
   const page = await context.newPage();
 
   await page.goto(`${studioBaseUrl}/checkout/${productId}`, { waitUntil: 'load' });
-  await page.getByText('Together 101 Course').first().waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('checkout-summary').getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor({ state: 'visible', timeout: 20000 });
   const simulateButton = page.locator('button[type="submit"]', { hasText: /Pay|Simulate/ });
   await simulateButton.waitFor({ state: 'visible', timeout: 20000 });
   await shoot(page, '04-checkout.png');

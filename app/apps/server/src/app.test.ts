@@ -885,6 +885,7 @@ const deps = (input: {
     lessons: {
       list: async (tenantId) => (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId),
       listPreviews: async () => [],
+      listOutlines: async (tenantId) => (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId),
       findById: async (tenantId, id) =>
         (input.lessons ?? []).find((lesson) => lesson.tenantId === tenantId && lesson.id === id) ?? null,
       findByIds: async (tenantId, ids) =>
@@ -5925,6 +5926,7 @@ describe('lesson attachment download route', () => {
       lessons: {
         list: async () => [lesson],
         listPreviews: async () => [],
+        listOutlines: async () => [lesson],
         findById: async (tenantId, lessonId) =>
           tenantId === acme.id && lessonId === lesson.id ? lesson : null,
         findByIds: async () => [lesson],
@@ -13440,6 +13442,20 @@ describe('cart checkout over the public checkout routes', () => {
     expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({ priceCents: 1500, currency: 'EUR',
       successUrl: expect.stringContaining('&currency=EUR'), cancelUrl: expect.stringContaining('&currency=EUR') });
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 1500, finalCents: 1350, currency: 'EUR' }]);
+  });
+
+  it('refuses a PLN amount cart coupon for the requested EUR prices and keeps PLN without a currency', async () => {
+    const h = cartApp({ perUnitAmount: 1000 });
+    const prices = h.base.prices.listActiveByProducts;
+    h.base.prices.listActiveByProducts = async (tenantId, productIds) => (await prices(tenantId, productIds)).flatMap((price) => [
+      price, { ...price, id: `${price.id}-eur`, currency: 'EUR', amountCents: 500 },
+    ]);
+    const mismatch = await h.post(API_PATHS.couponCheckoutValidation, { ...couponBody, currency: 'EUR' });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    const fallback = await h.post(API_PATHS.couponCheckoutValidation, couponBody);
+    expect(fallback.status).toBe(200);
+    expect(await fallback.json()).toMatchObject({ data: { breakdown: { originalCents: 9500, discountCents: 1000, finalCents: 8500, currency: 'PLN' } } });
   });
 
   it('returns the coupon discount for the cart subtotal', async () => {

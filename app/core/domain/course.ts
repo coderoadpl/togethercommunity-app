@@ -302,6 +302,8 @@ export const courseLessonSchema = z.object({
 
 export type CourseLesson = z.infer<typeof courseLessonSchema>;
 
+export type CourseLessonOutline = Omit<CourseLesson, 'contents'>;
+
 const playableVideoLessonBlockSchema = videoLessonBlockSchema.extend({
   embedUrl: z.string().url().optional(),
 });

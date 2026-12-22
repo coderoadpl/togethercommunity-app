@@ -366,6 +366,28 @@ export const pl: Messages = {
     saved: 'Zapisano.',
     rowActions: ({ name }) => format('Akcje: {name}', { name }),
   },
+  nativeValidation: {
+    requiredCheckbox: 'Zaznacz to pole, aby kontynuować.',
+    requiredOption: 'Wybierz jedną z opcji.',
+    requiredFile: 'Wybierz plik.',
+    email: 'Wpisz poprawny adres e-mail.',
+    url: 'Wpisz pełny adres URL razem z https://.',
+    number: 'Wpisz liczbę.',
+    invalidValue: 'Wpisz poprawną wartość.',
+    pattern: 'Użyj wymaganego formatu.',
+    patternWithHint: ({ hint }) => format('Użyj wymaganego formatu. {hint}', { hint }),
+    tooShort: ({ min, length }) =>
+      format('Wpisz co najmniej {min} {unit} (obecnie: {length}).', { min, length, unit: plural(min, 'znak', 'znaki', 'znaków') }),
+    tooLong: ({ max, length }) =>
+      format('Wpisz najwyżej {max} {unit} (obecnie: {length}).', { max, length, unit: plural(max, 'znak', 'znaki', 'znaków') }),
+    rangeUnderflow: ({ min }) => format('Wpisz wartość nie mniejszą niż {min}.', { min }),
+    rangeOverflow: ({ max }) => format('Wpisz wartość nie większą niż {max}.', { max }),
+    dateUnderflow: ({ min }) => format('Wartość nie może być wcześniejsza niż {min}.', { min }),
+    dateOverflow: ({ max }) => format('Wartość nie może być późniejsza niż {max}.', { max }),
+    stepMismatch: ({ lower, upper }) =>
+      format('Wpisz poprawną wartość. Dwie najbliższe poprawne wartości to {lower} i {upper}.', { lower, upper }),
+    stepMismatchNearest: ({ value }) => format('Wpisz poprawną wartość. Najbliższa poprawna wartość to {value}.', { value }),
+  },
   copyField: {
     copy: 'Kopiuj',
     copied: 'Skopiowano',
@@ -462,6 +484,7 @@ export const pl: Messages = {
     sourceOnlyHint: 'Ta treść zawiera tabelę, listę zadań lub surowy HTML, których edytor wizualny nie potrafi pokazać. Edycja zostaje w zakładce Markdown, aby nic nie przepadło.',
     characterCount: ({ used, limit }) => format('Wykorzystane znaki: {used} z {limit}', { used, limit }),
     overLimit: 'Ten tekst przekracza limit znaków. Skróć go, aby zapisać zmiany.',
+    loadFailed: 'Nie udało się wczytać edytora.',
   },
   pagination: {
     rowsPerPage: 'Wierszy na stronę:',
@@ -4198,6 +4221,10 @@ export const pl: Messages = {
     backToDiscussion: 'Wróć do całej dyskusji',
     backToAll: 'Wróć do wszystkich wątków',
     loadMore: 'Pokaż więcej wątków',
+    loadingMore: 'Wczytywanie…',
+    loadMoreFailed: 'Nie udało się wczytać kolejnych postów.',
+    loadedMorePosts: ({ count }) =>
+      format(plural(count, 'Wczytano {count} kolejny post.', 'Wczytano {count} kolejne posty.', 'Wczytano {count} kolejnych postów.'), { count }),
     searchLabel: 'Szukaj w tej dyskusji',
     searchHint: 'Szukaj w treści wpisów — wystarczy początek słowa.',
     searching: 'Szukanie…',

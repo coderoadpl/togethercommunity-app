@@ -360,6 +360,28 @@ export const en: Messages = {
     saved: 'Saved.',
     rowActions: ({ name }) => format('Actions: {name}', { name }),
   },
+  nativeValidation: {
+    requiredCheckbox: 'Select this checkbox to continue.',
+    requiredOption: 'Select one of the options.',
+    requiredFile: 'Select a file.',
+    email: 'Enter a valid email address.',
+    url: 'Enter a full URL, including https://.',
+    number: 'Enter a number.',
+    invalidValue: 'Enter a valid value.',
+    pattern: 'Use the required format.',
+    patternWithHint: ({ hint }) => format('Use the required format. {hint}', { hint }),
+    tooShort: ({ min, length }) =>
+      format('Enter at least {min} {unit} (currently {length}).', { min, length, unit: plural(min, 'character', 'characters') }),
+    tooLong: ({ max, length }) =>
+      format('Enter at most {max} {unit} (currently {length}).', { max, length, unit: plural(max, 'character', 'characters') }),
+    rangeUnderflow: ({ min }) => format('Enter a value of {min} or more.', { min }),
+    rangeOverflow: ({ max }) => format('Enter a value of {max} or less.', { max }),
+    dateUnderflow: ({ min }) => format('The value must be {min} or later.', { min }),
+    dateOverflow: ({ max }) => format('The value must be {max} or earlier.', { max }),
+    stepMismatch: ({ lower, upper }) =>
+      format('Enter a valid value. The two nearest valid values are {lower} and {upper}.', { lower, upper }),
+    stepMismatchNearest: ({ value }) => format('Enter a valid value. The nearest valid value is {value}.', { value }),
+  },
   copyField: {
     copy: 'Copy',
     copied: 'Copied',
@@ -456,6 +478,7 @@ export const en: Messages = {
     sourceOnlyHint: 'This content uses a table, a task list, or raw HTML, which the visual editor cannot show. Editing stays on the Markdown tab so nothing is lost.',
     characterCount: ({ used, limit }) => format('Characters used: {used} of {limit}', { used, limit }),
     overLimit: 'This text is longer than the limit. Shorten it to save your changes.',
+    loadFailed: 'The editor could not be loaded.',
   },
   pagination: {
     rowsPerPage: 'Rows per page:',
@@ -4143,6 +4166,10 @@ export const en: Messages = {
     backToDiscussion: 'Back to the full discussion',
     backToAll: 'Back to all threads',
     loadMore: 'Show more threads',
+    loadingMore: 'Loading…',
+    loadMoreFailed: "Couldn't load more posts.",
+    loadedMorePosts: ({ count }) =>
+      format(count === 1 ? '{count} more post loaded.' : '{count} more posts loaded.', { count }),
     searchLabel: 'Search this discussion',
     searchHint: 'Search post content — the start of a word is enough.',
     searching: 'Searching…',

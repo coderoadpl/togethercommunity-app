@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { Box, Button, Link as MuiLink, Paper, Stack, Typography } from '@mui/material';
-import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import type { PublicNavigation, SpaceFeed } from '#core/domain/index.js';
+import type { PublicNavigation } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { StatusView } from '../../components/layout/index.js';
@@ -14,36 +14,18 @@ import { MemberSurface } from './MemberSurface.js';
 import { PublicSpaceEventsSection } from './events/PublicSpaceEventsSection.js';
 import { PublicFeedList } from './PublicFeed.js';
 import { anonHomePath } from './shell/member-nav.js';
+import { keepFirstFeedPage, mergeSpaceFeedPages, type SpaceFeedPages } from './space-feed-pages.js';
 import { LockClosed } from './tree-icons.js';
 import { usePublicOfferPrice, useVisitorJoin, VisitorContactLinks, VisitorJoinButton } from './visitor-actions.js';
 
 type LockedSpace = PublicNavigation['lockedSpaces'][number];
-
-type FeedPages = InfiniteData<{ feed: SpaceFeed }, string | undefined>;
-
-const mergeFeedPages = (pages: FeedPages['pages']): SpaceFeed | undefined => {
-  const [first] = pages;
-  if (first === undefined) return undefined;
-  const seen = new Set<string>();
-  const items = pages.flatMap((page) => page.feed.items).filter((item) => {
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    return true;
-  });
-  return { ...first.feed, items };
-};
-
-const firstPageOnly = (data: FeedPages | undefined): FeedPages | undefined =>
-  data === undefined || data.pages.length <= 1
-    ? data
-    : { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) };
 
 const usePublicSpaceFeed = (spaceId: string) => {
   const queryClient = useQueryClient();
   const feed = useInfiniteQuery(actions.publicSpaceFeedPages(spaceId));
   useEffect(
     () => () => {
-      queryClient.setQueryData<FeedPages>(actions.publicSpaceFeedPages(spaceId).queryKey, firstPageOnly);
+      queryClient.setQueryData<SpaceFeedPages>(actions.publicSpaceFeedPages(spaceId).queryKey, keepFirstFeedPage);
     },
     [queryClient, spaceId],
   );
@@ -101,7 +83,7 @@ export const PublicSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
   const t = useTranslations();
   const navigation = useQuery(actions.publicNavigation);
   const feed = usePublicSpaceFeed(spaceId);
-  const feedData = feed.data === undefined ? undefined : mergeFeedPages(feed.data.pages);
+  const feedData = feed.data === undefined ? undefined : mergeSpaceFeedPages(feed.data.pages);
   const join = useVisitorJoin(spaceId);
 
   if (navigation.isPending) {

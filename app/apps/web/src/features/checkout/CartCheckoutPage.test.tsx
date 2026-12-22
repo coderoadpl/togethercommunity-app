@@ -215,8 +215,55 @@ describe('hosted cart checkout', () => {
     analytics.loadMetaPixel.mockReturnValue(true);
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     document.getElementById('inpost-geowidget-script')?.remove();
     document.getElementById('inpost-geowidget-style')?.remove();
+  });
+
+  const narrowScreen = () => vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: media.startsWith('not all and'), media,
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
+
+  it('keeps contact and the live total visible before add-ons and preserves edits when toggling the mobile cart', async () => {
+    narrowScreen();
+    serve({ catalogue: [ebook, organizer] });
+    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    const toggle = await screen.findByRole('button', { name: en.checkout.summaryShow });
+    const panel = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    const total = screen.getByTestId('checkout-mobile-summary-total');
+    const email = screen.getByLabelText(en.checkout.emailLabel);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(panel).not.toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Add: /u })).not.toBeInTheDocument();
+    expect(total).toHaveTextContent(exact(pln(2500)));
+    expect(email).toBeVisible();
+    await userEvent.type(email, 'buyer@example.test');
+    toggle.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(panel).toBeVisible();
+    await userEvent.click(await screen.findByRole('button', { name: en.checkout.addItemFor({ title: 'Cart Organizer' }) }));
+    expect(total).toHaveTextContent(exact(pln(4000)));
+    toggle.focus();
+    await userEvent.keyboard(' ');
+    expect(panel).not.toBeVisible();
+    expect(email).toHaveValue('buyer@example.test');
+    expect(total).toHaveTextContent(exact(pln(4000)));
+    await userEvent.click(screen.getByRole('button', { name: en.checkout.cartTitle }));
+    expect(screen.getByRole('complementary')).toHaveFocus();
+    expect(screen.getByTestId(`cart-line-${organizer}`)).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(toggle).toHaveFocus();
+    expect(panel).not.toBeVisible();
+  });
+
+  it('exposes the required removal action for a sold-out line on mobile', async () => {
+    narrowScreen();
+    serve({ overrides: { [poster]: soldOutStock } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
+    expect(await screen.findByTestId('checkout-summary-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(line(poster).getByRole('button', { name: en.checkout.cartRemove({ title: 'Poster' }) })).toBeVisible();
   });
 
   it('adds only available same-currency offers to the cart without losing contact, recalculating VAT and the submitted lines', async () => {
@@ -224,7 +271,7 @@ describe('hosted cart checkout', () => {
     serve({ catalogue: [poster, ebook, organizer, mug, bag], overrides: { [poster]: soldOutStock, [ebook]: { vatRate: 23 } }, onSession: (body) => bodies.push(body) });
     const cart = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
     const rail = await screen.findByRole('complementary', { name: en.checkout.cartTitle });
-    const add = await within(rail).findByRole('button', { name: `${en.checkout.addItem}: Cart Organizer` });
+    const add = await within(rail).findByRole('button', { name: en.checkout.addItemFor({ title: 'Cart Organizer' }) });
     expect(within(rail).getAllByRole('button', { name: /^Add: /u })).toEqual([add]);
     const contact = screen.getByLabelText(en.checkout.emailLabel);
     await userEvent.type(contact, 'buyer@example.test');
@@ -809,27 +856,29 @@ describe('hosted cart checkout', () => {
     expect(line(poster).getByRole('button', { name: en.checkout.cartRemove({ title: 'Poster' }) })).toBeEnabled();
   });
 
-  it('lays a phone line with a stepper out in three rows, Remove on the note row and the minus glyph on the left edge', async () => {
+  it('aligns Remove under the amount and keeps the quantity limit below the phone stepper', async () => {
     serve();
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
     await screen.findByRole('heading', { name: en.checkout.cartTitle });
     const remove = line(poster).getByRole('button', { name: en.checkout.cartRemove({ title: 'Poster' }) });
     const decrease = line(poster).getByRole('button', { name: en.checkout.cartDecrease({ title: 'Poster' }) });
     const grid = remove.parentElement;
-    expect(phoneStyle(grid, 'grid-template-areas')).toBe('"cover info info" "controls controls amount" "note note remove"');
+    expect(phoneStyle(grid, 'grid-template-areas')).toBe('"cover info amount" "controls controls remove" "note note note"');
     expect(decrease.parentElement?.parentElement).toBe(grid);
     expect(decrease).toHaveStyle({ marginLeft: '-0.75rem' });
     expect(remove).toHaveStyle({ gridArea: 'remove' });
   });
 
-  it('keeps Remove beside the amount on a phone line without a stepper and puts its stock note beside the cover', async () => {
+  it('aligns Remove under the amount on lines without steppers, with or without a stock note', async () => {
     serve({ overrides: { [poster]: lowStock(1) } });
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
     await screen.findByRole('heading', { name: en.checkout.cartTitle });
-    expect(phoneStyle(line(poster).getByRole('button', { name: en.checkout.cartRemove({ title: 'Poster' }) }).parentElement, 'grid-template-areas'))
-      .toBe('"cover info info" "cover note note" "remove remove amount"');
-    expect(phoneStyle(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }).parentElement, 'grid-template-areas'))
-      .toBe('"cover info info" "remove remove amount"');
+    for (const [id, title] of [[poster, 'Poster'], [ebook, 'E-book']] as const) {
+      const remove = line(id).getByRole('button', { name: en.checkout.cartRemove({ title }) });
+      expect(remove.parentElement).toHaveStyle({ gridTemplateAreas: '"cover info amount" "cover note remove"' });
+      expect(remove).toHaveStyle({ gridArea: 'remove', justifySelf: 'end' });
+      expect(line(id).getByTestId(`cart-line-total-${id}`).parentElement).toHaveStyle({ gridArea: 'amount', justifySelf: 'end' });
+    }
   });
 
   it('sets the stock note apart from the order-limit note and draws live stepper icons in the text colour', async () => {

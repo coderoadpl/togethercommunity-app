@@ -52,7 +52,7 @@ import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/Produ
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutThumb, DataValue, EmberCtaButton, FinePrint } from '../../theme.js';
+import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutThumb, CheckoutTitle, DataValue, EmberCtaButton, FinePrint } from '../../theme.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { CheckoutPage } from './CheckoutPage.js';
@@ -164,18 +164,12 @@ const CartCancelled = ({ onRetry }: { onRetry: () => void }) => {
   );
 };
 
-const cartLineAreas = (stepper: boolean, note: boolean) => {
-  if (stepper) {
-    return {
-      xs: '"cover info info" "controls controls amount" "note note remove"',
-      sm: '"cover info info amount" "cover controls remove amount" "cover note note amount"',
-    };
+const cartLineAreas = (stepper: boolean) => stepper
+  ? {
+    xs: '"cover info amount" "controls controls remove" "note note note"',
+    sm: '"cover info amount" "cover controls remove" "cover note note"',
   }
-  return {
-    xs: note ? '"cover info info" "cover note note" "remove remove amount"' : '"cover info info" "remove remove amount"',
-    sm: '"cover info info amount" "cover remove remove amount" "cover note note amount"',
-  };
-};
+  : '"cover info amount" "cover note remove"';
 
 const SuggestionDescription = ({ product }: { product: OfferProduct }) => {
   const text = useMemo(() => DOMPurify.sanitize(product.description, {
@@ -200,9 +194,8 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
     <Box data-testid={`cart-line-${item.productId}`}>
       <Box sx={{
         display: 'grid',
-        gridTemplateColumns: { xs: '3.75rem minmax(0, 1fr) auto', sm: '3.75rem auto minmax(0, 1fr) auto' },
-        gridTemplateAreas: cartLineAreas(stepper, note !== null),
-        gridTemplateRows: { sm: 'auto auto 1fr' },
+        gridTemplateColumns: '3.75rem minmax(0, 1fr) auto',
+        gridTemplateAreas: cartLineAreas(stepper),
         columnGap: '0.75rem',
         rowGap: '0.35rem',
       }}>
@@ -239,8 +232,8 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
           sx={{
             gridArea: 'remove',
             alignSelf: 'center',
-            justifySelf: stepper ? { xs: 'end', sm: 'start' } : 'start',
-            justifyContent: stepper ? { xs: 'flex-end', sm: 'flex-start' } : 'flex-start',
+            justifySelf: 'end',
+            justifyContent: 'flex-end',
             px: 0,
             minWidth: '2.75rem',
           }}>
@@ -249,7 +242,7 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
         {note === null ? null : (
           <Note component="p" variant="caption" sx={{ gridArea: 'note', alignSelf: { xs: stepper ? 'center' : 'start', sm: 'start' } }}>{note}</Note>
         )}
-        <Box sx={{ gridArea: 'amount', alignSelf: { xs: stepper ? 'start' : 'center', sm: 'start' }, justifySelf: 'end', display: 'flex', alignItems: 'center', minHeight: { xs: '2.75rem', sm: 'auto' } }}>
+        <Box sx={{ gridArea: 'amount', alignSelf: 'start', justifySelf: 'end' }}>
           <DataValue data-testid={`cart-line-total-${item.productId}`}>
             {formatPrice(item.unitCents * quantity, item.currency, language)}
           </DataValue>
@@ -486,7 +479,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   };
   const summary = (
     <Stack useFlexGap spacing="1.125rem">
-      <CardTitle variant="h1">{t.checkout.cartTitle}</CardTitle>
+      <CheckoutTitle variant="h1">{t.checkout.cartTitle}</CheckoutTitle>
       {currencyOptions.length > 1 ? (
         <FormControl>
           <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
@@ -510,7 +503,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           </RadioGroup>
         </FormControl>
       ) : null}
-      <Stack useFlexGap spacing="0.75rem" data-testid="cart-lines">
+      <Stack useFlexGap spacing="1.25rem" data-testid="cart-lines">
         {items.map((item) => {
           const remove = () => changeLines(lines.filter((line) => line.productId !== item.productId));
           if (item.kind === 'ready') {
@@ -576,7 +569,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
                 <Typography component="div" variant="body2">{formatPrice(unitCents, unitCurrency, language)}</Typography>
                 <SuggestionDescription product={product} />
               </Box>
-              <Button variant="outlined" type="button" aria-label={`${t.checkout.addItem}: ${product.title}`}
+              <Button variant="outlined" type="button" aria-label={t.checkout.addItemFor({ title: product.title })}
                 onClick={() => changeLines([...cartLines, line])}>{t.checkout.addItem}</Button>
             </CheckoutAddOn>
           ))}
@@ -585,7 +578,15 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     </Stack>
   );
   return (
-    <CheckoutLayout summary={summary} footer={socialFooter} onSubmit={submit} disabled={pending} payDisabled={payDisabled}>
+    <CheckoutLayout
+      summary={summary}
+      summaryTotal={!allReady || currency === null ? '—' : formatPrice(payableCents, currency, language)}
+      summaryNeedsAttention={blockedByLines || currency === null || readyItems.some((item) => item.quantityLowered) || couponValidation.isError}
+      footer={socialFooter}
+      onSubmit={submit}
+      disabled={pending}
+      payDisabled={payDisabled}
+    >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
       <Typography variant="h2">{t.checkout.contactTitle}</Typography>
       <FormControl fullWidth>

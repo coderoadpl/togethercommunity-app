@@ -124,9 +124,16 @@ const perUnitFixture = cartFixture('together-cart-per-unit-discount', perUnitLin
   },
 });
 
+const revealSummary = async (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement);
+  await canvas.findByTestId('checkout-pay-cta');
+  const toggle = canvas.queryByTestId('checkout-summary-toggle');
+  if (toggle?.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+};
 const applyDiscountWithCourier = async (canvasElement: HTMLElement, emailLabel = 'Email') => {
   const canvas = within(canvasElement);
   await userEvent.type(await canvas.findByLabelText(emailLabel), buyerEmail);
+  await revealSummary(canvasElement);
   await canvas.findByTestId('cart-summary-discount', {}, { timeout: 5000 });
   await userEvent.click(await canvas.findByRole('radio', { name: /courier/u }));
   await expect(canvas.getByTestId('cart-summary-total')).toHaveTextContent('298');
@@ -199,6 +206,7 @@ const applyPerUnitWithCourier = async (canvasElement: HTMLElement, language: 'en
   const t = language === 'pl' ? pl : en;
   const canvas = within(canvasElement);
   await userEvent.type(await canvas.findByLabelText(t.checkout.emailLabel), buyerEmail);
+  await revealSummary(canvasElement);
   await expect(await canvas.findByTestId('cart-summary-discount')).toHaveTextContent('30');
   await userEvent.click(await canvas.findByRole('radio', { name: /courier/u }));
   await userEvent.type(await canvas.findByLabelText(t.shipping.courierPhoneLabel), '500000000');
@@ -228,6 +236,7 @@ export const EmptyCartNotice: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    await revealSummary(canvasElement);
     await userEvent.click(await canvas.findByRole('button', { name: /Together 101 Course/u }));
     await canvas.findByRole('heading', { level: 1, name: 'Your cart is empty' });
   },

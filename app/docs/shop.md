@@ -337,9 +337,12 @@ link checkout and the hosted cart page through `DeliveryStep`:
 `/checkout/<productRef>`, `/offer/<slug>?checkout=together` and
 `/checkout/cart/pay` share `CheckoutLayout`. On desktop the buyer form sits
 on the left and a sticky, independently scrollable order summary on the right.
-On narrow screens the summary comes before the form. The bag button focuses
-the summary. There is no step indicator. The pay button stays in the flow of
-the form, not pinned to the viewport.
+On narrow screens the total and a disclosure come before Contact. The full
+summary starts collapsed unless the order needs attention, such as a sold-out
+line or an unavailable currency. The bag button opens and focuses the summary.
+Expanding the summary or resizing the page keeps the same form and cart.
+There is no step indicator. The pay button stays in the flow of the form,
+not pinned to the viewport.
 
 The summary groups the items, available variant and price choices, discount
 code and totals. **Details and VAT** opens product information and photos

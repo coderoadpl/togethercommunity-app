@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { en } from '../../i18n/en.js';
@@ -181,6 +181,35 @@ describe('checkout step one', () => {
     await waitFor(() => expect(sessions).toHaveLength(1));
     expect(sessions[0]).toMatchObject({ email: 'member@example.com' });
     expect(sessions[0]).not.toHaveProperty('termsAccepted');
+  });
+
+  it('reveals a per-person coupon error and reopens the mobile summary for a hidden invalid email', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: media.startsWith('not all and'), media,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      window.history.replaceState(null, '', '/checkout/course-1?code=SAVE');
+      const sessions: unknown[] = [];
+      serve({ sessions, coupon: perPersonCoupon([]) });
+      renderCheckout();
+      const email = await screen.findByLabelText(en.checkout.emailLabel);
+      expect(email).toBeVisible();
+      await userEvent.type(email, 'buyer@');
+      const toggle = screen.getByTestId('checkout-summary-toggle');
+      await userEvent.click(toggle);
+      expect(email).not.toBeVisible();
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      expect(sessions).toHaveLength(0);
+      expect(email).toBeVisible();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await userEvent.type(email, 'example.org');
+      await screen.findByTestId('checkout-coupon-final');
+      await userEvent.click(toggle);
+      expect(screen.getByTestId('checkout-mobile-summary-total')).toHaveTextContent(exact(pln(3920)));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('asks for the email inside the code row only when the coupon has a per-person limit', async () => {

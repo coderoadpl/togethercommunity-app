@@ -1,6 +1,6 @@
 import { MetaCapiConsent } from './MetaCapiConsent.js';
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
-import { checkoutSessionError, completeEmail, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceInputs, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutSessionError, completeEmail, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { DeliveryStep } from './DeliveryStep.js';
@@ -50,7 +50,6 @@ import {
   CheckoutThumb,
   CheckoutNoWrap,
   CheckoutPriceOption,
-  CheckoutRowGroup,
   CheckoutTitle,
   CheckoutVariantGroup,
   FinePrint,
@@ -963,7 +962,15 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   );
 
   return (
-    <CheckoutLayout summary={summary} footer={socialFooter} onSubmit={submit} disabled={pending} payDisabled={payDisabled}>
+    <CheckoutLayout
+      summary={summary}
+      summaryTotal={priceBlocked ? '—' : selectedPrice?.kind === 'recurring' ? priceLabel(selectedPrice, formattedPayable, t) : formattedPayable}
+      summaryNeedsAttention={priceBlocked || soldOut || couponValidation.isError}
+      footer={socialFooter}
+      onSubmit={submit}
+      disabled={pending}
+      payDisabled={payDisabled}
+    >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
       {signedInEmail !== null || emailPlacement === 'details' || optionalEmail || product.marketingConsents.length > 0 ? (
         <Stack useFlexGap spacing="0.625rem">
@@ -1011,17 +1018,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
           <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} />
         </TermsFallbackLead>
       ) : null}
-      <CheckoutRowGroup>
-        <CheckoutDisclosureRow
-          label={t.checkout.invoiceReveal}
-          open={invoice.visible}
-          onToggle={invoice.toggle}
-          collapseOnEscape={false}
-          testId="checkout-invoice-reveal"
-        >
-          <InvoiceInputs invoice={invoice} />
-        </CheckoutDisclosureRow>
-      </CheckoutRowGroup>
+      <InvoiceFields invoice={invoice} />
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
         testEnabled={testEnabled}

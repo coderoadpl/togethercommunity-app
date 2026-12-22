@@ -225,10 +225,16 @@ export const SCREENS: readonly ScreenSpec[] = [
     auth: 'public',
     path: '/checkout/product-studio-course-101',
     ready: async (page) => {
+      await page.getByTestId('checkout-pay-cta').waitFor(visible);
+      if ((page.viewportSize()?.width ?? 0) < 896) {
+        const toggle = page.getByTestId('checkout-summary-toggle');
+        await toggle.waitFor(visible);
+        await page.getByTestId('checkout-mobile-summary-total').waitFor(visible);
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
       const summary = page.getByTestId('checkout-summary');
       await summary.getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor(visible);
       await summary.getByTestId('checkout-summary-total').waitFor(visible);
-      await page.getByTestId('checkout-pay-cta').waitFor(visible);
     },
   },
   {

@@ -4091,6 +4091,7 @@ export interface Messages {
     productsVat: string;
     suggestions: string;
     addItem: string;
+    addItemFor: (params: { title: string }) => string;
     cartTitle: string;
     cartInvalidTitle: string;
     cartInvalidBody: string;
@@ -4114,6 +4115,8 @@ export interface Messages {
     itemCount: (params: { count: number }) => string;
     summaryDetails: string;
     summaryDetailsShort: string;
+    summaryShow: string;
+    summaryHide: string;
     breakdownProducts: string;
     breakdownDiscount: string;
     breakdownDelivery: string;

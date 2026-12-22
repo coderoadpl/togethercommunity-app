@@ -13,7 +13,6 @@ import {
   OutlinedInput,
   Paper,
   Stack,
-  SvgIcon,
   Switch,
   Typography,
 } from '@mui/material';
@@ -23,17 +22,12 @@ import { ApiError } from '#core/client/index.js';
 
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
+import { CheckoutDisclosureRow } from '../../components/ui/CheckoutStepParts.js';
+import { FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
 type Translations = ReturnType<typeof useTranslations>;
 type InvoiceField = { id: string; label: string; value: string; setValue: (value: string) => void; autoComplete?: string };
-
-const DisclosureIcon = ({ expanded }: { expanded: boolean }) => (
-  <SvgIcon fontSize="small" aria-hidden>
-    <path d={expanded ? 'M5 11h14v2H5z' : 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z'} />
-  </SvgIcon>
-);
 
 export const completeEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -102,21 +96,15 @@ export const useInvoiceFields = () => {
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        startIcon={<DisclosureIcon expanded={invoice.visible} />}
-        onClick={invoice.toggle}
-        aria-expanded={invoice.visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.invoiceReveal}
-      </CheckoutDisclosureButton>
-      {invoice.visible ? <InvoiceInputs invoice={invoice} /> : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.invoiceReveal}
+      open={invoice.visible}
+      onToggle={invoice.toggle}
+      collapseOnEscape={false}
+      testId="checkout-invoice-reveal"
+    >
+      <InvoiceInputs invoice={invoice} />
+    </CheckoutDisclosureRow>
   );
 };
 
@@ -138,7 +126,7 @@ const InvoiceInput = ({ field, required = true, inputProps }: {
   </FormControl>
 );
 
-export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
+const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
   const { fields } = invoice;
   return (
     <Stack useFlexGap spacing="0.75rem">
@@ -202,27 +190,17 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
 }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        disabled={testEnabled}
-        startIcon={<DisclosureIcon expanded={visible} />}
-        data-testid="checkout-coupon-reveal"
-        onClick={() => onVisibilityChange(!visible)}
-        aria-expanded={visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.couponReveal}
-      </CheckoutDisclosureButton>
-      {testEnabled ? <CouponTestModeNote /> : null}
-      {visible && !testEnabled ? (
-        <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
-          showLowestPrice={showLowestPrice} breakdown={breakdown} />
-      ) : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.couponReveal}
+      open={visible && !testEnabled}
+      disabled={testEnabled}
+      onToggle={() => onVisibilityChange(!visible)}
+      testId="checkout-coupon-reveal"
+      after={testEnabled ? <CouponTestModeNote /> : null}
+    >
+      <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
+        showLowestPrice={showLowestPrice} breakdown={breakdown} />
+    </CheckoutDisclosureRow>
   );
 };
 

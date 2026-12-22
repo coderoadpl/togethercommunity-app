@@ -2834,7 +2834,8 @@ export const CheckoutDeliveryPrice = styled('span')(({ theme }) => ({
   fontWeight: 600,
 }));
 
-const checkoutDesktop = '@media (min-width: 56rem)';
+export const checkoutDesktopQuery = '(min-width: 56rem)';
+const checkoutDesktop = `@media ${checkoutDesktopQuery}`;
 
 export const CheckoutColumns = styled('fieldset')(({ theme }) => ({
   '--gutter': 'clamp(1rem, 4vw, 3.5rem)',
@@ -2857,7 +2858,7 @@ export const CheckoutColumns = styled('fieldset')(({ theme }) => ({
   '& .MuiOutlinedInput-input': { padding: '0.8125rem' },
   '& .MuiButton-contained': { minHeight: '3.25rem', fontWeight: 650, fontSize: '1rem' },
   '& #checkout-delivery-label, & h2': { color: theme.palette.text.primary, fontSize: '1.125rem', fontWeight: 650, letterSpacing: '-0.02em' },
-  '& h1': { fontSize: '1.125rem', lineHeight: 1.4, letterSpacing: '-0.02em' },
+  '& h1': { fontSize: '1.125rem', lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em' },
   [checkoutDesktop]: {
     '--split': 'calc(50% + min(4vw, 3rem))',
     gridTemplateAreas: '". brand summary ." ". buyer summary ."',
@@ -2875,13 +2876,10 @@ export const CheckoutRail = styled('aside')(({ theme }) => ({
   gridArea: 'summary',
   background: 'var(--cart-tint)',
   marginInline: 'calc(-1 * var(--gutter))',
-  padding: '1.25rem var(--gutter)',
+  padding: '0.875rem var(--gutter)',
   minWidth: 0,
   '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' },
   '& .MuiTypography-subtitle1': { lineHeight: 1.3, fontSize: '1rem' },
-  '& dl': { rowGap: '0.625rem' },
-  '& dl > :last-of-type > *': { paddingTop: '0.875rem', fontSize: '1.25rem' },
-  '& dl > [data-discount] > *': { color: theme.palette.success.main, fontWeight: 650 },
   [checkoutDesktop]: {
     alignSelf: 'start',
     position: 'sticky',
@@ -3021,10 +3019,6 @@ export const OfferTaxList = styled('dl')(({ theme }) => ({
 
 export const CheckoutTitle = styled(CardTitle)({ wordSpacing: '0.12em' });
 
-export const CheckoutDisclosureButton = styled(Button)(({ theme }) => ({
-  color: theme.palette.text.primary,
-}));
-
 export const CheckoutStepList = styled('ol')(({ theme }) => ({
   display: 'flex',
   flexWrap: 'wrap',
@@ -3079,15 +3073,16 @@ export const CheckoutSummaryTotal = styled('span')(({ theme }) => ({
 export const CheckoutBreakdownList = styled('dl')(({ theme }) => ({
   display: 'grid',
   gridTemplateColumns: '1fr auto',
-  rowGap: '0.25rem',
+  rowGap: '0.625rem',
   margin: 0,
   fontSize: '0.875rem',
   '& dt': { margin: 0, color: theme.palette.text.secondary },
   '& dd': { margin: 0, paddingLeft: '1rem', textAlign: 'right', whiteSpace: 'nowrap', fontFamily: theme.numericFontFamily, fontVariantNumeric: 'tabular-nums' },
+  '& > [data-discount] > *': { color: theme.palette.success.main, fontWeight: 650 },
   '& > :last-of-type > *': {
-    paddingTop: '0.375rem',
+    paddingTop: '0.875rem',
     borderTop: `1px solid ${theme.palette.divider}`,
-    fontSize: '1rem',
+    fontSize: '1.25rem',
     fontWeight: 650,
     color: theme.palette.text.primary,
   },

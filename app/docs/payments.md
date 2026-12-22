@@ -1701,7 +1701,7 @@ A pre-existing unique index still constrains `product_grants` to one row per ten
 
 Each endpoint verifies its own signing secret and checks Stripe's signed `livemode` value. Every correlated order and subscription must match the endpoint mode. Test checkout events additionally require a recorded test checkout session; unknown test events and all cross-mode correlations are acknowledged with `processed:false` and a logged reason. Staff test checkout stores a pending order for the signed-in staff account before returning the URL. A test event for one tenant cannot fulfill a checkout for another tenant.
 
-Test mode never creates a member or a sign-in account. Only a verified staff session of the same tenant (or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member) can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
+Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant (or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member) can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
 
 ### Audit members with test orders
 
@@ -1721,7 +1721,7 @@ ORDER BY m.created_at;
 ROLLBACK;
 ```
 
-Run it with `psql "$DATABASE_URL" -v tenant_id=<tenant id> -f <file>`. Staff accounts that ran test purchases appear in the result; compare it with Studio → Team. A row that is not a staff account, or a member created only minutes before its first test order, needs review. The query changes nothing; removing a member stays a separate, deliberate action.
+Run it with `psql "$DATABASE_URL" -v tenant_id=<tenant id> -f <file>`. Staff accounts that ran test purchases appear in the result; compare it with Studio → Team. A staff member's row created shortly before that person's first test order is expected, because starting a test checkout creates the member row of the verified staff user when it is missing. A row that is not a staff account needs review, above all one created only minutes before its first test order. The query changes nothing; removing a member stays a separate, deliberate action.
 
 The CLI offers the same configuration operations:
 

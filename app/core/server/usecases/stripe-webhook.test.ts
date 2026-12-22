@@ -3411,6 +3411,27 @@ describe('Stripe payment mode isolation', () => {
     expect(h.queued).toEqual([]);
   });
 
+  it('refuses to provision the buyer of a matching staff test order whose member row is gone at fulfilment', async () => {
+    const { h, event, liveOrder } = await testCheckout();
+    const staffMember = h.members.get(`${tenantA.id}:${liveOrder.memberId}`);
+    if (staffMember === undefined) throw new Error('Missing staff member fixture');
+    h.members.delete(`${tenantA.id}:${liveOrder.memberId}`);
+    const findById = vi.spyOn(h.deps.members, 'findById').mockResolvedValueOnce(staffMember);
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(findById).toHaveBeenCalledWith(tenantA.id, liveOrder.memberId);
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
   it('refuses to create a member or account when test-mode fulfilment meets an unknown buyer', async () => {
     const h = harness();
     const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');

@@ -180,9 +180,11 @@ const runInvitationJourney = async (
   assert(ownerOnly.status() === 403, 'Administrator received owner-only team access');
 
   await ownerPage.reload({ waitUntil: 'networkidle' });
-  await invitedRow.getByRole('cell', { name: en.tenantTeam.administrator, exact: true }).waitFor({
-    state: 'visible', timeout: 15000,
-  });
+  await invitedRow.getByText(en.tenantTeam.active, { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+  assert(
+    await invitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).count() === 0,
+    'Owner team list still shows the accepted invitation as sent',
+  );
 
   for (const [email, mode, passwordContext, mailboxContext] of [
     [passwordInviteeEmail, 'magic-link', passwordInvitee, mailboxOwner],
@@ -367,10 +369,11 @@ const runInvitationJourney = async (
       assert(twoFactorOwnerOnly.status() === 403, 'Two-factor administrator received owner-only team access');
     }
     await ownerPage.reload({ waitUntil: 'networkidle' });
-    await passwordInvitedRow.getByRole(
-      'cell',
-      { name: en.tenantTeam.administrator, exact: true },
-    ).waitFor({ state: 'visible', timeout: 15000 });
+    await passwordInvitedRow.getByText(en.tenantTeam.active, { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+    assert(
+      await passwordInvitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).count() === 0,
+      'Owner team list still shows the accepted invitation as sent',
+    );
   }
   for (const context of contexts) await context.close();
   console.log('team-admins-e2e: magic-link invitation activation, pre-proof passkey and held two-factor challenge revocation, verified two-factor activation and Studio access OK');

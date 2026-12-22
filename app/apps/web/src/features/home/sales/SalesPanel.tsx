@@ -2,7 +2,7 @@ import { ConsumerSalesCard } from './ConsumerSalesCard.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderBillingState, OrderInvoiceRequestState, OrderInvoiceState } from './OrderInvoiceCells.js';
 import { OrderMemberIdentity, orderMemberTitle } from './OrderMemberIdentity.js';
-import { OrderProductSummary } from './OrderProductSummary.js';
+import { hasOrderMarkers, OrderMarkers, OrderProductSummary } from './OrderProductSummary.js';
 import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
 import { RefundStatusChip } from './OrderRefundJob.js';
 import { ChevronIcon } from './refund-icons.js';
@@ -467,12 +467,12 @@ export const SalesPanel = () => {
   );
   const billingVisible = layout.columns.some((column) => column.field === 'billing' && column.visible);
   const invoiceRequestedVisible = layout.columns.some((column) => column.field === 'invoiceRequested' && column.visible);
-  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }) => (
+  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }, testChip = true) => (
     <StudioGridCellStack>
       <OrderInvoiceState order={order} />
       {captions?.request === true ? <OrderInvoiceRequestState order={order} variant="caption" /> : null}
       {captions?.billing === true ? <OrderBillingState order={order} caption /> : null}
-      {order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
+      {testChip && order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
       {canWriteInvoice && canSendHeldInvoice(order) ? (
         <SalesCardControl data-testid="sales-ksef-control">
           <Button size="small" disabled={sending} onClick={() => setSendConfirmation({ ids: [order.id], bulk: false })}>
@@ -711,8 +711,9 @@ export const SalesPanel = () => {
                     <StatusPill tone={stage.tone}>{stage.label}</StatusPill>
                     <ChevronIcon />
                   </SalesCardOrderLink>
-                  {order.cancelReason != null || order.staffRefundStatus !== undefined ? (
+                  {order.cancelReason != null || order.staffRefundStatus !== undefined || hasOrderMarkers(order) ? (
                     <StudioGridChipRow>
+                      <OrderMarkers order={order} />
                       <OrderCancelledChip cancelReason={order.cancelReason} refundJobStatus={order.refundJobStatus} />
                       {order.cancelReason != null || order.staffRefundStatus === undefined ? null : (
                         <RefundStatusChip status={order.staffRefundStatus} label={staffRefundChipLabel(order, t.sales.staffRefund.states[order.staffRefundStatus])} data-testid="sales-staff-refund-chip" />
@@ -722,7 +723,7 @@ export const SalesPanel = () => {
                   {order.invoice != null || order.invoiceRequested === true ? (
                     <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                       {canWriteInvoice ? selectBox(order) : null}
-                      <SalesCardControl>{invoiceCell(order)}</SalesCardControl>
+                      <SalesCardControl>{invoiceCell(order, undefined, false)}</SalesCardControl>
                       <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
                     </Stack>
                   ) : null}

@@ -68,6 +68,7 @@ const enrichStripeWebhookDelivery = (
   : deps.payment.enrichWebhookInvoice(event, {
     tenantId, mode: event.mode,
     ...(organizationCredential === undefined ? {} : { organizationCredential }),
+    validateCheckoutTenant: async (checkout) => ok(await validateStoredStripeWebhookTenant(tenantId, checkout, deps)),
     validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, invoice, deps),
   });
 
@@ -110,7 +111,7 @@ export const applyStripeWebhookDelivery = async (
   };
   const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
   if (!enriched.ok) {
-    await recordOutcome(verifiedEvent, err(enriched.error));
+    await recordOutcome(verifiedEvent, enriched);
     return fulfillmentError(enriched.error);
   }
   const event = enriched.value;

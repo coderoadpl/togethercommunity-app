@@ -1553,7 +1553,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     origin: string;
-  }): Promise<Result<Array<StripePermissionCheck | { resource: 'Invoices'; permission: 'read'; status: 'missing' }>, AppError>>;
+  }): Promise<Result<StripePermissionCheck[], AppError>>;
   configureOrganizationWebhook?(input: {
     organizationId: string;
     restrictedKey: string;
@@ -1696,6 +1696,7 @@ export interface PaymentProvider {
     tenantId: string;
     mode: StripeMode;
     organizationCredential?: { restrictedKey: string };
+    validateCheckoutTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'foreign' | 'conflict', AppError>>;
     validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
   }): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {

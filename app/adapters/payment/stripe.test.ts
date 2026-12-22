@@ -85,6 +85,7 @@ const webhookProviderOverHttp = (
   respond: (request: Request) => Response,
   validateInvoiceTenant?: Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateInvoiceTenant'],
   resolveRestrictedKey?: TenantSecretResolver['resolve'],
+  validateCheckoutTenant?: Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateCheckoutTenant'],
 ) => {
   const requests: Request[] = [];
   const resolvedSecrets: Array<{ tenantId: string; key: string }> = [];
@@ -109,6 +110,7 @@ const webhookProviderOverHttp = (
       verifyAndEnrichStripeFixture(payment, {
         tenantId: 'tenant-a', mode, payloadRaw, webhookSecret,
         ...(validateInvoiceTenant === undefined ? {} : { validateInvoiceTenant }),
+        ...(validateCheckoutTenant === undefined ? {} : { validateCheckoutTenant }),
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: signedPayload, secret: webhookSecret }),
       }),
   };
@@ -797,6 +799,23 @@ describe('verifyWebhookEvent', () => {
     });
   });
 
+  it('uses the applicable subscription line instead of an irrelevant first invoice line', async () => {
+    const payload = JSON.stringify({
+      id: 'evt_invoice_line_selection', type: 'invoice.paid',
+      data: { object: {
+        id: 'in_line_selection', amount_paid: 4900, currency: 'pln', subscription: 'sub_1',
+        lines: { data: [
+          { type: 'invoiceitem', proration: false, period: { end: 900_000_000 } },
+          { type: 'subscription', proration: true, period: { end: 901_000_000 } },
+          { type: 'subscription', proration: false, period: { end: 916_387_200 } },
+        ] },
+      } },
+    });
+    expect(await verify(payload)).toMatchObject({
+      ok: true, value: { invoice: { subscriptionId: 'sub_1', periodEnd: '1999-01-15T08:00:00.000Z' } },
+    });
+  });
+
   it.each([
     ['invoice.paid', 'paid'],
     ['invoice.payment_failed', 'open'],
@@ -965,6 +984,21 @@ describe('verifyWebhookEvent', () => {
     it.each([403, 500])('propagates lookup HTTP %i failures for webhook retry', async (status) => {
       const api = webhookProviderOverHttp(() => stripeJson({ error: { type: 'api_error', message: 'unavailable' } }, status));
       expect(await api.verify(subscriptionCheckout())).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
+    });
+
+    it.each([
+      ['foreign checkout ownership', 'foreign' as const],
+      ['checkout ownership conflict', 'conflict' as const],
+    ])('does not look up the first invoice for %s', async (_label, ownership) => {
+      const preflight = vi.fn(async () => ok(ownership));
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, undefined, undefined, preflight);
+      const result = await api.verify(subscriptionCheckout());
+      expect(result).toMatchObject({ ok: true, value: { checkoutSession: { paymentIntentId: null } } });
+      if (ownership === 'foreign' && result.ok) expect(result.value).toHaveProperty('foreignTenant', true);
+      if (ownership === 'conflict' && result.ok) expect(result.value).not.toHaveProperty('foreignTenant');
+      expect(preflight).toHaveBeenCalledOnce();
+      expect(api.resolvedSecrets).toEqual([]);
+      expect(api.requests).toEqual([]);
     });
 
     it.each([
@@ -1643,13 +1677,14 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     expect(result).toMatchObject({ ok: true, value: { mode, allOk: true, checkedAt: '2026-10-10T12:00:00.000Z', checks: [
       { resource: 'Webhook Endpoints', permission: 'write', status: 'ok' },
       { resource: 'Subscriptions', permission: 'read', status: 'ok' },
+      { resource: 'Invoices', permission: 'read', status: 'ok' },
       { resource: 'Coupons', permission: 'write', status: 'ok' },
       { resource: 'Promotion Codes', permission: 'write', status: 'ok' },
       { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
       { resource: 'Charges and Refunds', permission: 'write', status: 'ok' },
     ] } });
     expect(h.operations()).toEqual([
-      'GET /v1/webhook_endpoints', 'GET /v1/subscriptions', 'POST /v1/coupons',
+      'GET /v1/webhook_endpoints', 'GET /v1/subscriptions', 'GET /v1/invoices', 'POST /v1/coupons',
       'POST /v1/promotion_codes', 'POST /v1/promotion_codes/promo_probe',
       'DELETE /v1/coupons/coupon_probe', 'POST /v1/checkout/sessions', 'POST /v1/checkout/sessions/cs_probe/expire',
       expect.stringMatching(/^POST \/v1\/refunds\/re_togetherprobe[A-Za-z0-9]{24}$/),
@@ -1658,21 +1693,21 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     expect(new URL(h.requests[0]?.url ?? '').searchParams.get('limit')).toBe('1');
     expect(new URL(h.requests[1]?.url ?? '').searchParams.get('limit')).toBe('1');
     const bodies = await Promise.all(h.requests.map(async (request) => new URLSearchParams(await request.text())));
-    expect(Object.fromEntries(bodies[2] ?? [])).toMatchObject({
+    expect(Object.fromEntries(bodies[3] ?? [])).toMatchObject({
       percent_off: '1', duration: 'once', max_redemptions: '1', name: 'Together permission probe',
       'metadata[togetherProbe]': '1', 'metadata[tenantId]': 'tenant-1',
     });
-    expect(bodies[3]?.get('promotion[type]')).toBe('coupon');
-    expect(bodies[3]?.get('promotion[coupon]')).toBe('coupon_probe');
-    expect(bodies[3]?.has('coupon')).toBe(false);
-    expect(bodies[3]?.get('code')).toMatch(/^TOGETHER-PROBE-[A-Z0-9]{8}$/);
-    expect(bodies[3]?.get('max_redemptions')).toBe('1');
-    expect(bodies[3]?.get('active')).toBe('true');
-    expect(bodies[4]?.get('active')).toBe('false');
-    const expiresAt = Number(bodies[6]?.get('expires_at'));
+    expect(bodies[4]?.get('promotion[type]')).toBe('coupon');
+    expect(bodies[4]?.get('promotion[coupon]')).toBe('coupon_probe');
+    expect(bodies[4]?.has('coupon')).toBe(false);
+    expect(bodies[4]?.get('code')).toMatch(/^TOGETHER-PROBE-[A-Z0-9]{8}$/);
+    expect(bodies[4]?.get('max_redemptions')).toBe('1');
+    expect(bodies[4]?.get('active')).toBe('true');
+    expect(bodies[5]?.get('active')).toBe('false');
+    const expiresAt = Number(bodies[7]?.get('expires_at'));
     expect(expiresAt).toBeGreaterThanOrEqual(earliestExpiry);
     expect(expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 30 * 60);
-    expect(Object.fromEntries(bodies[6] ?? [])).toMatchObject({
+    expect(Object.fromEntries(bodies[7] ?? [])).toMatchObject({
       mode: 'payment', success_url: 'https://acme.example.test/', cancel_url: 'https://acme.example.test/',
       'branding_settings[display_name]': 'Store', 'branding_settings[logo][type]': 'url',
       'branding_settings[logo][url]': 'https://acme.example.test/logo.png',
@@ -1696,11 +1731,25 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     expect(Number(body.get('line_items[0][price_data][unit_amount]'))).toBeGreaterThanOrEqual(200);
   });
 
+  it.each([
+    [{ status: 403, message: 'Invoice read denied', code: 'more_permissions_required' }, 'missing'],
+    [{ status: 500, message: 'Invoice service unavailable' }, 'error'],
+  ] as const)('classifies invoice permission failure %j as %s', async (failure, expected) => {
+    const h = permissionProbeHarness({ 'GET /v1/invoices': failure });
+    const result = await h.run();
+    expect(result).toMatchObject({ ok: true, value: { allOk: false } });
+    if (!result.ok) throw new Error('Probe failed');
+    expect(result.value.checks.find((check) => check.resource === 'Invoices')).toEqual({
+      resource: 'Invoices', permission: 'read', status: expected, detail: failure.message,
+    });
+  });
+
   it('reports a coupon 403, skips promotion codes and still probes checkout', async () => {
     const h = permissionProbeHarness({ 'POST /v1/coupons': { status: 403, message: 'Coupon write denied' } });
     const result = await h.run();
     expect(result).toMatchObject({ ok: true, value: { allOk: false, checks: [
-      { status: 'ok' }, { status: 'ok' }, { resource: 'Coupons', status: 'missing', detail: 'Coupon write denied' },
+      { status: 'ok' }, { status: 'ok' }, { resource: 'Invoices', status: 'ok' },
+      { resource: 'Coupons', status: 'missing', detail: 'Coupon write denied' },
       { resource: 'Promotion Codes', status: 'error', reason: 'coupon-probe-failed' }, { status: 'ok' }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     if (!result.ok) throw new Error('Probe failed');
@@ -1717,7 +1766,7 @@ describe('probeStripePermissions with an injected Stripe client', () => {
   ] as const)('classifies checkout failure %s %s', async (status, message, code, expected) => {
     const h = permissionProbeHarness({ 'POST /v1/checkout/sessions': { status, message, ...(code === undefined ? {} : { code }) } });
     expect(await h.run()).toMatchObject({ ok: true, value: { allOk: false, checks: [
-      { status: 'ok' }, { status: 'ok' }, { status: 'ok' }, { status: 'ok' },
+      { status: 'ok' }, { status: 'ok' }, { resource: 'Invoices', status: 'ok' }, { status: 'ok' }, { status: 'ok' },
       { resource: 'Checkout Sessions', status: expected, detail: message }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     expect(h.operations()).toContain('DELETE /v1/coupons/coupon_probe');
@@ -1727,7 +1776,7 @@ describe('probeStripePermissions with an injected Stripe client', () => {
   it.each(['POST /v1/promotion_codes', 'POST /v1/promotion_codes/promo_probe'])('deletes the coupon when %s throws', async (operation) => {
     const h = permissionProbeHarness({ [operation]: { status: 400, message: 'Promotion failed' } });
     expect(await h.run()).toMatchObject({ ok: true, value: { allOk: false, checks: [
-      { status: 'ok' }, { status: 'ok' }, { status: 'ok' },
+      { status: 'ok' }, { status: 'ok' }, { resource: 'Invoices', status: 'ok' }, { status: 'ok' },
       { status: 'error', detail: 'Promotion failed' }, { status: 'ok' }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     expect(h.operations()).toContain('DELETE /v1/coupons/coupon_probe');

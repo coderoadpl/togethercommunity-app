@@ -719,9 +719,9 @@ export const SalesPanel = () => {
                       )}
                     </StudioGridChipRow>
                   ) : null}
-                  {canWriteInvoice && (order.invoice != null || order.invoiceRequested === true) ? (
+                  {order.invoice != null || order.invoiceRequested === true ? (
                     <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                      {selectBox(order)}
+                      {canWriteInvoice ? selectBox(order) : null}
                       <SalesCardControl>{invoiceCell(order)}</SalesCardControl>
                       <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
                     </Stack>

@@ -6575,11 +6575,14 @@ describe('public tenant image asset route', () => {
         },
       },
     });
-    const response = await app.request(path, { headers: { host: 'acme.localhost:48730' } });
+    const response = await app.request(path, {
+      headers: { host: 'acme.localhost:48730', origin: 'https://store.example.test' },
+    });
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://storage.example.test/signed-private-image');
     expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
     expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
@@ -6599,6 +6602,8 @@ describe('public tenant image asset route', () => {
     ['OPTIONS', path],
     ['GET', `${path}/extra`],
     ['GET', '/api/public/assets'],
+    ['GET', '/api/public/assets/logo/'],
+    ['GET', '/api/public/assets//file.png'],
   ])('keeps the default resource policy on unmatched %s %s', async (method, otherPath) => {
     const response = await scopedApp('none').request(otherPath, {
       method,

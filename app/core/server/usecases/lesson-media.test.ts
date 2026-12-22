@@ -160,6 +160,7 @@ const modulesRepo: CourseModuleRepository = {
 const lessonsRepo: CourseLessonRepository = {
   list: async () => [pdfLesson],
   listPreviews: async () => [],
+  listOutlines: async () => [pdfLesson],
   findById: async (_t, id) => (id === 'l1' ? pdfLesson : null),
   findByIds: async () => [pdfLesson],
   create: async () => undefined,

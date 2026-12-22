@@ -234,7 +234,7 @@ export const getProgress = async (
   ctx: Ctx,
   courseId: string,
   deps: Pick<ProgressDeps, 'progress' | 'courses' | 'modules' | 'grants' | 'clock'> & {
-    lessons: Pick<CourseLessonRepository, 'list'>;
+    lessons: Pick<CourseLessonRepository, 'listOutlines'>;
   },
 ): Promise<Result<ProgressView, AppError>> => {
   const scope = requireMember(ctx, 'member:progress:read');
@@ -251,7 +251,7 @@ export const getProgress = async (
   if (course !== null) {
     const [modules, lessons, lookup] = await Promise.all([
       deps.modules.list(scope.value.tenantId),
-      deps.lessons.list(scope.value.tenantId),
+      deps.lessons.listOutlines(scope.value.tenantId),
       ctx.identity.staffRole === null
         ? resolveMemberAccessLookup(scope.value, deps)
         : fullCourseLookup(course.id),

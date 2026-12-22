@@ -1,6 +1,3 @@
-import { SalesLinksPanel } from './features/home/sales-links/SalesLinksPanel.js';
-import { SurveysPanel } from './features/home/surveys/SurveysPanel.js';
-import { SurveyRoute } from './features/home/surveys/PublicSurveyPage.js';
 import '@fontsource/fraunces/latin-400.css';
 import '@fontsource/fraunces/latin-500.css';
 import '@fontsource/fraunces/latin-600.css';
@@ -40,6 +37,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router';
@@ -47,107 +45,27 @@ import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
 import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { TenantBrandingBoundary } from './branding.js';
+import { BrandLoader } from './components/layout/BrandLoader.js';
 import { AppChromeProvider } from './components/ui/app-chrome.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
 import { NativeValidationMessages } from './components/ui/NativeValidationMessages.js';
 import { LanguageSwitcher } from './components/ui/LanguageSwitcher.js';
 import { ToastProvider } from './components/ui/Toast.js';
-import { LanguageProvider } from './i18n/index.js';
+import { validateOrdersSearch } from './features/home/sales/order-filters.js';
+import { validateContactImportSearch, validateSendDetailSearch, validateSendsSearch } from './features/home/marketing/marketing-search.js';
+import { validateLessonSearch } from './features/member/lesson-search.js';
+import { LanguageProvider, useTranslations } from './i18n/index.js';
+import { validateLoginSearch } from './lib/auth-return.js';
+import { installStaleChunkReload } from './lib/stale-chunk-reload.js';
 import { NotificationsTransportProvider } from './notifications-transport.js';
 import { initWebObservability, reportError } from './observability.js';
 import { queryClient } from './query-client.js';
 import { RefreshSnackbar } from './RefreshSnackbar.js';
 import { renderRootErrorFallback } from './RootErrorFallback.js';
+import { RouteErrorFallback } from './RouteErrorFallback.js';
+import { validateAccountSearch } from './routes/member-search.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
-import { CartCheckoutRoute, CheckoutRoute, SalesLinkOfferRoute } from './routes/checkout.js';
-import { HomeRoute } from './routes/home.js';
-import { LoginRoute, validateLoginSearch } from './routes/login.js';
-import {
-  ContactsPanel,
-  ContactDetailPanel,
-  ContactImportWizard,
-  validateContactImportSearch,
-  ListsPanel,
-  SignupFormsPanel,
-  ListCreatePanel,
-  ListDetailPanel,
-  CampaignCreatePage,
-  CampaignDetailPage,
-  CampaignsPanel,
-  ConsentCreatePage,
-  ConsentDetailPage,
-  ConsentsPanel,
-  DocumentCreatePage,
-  DocumentDetailPage,
-  DocumentsPanel,
-  LayoutCreatePage,
-  LayoutDetailPage,
-  LayoutsPanel,
-  SchedulerActivityDetailPage,
-  SchedulerActivityPanel,
-  SendDetailPage,
-  SendsPanel,
-  validateSendDetailSearch,
-  validateSendsSearch,
-  validateOrdersSearch,
-  PanelCourseDetailRoute,
-  PanelCourseCreateRoute,
-  PanelModuleCreateRoute,
-  PanelCoursesRoute,
-  PanelIndexRoute,
-  PanelIntegrationsRoute,
-  PanelNotificationsRoute,
-  PanelLayout,
-  PanelLessonsRoute,
-  PanelLessonCreateRoute,
-  PanelLessonEditRoute,
-  PanelMarketingSettingsRedirectRoute,
-  PanelMemberDetailRoute,
-  PanelMembersRoute,
-  PanelReportsRoute,
-  PanelProductsRoute,
-  PanelProductCreateRoute,
-  PanelProductDetailRoute,
-  PanelProposalsRoute,
-  PanelSalesRoute,
-  PanelOrderDetailRoute,
-  PanelOrderVerificationRoute,
-  PanelCouponsRoute,
-  PanelCouponCreateRoute,
-  PanelCouponDetailRoute,
-  PanelRedirectsRoute,
-  PanelSettingsRoute,
-  PanelSpacesRoute,
-  PanelSpaceCreateRoute,
-  PanelSpaceDetailRoute,
-  PanelSpaceEventsRoute,
-  PanelEventCreateRoute,
-  PanelEventEditRoute,
-} from './routes/panel.js';
-import {
-  CommunityEventRoute,
-  CommunityRoute,
-  ConversationRoute,
-  CourseRoute,
-  CourseStructureRoute,
-  LessonPlayerRoute,
-  MemberAccountRoute,
-  MemberShellRoute,
-  MyCoursesRoute,
-  MessagesRoute,
-  MyProductsRoute,
-  NotificationsRoute,
-  SearchRoute,
-  SpaceFeedRoute,
-  SpaceThreadRoute,
-  StartRoute,
-  validateLessonSearch,
-  validateAccountSearch,
-} from './routes/member.js';
-import { RegisterRoute } from './routes/register.js';
-import { ForgotPasswordRoute } from './routes/forgot-password.js';
-import { ResetPasswordRoute } from './routes/reset-password.js';
-import { ThemeModeProvider } from './theme-mode.js';
+import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */
 const ReactQueryDevtools = lazy(() =>
@@ -158,6 +76,19 @@ const ReactQueryDevtools = lazy(() =>
 
 const devtoolsEnabled =
   import.meta.env.DEV && new URLSearchParams(window.location.search).get('devtools') !== '0';
+
+const home = () => import('./routes/home.js');
+const login = () => import('./routes/login.js');
+const register = () => import('./routes/register.js');
+const forgotPassword = () => import('./routes/forgot-password.js');
+const resetPassword = () => import('./routes/reset-password.js');
+const checkout = () => import('./routes/checkout.js');
+const survey = () => import('./routes/survey.js');
+const member = () => import('./routes/member.js');
+const panel = () => import('./routes/panel.js');
+const panelMarketing = () => import('./routes/panel-marketing.js');
+
+const RoutePending = () => <BrandLoader caption={useTranslations().common.loading} />;
 
 const rootRoute = createRootRoute({
   component: () => (
@@ -171,92 +102,92 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: HomeRoute,
+  component: lazyRouteComponent(home, 'HomeRoute'),
 });
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
   validateSearch: validateLoginSearch,
-  component: LoginRoute,
+  component: lazyRouteComponent(login, 'LoginRoute'),
 });
-const salesLinkOfferRoute = createRoute({ getParentRoute: () => rootRoute, path: '/offer/$slug', component: SalesLinkOfferRoute });
+const salesLinkOfferRoute = createRoute({ getParentRoute: () => rootRoute, path: '/offer/$slug', component: lazyRouteComponent(checkout, 'SalesLinkOfferRoute') });
 const cartCheckoutRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: HOSTED_CART_PATH,
-  component: CartCheckoutRoute,
+  component: lazyRouteComponent(checkout, 'CartCheckoutRoute'),
 });
 const checkoutRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/checkout/$productRef',
-  component: CheckoutRoute,
+  component: lazyRouteComponent(checkout, 'CheckoutRoute'),
 });
 const memberShellRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'member-shell',
-  component: MemberShellRoute,
+  component: lazyRouteComponent(member, 'MemberShellRoute'),
 });
 const startRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/start',
-  component: StartRoute,
+  component: lazyRouteComponent(member, 'StartRoute'),
 });
 const searchRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/search',
-  component: SearchRoute,
+  component: lazyRouteComponent(member, 'SearchRoute'),
 });
 const myCoursesRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.courseList,
-  component: MyCoursesRoute,
+  component: lazyRouteComponent(member, 'MyCoursesRoute'),
 });
 const myProductsRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/my/products',
-  component: MyProductsRoute,
+  component: lazyRouteComponent(member, 'MyProductsRoute'),
 });
 const courseRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/my/course/$productId',
-  component: CourseRoute,
+  component: lazyRouteComponent(member, 'CourseRoute'),
 });
 const courseStructureRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.course,
-  component: CourseStructureRoute,
+  component: lazyRouteComponent(member, 'CourseStructureRoute'),
 });
 const lessonPlayerRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.lesson,
   validateSearch: validateLessonSearch,
-  component: LessonPlayerRoute,
+  component: lazyRouteComponent(member, 'LessonPlayerRoute'),
 });
 const lessonEditionRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/my/courses/$courseId/lessons/$lessonId/editions/$number',
   validateSearch: validateLessonSearch,
-  component: LessonPlayerRoute,
+  component: lazyRouteComponent(member, 'LessonPlayerRoute'),
 });
 const registerRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/register',
-  component: RegisterRoute,
+  component: lazyRouteComponent(register, 'RegisterRoute'),
 });
 const forgotPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/forgot-password',
-  component: ForgotPasswordRoute,
+  component: lazyRouteComponent(forgotPassword, 'ForgotPasswordRoute'),
 });
 const resetPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/reset-password',
-  component: ResetPasswordRoute,
+  component: lazyRouteComponent(resetPassword, 'ResetPasswordRoute'),
 });
 const accountRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/account',
   validateSearch: validateAccountSearch,
-  component: MemberAccountRoute,
+  component: lazyRouteComponent(member, 'MemberAccountRoute'),
 });
 const validateNotificationsSearch = (search: Record<string, unknown>): { filter?: 'unread' } =>
   search['filter'] === 'unread' ? { filter: 'unread' } : {};
@@ -264,305 +195,308 @@ const notificationsRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/notifications',
   validateSearch: validateNotificationsSearch,
-  component: NotificationsRoute,
+  component: lazyRouteComponent(member, 'NotificationsRoute'),
 });
 const messagesRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/messages',
-  component: MessagesRoute,
+  component: lazyRouteComponent(member, 'MessagesRoute'),
 });
 const conversationRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.conversation,
-  component: ConversationRoute,
+  component: lazyRouteComponent(member, 'ConversationRoute'),
 });
 const communityRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: '/community',
-  component: CommunityRoute,
+  component: lazyRouteComponent(member, 'CommunityRoute'),
 });
 const spaceFeedRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.communitySpace,
-  component: SpaceFeedRoute,
+  component: lazyRouteComponent(member, 'SpaceFeedRoute'),
 });
 const spaceThreadRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.communityPost,
-  component: SpaceThreadRoute,
+  component: lazyRouteComponent(member, 'SpaceThreadRoute'),
 });
 const communityEventRoute = createRoute({
   getParentRoute: () => memberShellRoute,
   path: MEMBER_ROUTE_PATHS.communityEvent,
-  component: CommunityEventRoute,
+  component: lazyRouteComponent(member, 'CommunityEventRoute'),
 });
 
 const panelLayoutRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/panel',
-  component: PanelLayout,
+  component: lazyRouteComponent(panel, 'PanelLayout'),
 });
 const panelIndexRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: '/',
-  component: PanelIndexRoute,
+  component: lazyRouteComponent(panel, 'PanelIndexRoute'),
 });
 const panelNotificationsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'notifications',
   validateSearch: validateNotificationsSearch,
-  component: PanelNotificationsRoute,
+  component: lazyRouteComponent(panel, 'PanelNotificationsRoute'),
 });
-const panelSalesLinksRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'products/sales-links', component: SalesLinksPanel });
+const panelSalesLinksRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'products/sales-links', component: lazyRouteComponent(panel, 'SalesLinksPanel') });
 const panelProductsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'products',
-  component: PanelProductsRoute,
+  component: lazyRouteComponent(panel, 'PanelProductsRoute'),
 });
 const panelProductCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'products/new',
-  component: PanelProductCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelProductCreateRoute'),
 });
 const panelProductDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'products/$productId',
-  component: PanelProductDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelProductDetailRoute'),
 });
 const panelProposalsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'proposals',
-  component: PanelProposalsRoute,
+  component: lazyRouteComponent(panel, 'PanelProposalsRoute'),
 });
 const panelCoursesRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'courses',
-  component: PanelCoursesRoute,
+  component: lazyRouteComponent(panel, 'PanelCoursesRoute'),
 });
 const panelCourseCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'courses/new',
-  component: PanelCourseCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelCourseCreateRoute'),
 });
 const panelModuleCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'courses/$courseId/modules/new',
-  component: PanelModuleCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelModuleCreateRoute'),
 });
 const panelCourseDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'courses/$courseId',
-  component: PanelCourseDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelCourseDetailRoute'),
 });
 const panelLessonsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'lessons',
-  component: PanelLessonsRoute,
+  component: lazyRouteComponent(panel, 'PanelLessonsRoute'),
 });
 const panelLessonCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'lessons/new',
-  component: PanelLessonCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelLessonCreateRoute'),
 });
 const panelLessonEditRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'lessons/$lessonId',
-  component: PanelLessonEditRoute,
+  component: lazyRouteComponent(panel, 'PanelLessonEditRoute'),
 });
 const panelMembersRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'members',
-  component: PanelMembersRoute,
+  component: lazyRouteComponent(panel, 'PanelMembersRoute'),
 });
 const panelReportsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'reports',
-  component: PanelReportsRoute,
+  component: lazyRouteComponent(panel, 'PanelReportsRoute'),
 });
 const panelMemberDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'members/$memberId',
-  component: PanelMemberDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelMemberDetailRoute'),
 });
 const panelSpacesRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces',
-  component: PanelSpacesRoute,
+  component: lazyRouteComponent(panel, 'PanelSpacesRoute'),
 });
 const panelSpaceCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces/new',
-  component: PanelSpaceCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelSpaceCreateRoute'),
 });
 const panelSpaceDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces/$spaceId',
-  component: PanelSpaceDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelSpaceDetailRoute'),
 });
 const panelSpaceEventsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces/$spaceId/events',
-  component: PanelSpaceEventsRoute,
+  component: lazyRouteComponent(panel, 'PanelSpaceEventsRoute'),
 });
 const panelEventCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces/$spaceId/events/new',
-  component: PanelEventCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelEventCreateRoute'),
 });
 const panelEventEditRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'spaces/$spaceId/events/$eventId',
-  component: PanelEventEditRoute,
+  component: lazyRouteComponent(panel, 'PanelEventEditRoute'),
 });
 const panelSalesRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales',
   validateSearch: validateOrdersSearch,
-  component: PanelSalesRoute,
+  component: lazyRouteComponent(panel, 'PanelSalesRoute'),
 });
 const panelOrderVerificationRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'orders/verify/$token',
-  component: PanelOrderVerificationRoute,
+  component: lazyRouteComponent(panel, 'PanelOrderVerificationRoute'),
 });
 const panelOrderLookupRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'orders/verify',
-  component: PanelOrderVerificationRoute,
+  component: lazyRouteComponent(panel, 'PanelOrderVerificationRoute'),
 });
 const panelOrderDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales/$orderId',
-  component: PanelOrderDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelOrderDetailRoute'),
 });
 const panelCouponsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales/coupons',
-  component: PanelCouponsRoute,
+  component: lazyRouteComponent(panel, 'PanelCouponsRoute'),
 });
 const panelCouponCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales/coupons/new',
-  component: PanelCouponCreateRoute,
+  component: lazyRouteComponent(panel, 'PanelCouponCreateRoute'),
 });
 const panelCouponDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales/coupons/$couponId',
-  component: PanelCouponDetailRoute,
+  component: lazyRouteComponent(panel, 'PanelCouponDetailRoute'),
 });
 const panelIntegrationsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'integrations',
-  component: PanelIntegrationsRoute,
+  component: lazyRouteComponent(panel, 'PanelIntegrationsRoute'),
 });
 const panelSettingsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'settings',
-  component: PanelSettingsRoute,
+  component: lazyRouteComponent(panel, 'PanelSettingsRoute'),
 });
 const panelRedirectsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'settings/redirects',
-  component: PanelRedirectsRoute,
+  component: lazyRouteComponent(panel, 'PanelRedirectsRoute'),
 });
-const panelMarketingContactsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts', component: ContactsPanel });
-const panelMarketingContactImportRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts/import', component: ContactImportWizard, validateSearch: validateContactImportSearch });
-const panelMarketingContactDetailRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts/$contactId', component: ContactDetailPanel });
-const publicSurveyRoute = createRoute({ getParentRoute: () => rootRoute, path: '/survey/$slug', component: SurveyRoute });
-const panelSurveysRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/surveys', component: SurveysPanel });
-const panelMarketingFormsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/forms', component: SignupFormsPanel });
-const panelMarketingListsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists', component: ListsPanel });
-const panelMarketingListCreateRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists/new', component: ListCreatePanel });
-const panelMarketingListDetailRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists/$listId', component: ListDetailPanel });
+const panelMarketingContactsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts', component: lazyRouteComponent(panelMarketing, 'ContactsPanel') });
+const panelMarketingContactImportRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts/import', component: lazyRouteComponent(panelMarketing, 'ContactImportWizard'), validateSearch: validateContactImportSearch });
+const panelMarketingContactDetailRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/contacts/$contactId', component: lazyRouteComponent(panelMarketing, 'ContactDetailPanel') });
+const publicSurveyRoute = createRoute({ getParentRoute: () => rootRoute, path: '/survey/$slug', component: lazyRouteComponent(survey, 'SurveyRoute') });
+const panelSurveysRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/surveys', component: lazyRouteComponent(panel, 'SurveysPanel') });
+const panelMarketingFormsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/forms', component: lazyRouteComponent(panelMarketing, 'SignupFormsPanel') });
+const panelMarketingListsRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists', component: lazyRouteComponent(panelMarketing, 'ListsPanel') });
+const panelMarketingListCreateRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists/new', component: lazyRouteComponent(panelMarketing, 'ListCreatePanel') });
+const panelMarketingListDetailRoute = createRoute({ getParentRoute: () => panelLayoutRoute, path: 'marketing/lists/$listId', component: lazyRouteComponent(panelMarketing, 'ListDetailPanel') });
 const panelMarketingCampaignsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/campaigns',
-  component: CampaignsPanel,
+  component: lazyRouteComponent(panelMarketing, 'CampaignsPanel'),
 });
 const panelMarketingSendsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/sends',
   validateSearch: validateSendsSearch,
-  component: SendsPanel,
+  component: lazyRouteComponent(panelMarketing, 'SendsPanel'),
 });
 const panelMarketingActivityRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/activity',
-  component: SchedulerActivityPanel,
+  component: lazyRouteComponent(panelMarketing, 'SchedulerActivityPanel'),
 });
 const panelMarketingActivityDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/activity/$runId',
-  component: SchedulerActivityDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'SchedulerActivityDetailPage'),
 });
 const panelMarketingSendDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/sends/$kind/$sendId',
   validateSearch: validateSendDetailSearch,
-  component: SendDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'SendDetailPage'),
 });
 const panelMarketingCampaignCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/campaigns/new',
-  component: CampaignCreatePage,
+  component: lazyRouteComponent(panelMarketing, 'CampaignCreatePage'),
 });
 const panelMarketingCampaignDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/campaigns/$campaignId',
-  component: CampaignDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'CampaignDetailPage'),
 });
 const panelMarketingConsentsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/consents',
-  component: ConsentsPanel,
+  component: lazyRouteComponent(panelMarketing, 'ConsentsPanel'),
 });
 const panelMarketingConsentCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/consents/new',
-  component: ConsentCreatePage,
+  component: lazyRouteComponent(panelMarketing, 'ConsentCreatePage'),
 });
 const panelMarketingConsentDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/consents/$consentId',
-  component: ConsentDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'ConsentDetailPage'),
 });
 const panelMarketingDocumentsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/documents',
-  component: DocumentsPanel,
+  component: lazyRouteComponent(panelMarketing, 'DocumentsPanel'),
 });
 const panelMarketingDocumentCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/documents/new',
-  component: DocumentCreatePage,
+  component: lazyRouteComponent(panelMarketing, 'DocumentCreatePage'),
 });
 const panelMarketingDocumentDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/documents/$documentId',
-  component: DocumentDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'DocumentDetailPage'),
 });
 const panelMarketingLayoutsRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/layouts',
-  component: LayoutsPanel,
+  component: lazyRouteComponent(panelMarketing, 'LayoutsPanel'),
 });
 const panelMarketingLayoutCreateRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/layouts/new',
-  component: LayoutCreatePage,
+  component: lazyRouteComponent(panelMarketing, 'LayoutCreatePage'),
 });
 const panelMarketingLayoutDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/layouts/$layoutId',
-  component: LayoutDetailPage,
+  component: lazyRouteComponent(panelMarketing, 'LayoutDetailPage'),
 });
 const panelMarketingSettingsRedirectRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/settings',
-  component: PanelMarketingSettingsRedirectRoute,
+  component: lazyRouteComponent(panel, 'PanelMarketingSettingsRedirectRoute'),
 });
 
 const router = createRouter({
+  defaultPreload: 'intent',
+  defaultPendingComponent: RoutePending,
+  defaultErrorComponent: RouteErrorFallback,
   routeTree: rootRoute.addChildren([
     indexRoute,
     publicSurveyRoute,
@@ -664,6 +598,8 @@ initWebObservability();
 
 const container = document.getElementById('root');
 if (!container) throw new Error('Missing #root element');
+
+installStaleChunkReload(window, sessionFlag);
 
 createRoot(container).render(
   <StrictMode>

@@ -422,9 +422,14 @@ Together page and cannot restart the automatic redirect.
 
 ### Terms acceptance on the Together checkout page
 
-When the workspace has both a terms URL and a privacy URL, the Together page
-(`/checkout/<productRef>` and `/offer/<slug>?checkout=together`) does not ask for
-the terms or the email before a paid order. Stripe collects both: the session sets
+When the workspace has both a terms URL and a privacy URL, a paid hosted
+checkout (`/checkout/<productRef>` or `/offer/<slug>?checkout=together`)
+normally leaves terms acceptance to Stripe. Anonymous buyers can enter an
+optional email under **Contact** to prefill Stripe or leave it blank for
+Stripe to collect. Prefill is not page consent and does not send
+`termsAccepted`. Marketing choices and invoice details stay on the form;
+the code and totals sit in the [order summary](shop.md#layout-of-the-together-checkout-page).
+The session sets
 `consent_collection.terms_of_service: 'required'`, the same
 `custom_text.terms_of_service_acceptance` links as the direct handoff (in the
 checkout language, falling back to the workspace default language), and
@@ -668,9 +673,10 @@ the same Stripe subscription. The choice does not control invoice issuance.
 Order lists, details and JSON exports, including the shop-key API, carry
 `invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with
 `invoiceRequested=yes|no|unknown` or the CLI flag `--invoice-requested`.
-Studio shows an **Invoice requested** column (a caption under the invoice
-state below the widest screens), an **Invoice requested** quick filter, and
-the choice beside the invoice status on the order page.
+Studio offers an optional **Invoice requested** column (hidden by default and
+shown as a caption under the invoice state while hidden), an **Invoice
+requested** order view, and the choice beside the invoice status on the order
+page.
 
 On rollback, older session-authenticated routes ignore the filter and older
 shop-key routes reject it; omit the flag when using a shop key against an

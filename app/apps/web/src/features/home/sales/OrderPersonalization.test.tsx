@@ -123,6 +123,27 @@ describe('order personalisation in the panel', () => {
     expect(within(second).queryByTestId('sales-personalization-chip')).toBeNull();
   });
 
+  it('keeps the test-mode and personalised markers on phone order cards without an invoice', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'), media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined,
+      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false,
+    }));
+    server.use(http.get('/api/orders', () => HttpResponse.json({ ok: true, data: {
+      orders: [{ ...personalisedOrder(), mode: 'test', invoice: null }, { ...sampleBundleOrder, id: 'o2', mode: 'live', invoice: null }], total: 2, page: 1, pageSize: 25, sources: [],
+    } })));
+    try {
+      await renderAt('/panel/sales', SalesPanel);
+      const [first, second] = within(await screen.findByTestId('sales-cards')).getAllByTestId('sales-row');
+      if (first === undefined || second === undefined) throw new Error('Expected two order cards');
+      expect(within(first).getByTestId('sales-test-chip')).toHaveTextContent(en.sales.testChip);
+      expect(within(first).getByTestId('sales-personalization-chip')).toHaveTextContent(en.personalization.marker);
+      expect(within(second).queryByTestId('sales-test-chip')).toBeNull();
+      expect(within(second).queryByTestId('sales-personalization-chip')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('corrects the text of a personalised line from the order detail', async () => {
     let current = personalisedOrder();
     const bodies: unknown[] = [];

@@ -13,7 +13,7 @@ export const orderMemberTitle = (order: OrderMember, deletedLabel: string): stri
   return order.memberName === null ? order.memberEmail : `${order.memberName}\n${order.memberEmail}`;
 };
 
-export const OrderMemberIdentity = ({ order, underline }: { order: OrderMember; underline?: LinkProps['underline'] }) => {
+export const OrderMemberIdentity = ({ order, underline, nameOnly = false }: { order: OrderMember; underline?: LinkProps['underline']; nameOnly?: boolean }) => {
   const t = useTranslations();
   if (isMemberTombstone(order)) {
     return <SalesMemberName data-testid="order-member-erased">{t.deletedContent.member}</SalesMemberName>;
@@ -32,7 +32,7 @@ export const OrderMemberIdentity = ({ order, underline }: { order: OrderMember; 
       <SalesMemberName>
         <MuiLink component={Link} to={to} aria-label={t.sales.openMemberAccount({ member })} data-testid="order-member-link" {...(underline === undefined ? {} : { underline })}>{order.memberName}</MuiLink>
       </SalesMemberName>
-      {email}
+      {nameOnly ? null : email}
     </>
   );
 };

@@ -14,6 +14,7 @@ import type {
   LessonBlockType,
   LessonContentSentence,
   LessonHtmlTextMarker,
+  MarketingUncertainGate,
   MemberDownloadFailureCode,
   MemberEventType,
   OrderRefundJobView,
@@ -4549,7 +4550,6 @@ export interface Messages {
     resultsFailed: string;
     resultsWaiting: string;
     percentageOfSent: (params: { percentage: string }) => string;
-    unresolvedAcceptance: (params: { count: number }) => string;
     trackingDisabledCampaignMetrics: string;
     trackingDisabledCampaignForm: string;
     trackingSettingsLink: string;
@@ -4603,6 +4603,35 @@ export interface Messages {
     testing: string;
     lockedHint: string;
     pausedReason: string;
+    pausedReasons: {
+      acceptanceUncertain: string;
+      sesBlocked: (cause: string) => string;
+    };
+    uncertain: {
+      title: string;
+      description: string;
+      loading: string;
+      openCount: (params: { count: number }) => string;
+      closedCount: (params: { count: number }) => string;
+      autoCloseAt: (params: { date: string }) => string;
+      causesLabel: string;
+      cause: (cause: string) => string;
+      feedbackConfirmed: string;
+      feedbackUnconfirmed: string;
+      feedbackBacklog: (params: { backlog: number; deadLetters: number }) => string;
+      markNotSent: string;
+      markNotSentTitle: string;
+      markNotSentBody: (params: { count: number }) => string;
+      retry: string;
+      retryTitle: string;
+      retryBody: (params: { count: number }) => string;
+      retryConfirm: string;
+      retryAvailableAt: (params: { date: string }) => string;
+      acknowledgeDuplicateRisk: string;
+      typeCount: (params: { count: number }) => string;
+      blockedBy: Record<MarketingUncertainGate, string>;
+      resolved: (params: { affected: number; remaining: number }) => string;
+    };
     cancelledCampaignHint: string;
     finishedCampaignHint: string;
     counters: (params: { toSend: number; sent: number; failed: number }) => string;

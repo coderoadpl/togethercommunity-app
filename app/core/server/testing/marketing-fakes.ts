@@ -20,6 +20,7 @@ import {
   type EmailEventMailKind,
   type MarketingConsent,
   type Result,
+  type SesSendFailure,
   schedulerRunSchema,
   schedulerRunTenantSchema,
   type SchedulerRun,
@@ -565,9 +566,9 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
 }
 
 export class InMemoryCampaignRepository implements CampaignRepository {
-  async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number }): Promise<void> {
+  async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void> {
     const row = this.rows.find((item) => item.tenantId === tenantId && item.id === campaignId);
-    if (row !== undefined) { row.skipped += counts.skipped ?? 0; row.sent += counts.sent; row.failed += counts.failed; row.errorCount = counts.sent > 0 ? 0 : row.errorCount + counts.failed; }
+    if (row !== undefined) { row.skipped += counts.skipped ?? 0; row.sent += counts.sent; row.failed += counts.failed; row.errorCount = counts.sent > 0 ? 0 : row.errorCount + counts.failed + (counts.errors ?? 0); }
   }
   private readonly rows: Campaign[];
 
@@ -1171,9 +1172,9 @@ export interface CapturedMarketingMessage {
 
 export class FakeSesMarketingSender implements SesMarketingSender {
   readonly sent: CapturedMarketingMessage[] = [];
-  result: Result<{ messageId: string }, AppError> = ok({ messageId: 'fake-ses-message' });
+  result: Result<{ messageId: string }, SesSendFailure> = ok({ messageId: 'fake-ses-message' });
 
-  async send(input: CapturedMarketingMessage): Promise<Result<{ messageId: string }, AppError>> {
+  async send(input: CapturedMarketingMessage): Promise<Result<{ messageId: string }, SesSendFailure>> {
     this.sent.push(structuredClone(input));
     if (!this.result.ok || this.sent.length === 1) return this.result;
     return ok({ messageId: `${this.result.value.messageId}-${String(this.sent.length)}` });

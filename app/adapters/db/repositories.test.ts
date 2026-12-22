@@ -80,6 +80,7 @@ import {
   createTenantApiKeyRepository,
   createApiKeyRateLimitRepository,
   createPublicRateLimitRepository,
+  createCertificateAdmissionDirectory,
   createTenantDirectory,
   createTenantRepository,
   createTermsConsentRepository,
@@ -1878,6 +1879,54 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       expiresAt: '1998-07-14T10:02:00.000Z',
     })).toBe(true);
     expect(await buckets.purgeExpired('1998-07-14T11:00:00.000Z')).toBe(1);
+  });
+
+  it('counts skewed older callers in the stored newer window without resetting or refusing spare allowance', async () => {
+    const first = createPublicRateLimitRepository(db);
+    const second = createPublicRateLimitRepository(db);
+    const previous = {
+      scope: 'certificate-admission', key: 'skewed-callers', windowStartedAt: NOW,
+      expiresAt: '1998-07-14T10:01:00.000Z', limit: 6,
+    };
+    const current = { ...previous, windowStartedAt: '1998-07-14T10:01:00.000Z', expiresAt: '1998-07-14T10:02:00.000Z' };
+    expect(await first.claim(previous)).toBe(true);
+    expect(await second.claim(current)).toBe(true);
+    expect(await first.claim(previous)).toBe(true);
+    expect(await second.claim(current)).toBe(true);
+    const interleaved = await Promise.all([first.claim(previous), second.claim(current), first.claim(previous), second.claim(current)]);
+    expect(interleaved.filter(Boolean)).toHaveLength(3);
+    const row = await db.query.rateLimitBuckets.findFirst({ where: (bucket, { and, eq }) => and(
+      eq(bucket.scope, previous.scope), eq(bucket.key, previous.key),
+    ) });
+    expect(row?.count).toBe(6);
+    expect(Date.parse(row?.windowStartedAt ?? '')).toBe(Date.parse(current.windowStartedAt));
+    expect(Date.parse(row?.expiresAt ?? '')).toBe(Date.parse(current.expiresAt));
+    expect(await first.claim(previous)).toBe(false);
+    expect(await second.claim(current)).toBe(false);
+    const next = { ...current, windowStartedAt: current.expiresAt, expiresAt: '1998-07-14T10:03:00.000Z' };
+    expect(await second.claim(next)).toBe(true);
+    expect(await first.claim(current)).toBe(true);
+    const nextRow = await db.query.rateLimitBuckets.findFirst({ where: (bucket, { eq }) => eq(bucket.key, previous.key) });
+    expect(nextRow?.count).toBe(2);
+    expect(Date.parse(nextRow?.windowStartedAt ?? '')).toBe(Date.parse(next.windowStartedAt));
+    expect(Date.parse(nextRow?.expiresAt ?? '')).toBe(Date.parse(next.expiresAt));
+    expect(await first.purgeExpired(next.expiresAt)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reads only workspace slugs and verified domain names for the certificate snapshot', async () => {
+    const domains = createTenantDomainRepository(db);
+    const verified = tenantDomainFixture({ id: 'snapshot-verified', tenantId: ACME, domain: 'snapshot.example.net', verified: true, verifiedAt: NOW });
+    const pending = tenantDomainFixture({ id: 'snapshot-pending', tenantId: GLOBEX, domain: 'pending-snapshot.example.net', verified: false });
+    await domains.insert(ACME, verified);
+    await domains.insert(GLOBEX, pending);
+    const snapshot = await createCertificateAdmissionDirectory(db).readSnapshot();
+    expect(snapshot.workspaceSlugs).toEqual(expect.arrayContaining(['acme', 'globex']));
+    expect(snapshot.verifiedDomains).toContain(verified.domain);
+    expect(snapshot.verifiedDomains).not.toContain(pending.domain);
+    expect(Object.keys(snapshot).sort()).toEqual(['verifiedDomains', 'workspaceSlugs']);
+    await domains.remove(ACME, verified.id);
+    await domains.remove(GLOBEX, pending.id);
+    expect((await createCertificateAdmissionDirectory(db).readSnapshot()).verifiedDomains).not.toContain(verified.domain);
   });
 
   it('keeps the shared public rate-limit window monotonic across repository instances', async () => {

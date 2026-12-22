@@ -1132,6 +1132,12 @@ const deps = (input: {
     tenantDirectory: {
       listAll: async () => tenants,
     },
+    certificateAdmission: {
+      domains: { findByDomain: async () => null },
+      tenants: { findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null },
+      buckets: { claim: async () => true },
+      directory: { readSnapshot: async () => ({ workspaceSlugs: tenants.map((tenant) => tenant.slug), verifiedDomains: [] }) },
+    },
     consents: {
       record: async () => undefined,
       listByEmail: async () => [],

@@ -575,26 +575,49 @@ request object from runtime logs, including HTTP errors.
 
 ## Known limits
 
-- The private certificate-admission check at `/internal/domain-check` caches
-  positive answers for 60 seconds and negative answers for 30 seconds from the
-  start of the lookup, without extending expiry on hits. Each app replica keeps
-  at most 512 entries of each answer class; negative traffic cannot evict
-  positive entries. A removed domain stops passing on every replica within
-  60 seconds, independently of invalidation. Already issued edge certificates
-  are not revoked by removal.
-  Cache misses share one PostgreSQL-backed allowance of 120 lookups per fixed
-  60-second window across all app replicas, not per host or client address.
-  Configured hosts and unexpired positive answers bypass this allowance.
-  An uncached verified host can be temporarily refused under exhaustion; retry
-  in the next window. Each replica serializes cache-miss work, coalescing requests
-  for the same normalized name and rejecting other concurrent misses without
-  queuing them. Once a replica discovers exhaustion, it makes no further database
-  queries for unknown names until the window ends; other replicas discover the
-  same exhausted allowance independently. Limiter errors fail closed for that
-  window without affecting configured hosts or unexpired positive answers.
-  Negative entries and positive entries may be evicted at capacity; eviction
-  can cause an earlier lookup but cannot extend the removal window. Cache state
-  is not shared and a restart starts cold, but does not reset the shared allowance.
+- The private certificate-admission check at `/internal/domain-check` admits
+  configured hosts without database work. Each app replica also holds a snapshot
+  of existing one-level workspace subdomains and verified custom domain names,
+  read in one SQL statement. Requests trigger at most one snapshot refresh every
+  30 seconds, coalesced per replica and independent of the shared unknown-name
+  allowance. Snapshot expiry is absolute, 60 seconds from the read's start;
+  hits and refresh failures never extend it. Snapshot memory is O(workspaces +
+  verified domains), including temporary read/replacement copies, with no
+  attacker-requested names retained in it. There is no idle refresh timer.
+  Names already in the fresh snapshot need no single-name query or allowance,
+  even when first requested after hostile traffic exhausts the allowance.
+  A brand-new verified domain or workspace may be refused between snapshot
+  refreshes when allowance is exhausted. The next request at least 30 seconds
+  after the last refresh triggers a new read with a two-second deadline. With
+  healthy database reads and frequent retries, the new name becomes admissible
+  within the required 60-second bound. An idle replica refreshes on its next
+  request. Snapshot names take precedence over negative cache entries.
+  Single-name positive answers expire after 60 seconds and negatives after
+  30 seconds from request start, never renewed on hits. Each replica keeps
+  separate caches of at most 512 entries each; negative traffic cannot evict
+  positives. A removed or unverified domain stops passing on every replica
+  within 60 seconds without cross-replica invalidation. Already issued edge
+  certificates are not revoked by removal. Capacity eviction can cause an
+  earlier query but cannot extend the removal window.
+  Names absent from the snapshot share one PostgreSQL-backed allowance of 120
+  single-name lookups per fixed 60-second window across replicas, not per host
+  or client address. Older-window claims consume the stored newer window's spare
+  allowance without resetting it or moving its expiry backwards. A replica stops
+  claiming once it discovers exhaustion or a limiter failure, until that window
+  ends; up to four already-started claims may still complete. Snapshot refreshes
+  remain independent of this suppression.
+  Each replica coalesces misses for the same normalized name, runs at most four
+  distinct lookups and queues at most 32 more. Overflow rejects immediately.
+  The total refresh, queue and lookup budget is two seconds from request start;
+  deadlines reject, release logical slots and discard late results without
+  caching. The runtime uses a separate pool of five connections, a 500 ms
+  connection/acquisition timeout, a 750 ms PostgreSQL statement timeout and a
+  1,000 ms driver-query timeout, so slow statements cannot accumulate behind
+  expired logical tasks or exhaust the main application pool.
+  Limiter, lookup and snapshot failures are logged without hostnames and fail
+  closed for names without an unexpired positive or snapshot answer. Lookup
+  failures are not cached; snapshot failures are retried at most once per
+  30 seconds. Restarts clear local state, not the shared allowance.
 - Social and search crawlers reach the server on every path on the hosted
   platform. Here a crawler request outside the paths above that the server does
   not answer still gets the web app document.

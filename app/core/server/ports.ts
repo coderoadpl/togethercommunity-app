@@ -1375,6 +1375,10 @@ export interface ApiKeyRateLimitRepository {
   }): Promise<void>;
 }
 
+export interface CertificateAdmissionDirectory {
+  readSnapshot(): Promise<{ workspaceSlugs: string[]; verifiedDomains: string[] }>;
+}
+
 export interface PublicRateLimitRepository {
   claim(input: {
     scope: string;

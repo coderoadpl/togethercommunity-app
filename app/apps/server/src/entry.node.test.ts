@@ -38,6 +38,12 @@ const harness = vi.hoisted(() => {
     tenants: { marker: 'tenants' },
     clock: { nowIso: () => '2026-09-10T00:00:00.000Z' },
     rateLimitBuckets: { marker: 'rate-limit-buckets' },
+    certificateAdmission: {
+      domains: { marker: 'admission-domains' },
+      tenants: { marker: 'admission-tenants' },
+      buckets: { marker: 'admission-buckets' },
+      directory: { marker: 'admission-directory' },
+    },
     appBaseUrl: 'http://localhost:47100',
     baseDomain: 'localhost',
     singleTenantMode: true,
@@ -407,9 +413,12 @@ describe('entry.node composition', () => {
 
     await importEntry();
 
-    expect(harness.buildCaddyDomainCheckApp).toHaveBeenCalledWith(harness.deps.tenantDomains, harness.deps.tenants, {
+    expect(harness.buildCaddyDomainCheckApp).toHaveBeenCalledWith(harness.deps.certificateAdmission.domains, harness.deps.certificateAdmission.tenants, {
       appBaseUrl: harness.deps.appBaseUrl, baseDomain: harness.deps.baseDomain, singleTenantMode: harness.deps.singleTenantMode,
-    }, { clock: harness.deps.clock, buckets: harness.deps.rateLimitBuckets });
+    }, {
+      clock: harness.deps.clock, buckets: harness.deps.certificateAdmission.buckets,
+      directory: harness.deps.certificateAdmission.directory, logger: harness.deps.logger,
+    });
     expect([...signalHandlers.keys()]).toEqual(['SIGTERM', 'SIGINT']);
     expect(once).not.toHaveBeenCalled();
     signalHandlers.get('SIGTERM')?.('SIGTERM');

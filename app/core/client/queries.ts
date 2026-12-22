@@ -731,6 +731,15 @@ export const createCheckoutSessionMutation = (api: ApiClient) =>
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
   });
 
+export const lookupCheckoutBillingMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-billing-lookup'] as const,
+    call: ({ nip, signal }: { nip: string; signal: AbortSignal }) => api.lookupCheckoutBilling({ nip }, signal),
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
+  });
+
 export const validateCouponForCheckoutMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['coupon-checkout-validation'] as const,
@@ -980,6 +989,15 @@ export const shipOrderAnywayMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...salesScopes.all(), 'ship-anyway'],
     call: (orderId: string) => api.shipOrderAnyway({ orderId }),
+  });
+
+export const lookupOrderBillingMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...salesScopes.all(), 'billing-lookup'],
+    call: ({ orderId, signal }: { orderId: string; signal: AbortSignal }) => api.lookupOrderBilling(orderId, signal),
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
   });
 
 export const correctInvoiceBillingMutation = (api: ApiClient) =>

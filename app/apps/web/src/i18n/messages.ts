@@ -1587,6 +1587,14 @@ export interface Messages {
     showMore: string;
     showLess: string;
   };
+  billingLookup: {
+    action: string;
+    loading: string;
+    found: string;
+    notFound: string;
+    rateLimited: string;
+    unavailable: string;
+  };
   billingCorrection: {
     action: string;
     edit: string;

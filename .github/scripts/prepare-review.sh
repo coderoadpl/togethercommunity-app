@@ -429,12 +429,19 @@ base_delta = parse_name_status(git("diff", "--name-status", "-z", "--find-rename
     "summary": summary.splitlines(), "dirstat": dirstat.splitlines(), "base_to_head": base_delta,
 }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+MAX_PR_METADATA_READS = 250
+budget_value = os.environ.get("AI_REVIEW_PR_METADATA_BUDGET", str(MAX_PR_METADATA_READS))
+if not re.fullmatch(r"[1-9][0-9]*", budget_value) or int(budget_value) > MAX_PR_METADATA_READS:
+    raise ValueError(f"AI_REVIEW_PR_METADATA_BUDGET must be an integer from 1 to {MAX_PR_METADATA_READS}")
+metadata_read_budget = int(budget_value)
+
 merge_log = git("log", "--merges", "--format=%H %s", f"{base}..{head}", text=True)
 commit_log = git("log", "--first-parent", "--format=%H %P %s", f"{base}..{head}", text=True)
+first_parent_shas = {line.split(" ", 1)[0] for line in commit_log.splitlines()}
 candidates = {}
 unmatched = []
 direct_commits = []
-for line in merge_log.splitlines():
+for line in sorted(merge_log.splitlines(), key=lambda entry: entry.split(" ", 1)[0] not in first_parent_shas):
     match = re.search(r"#([1-9][0-9]*)", line)
     if match:
         candidates.setdefault(int(match.group(1)), line.split(" ", 1)[0])
@@ -445,9 +452,13 @@ for line in commit_log.splitlines():
     if len(fields) >= 3 and not re.fullmatch(r"[0-9a-f]{40}", fields[2]):
         direct_commits.append(line)
 
+ordered_candidates = sorted(candidates.items(), key=lambda entry: (entry[1] not in first_parent_shas, entry[0]))
 merged = []
 incomplete = []
-for number, merge_sha in candidates.items():
+for index, (number, merge_sha) in enumerate(ordered_candidates):
+    if index >= metadata_read_budget:
+        incomplete.append({"number": number, "merge_sha": merge_sha, "error": "MetadataBudgetExceeded"})
+        continue
     try:
         response = subprocess.run(
             ["gh", "api", "--method", "GET", f"repos/{repo}/pulls/{number}"], check=True,

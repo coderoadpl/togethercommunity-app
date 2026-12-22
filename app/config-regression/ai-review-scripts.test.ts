@@ -1373,6 +1373,41 @@ describe('AI review preparation', () => {
     }
   });
 
+  it.each([2, 4])('caps merged-PR metadata reads at %s with first-parent candidates first and explicit overflow', (budget) => {
+    const { fixture, candidates, expectedNumbers } = createIntegrationInventoryFixture('merge', true);
+    const result = runPreparation(fixture, pullMetadata(fixture), {
+      candidates, environment: { AI_REVIEW_PR_METADATA_BUDGET: String(budget) },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const orderedNumbers = [79, 81, 70, 77, 78, 80, 88, 89, 90];
+    const expectedReads = orderedNumbers.slice(0, budget);
+    const reads = [...result.ghCalls.matchAll(/repos\/coderoadpl\/togethercommunity-app\/pulls\/([1-9][0-9]*)/g)]
+      .map((match) => Number(match[1])).filter((number) => number !== 42);
+    expect(reads).toEqual(expectedReads);
+    const merged = z.object({
+      merged_prs: z.array(z.object({ number: z.number() })),
+      metadata_incomplete: z.array(z.object({ number: z.number(), error: z.string() })),
+    }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
+    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right))
+      .toEqual(expectedNumbers.filter((number) => expectedReads.includes(number)));
+    expect(merged.metadata_incomplete.map((entry) => entry.number)).toEqual(orderedNumbers.slice(budget));
+    expect(merged.metadata_incomplete.every((entry) => entry.error === 'MetadataBudgetExceeded')).toBe(true);
+    const context = z.object({ completeness_errors: z.array(z.string()) })
+      .parse(JSON.parse(readFileSync(join(result.inputRoot, 'context.json'), 'utf8')));
+    expect(context.completeness_errors).toEqual(orderedNumbers.slice(budget).map((number) => `PR metadata unavailable for #${number}`));
+  });
+
+  it.each(['0', '-1', '251', 'not-a-number'])('rejects invalid metadata read budgets before candidate lookup: %s', (budget) => {
+    const fixture = createPreparationFixture('main', 3, true);
+    const result = runPreparation(fixture, pullMetadata(fixture), {
+      environment: { AI_REVIEW_PR_METADATA_BUDGET: budget },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AI_REVIEW_PR_METADATA_BUDGET must be an integer from 1 to 250');
+    expect(result.ghCalls).not.toContain('repos/coderoadpl/togethercommunity-app/pulls/77');
+    expect(outputValue(result.output, 'prepared')).not.toBe('true');
+  });
+
   it('records a failed merged-PR GET as genuine incompleteness', () => {
     const fixture = createPreparationFixture('main', 3, true);
     const result = runPreparation(fixture, pullMetadata(fixture), {

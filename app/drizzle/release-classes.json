@@ -1,4 +1,7 @@
 {
+  "0202_free_checkout_fulfilments.sql": {
+    "class": "alone"
+  },
   "0201_organization_storage.sql": {
     "class": "window"
   },

@@ -1415,6 +1415,13 @@
       "when": 1797937610438,
       "tag": "0201_organization_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1797937710438,
+      "tag": "0202_free_checkout_fulfilments",
+      "breakpoints": true
     }
   ]
 }

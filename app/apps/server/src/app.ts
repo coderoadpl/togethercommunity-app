@@ -61,6 +61,10 @@ const routePathMatches = (routePath: string, requestPath: string): boolean => {
   return routeSegments.length === requestSegments.length;
 };
 
+const isPublicImageAssetPath = (path: string): boolean =>
+  routePathMatches(API_ROUTES.publicImageAsset.path, path)
+  && path.split('/').slice(1).every((segment) => segment.length > 0);
+
 const redactedApiPath = (routes: RouterRoute[], requestPath: string): string => {
   const route = routes.find((candidate) =>
     candidate.method !== 'ALL'
@@ -110,6 +114,8 @@ export const buildApp = (deps: AppDeps) => {
         baseUri: ["'self'"],
         frameAncestors: ["'none'"],
       },
+      crossOriginResourcePolicy: c.req.method === API_ROUTES.publicImageAsset.method
+        && isPublicImageAssetPath(c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
     if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');

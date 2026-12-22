@@ -5638,7 +5638,10 @@ export const MembersTableFrame = styled(Box)(({ theme }) => ({
   '& .MembersTable-narrow': { display: 'none' },
   [theme.breakpoints.down('md')]: {
     '& .MembersTable-wide': { display: 'none' },
-    '& .MembersTable-narrow': { display: 'flex', marginTop: 6 },
+    '& .MembersTable-narrow': { display: 'flex', marginTop: 6, minWidth: 0, overflow: 'hidden' },
+    '& table': { tableLayout: 'fixed', width: '100%' },
+    '& .MembersTable-status': { width: 112 },
+    '& .MembersTable-actions': { width: 52 },
   },
   '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500 },
 }));
@@ -5650,6 +5653,7 @@ export const DetailTitle = styled('span')({
   minWidth: 0,
   maxWidth: '100%',
   verticalAlign: 'middle',
+  '& > .DetailTitle-text': { minWidth: 0, overflowWrap: 'anywhere' },
 });
 
 export const DetailThumb = styled('span')(({ theme }) => ({
@@ -5678,6 +5682,7 @@ export const DetailMeta = styled('span')(({ theme }) => ({
   color: theme.palette.text.secondary,
   fontSize: '0.8125rem',
   lineHeight: '1.25rem',
+  overflowWrap: 'anywhere',
   '& > .DetailMeta-separator': { color: theme.palette.text.disabled },
 }));
 

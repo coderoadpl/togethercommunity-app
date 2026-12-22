@@ -1011,7 +1011,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   return (
     <PanelPage
       width="studio"
-      title={<DetailTitle><DetailThumb aria-hidden>{course.imageUrl === null ? course.name.charAt(0).toLocaleUpperCase() : <img src={course.imageUrl} alt="" />}</DetailThumb><span>{course.name}</span></DetailTitle>}
+      title={<DetailTitle><DetailThumb aria-hidden>{course.imageUrl === null ? course.name.charAt(0).toLocaleUpperCase() : <img src={course.imageUrl} alt="" />}</DetailThumb><span className="DetailTitle-text">{course.name}</span></DetailTitle>}
       documentTitle={course.name}
       description={<DetailMeta><StatusPill tone={course.publiclyVisible ? 'positive' : 'neutral'}>{course.publiclyVisible ? t.courses.statusPublic : t.courses.statusNotPublic}</StatusPill><span>{structureSummary}</span></DetailMeta>}
       backTo={<PanelBackLink

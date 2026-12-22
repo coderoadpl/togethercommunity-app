@@ -557,7 +557,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   return (
     <PanelPage
       width="studio"
-      title={<DetailTitle><MemberAvatar member={member} large /><span>{member.displayName ?? member.email}</span><MemberStatusPill member={member} /></DetailTitle>}
+      title={<DetailTitle><MemberAvatar member={member} large /><span className="DetailTitle-text">{member.displayName ?? member.email}</span><MemberStatusPill member={member} /></DetailTitle>}
       documentTitle={member.displayName ?? member.email}
       description={<HeaderMeta member={member} />}
       action={member.deletedAt === null ? <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}><OutlineIcon aria-hidden viewBox="0 0 24 24"><path d="M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" /></OutlineIcon></IconButton></Stack> : undefined}

@@ -249,10 +249,10 @@ export const MembersPanel = () => {
                 <TableRow>
                   <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectPage } }} checked={paged.pageItems.some((member) => member.deletedAt === null) && paged.pageItems.filter((member) => member.deletedAt === null).every((member) => selected.includes(member.id))} onChange={(_event, checked) => setSelected((ids) => checked ? [...new Set([...ids, ...paged.pageItems.filter((member) => member.deletedAt === null).map((member) => member.id)])] : ids.filter((id) => !paged.pageItems.some((member) => member.id === id)))} /></TableCell>
                   <TableCell>{t.members.colName}</TableCell>
-                  <TableCell>{t.members.colStatus}</TableCell>
+                  <TableCell className="MembersTable-status">{t.members.colStatus}</TableCell>
                   <TableCell className="MembersTable-wide">{t.members.colProducts}</TableCell>
                   <TableCell className="MembersTable-wide">{t.members.colCreated}</TableCell>
-                  <TableCell align="right"><VisuallyHidden>{t.members.colActions}</VisuallyHidden></TableCell>
+                  <TableCell align="right" className="MembersTable-actions"><VisuallyHidden>{t.members.colActions}</VisuallyHidden></TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>

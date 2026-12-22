@@ -4,6 +4,7 @@ import { ApiError } from '#core/client/index.js';
 import type { ContactCampaignAudience } from '#core/domain/index.js';
 import type { marketingCampaignDetailOutputSchema } from '#core/contract/index.js';
 import { CampaignTextSection } from './CampaignTextSection.js';
+import { CampaignUncertainCard } from './CampaignUncertainCard.js';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Accordion,
@@ -464,6 +465,14 @@ const CampaignForm = ({ campaign }: { campaign?: CampaignReadRow | undefined }) 
   );
 };
 
+const SES_BLOCKED_PREFIX = 'ses_blocked:';
+
+const pausedReasonLabel = (reason: string, t: Messages): string => {
+  if (reason === 'ses_acceptance_uncertain') return t.marketing.pausedReasons.acceptanceUncertain;
+  if (reason.startsWith(SES_BLOCKED_PREFIX)) return t.marketing.pausedReasons.sesBlocked(reason.slice(SES_BLOCKED_PREFIX.length));
+  return reason;
+};
+
 export const CampaignActions = ({ campaign }: { campaign: Pick<Campaign, 'id' | 'status' | 'sendAt' | 'pausedReason'> }) => {
   const t = useTranslations();
   const { language } = useLanguage();
@@ -525,7 +534,7 @@ export const CampaignActions = ({ campaign }: { campaign: Pick<Campaign, 'id' | 
           </Button>
         )}
       </Stack>
-      {campaign.pausedReason === null ? null : <Alert severity="warning"><strong>{t.marketing.pausedReason}:</strong> {campaign.pausedReason}</Alert>}
+      {campaign.pausedReason === null ? null : <Alert severity="warning"><strong>{t.marketing.pausedReason}:</strong> {pausedReasonLabel(campaign.pausedReason, t)}</Alert>}
       {schedule.isError ? <Alert severity="error">{t.marketing.campaignScheduleFailed}: {localizePanelError(schedule.error, t)}</Alert> : null}
       {action.isError || testSend.isError ? <Alert severity="error">{localizePanelError(action.error ?? testSend.error, t)}</Alert> : null}
       <ConfirmDialog
@@ -642,7 +651,7 @@ const CampaignReport = ({ campaign, trackingDisabled }: { campaign: CampaignDeta
       <Typography variant="body2" color="text.secondary">{campaignListDate(campaign, language, t)}</Typography>
       {masked ? <Alert severity="info" action={<Button component={Link} to="/panel/integrations" hash="email" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}>{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
       <CampaignResultTiles campaign={campaign} />
-      {campaign.unresolved > 0 ? <Alert severity="warning">{t.marketing.unresolvedAcceptance({ count: campaign.unresolved })}</Alert> : null}
+      {campaign.unresolved > 0 ? <CampaignUncertainCard campaignId={campaign.id} /> : null}
       <CampaignEngagementTiles engagement={campaign.engagement} masked={masked} />
       <SectionCard title={t.marketing.reportAudienceTitle}>
         <Typography>{campaignAudienceProgress(campaign, t)}</Typography>

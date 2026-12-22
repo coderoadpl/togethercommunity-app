@@ -14,6 +14,12 @@ it.each((['Notification', 'SubscriptionConfirmation'] as const).flatMap((type) =
 });
 
 describe('parseMarketingSesEvents', () => {
+  it('reads a Send event as a correlation event at the mail timestamp', () => {
+    expect(parseMarketingSesEvents({ eventType: 'Send', mail: { messageId: 'ses-send', timestamp: NOW, tags: { 'together-send-id': ['send-1'] } }, send: {} }, 'topic'))
+      .toMatchObject([{ kind: 'send', messageId: 'ses-send', campaignSendId: 'send-1', occurredAt: NOW }]);
+    expect(parseMarketingSesEvents({ eventType: 'Send', mail: { messageId: 'ses-send' } }, 'topic')).toEqual([]);
+  });
+
   it.each(['notificationType', 'eventType'] as const)(
     'preserves bounce diagnostics from the %s payload shape',
     (discriminator) => {

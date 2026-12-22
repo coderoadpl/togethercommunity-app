@@ -243,7 +243,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/marketing/scheduler-runs')) return 'scheduler:read';
   if (path.startsWith('/api/marketing/campaigns')) {
     if (method === 'GET') return 'marketing:campaign:read';
-    return path.endsWith('/schedule') || path.endsWith('/action') || path.endsWith('/test')
+    return path.endsWith('/schedule') || path.endsWith('/action') || path.endsWith('/test') || path.endsWith('/uncertain/retry')
       ? 'marketing:campaign:send'
       : 'marketing:campaign:write';
   }

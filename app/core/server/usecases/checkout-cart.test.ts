@@ -218,6 +218,19 @@ describe('cart selection', () => {
 describe('cart snapshot and coupon', () => {
   const cartWithDelivery = { lines: [{ productId: BOOK, quantity: 2 }, { productId: EBOOK, quantity: 1 }], shipping: { rateId: 'courier' } };
 
+  it('returns every submitted line on cancellation, including an item added at checkout', async () => {
+    const { h, deps } = createCart();
+    const selected = await validateCartSelection(legacyTenant.id, cartWithDelivery, deps);
+    if (!selected.ok) throw new Error(selected.error.message);
+    const { startCheckoutSession } = await import('./checkout.js');
+    const started = await startCheckoutSession(legacyTenant, 'https://acme.example.com', { productId: BOOK }, selected.value, deps);
+    expect(started.ok).toBe(true);
+    const url = new URL(h.paymentInputs[0]?.cancelUrl ?? '');
+    expect(url.pathname).toBe('/checkout/cart/pay');
+    expect(url.searchParams.get('status')).toBe('cancelled');
+    expect(url.searchParams.get('lines')).toBe(`${BOOK}.2~${EBOOK}.1`);
+  });
+
   it('stores line quantities, line totals of unit times quantity and one delivery fee', async () => {
     const { h, deps } = createCart();
     const selected = await validateCartSelection(legacyTenant.id, cartWithDelivery, deps);

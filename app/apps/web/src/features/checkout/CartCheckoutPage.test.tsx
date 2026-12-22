@@ -222,7 +222,7 @@ describe('hosted cart checkout', () => {
   it('adds only available same-currency offers to the cart without losing contact, recalculating VAT and the submitted lines', async () => {
     const bodies: unknown[] = [];
     serve({ catalogue: [poster, ebook, organizer, mug, bag], overrides: { [poster]: soldOutStock, [ebook]: { vatRate: 23 } }, onSession: (body) => bodies.push(body) });
-    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    const cart = renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
     const rail = await screen.findByRole('complementary', { name: en.checkout.cartTitle });
     const add = await within(rail).findByRole('button', { name: `${en.checkout.addItem}: Cart Organizer` });
     expect(within(rail).getAllByRole('button', { name: /^Add: /u })).toEqual([add]);
@@ -237,6 +237,12 @@ describe('hosted cart checkout', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await waitFor(() => expect(bodies[0]).toMatchObject({ email: 'buyer@example.test', lines: [{ productId: ebook, quantity: 1 }, { productId: organizer, quantity: 1 }] }));
+    cart.unmount();
+    renderCart(`${HOSTED_CART_PATH}?status=cancelled&lines=${ebook}.1~${organizer}.1`);
+    await userEvent.click(await screen.findByRole('button', { name: en.checkout.retry }));
+    expect(await screen.findByTestId(`cart-line-${organizer}`)).toBeVisible();
+    expect(screen.getByTestId(`cart-line-${ebook}`)).toBeVisible();
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(4000)));
   });
 
   it.each(['single', 'cart'] as const)('renders and submits an explicit EUR fixed price on the %s page', async (path) => {

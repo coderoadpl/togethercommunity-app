@@ -224,7 +224,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'checkout',
     auth: 'public',
     path: '/checkout/product-studio-course-101',
-    ready: (page) => page.getByText('Together 101 Course').first().waitFor(visible),
+    ready: async (page) => {
+      const summary = page.getByTestId('checkout-summary');
+      await summary.getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor(visible);
+      await summary.getByTestId('checkout-summary-total').waitFor(visible);
+      await page.getByTestId('checkout-pay-cta').waitFor(visible);
+    },
   },
   {
     name: 'marketing-preferences',

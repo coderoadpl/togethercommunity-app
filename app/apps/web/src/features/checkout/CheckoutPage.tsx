@@ -124,12 +124,13 @@ const TermsFallbackLead = ({ line, children }: { line: string | null; children: 
   );
 };
 
-export const CheckoutPage = ({ productRef: initialProductRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
+export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
   useSuppressGlobalChrome();
   const t = useTranslations();
   const { language } = useLanguage();
-  const [selection, setSelection] = useState({ productRef: initialProductRef });
-  const { productRef } = selection;
+  const [variant, setVariant] = useState<{ route: string; slug: string } | null>(null);
+  const productRef = variant?.route === routeProductRef && window.location.pathname === `/checkout/${encodeURIComponent(variant.slug)}`
+    ? variant.slug : routeProductRef;
   const search = new URLSearchParams(window.location.search);
   const currencyQuery = currencyParameterSchema.safeParse(search.getAll('currency'));
   const requestedCurrency = currencyQuery.success ? currencyQuery.data : undefined;
@@ -222,13 +223,12 @@ export const CheckoutPage = ({ productRef: initialProductRef, salesLinkSlug }: {
     }
     return `${window.location.pathname}?${params}`;
   }, [bundle]);
-  const changeSelection = useCallback((href: string, nextProductRef = productRef) => {
+  const changeSelection = useCallback((href: string) => {
     window.history.replaceState(window.history.state, '', href);
-    setSelection({ productRef: nextProductRef });
     setMarketingConsentDefinitionIds([]);
     setTermsAccepted(false);
     dispatchCheckout({ type: 'priceSelected', priceId: null });
-  }, [productRef]);
+  }, []);
   const renderBundleLineVariants = useCallback((line: NonNullable<typeof bundle>['lines'][number]) =>
     bundle === undefined || (line.variants?.length ?? 0) < 2 ? null : <ProductVariantChips
       productId={line.productId} variants={line.variants ?? []}
@@ -798,7 +798,15 @@ export const CheckoutPage = ({ productRef: initialProductRef, salesLinkSlug }: {
         <CheckoutVariantGroup>
           <Stack useFlexGap spacing="0.4rem">
             <Typography variant="body2" color="text.secondary">{t.productVariants.offerLabel}</Typography>
-            <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} onSelect={(href, variant) => changeSelection(href, variant.slug)} hrefFor={(variant) => {
+            <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} onSelect={(href, chosen) => {
+              setVariant({ route: routeProductRef, slug: chosen.slug });
+              if (couponCode !== initialCouponCode) {
+                removeCoupon();
+                setAutoCouponCode('');
+                setCouponEmailRequested(false);
+              }
+              changeSelection(href);
+            }} hrefFor={(variant) => {
               const params = attributionToSearchParams(attributionFromSearchParams(search));
               if (requestedCurrency !== undefined) params.set('currency', requestedCurrency);
               if (returnUrl !== null) params.set(CHECKOUT_RETURN_PARAM, returnUrl);

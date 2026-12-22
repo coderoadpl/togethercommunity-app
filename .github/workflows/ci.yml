@@ -96,6 +96,8 @@ jobs:
           health-retries: '5'
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
+      - name: pnpm run build:web
+        run: pnpm run build:web
       - name: Adapt the default Kubernetes Caddy configuration
         timeout-minutes: 2
         shell: bash

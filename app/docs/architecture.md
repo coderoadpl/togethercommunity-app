@@ -83,4 +83,3 @@ a limit per named lazy chunk and a default for every other lazy chunk. It also
 fails when a feature module, the editor, the QR code encoder, the tree view or
 the data grid reaches the initial chunks. Raise a limit in the same change that
 needs it and state the measured size in the pull request.
-

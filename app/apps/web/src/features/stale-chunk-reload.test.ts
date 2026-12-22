@@ -27,7 +27,7 @@ describe('installStaleChunkReload', () => {
 
     expect(reload).toHaveBeenCalledTimes(1);
     expect(
-      window.sessionStorage.getItem('together:stale-chunk:Failed to fetch dynamically imported module: /assets/panel-old.js'),
+      window.sessionStorage.getItem('tanstack_router_reload:Failed to fetch dynamically imported module: /assets/panel-old.js'),
     ).toBe('1');
   });
 
@@ -60,7 +60,7 @@ describe('installStaleChunkReload', () => {
     failPreload('not an error');
 
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(window.sessionStorage.getItem('together:stale-chunk:')).toBe('1');
+    expect(window.sessionStorage.getItem('tanstack_router_reload:')).toBe('1');
   });
 
   it('never reloads when session storage is unavailable', () => {

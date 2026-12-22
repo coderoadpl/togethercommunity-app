@@ -101,8 +101,48 @@ const htmlTag = /<\/?[a-zA-Z][^>]*>/u;
 const strikethrough = /~~(?=\S)(?:[^~]|~(?!~))*\S~~/u;
 const linkOrImageDestination = /(!?)\[[^\]\n]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/gu;
 
-const hasUnrepresentableLinkOrImage = (prose: string, variant: 'full' | 'compact'): boolean => {
-  for (const match of prose.matchAll(linkOrImageDestination)) {
+interface IgnoredMarkdownRange {
+  start: number;
+  end: number;
+}
+
+const ignoredMarkdownRanges = (value: string): readonly IgnoredMarkdownRange[] =>
+  [codeSpans, autolinks].flatMap((pattern) =>
+    [...value.matchAll(pattern)].map((match) => {
+      const start = match.index ?? 0;
+      return { start, end: start + match[0].length };
+    }),
+  );
+
+const isFullyIgnored = (
+  start: number,
+  end: number,
+  ranges: readonly IgnoredMarkdownRange[],
+): boolean => ranges.some((range) => start >= range.start && end <= range.end);
+
+const hasMatchOutsideIgnoredRanges = (
+  value: string,
+  pattern: RegExp,
+  ranges: readonly IgnoredMarkdownRange[],
+): boolean => {
+  const matcher = pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`);
+  for (const match of value.matchAll(matcher)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (!isFullyIgnored(start, end, ranges)) return true;
+  }
+  return false;
+};
+
+const hasUnrepresentableLinkOrImage = (
+  value: string,
+  variant: 'full' | 'compact',
+  ranges: readonly IgnoredMarkdownRange[],
+): boolean => {
+  for (const match of value.matchAll(linkOrImageDestination)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (isFullyIgnored(start, end, ranges)) continue;
     const isImage = match[1] === '!';
     const destination = match[2] ?? '';
     if (isImage && variant === 'compact') return true;
@@ -113,13 +153,13 @@ const hasUnrepresentableLinkOrImage = (prose: string, variant: 'full' | 'compact
 };
 
 const needsSourceOnlyEditing = (value: string, variant: 'full' | 'compact'): boolean => {
-  const prose = value.replace(codeSpans, '').replace(autolinks, '');
+  const ranges = ignoredMarkdownRanges(value);
   return (
-    tableDelimiterRow.test(prose) ||
-    taskListItem.test(prose) ||
-    htmlTag.test(prose) ||
-    (variant === 'compact' && strikethrough.test(prose)) ||
-    hasUnrepresentableLinkOrImage(prose, variant)
+    hasMatchOutsideIgnoredRanges(value, tableDelimiterRow, ranges) ||
+    hasMatchOutsideIgnoredRanges(value, taskListItem, ranges) ||
+    hasMatchOutsideIgnoredRanges(value, htmlTag, ranges) ||
+    (variant === 'compact' && hasMatchOutsideIgnoredRanges(value, strikethrough, ranges)) ||
+    hasUnrepresentableLinkOrImage(value, variant, ranges)
   );
 };
 

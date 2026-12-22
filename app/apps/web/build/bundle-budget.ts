@@ -30,13 +30,18 @@ const FORBIDDEN_INITIAL_MODULES: readonly RegExp[] = [
   /\/node_modules\/@mui\/x-data-grid\//,
 ];
 
-const ALLOWED_INITIAL_LEAVES: readonly RegExp[] = [/-search\.ts$/, /\/order-filters\.ts$/];
+const ALLOWED_INITIAL_LEAVES = [
+  'apps/web/src/features/member/lesson-search.ts',
+  'apps/web/src/features/home/marketing/marketing-search.ts',
+  'apps/web/src/features/home/sales/order-filters.ts',
+  'apps/web/src/routes/member-search.ts',
+] as const;
 
 const withoutQuery = (moduleId: string): string => moduleId.replaceAll('\\', '/').split('?')[0] ?? '';
 
 export const isForbiddenInitialModule = (moduleId: string): boolean => {
   const path = withoutQuery(moduleId);
-  if (ALLOWED_INITIAL_LEAVES.some((leaf) => leaf.test(path))) return false;
+  if (ALLOWED_INITIAL_LEAVES.some((leaf) => path.endsWith(leaf))) return false;
   return FORBIDDEN_INITIAL_MODULES.some((forbidden) => forbidden.test(path));
 };
 

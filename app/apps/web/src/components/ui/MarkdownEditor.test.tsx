@@ -293,6 +293,22 @@ describe('MarkdownEditor', () => {
     expect(screen.getByRole('tab', { name: en.markdownEditor.editorTab })).toBeEnabled();
   });
 
+  it('ignores nested Markdown syntax inside fenced code', async () => {
+    const value = ['```markdown', '`[Unsafe](javascript:alert(1))` <script>alert(1)</script>', '```'].join('\\n');
+    render(<ControlledEditor initialValue={value} />);
+
+    expect(await screen.findByTestId('markdown-editor-wysiwyg')).toBeInTheDocument();
+    expect(screen.queryByText(en.markdownEditor.sourceOnlyHint)).not.toBeInTheDocument();
+  });
+
+  it('detects HTML adjacent to an overlapping autolink', () => {
+    const value = '<https://example.com><script>alert(1)</script>';
+    render(<ControlledEditor initialValue={value} />);
+
+    expect(screen.getByText(en.markdownEditor.sourceOnlyHint)).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: en.markdownEditor.editorTab })).toBeDisabled();
+  });
+
   it('lets a read-only editor be inspected as raw Markdown', async () => {
     const user = userEvent.setup();
     render(

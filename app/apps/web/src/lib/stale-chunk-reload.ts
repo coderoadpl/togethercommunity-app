@@ -1,5 +1,5 @@
 const PRELOAD_ERROR_EVENT = 'vite:preloadError';
-const RELOADED_KEY_PREFIX = 'together:stale-chunk:';
+const RELOADED_KEY_PREFIX = 'tanstack_router_reload:';
 
 interface StaleChunkReloadTarget {
   addEventListener: (type: typeof PRELOAD_ERROR_EVENT, listener: (event: Event) => void) => void;

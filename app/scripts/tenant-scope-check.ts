@@ -84,7 +84,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
   'SchedulerRunRepository.purge': 'A platform worker applies retention to scheduler aggregates across all tenants.',
   'SchedulerRunRepository.start': 'A scheduler run is a platform aggregate spanning tenants.',
   'TenantDomainRepository.findByDomain': 'Tenant resolution must look up a tenant before a tenant ID exists.',
-  'TenantDomainRepository.findAnyByDomain': 'Host admission resolves verified routing or refuses a pending hostname before a tenant context exists.',
+  'TenantDomainRepository.findAnyByDomain': 'Domain uniqueness spans the platform, so the check runs before the owning tenant is known.',
   'TenantDomainRepository.listVerifiedDomains': 'Domain routing builds a platform-wide verified-domain index.',
   'TenantDomainRepository.expirePending': 'The scheduled domain worker removes expired pending attachments across workspaces with an atomic audit event for each removal.',
   'TenantDomainRepository.listOldestPendingPerTenant': 'A platform worker leases pending domains across all tenants.',

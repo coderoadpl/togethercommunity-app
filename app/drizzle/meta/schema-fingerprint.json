@@ -1,6 +1,6 @@
 {
-  "hash": "bacf1a55f8a3737ec853f3cb7495b1b0b84d3df70a32dc548d7663676b4aebed",
-  "shortId": "bacf1a55f8a3",
+  "hash": "89c10c1362ba2822574e60381f270e3451985dbcba094b27349ff98dc8e8bd8e",
+  "shortId": "89c10c1362ba",
   "schema": {
     "constraints": [
       {
@@ -4208,11 +4208,6 @@
         "table": "tenant_domain_events"
       },
       {
-        "definition": "CREATE INDEX tenant_domains_domain_idx ON tenant_domains USING btree (domain)",
-        "name": "tenant_domains_domain_idx",
-        "table": "tenant_domains"
-      },
-      {
         "definition": "CREATE INDEX tenant_domains_expiry_idx ON tenant_domains USING btree (created_at) WHERE ((kind = 'custom'::text) AND (verified = false))",
         "name": "tenant_domains_expiry_idx",
         "table": "tenant_domains"
@@ -4793,13 +4788,8 @@
         "table": "tenant_documents"
       },
       {
-        "definition": "CREATE UNIQUE INDEX tenant_domains_tenant_domain_uidx ON tenant_domains USING btree (tenant_id, domain)",
-        "name": "tenant_domains_tenant_domain_uidx",
-        "table": "tenant_domains"
-      },
-      {
-        "definition": "CREATE UNIQUE INDEX tenant_domains_verified_domain_uidx ON tenant_domains USING btree (domain) WHERE (verified = true)",
-        "name": "tenant_domains_verified_domain_uidx",
+        "definition": "CREATE UNIQUE INDEX tenant_domains_domain_uidx ON tenant_domains USING btree (domain)",
+        "name": "tenant_domains_domain_uidx",
         "table": "tenant_domains"
       },
       {

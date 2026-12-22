@@ -4713,7 +4713,7 @@ export const en: Messages = {
     statusProviderVerification: 'Provider verification',
     statusError: 'Error',
     statusExpired: 'Expired',
-    expiredHint: 'This pending connection expired after 7 days. Add the domain again and publish the new ownership record.',
+    expiredHint: 'This pending connection expired after 7 days. Add the domain again to start a new verification.',
     readd: 'Add again',
     recordsHeading: 'DNS records',
     recordsSummary: ({ count }) => format('DNS records ({count}) ✓', { count }),

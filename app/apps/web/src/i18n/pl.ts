@@ -4771,7 +4771,7 @@ export const pl: Messages = {
     statusProviderVerification: 'Weryfikacja u dostawcy',
     statusError: 'Błąd',
     statusExpired: 'Wygasła',
-    expiredHint: 'Oczekujące połączenie wygasło po 7 dniach. Dodaj domenę ponownie i opublikuj nowy rekord potwierdzający własność.',
+    expiredHint: 'Oczekujące połączenie wygasło po 7 dniach. Dodaj domenę ponownie, aby rozpocząć nową weryfikację.',
     readd: 'Dodaj ponownie',
     recordsHeading: 'Rekordy DNS',
     recordsSummary: ({ count }) => format('Rekordy DNS ({count}) ✓', { count }),

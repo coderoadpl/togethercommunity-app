@@ -23,8 +23,6 @@ const routeNames = new Map(
 );
 
 const routePurposes = new Map([
-  [API_ROUTES.tenantDomainAdd.path, 'Attach a pending custom domain with an independent ownership proof'],
-  [API_ROUTES.tenantDomainCheck.path, 'Verify the owned attachment and atomically supersede competing pending claims'],
   [API_ROUTES.tenantDomainDispatch.path, 'Expire pending custom domains and dispatch bounded verification checks'],
   [API_ROUTES.orderTimeline.path, 'Staff session: buyer timeline (order:read)'],
   [API_ROUTES.contactTimeline.path, 'Staff session: buyer timeline (order:read and marketing:contact:read)'],
@@ -49,9 +47,10 @@ const purposeFor = (route) => {
 export const collectRuntimeRoutes = () => buildApp(dependency).routes
   .filter((route) => route.method !== 'ALL');
 
-const mutatingAuthenticatedGets = [
+const mutatingGets = [
   API_ROUTES.furgonetkaOAuthCallback,
   API_ROUTES.organizationFurgonetkaOAuthCallback,
+  { method: 'GET', path: API_ROUTES.tenantDomainDispatch.path },
 ];
 
 const rows = () => [...new Set(collectRuntimeRoutes()
@@ -67,7 +66,7 @@ const rows = () => [...new Set(collectRuntimeRoutes()
           : 'authenticated';
     const mutating = publicEntry?.mutating ?? (
       !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
-      || mutatingAuthenticatedGets.some(({ method, path }) => route.method === method && route.path === path)
+      || mutatingGets.some(({ method, path }) => route.method === method && route.path === path)
     );
     return `| \`${route.method} ${route.path}\` | ${access} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
   }))];

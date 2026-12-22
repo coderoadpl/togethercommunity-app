@@ -297,6 +297,24 @@ const claimHourlyBudget = async (
   });
 };
 
+/**
+ * The host is attached at the provider before any row references it, so a failing
+ * insert would leave it attached forever — only an existing row is ever detached.
+ * A `null` insert is not such a case: another workspace won the uniqueness race and
+ * its row now references the same attachment.
+ */
+const insertOrDetach = async (
+  deps: TenantDomainDeps,
+  row: TenantDomain,
+): Promise<TenantDomain | null> => {
+  try {
+    return await deps.tenantDomains.insert(row.tenantId, row);
+  } catch (cause) {
+    if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
+    throw cause;
+  }
+};
+
 export const addTenantDomain = async (
   ctx: Ctx,
   input: { domain: string },
@@ -332,8 +350,9 @@ export const addTenantDomain = async (
   if (!budget) {
     return err(rateLimited('Too many domains added in the last hour. Try again later.'));
   }
-  if (await deps.tenantDomains.findByDomain(domain) !== null ||
-    owned.some((row) => row.domain === domain && !pendingDomainExpired(row, deps.clock.nowIso()))) {
+  const holder = await deps.tenantDomains.findAnyByDomain(domain);
+  const expiredHolder = holder?.kind === 'custom' && pendingDomainExpired(holder, deps.clock.nowIso());
+  if (holder !== null && !expiredHolder) {
     return err(appError('conflict', DOMAIN_UNAVAILABLE));
   }
   const added = await deps.provisioner.add(domain, {
@@ -347,7 +366,7 @@ export const addTenantDomain = async (
   // A provider reports `verified` as soon as the platform account owns the name, which
   // says nothing about where its DNS points. Only a check that also sees `misconfigured`
   // false may flip a row, because a verified row is a trusted auth origin.
-  const inserted = await deps.tenantDomains.insert(tenant.value, {
+  const inserted = await insertOrDetach(deps, {
     id: deps.ids.nextId(),
     tenantId: tenant.value,
     domain,
@@ -598,7 +617,7 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound('This domain is not connected to your workspace'));
-  if (row.verified && row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
+  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
     const removed = await deps.provisioner.remove(row.domain);
     if (!removed.ok) return removed;
   }
@@ -651,19 +670,30 @@ export interface TenantDomainCheckResult {
   alerted: number;
 }
 
+// A new claim may attach the same host between the expiry and this check; it then
+// owns the attachment, so the host is left in place.
+const detachExpiredDomain = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
+  if (row.provider === 'dns' || deps.provisioner.provider === 'dns') return;
+  if (await deps.tenantDomains.findAnyByDomain(row.domain) !== null) return;
+  const removed = await deps.provisioner.remove(row.domain);
+  if (!removed.ok) {
+    deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
+  }
+};
+
 export const runTenantDomainChecks = async (
   deps: TenantDomainDeps,
 ): Promise<Result<TenantDomainCheckResult, AppError>> => {
   const result: TenantDomainCheckResult = { checked: 0, verified: 0, failed: 0, alerted: 0 };
   const now = deps.clock.nowIso();
-  await deps.tenantDomains.expirePending(
-    new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString(), now, TENANT_DOMAIN_CHECK_BATCH,
-  );
+  const expiryCutoff = new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
+  const expired = await deps.tenantDomains.expirePending(expiryCutoff, now, TENANT_DOMAIN_CHECK_BATCH);
+  for (const row of expired) await detachExpiredDomain(row, deps);
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
   const pending = await deps.tenantDomains.listOldestPendingPerTenant(
-    TENANT_DOMAIN_CHECK_BATCH, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'],
+    TENANT_DOMAIN_CHECK_BATCH, expiryCutoff, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'],
   );
   const startedAt = Date.parse(deps.clock.nowIso());
   for (const row of pending) {

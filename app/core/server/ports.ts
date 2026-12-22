@@ -2637,6 +2637,10 @@ export interface TenantDomainRepository {
     },
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
+  /**
+   * Flips an unverified row and returns it, or `null` when another check won the
+   * race, so exactly one verification lands in the audit trail and the inbox.
+   */
   markVerified(
     tenantId: string,
     id: string,
@@ -2654,9 +2658,13 @@ export interface TenantDomainRepository {
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
   remove(tenantId: string, id: string): Promise<boolean>;
-  expirePending(createdBefore: string, at: string, limit: number): Promise<number>;
+  expirePending(createdBefore: string, at: string, limit: number): Promise<TenantDomain[]>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(
+    limit: number,
+    createdAfter: string,
+    providers?: TenantDomainProvider[],
+  ): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {

@@ -37,7 +37,6 @@ export type TenantDomainEventKind =
   | 'domain_check_failed'
   | 'domain_removed'
   | 'domain_expired'
-  | 'domain_superseded'
   | 'ses_webhook_resubscribed'
   | 'ses_webhook_resubscribe_failed';
 

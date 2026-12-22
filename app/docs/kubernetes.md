@@ -443,6 +443,9 @@ Required by the chosen configuration:
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
+- A publicly reachable non-production deployment: `DEPLOYMENT_EXPOSURE=public`
+  and `INTERNAL_ROUTES=unproxied-only` (see the
+  [staging-1 overlay](../../deploy/k8s/overlays/staging/README.md))
 
 The packaged production overlay wires the SES settings. Supply the SMTP
 settings in a separate overlay if using SMTP instead.
@@ -507,6 +510,11 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
   that rewrites the source address sits in front of it;
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
+
+The staging-1 overlay meets these with the cluster's Traefik as the one proxy
+and records each condition before it publishes anything; see
+[Client address](../../deploy/k8s/overlays/staging/README.md#client-address)
+there.
 
 ## Scheduled endpoints
 

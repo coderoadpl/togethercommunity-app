@@ -782,7 +782,7 @@ describe('platform data reset policy', () => {
     const create = vi.fn(adapters);
 
     expect(selectPlatformReset(
-      { ...environment, PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined },
+      { ...environment, PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'private' },
       create,
     )).toBeUndefined();
     expect(create).not.toHaveBeenCalled();
@@ -795,6 +795,7 @@ describe('platform data reset policy', () => {
         APP_ENV: appEnv,
         PLATFORM_OWNER_EMAILS: 'Owner@Example.test',
         PRODUCTION_DATABASE_FINGERPRINT: 'deadbeef1234',
+        DEPLOYMENT_EXPOSURE: 'private',
       },
       adapters,
     );
@@ -808,9 +809,19 @@ describe('platform data reset policy', () => {
 
   it('composes an empty owner allowlist when none is configured', () => {
     expect(selectPlatformReset(
-      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: undefined, PRODUCTION_DATABASE_FINGERPRINT: undefined },
+      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: undefined, PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'private' },
       adapters,
     )).toMatchObject({ ownerEmails: [], productionDatabaseFingerprint: null });
+  });
+
+  it('composes nothing on a publicly reachable deployment, where the demo fixtures would publish the shared password', () => {
+    const create = vi.fn(adapters);
+
+    expect(selectPlatformReset(
+      { NODE_ENV: 'production', APP_ENV: 'staging', PLATFORM_OWNER_EMAILS: 'owner@example.test', PRODUCTION_DATABASE_FINGERPRINT: undefined, DEPLOYMENT_EXPOSURE: 'public' },
+      create,
+    )).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -825,6 +836,7 @@ describe('smoke tenant reseed composition', () => {
   const database = {
     DATABASE_URL: 'postgres://together:together@db.internal:5432/together',
     PRODUCTION_DATABASE_FINGERPRINT: undefined,
+    DEPLOYMENT_EXPOSURE: 'private' as const,
   };
 
   it('seeds each smoke account from its own secret on production', () => {
@@ -886,6 +898,48 @@ describe('smoke tenant reseed composition', () => {
     );
 
     expect(create).toHaveBeenCalledWith({ member: 'demo-password-15', creator: 'demo-password-15' });
+  });
+
+  it.each([
+    ['no member password', undefined, 'staging-creator-password'],
+    ['no creator password', 'staging-member-password', undefined],
+    ['the shared demo password', 'staging-member-password', 'demo-password-15'],
+  ])('composes nothing on a publicly reachable staging deployment with %s', (_name, member, creator) => {
+    const create = vi.fn(adapters);
+    const warn = vi.fn();
+
+    expect(selectSmokeTenantReseed(
+      {
+        ...database,
+        DEPLOYMENT_EXPOSURE: 'public',
+        NODE_ENV: 'production',
+        APP_ENV: 'staging',
+        SMOKE_MEMBER_PASSWORD: member,
+        SMOKE_CREATOR_PASSWORD: creator,
+      },
+      create,
+      { warn },
+    )).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('seeds configured passwords on a publicly reachable staging deployment', () => {
+    const create = vi.fn(adapters);
+
+    expect(selectSmokeTenantReseed(
+      {
+        ...database,
+        DEPLOYMENT_EXPOSURE: 'public',
+        NODE_ENV: 'production',
+        APP_ENV: 'staging',
+        SMOKE_MEMBER_PASSWORD: 'staging-member-password',
+        SMOKE_CREATOR_PASSWORD: 'staging-creator-password',
+      },
+      create,
+      { warn: vi.fn() },
+    )).toMatchObject({ environment: 'staging' });
+    expect(create).toHaveBeenCalledWith({ member: 'staging-member-password', creator: 'staging-creator-password' });
   });
 
   it('composes nothing when a non-production deployment points at the production database', () => {

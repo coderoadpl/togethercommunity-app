@@ -254,6 +254,16 @@ proxies must overwrite the selected header. Vercel uses the platform-written
 `x-vercel-forwarded-for` header. Missing, malformed, and multi-hop configured
 values are not treated as client addresses and emit one diagnostic per process.
 
+A non-production deployment reachable from the internet sets
+`DEPLOYMENT_EXPOSURE=public`. Seeding and the demo reseeds then refuse, the
+platform data reset is not composed, and the smoke-tenant reseed requires
+configured non-demo passwords, deletes the password credential of every seeded
+account that still accepts the shared demo password, ends the sessions of
+seeded accounts and refuses if any seeded account still accepts it. With
+`INTERNAL_ROUTES=unproxied-only`, `/api/internal/*` answers 404 to every request
+carrying the configured proxy header, so operator routes stay reachable only
+around the proxy, for example through a port-forward.
+
 Unauthenticated write routes carry their own PostgreSQL fixed-window limiter in
 `rate_limit_buckets`: checkout session creation, sales-link checkout, coupon
 validation, survey submissions, the marketing unsubscribe, preference and double

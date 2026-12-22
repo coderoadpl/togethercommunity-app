@@ -1,0 +1,54 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: together-app
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-app
+    app.kubernetes.io/part-of: together
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    togethercommunity.app/traefik-ignores-client-forwarded-headers: unrecorded
+    togethercommunity.app/traefik-receives-client-address: unrecorded
+    togethercommunity.app/hosts-resolve-to-traefik: unrecorded
+    togethercommunity.app/app-port-reachable-only-from-traefik: unrecorded
+    togethercommunity.app/cluster-issuer-ready: unrecorded
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - base-domain
+        - acme.base-domain
+        - start.base-domain
+      secretName: together-app-tls
+  rules:
+    - host: base-domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http
+    - host: acme.base-domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http
+    - host: start.base-domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http

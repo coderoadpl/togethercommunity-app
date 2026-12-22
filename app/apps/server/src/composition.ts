@@ -95,6 +95,7 @@ import { drainTelemetry } from '#core/server/telemetry/drain.js';
 import type { TelemetryTenantDirectory } from '#core/server/telemetry/ports.js';
 import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.js';
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
+import { selectInternalRoutesProxyHeader } from './internal-route-source.js';
 import { createTrustedOrigins } from './trusted-origins.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
 import { createDownloadCopyCrypto } from '#adapters/crypto/download-copy.js';
@@ -492,6 +493,8 @@ import {
   ok,
   parsePlatformOwnerEmails,
   resettableEnvironment,
+  configuredPasswordsRequiredOn,
+  publicDemoFixtureRefusal,
   resolveSmokeTenantPasswords,
   stripeModeFromKey,
   targetsProductionData,
@@ -821,6 +824,7 @@ export interface AppDeps extends SignInClientDeps {
   platformReset?: PlatformResetAppDeps;
   authConfig: AuthConfig;
   authTrustedProxyHeader: string | null;
+  internalRoutesProxyHeader?: string | null;
   marketing?: MarketingAppDeps;
   marketingContacts?: MarketingContactDeps;
   surveys?: SurveyDeps;
@@ -897,11 +901,12 @@ export const selectDevEndpoints = (
     : { simulatedPayments: false, exposeMagicLinks: false };
 
 export const selectPlatformReset = (
-  env: Pick<Env, 'NODE_ENV' | 'APP_ENV' | 'PLATFORM_OWNER_EMAILS' | 'PRODUCTION_DATABASE_FINGERPRINT'>,
+  env: Pick<Env, 'NODE_ENV' | 'APP_ENV' | 'PLATFORM_OWNER_EMAILS' | 'PRODUCTION_DATABASE_FINGERPRINT' | 'DEPLOYMENT_EXPOSURE'>,
   create: () => Pick<PlatformResetAppDeps, 'dataReset' | 'audit'>,
 ): PlatformResetAppDeps | undefined => {
   const environment = resettableEnvironment(env.APP_ENV);
   if (environment === null || isProductionEnvironment(env)) return undefined;
+  if (publicDemoFixtureRefusal(env.DEPLOYMENT_EXPOSURE) !== null) return undefined;
   return {
     environment,
     ownerEmails: parsePlatformOwnerEmails(env.PLATFORM_OWNER_EMAILS),
@@ -919,12 +924,16 @@ export const selectSmokeTenantReseed = (
     | 'SMOKE_CREATOR_PASSWORD'
     | 'DATABASE_URL'
     | 'PRODUCTION_DATABASE_FINGERPRINT'
+    | 'DEPLOYMENT_EXPOSURE'
   >,
   create: (passwords: SmokeTenantPasswords) => Omit<SmokeTenantReseedDeps, 'environment'>,
   logger: { warn(message: string): void },
 ): SmokeTenantReseedDeps | undefined => {
   const resolved = resolveSmokeTenantPasswords({
-    production: targetsProductionData(reseedMarkers(env)),
+    requiredOn: configuredPasswordsRequiredOn({
+      production: targetsProductionData(reseedMarkers(env)),
+      exposure: env.DEPLOYMENT_EXPOSURE,
+    }),
     demoPassword: DEMO_SEED_PASSWORD,
     configured: {
       member: env.SMOKE_MEMBER_PASSWORD,
@@ -1354,13 +1363,13 @@ export const createDeps = (
   const devEndpoints = selectDevEndpoints(env);
   const devSinkPurge = selectDevSinkPurge(env, () => createDevSinkPurge(db));
   const platformReset = selectPlatformReset(env, () => ({
-    dataReset: { run: () => runReseed(db, reseedMarkers(env)) },
+    dataReset: { run: () => runReseed(db, reseedMarkers(env), env.DEPLOYMENT_EXPOSURE) },
     audit: createPlatformAuditRepository(db),
   }));
   const smokeTenantReseed = selectSmokeTenantReseed(env, (passwords) => {
     const testPaymentsKey = selectSmokeTenantTestPaymentsKey(env, logger);
     return {
-      reseed: { run: () => runSmokeTenantReseed(db, { passwords, purchaseFixtures: testPaymentsKey !== undefined, nowIso: clock.nowIso }) },
+      reseed: { run: () => runSmokeTenantReseed(db, { passwords, purchaseFixtures: testPaymentsKey !== undefined, nowIso: clock.nowIso, exposure: env.DEPLOYMENT_EXPOSURE }) },
       platformAudit: createPlatformAuditRepository(db),
       ids,
       clock,
@@ -2129,6 +2138,7 @@ export const createDeps = (
     ...(platformReset === undefined ? {} : { platformReset }),
     authConfig: { googleEnabled: google !== null, googleClientId: google?.clientId ?? null },
     authTrustedProxyHeader: selectAuthTrustedProxyHeader(env),
+    internalRoutesProxyHeader: selectInternalRoutesProxyHeader(env),
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },

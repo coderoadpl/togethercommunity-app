@@ -1,0 +1,85 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: together
+resources:
+  - ../staging
+  - ingress.yaml
+configMapGenerator:
+  - name: together-edge-prerequisites
+    envs:
+      - .env.edge-prerequisites
+    options:
+      disableNameSuffixHash: true
+replacements:
+  - source:
+      kind: ConfigMap
+      name: together-site-config
+      fieldPath: data.APP_BASE_DOMAIN
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - spec.rules.0.host
+          - spec.tls.0.hosts.0
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - spec.rules.1.host
+          - spec.rules.2.host
+          - spec.tls.0.hosts.1
+          - spec.tls.0.hosts.2
+        options:
+          delimiter: .
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.TRAEFIK_IGNORES_CLIENT_FORWARDED_HEADERS
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/traefik-ignores-client-forwarded-headers]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.TRAEFIK_RECEIVES_CLIENT_ADDRESS
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/traefik-receives-client-address]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.HOSTS_RESOLVE_TO_TRAEFIK
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/hosts-resolve-to-traefik]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.APP_PORT_REACHABLE_ONLY_FROM_TRAEFIK
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/app-port-reachable-only-from-traefik]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.CLUSTER_ISSUER_READY
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/cluster-issuer-ready]

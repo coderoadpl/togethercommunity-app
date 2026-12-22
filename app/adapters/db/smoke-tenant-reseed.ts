@@ -1,17 +1,20 @@
 import { and, eq, getTableName, inArray } from 'drizzle-orm';
 
 import {
+  DEMO_SEED_PASSWORD,
   SMOKE_TENANT_ID,
   SmokeTenantReseedRefused,
   smokeTenantReseedRefusal,
+  type DeploymentExposure,
   type SmokeTenantPasswords,
 } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { DEMO_TENANT_WIPE_TABLES, type DemoTenantWipeTable } from './reseed-wipe-tables.js';
+import { countSeededAccountsAcceptingPassword, removeSeededPasswordCredentials, revokeSeededAccountSessions } from './seeded-account-credentials.js';
 import { createSeedUsers } from './seed-users.js';
 import { applySmokeTenantSeed, type SmokeTenantSeedSummary } from './smoke-tenant-seed.js';
-import { marketingConsents, members, tenants, shopManagementKeys, shopManagementKeyEvents, shopManagementKeyRateLimitBuckets, purchaseSmokeCheckouts, purchaseSmokeReceipts } from './schema.js';
+import { account, marketingConsents, members, session, tenants, shopManagementKeys, shopManagementKeyEvents, shopManagementKeyRateLimitBuckets, purchaseSmokeCheckouts, purchaseSmokeReceipts } from './schema.js';
 import { lockSmokeFixture } from './smoke-fixture-lock.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -23,9 +26,29 @@ export interface SmokeTenantReseedSummary {
   seed: SmokeTenantSeedSummary;
 }
 
+const closePublicSignIn = async (db: Db): Promise<Array<{ table: string; rows: number }>> => {
+  const removedCredentials = await removeSeededPasswordCredentials(db, DEMO_SEED_PASSWORD);
+  const revokedSessions = await revokeSeededAccountSessions(db);
+  const demoPasswordAccounts = await countSeededAccountsAcceptingPassword(db, DEMO_SEED_PASSWORD);
+  if (demoPasswordAccounts > 0) {
+    throw new SmokeTenantReseedRefused(
+      `Smoke tenant reseed refused because ${String(demoPasswordAccounts)} seeded accounts still accept the shared demo password on a publicly reachable deployment`,
+    );
+  }
+  return [
+    { table: getTableName(account), rows: removedCredentials },
+    { table: getTableName(session), rows: revokedSessions },
+  ];
+};
+
 export const runSmokeTenantReseed = async (
   db: Db,
-  options: { passwords: SmokeTenantPasswords; purchaseFixtures?: boolean; nowIso: () => string },
+  options: {
+    passwords: SmokeTenantPasswords;
+    purchaseFixtures?: boolean;
+    nowIso: () => string;
+    exposure?: DeploymentExposure;
+  },
 ): Promise<SmokeTenantReseedSummary> =>
   db.transaction(async (tx) => {
     await lockSmokeFixture(tx, SMOKE_TENANT_ID);
@@ -111,6 +134,9 @@ export const runSmokeTenantReseed = async (
     }
     for (let offset = 0; offset < keptReceipts.length; offset += RESTORE_BATCH_SIZE) {
       await tx.insert(purchaseSmokeReceipts).values(keptReceipts.slice(offset, offset + RESTORE_BATCH_SIZE));
+    }
+    if (options.exposure === 'public') {
+      wiped.push(...await closePublicSignIn(tx));
     }
     return { tenantId: SMOKE_TENANT_ID, wiped, seed };
   });

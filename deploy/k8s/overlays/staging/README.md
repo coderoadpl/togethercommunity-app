@@ -1,10 +1,14 @@
-# Isolated staging-1 preparation
+# staging-1 overlay
 
-This is an **offline workload slice**, not a deployment or a staging cutover.
-Use it only on the dedicated staging-1 cluster, in namespace `together`.
-The production overlay, Flux source, existing staging links and existing staging
-smoke remain unchanged. Do not point `STAGING_HOST` at this host yet.
-First deployment remains owner-only.
+This overlay runs Together on the dedicated staging-1 cluster, in namespace
+`together`. It is not a staging cutover: the production overlay, Flux source,
+existing staging links and existing staging smoke remain unchanged. Do not point
+`STAGING_HOST` at these hosts yet. First deployment remains owner-only.
+
+A plain apply of this overlay publishes nothing. The sibling overlay
+[`../staging-public`](../staging-public) adds the one Ingress, and it renders
+only after the cluster prerequisites in [Publishing](#publishing) have been
+checked and recorded on the applying machine.
 
 ## What the slice contains
 
@@ -20,12 +24,16 @@ First deployment remains owner-only.
   the server must not redirect its socket to `/tmp`.
 - A separate `migrate/` overlay, using the same staging app image digest but a
   separate migration Secret. It is not included in the workload bundle.
-- Default-deny networking with explicit allowances for cluster DNS and
-  same-namespace database clients. All Services are ClusterIP. This overlay
-  grants no application ingress and defines no public route or certificate.
-  The existing fleet ingress policy still allows traffic from this namespace and
-  `kube-system`; the overlay does not revoke those allowances. Verify effective
-  connectivity before relying on these policies as an isolation boundary.
+- Default-deny networking with explicit allowances for cluster DNS,
+  same-namespace database clients and the mail sink. All Services are
+  ClusterIP. `staging-app-ingress` admits only the Traefik pods in `kube-system`
+  and only on the app HTTP port; the internal domain-check port stays
+  cluster-only. NetworkPolicies add up, so a policy from outside this overlay
+  that admits this namespace or all of `kube-system` widens that allowance; the
+  publishing check refuses to record its prerequisites while such a policy
+  exists.
+- An in-namespace mail sink (Mailpit, digest-pinned, non-root, read-only root
+  filesystem, no egress) on SMTP port 1025. Only the app may send to it.
 - An opt-in build-only workflow, `build-staging-image.yml`, restricted to the
   `staging` branch and a separate GHCR image. When the repository owner sets
   `STAGING_IMAGE_BUILDS=true` and supplies the repository variable
@@ -48,7 +56,7 @@ Confirm anonymous GHCR pull availability or an approved staging-only read-only
 image pull path; no registry credentials are supplied here. No actual image was
 built or pulled as part of this local preparation.
 
-## Budget, including a future HTTP-01 solver
+## Budget, including the HTTP-01 solver
 
 The fleet-managed namespace, quota and LimitRange must already exist and are
 not applied by this overlay. Namespace maximum: requests **500m / 512 MiB**,
@@ -60,8 +68,9 @@ currently requested.
 | App, including schema init maximum | 100m / 400m | 192 / 384 MiB |
 | PostgreSQL | 50m / 200m | 64 / 192 MiB |
 | One migration | 100m / 200m | 128 / 256 MiB |
-| Reserved future solver | 50m / 100m | 64 / 128 MiB |
-| Total | **300m / 900m** | **448 / 960 MiB** |
+| Mail sink | 10m / 100m | 32 / 64 MiB |
+| HTTP-01 solver, during issuance only | 50m / 100m | 64 / 128 MiB |
+| Total | **310m / 1000m** | **480 / 1024 MiB** |
 
 The solver reservation is arithmetic, not a cert-manager configuration. Its
 actual resources must be explicitly configured and checked before public TLS;
@@ -82,39 +91,105 @@ must provision new, random staging-only values through the approved path:
 - `together-staging-app-env`: `DATABASE_URL` for a separate least-privilege app
   role, `BETTER_AUTH_SECRET`, `SECRETS_MASTER_KEY` (32 random bytes, base64),
   `EMAIL_DISPATCH_SECRET`, `MARKETING_TICK_SECRET`, `CRON_SECRET`,
-  `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`.
+  `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`, `OPERATOR_SECRET`.
 
 Database role creation/grants are not implemented here. Do not use the bootstrap
 superuser for the application or copy production data, credentials or URLs.
 The app imports only named secret keys; unexpected keys cannot override routing
 or the image SHA. Do not provision the inherited `together-cron` Secret or
-unsuspend CronJobs in this slice. Mail points to an intentionally unavailable
-loopback SMTP endpoint and has no external egress; mail smoke cannot pass yet.
+unsuspend CronJobs here; `staging-app-ingress` would not admit them either.
+Mail goes to `together-staging-mail-sink`. It delivers nothing and keeps at most
+200 messages in an `emptyDir`, lost on restart; its web view listens on
+loopback only, so reach it with a port-forward to the pod.
 
-There is no automatic fixture seeding. Required password references do **not**
-prove that stored accounts lack the public demo password. Before enabling any
-public login, implement and run a fail-closed account/password verification for
-all seeded accounts (including Studio), use persisted non-demo fixture passwords
-on every reseed path, and invalidate old sessions. An empty fresh database is
-not a seeded end-to-end staging environment. Do not expose login to inspect it.
+## Sign-in on a public deployment
 
-## Public ingress and smoke are a separate step
+The app runs with `DEPLOYMENT_EXPOSURE=public`. The code, not this document,
+enforces the preconditions for public sign-in:
 
-The planned exact host is `${STAGING_APP_BASE_DOMAIN}`. With the supplied
-`APP_BASE_DOMAIN`, it is the base host, not the seeded `acme` tenant. The actual
-resolver returns no tenant there without an explicit tenant header or a domain
-mapping; browser flows and generated links do not acquire that header. The
-normal tenant/platform hosts would be `acme.${STAGING_APP_BASE_DOMAIN}` and
-`start.${STAGING_APP_BASE_DOMAIN}`. This slice does not serve or certify them.
-Do not silently remove tenant assertions, switch single-tenant mode or claim the
-single planned host passes the existing staging smoke.
+| Precondition | Enforced by |
+| --- | --- |
+| The full demo seed never runs | `seed.ts` exits with an error |
+| The demo reseed never runs | `reseed.ts` and the staging data reset refuse; the platform data reset route is not composed |
+| The smoke-tenant reseed uses configured passwords | It refuses when `SMOKE_MEMBER_PASSWORD` or `SMOKE_CREATOR_PASSWORD` is missing or equals the shared demo password |
+| No seeded account accepts the demo password, Studio included | Each smoke-tenant reseed deletes the password credential of every seeded account that accepts it, then refuses and rolls back if one still does |
+| Sessions from before a reseed end | Each smoke-tenant reseed deletes the sessions of every seeded account |
 
-A follow-up must settle real host routing and every required exact TLS host,
-then validate ACME **HTTP-01 with the staging issuer first**, followed by the
-trusted issuer, for the exact planned host. Neither HTTP-01 nor this slice
-provides wildcard TLS; wildcard DNS is not a solution to that separate problem.
-No public ingress enablement manifest is included until these prerequisites,
-credential checks, solver budget and runtime checks are resolved.
+The flag defaults to `private`; any value other than empty or `private` counts
+as public. A script run without the variable therefore assumes a private
+deployment: seed only through the reseed route below, which reads the app's own
+environment. Production behaviour does not depend on the flag.
+
+There is no automatic fixture seeding. The only seed path is the smoke-tenant
+reseed route, `POST /api/internal/reseed-acme`, which requires `OPERATOR_SECRET`
+in the scheduler operator header and seeds only the synthetic `acme` workspace.
+Call it through a loopback port-forward to `svc/together-app`.
+
+## Client address
+
+Authentication rate limits key on `X-Forwarded-For`, which must hold exactly one
+address written by the proxy ([client address](../../../../app/docs/kubernetes.md#client-address)).
+On staging-1 the proxy is the cluster's Traefik, behind its ServiceLB load
+balancer. That holds only when:
+
+- Traefik does not trust client forwarding headers, so it replaces any
+  `X-Forwarded-For` a client sends with the connection's address;
+- the Traefik Service keeps the client address (`externalTrafficPolicy: Local`);
+- the public hosts resolve straight to the Traefik load balancer, with no other
+  proxy in front;
+- nothing but Traefik reaches the app port.
+
+These are cluster settings outside this overlay, so they are checked and
+recorded rather than assumed; see [Publishing](#publishing).
+
+## Operator routes
+
+No `/api/internal/*` route is public. With `INTERNAL_ROUTES=unproxied-only` the
+app answers 404 on those paths to every request that carries
+`X-Forwarded-For`, which Traefik adds to each request it forwards. A loopback
+port-forward to `svc/together-app` adds no such header and remains the way to
+reach the reseed and other operator routes.
+
+## Publishing
+
+`../staging-public` renders the staging overlay plus one Ingress, `together-app`,
+for exactly `${APP_BASE_DOMAIN}`, `acme.${APP_BASE_DOMAIN}` and
+`start.${APP_BASE_DOMAIN}`, all on the app HTTP port, with one certificate
+`together-app-tls` from the `letsencrypt` ClusterIssuer over HTTP-01. HTTP-01
+gives no wildcard certificate, so a new tenant host needs its own rule and TLS
+entry.
+
+The render reads the ignored file `../staging-public/.env.edge-prerequisites`.
+Without it, or with any of its five entries missing, `kubectl kustomize` fails,
+so the Ingress cannot be applied by accident. Only
+`../staging-public/record-edge-prerequisites.sh` writes the file: it first
+deletes any earlier copy, checks each prerequisite against the current cluster
+context and writes the file only when all of them pass. The recorded time is
+copied onto the Ingress annotations. Run it again before every apply of the
+public overlay.
+
+| Prerequisite | Verified by |
+| --- | --- |
+| `TRAEFIK_IGNORES_CLIENT_FORWARDED_HEADERS` | `kubectl -n kube-system get deployment traefik -o jsonpath='{.spec.template.spec.containers[*].args} {.spec.template.spec.containers[*].env}'` shows no `forwardedHeaders`, `proxyProtocol` or `configFile` |
+| `TRAEFIK_RECEIVES_CLIENT_ADDRESS` | `kubectl -n kube-system get service traefik -o jsonpath='{.spec.type}/{.spec.externalTrafficPolicy}'` prints `LoadBalancer/Local` |
+| `HOSTS_RESOLVE_TO_TRAEFIK` | `dig +short A <host>` for each of the three hosts returns only addresses from `kubectl -n kube-system get service traefik -o jsonpath='{.status.loadBalancer.ingress[*].ip}'` |
+| `APP_PORT_REACHABLE_ONLY_FROM_TRAEFIK` | `kubectl -n together get networkpolicy` lists only this overlay's policies, including `staging-app-ingress`; `kubectl -n kube-system get pods -l app.kubernetes.io/name=traefik` finds Traefik; a one-off pod in `default`, run from the app image, reaches cluster DNS but not `together-app.together:48730` |
+| `CLUSTER_ISSUER_READY` | `kubectl get clusterissuer letsencrypt -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'` prints `True` |
+
+The one-off probe pod needs to pull the app image in `default` and reach cluster
+DNS from there; when it cannot, the check fails rather than passes.
+
+With the site addresses prepared (below) and the staging overlay applied:
+
+```sh
+deploy/k8s/overlays/staging-public/record-edge-prerequisites.sh
+kubectl kustomize deploy/k8s/overlays/staging-public
+```
+
+Rollback: delete `ingress/together-app` and `configmap/together-edge-prerequisites`
+in `together`; the workloads keep running cluster-only.
+
+## Smoke is a separate step
 
 Before opting in a new CI route, isolate it from the Vercel bypass secret, reject
 arbitrary dispatch origins and credential-bearing redirects, provide dedicated
@@ -143,12 +218,15 @@ else
 fi
 ```
 
-After successful preparation, render both overlays:
+After successful preparation, render the overlays:
 
 ```bash
 kubectl kustomize deploy/k8s/overlays/staging
 kubectl kustomize deploy/k8s/overlays/staging/migrate
 ```
+
+The public overlay renders only with recorded prerequisites, see
+[Publishing](#publishing).
 
 Targeted contracts require local `kubectl` (Kustomize only) and `jq`:
 
@@ -156,8 +234,6 @@ Targeted contracts require local `kubectl` (Kustomize only) and `jq`:
 pnpm --dir app exec vitest run config-regression/staging-kubernetes.test.ts config-regression/staging-smoke-workflow.test.ts config-regression/kubernetes-environment.test.ts config-regression/k3s-release.test.ts --maxWorkers=1
 ```
 
-After owner-only workload deployment becomes separately ready, initial HTTP
-verification must stay behind an authenticated, loopback-only port-forward and
-send **no credentials**, testing only health/live, readiness, build SHA and
-observed fingerprint. That is not public ingress or full smoke acceptance.
-No deployment command is ready until the unresolved prerequisites above are met.
+After a deployment, check `/api/health` on each public host: HTTP 200 over a
+verified certificate, the expected build commit, database up and schema
+current. That is not full smoke acceptance.

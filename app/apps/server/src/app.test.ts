@@ -7383,6 +7383,7 @@ describe('platform data reset route', () => {
         ...environment,
         PLATFORM_OWNER_EMAILS: 'user@acme.test',
         PRODUCTION_DATABASE_FINGERPRINT: undefined,
+        DEPLOYMENT_EXPOSURE: 'private',
       },
       () => {
         const { dataReset, audit } = platformReset();
@@ -12396,6 +12397,19 @@ describe('operator provisioning public-surface regression', () => {
     })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
     expect((await app.request(API_PATHS.secretFingerprints)).status).toBe(401);
+  });
+
+  it('hides every operator route from a request that came through the proxy when internal routes are unproxied-only', async () => {
+    const app = buildApp({ ...deps(), internalRoutesProxyHeader: 'x-forwarded-for' });
+    const operator = { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' };
+    const proxied = await app.request(API_PATHS.operatorErasureBackfill, {
+      method: 'POST', body: '{}', headers: { ...operator, 'x-forwarded-for': '203.0.113.7' },
+    });
+    expect(proxied.status).toBe(404);
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}', headers: operator }))
+      .toHaveProperty('status', 200);
+    expect(await app.request(API_PATHS.health, { headers: { 'x-forwarded-for': '203.0.113.7' } }))
+      .toHaveProperty('status', 200);
   });
 
   it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {

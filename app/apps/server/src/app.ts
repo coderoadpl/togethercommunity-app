@@ -67,6 +67,10 @@ const isSignInClientActivationRoute = (method: string, path: string): boolean =>
   route.method === (method === 'HEAD' ? 'GET' : method) && routePathMatches(route.path, path),
 );
 
+const isPublicImageAssetPath = (path: string): boolean =>
+  routePathMatches(API_ROUTES.publicImageAsset.path, path)
+  && path.split('/').slice(1).every((segment) => segment.length > 0);
+
 const redactedApiPath = (routes: RouterRoute[], requestPath: string): string => {
   const route = routes.find((candidate) =>
     candidate.method !== 'ALL'
@@ -118,6 +122,8 @@ export const buildApp = (deps: AppDeps) => {
         baseUri: ["'self'"],
         frameAncestors: ["'none'"],
       },
+      crossOriginResourcePolicy: c.req.method === API_ROUTES.publicImageAsset.method
+        && isPublicImageAssetPath(c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, async () => {
       const denied = oauth2Path || dormantActivation ? checkOAuth2Boundary(c, deps, dormantActivation) : null;

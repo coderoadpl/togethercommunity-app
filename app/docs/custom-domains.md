@@ -311,7 +311,7 @@ that has attached the host but not yet stored its row while the job detaches
 it loses the provider attachment; remove the domain and add it again. DNS mode
 has no external provider attachment to clean up.
 
-Migration **0204_pending_domain_claims.sql** only adds the
+Migration **0206_pending_domain_claims.sql** only adds the
 `tenant_domains_expiry_idx` index that the expiry job reads. It keeps the
 global unique index on `domain`, so the previous release keeps working on the
 migrated schema. Its number is provisional until the serialized merge queue

@@ -732,7 +732,7 @@
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
   },
-  "0204_pending_domain_claims.sql": {
+  "0206_pending_domain_claims.sql": {
     "class": "window"
   }
 }

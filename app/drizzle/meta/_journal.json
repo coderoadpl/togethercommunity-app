@@ -1445,10 +1445,10 @@
       "breakpoints": true
     },
     {
-      "idx": 204,
+      "idx": 206,
       "version": "7",
-      "when": 1797937610441,
-      "tag": "0204_pending_domain_claims",
+      "when": 1797937610446,
+      "tag": "0206_pending_domain_claims",
       "breakpoints": true
     }
   ]

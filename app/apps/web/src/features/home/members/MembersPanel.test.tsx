@@ -76,6 +76,10 @@ const products = ['Guide', 'Course'].map((title, index) => ({
   deliveryMethod: 'pickup', published: true, accessItems: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z',
 }));
 
+beforeEach(() => {
+  server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })));
+});
+
 const newMember: MemberWithProductIds = {
   id: 'new-member', email: 'new@example.test', displayName: 'New Member', tags: [],
   marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-07-12T13:00:00.000Z',

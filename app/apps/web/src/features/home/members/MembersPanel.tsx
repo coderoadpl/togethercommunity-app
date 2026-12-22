@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   Alert,
   Button,
-  Chip,
   Checkbox,
   Paper,
   Stack,
@@ -18,7 +17,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
-import type { MemberExportFormat, MemberWithProductIds } from '#core/domain/index.js';
+import type { MemberExportFormat, MemberWithProductIds, Product } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable, StatusView } from '../../../components/layout/index.js';
@@ -30,25 +29,54 @@ import { RowActionsMenu } from '../RowActionsMenu.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizeErrorCodeForPanel, localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
-import { EntryDate } from '../../../theme.js';
+import { EntryDate, ListRowSecondary, ListRowTitle, MemberIdentity, MembersTableFrame, ProductChip, ProductChipRow, VisuallyHidden } from '../../../theme.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
 import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
+import { MemberAvatar, MemberStatusPill } from './MemberIdentity.js';
 
 const errorMessage = (error: unknown, t: Messages): string =>
   error instanceof ApiError ? localizeErrorCodeForPanel(error.appError.code, t) : t.members.exportFailed;
 
-type GrantFilter = 'all' | 'active' | 'expired';
+type GrantFilter = 'all' | 'active' | 'expired' | 'banned';
 
-const GRANT_FILTERS: GrantFilter[] = ['all', 'active', 'expired'];
+const GRANT_FILTERS: GrantFilter[] = ['all', 'active', 'expired', 'banned'];
 
 const grantFilterLabel = (t: Messages, value: GrantFilter): string =>
-  value === 'all' ? t.members.filterAll : value === 'active' ? t.members.filterActive : t.members.filterExpired;
+  value === 'all' ? t.members.filterAll : value === 'active' ? t.members.filterActive : value === 'expired' ? t.members.filterExpired : t.members.filterBanned;
 
 const matchesGrantFilter = (member: MemberWithProductIds, filter: GrantFilter): boolean => {
   if (filter === 'all') return true;
   if (filter === 'active') return member.activeProductIds.length > 0;
+  if (filter === 'banned') return member.bannedAt !== null;
   return member.productIds.length > 0 && member.activeProductIds.length === 0;
+};
+
+const VISIBLE_PRODUCT_CHIPS = 2;
+
+const ActiveProducts = ({ productIds, products }: { productIds: readonly string[]; products: ReadonlyMap<string, Product> | undefined }) => {
+  if (productIds.length === 0) return <ListRowSecondary component="span">—</ListRowSecondary>;
+  if (products === undefined) return <ListRowSecondary component="span">{productIds.length}</ListRowSecondary>;
+  const known = productIds.flatMap((id) => {
+    const product = products.get(id);
+    return product === undefined ? [] : [product];
+  });
+  const shown = known.slice(0, VISIBLE_PRODUCT_CHIPS);
+  const hidden = productIds.length - shown.length;
+  const hiddenTitles = known.slice(VISIBLE_PRODUCT_CHIPS).map((product) => product.title).join(', ');
+  return (
+    <ProductChipRow>
+      {shown.map((product) => (
+        <ProductChip key={product.id} title={product.title}>
+          <span className="ProductChip-cover" aria-hidden>
+            {product.coverUrl === null ? product.title.trim().charAt(0).toLocaleUpperCase() : <img src={product.coverUrl} alt="" loading="lazy" />}
+          </span>
+          <span className="ProductChip-label">{product.title}</span>
+        </ProductChip>
+      ))}
+      {hidden > 0 ? <ProductChip className="ProductChip-overflow" title={hiddenTitles.length > 0 ? hiddenTitles : undefined}>+{hidden}</ProductChip> : null}
+    </ProductChipRow>
+  );
 };
 
 export const MembersPanel = () => {
@@ -56,6 +84,8 @@ export const MembersPanel = () => {
   const { language } = useLanguage();
   const navigate = useNavigate();
   const members = useQuery(actions.members);
+  const products = useQuery(actions.products);
+  const productsById = products.isSuccess ? new Map(products.data.products.map((product) => [product.id, product])) : undefined;
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   const grantSearch = useGrantSearch();
@@ -129,30 +159,26 @@ export const MembersPanel = () => {
     .filter((member) => matchesQuery(query, member.email, member.displayName));
   const visibleMembers = searchedMembers.filter((member) => matchesGrantFilter(member, grantFilter));
   const paged = usePagedList(visibleMembers, `${query}|${grantFilter}`);
+  const loadedMembers = members.data?.members ?? [];
 
   return (
     <PanelPage
       width="studio"
       title={t.members.heading}
+      description={members.isSuccess
+        ? t.members.headerSummary({ total: loadedMembers.length, active: loadedMembers.filter((member) => member.activeProductIds.length > 0).length })
+        : undefined}
       action={
-        <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" onClick={() => openGrant()}>{t.members.grantProduct}</Button>
-          <Button
-            variant="outlined"
-            data-testid="export-csv"
-            disabled={exporting !== null}
-            onClick={() => void download('csv')}
-          >
-            {exporting === 'csv' ? t.members.exporting : t.members.exportCsv}
-          </Button>
-          <Button
-            variant="outlined"
-            data-testid="export-json"
-            disabled={exporting !== null}
-            onClick={() => void download('json')}
-          >
-            {exporting === 'json' ? t.members.exporting : t.members.exportJson}
-          </Button>
+        <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <RowActionsMenu
+            label={t.members.moreActions}
+            data-testid="members-more-actions"
+            actions={[
+              { label: exporting === 'csv' ? t.members.exporting : t.members.exportCsv, disabled: exporting !== null, onSelect: () => void download('csv'), 'data-testid': 'export-csv' },
+              { label: exporting === 'json' ? t.members.exporting : t.members.exportJson, disabled: exporting !== null, onSelect: () => void download('json'), 'data-testid': 'export-json' },
+            ]}
+          />
+          <Button variant="contained" onClick={() => openGrant()}>{t.members.grantProduct}</Button>
         </Stack>
       }
     >
@@ -181,7 +207,7 @@ export const MembersPanel = () => {
             />
           ),
           actions: (
-            <Button id="invite-members" sx={{ scrollMarginTop: '1rem' }} variant="contained" onClick={() => setAdding(true)}>
+            <Button id="invite-members" sx={{ scrollMarginTop: '1rem' }} variant="outlined" onClick={() => setAdding(true)}>
               {t.members.add}
             </Button>
           ),
@@ -215,6 +241,7 @@ export const MembersPanel = () => {
         )}
         noMatches={members.isSuccess && members.data.members.length > 0 && visibleMembers.length === 0 ? <Typography variant="body1">{t.members.noMatches}</Typography> : undefined}
       >
+        <MembersTableFrame>
         <ResponsiveTable>
             <TableContainer>
               <Table size="small" aria-label={t.members.heading}>
@@ -223,31 +250,34 @@ export const MembersPanel = () => {
                   <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectPage } }} checked={paged.pageItems.some((member) => member.deletedAt === null) && paged.pageItems.filter((member) => member.deletedAt === null).every((member) => selected.includes(member.id))} onChange={(_event, checked) => setSelected((ids) => checked ? [...new Set([...ids, ...paged.pageItems.filter((member) => member.deletedAt === null).map((member) => member.id)])] : ids.filter((id) => !paged.pageItems.some((member) => member.id === id)))} /></TableCell>
                   <TableCell>{t.members.colName}</TableCell>
                   <TableCell>{t.members.colStatus}</TableCell>
-                  <TableCell align="right">{t.members.colProducts}</TableCell>
-                  <TableCell>{t.members.colCreated}</TableCell>
-                  <TableCell align="right">{t.members.colActions}</TableCell>
+                  <TableCell className="MembersTable-wide">{t.members.colProducts}</TableCell>
+                  <TableCell className="MembersTable-wide">{t.members.colCreated}</TableCell>
+                  <TableCell align="right"><VisuallyHidden>{t.members.colActions}</VisuallyHidden></TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {paged.pageItems.map((member) => (
                   <TableRow key={member.id} data-testid="member-row">
                     <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectMember({ email: member.email }) } }} checked={selected.includes(member.id)} disabled={member.deletedAt !== null} onChange={(_event, checked) => setSelected((ids) => checked ? [...ids, member.id] : ids.filter((id) => id !== member.id))} /></TableCell>
-                    <TableCell><Button component={Link} to={`/panel/members/${encodeURIComponent(member.id)}`} sx={{ px: 0, py: { md: 0 }, minHeight: { md: 0 } }}><Stack sx={{ alignItems: 'flex-start' }}><span>{member.displayName ?? member.email}</span>{member.displayName !== null ? <Typography component="span" variant="caption">{member.email}</Typography> : null}</Stack></Button></TableCell>
                     <TableCell>
-                      {member.deletedAt !== null ? (
-                        <Chip size="small" variant="outlined" label={t.members.deletedBadge} data-testid="member-deleted-badge" />
-                      ) : member.bannedAt !== null ? (
-                        <Chip size="small" color="warning" label={t.members.bannedBadge} data-testid="member-banned-badge" />
-                      ) : member.activeProductIds.length > 0 ? (
-                        <Chip size="small" variant="outlined" color="success" label={t.members.active} />
-                      ) : member.productIds.length > 0 ? (
-                        <Chip size="small" variant="outlined" label={t.members.expired} />
-                      ) : (
-                        <Chip size="small" variant="outlined" label={t.members.noAccess} />
-                      )}
+                      <MemberIdentity>
+                        <MemberAvatar member={member} />
+                        <span className="MemberIdentity-text">
+                          <ListRowTitle component="span">
+                            <Link to="/panel/members/$memberId" params={{ memberId: member.id }}>{member.displayName ?? member.email}</Link>
+                          </ListRowTitle>
+                          {member.displayName !== null ? <ListRowSecondary component="span">{member.email}</ListRowSecondary> : null}
+                          <span className="MembersTable-narrow">
+                            <ActiveProducts productIds={member.activeProductIds} products={productsById} />
+                          </span>
+                        </span>
+                      </MemberIdentity>
                     </TableCell>
-                    <TableCell align="right">{member.activeProductIds.length}</TableCell>
                     <TableCell>
+                      <MemberStatusPill member={member} />
+                    </TableCell>
+                    <TableCell className="MembersTable-wide"><ActiveProducts productIds={member.activeProductIds} products={productsById} /></TableCell>
+                    <TableCell className="MembersTable-wide">
                       <EntryDate component="time" dateTime={member.createdAt}>
                         {formatDate(member.createdAt, language)}
                       </EntryDate>
@@ -273,6 +303,7 @@ export const MembersPanel = () => {
               </Table>
             </TableContainer>
         </ResponsiveTable>
+        </MembersTableFrame>
       </PanelListSection>
       {adding ? (
         <AddMemberDialog

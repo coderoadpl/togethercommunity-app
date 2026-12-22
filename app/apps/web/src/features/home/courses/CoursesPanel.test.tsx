@@ -292,7 +292,7 @@ describe('CoursesPanel courses tab', () => {
 
     expect(await screen.findByText('Launch Kit')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('link', { name: `+ ${en.common.add}` }));
+    await userEvent.click(screen.getByRole('link', { name: en.courses.newCourse }));
     await userEvent.type(await screen.findByLabelText(en.common.name), 'Growth Course');
     await userEvent.type(screen.getByLabelText(en.common.description), 'Grow fast');
     await userEvent.click(screen.getByRole('button', { name: en.courses.create }));

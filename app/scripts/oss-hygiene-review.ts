@@ -207,17 +207,34 @@ function prepare(): void {
   console.log(`Prepared complete input part ${String(index + 1)} of ${String(parts.length)}.`);
 }
 
-export function safeVerdictReport(raw: string, manifest: readonly string[]): string {
+type ReportedFinding = { kind: string; path: string; changePath: boolean };
+
+function reportedFindings(raw: string, manifest: readonly string[]): ReportedFinding[] {
   const value: unknown = JSON.parse(raw);
   if (!record(value) || !Array.isArray(value.findings)) throw new Error('Invalid verdict report');
   const categories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
-  const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   return value.findings.map((finding: unknown) => {
     if (!record(finding)) throw new Error('Invalid finding report');
-    const path = typeof finding.path === 'string' && [...manifest, '<commit-messages>', '<pull-request>'].includes(finding.path) ? finding.path : '<unverified-path>';
     const kind = typeof finding.kind === 'string' && categories.includes(finding.kind) ? finding.kind : 'deployment';
-    return `${escape(kind)}: ${escape(path)}`;
-  }).join('\n');
+    if (typeof finding.path === 'string' && manifest.includes(finding.path)) return { kind, path: finding.path, changePath: true };
+    const path = typeof finding.path === 'string' && ['<commit-messages>', '<pull-request>'].includes(finding.path) ? finding.path : '<unverified-path>';
+    return { kind, path, changePath: false };
+  });
+}
+
+export function safeVerdictReport(raw: string, manifest: readonly string[]): string {
+  const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return reportedFindings(raw, manifest).map(({ kind, path }) => `${escape(kind)}: ${escape(path)}`).join('\n');
+}
+
+const unicodeEscape = (text: string) => Array.from({ length: text.length }, (_, index) => `\\u${text.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
+
+function logPath(path: string): string {
+  return JSON.stringify(path).replace(/[#\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, unicodeEscape);
+}
+
+function safeVerdictLog(raw: string, manifest: readonly string[]): string[] {
+  return reportedFindings(raw, manifest).map(({ kind, path, changePath }) => `OSS hygiene AI blocked finding: ${kind}: ${changePath ? logPath(path) : path}`);
 }
 
 export function executionVerdict(log: string): string {
@@ -243,7 +260,7 @@ function classify(): void {
     const manifest: unknown = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-manifest.json'), 'utf8'));
     if (!Array.isArray(manifest) || !manifest.every((path: unknown): path is string => typeof path === 'string')) throw new Error('Invalid manifest');
     const report = safeVerdictReport(raw, manifest);
-    for (const line of report.split('\n')) console.log(`OSS hygiene AI blocked finding: ${line}`);
+    for (const line of safeVerdictLog(raw, manifest)) console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OSS hygiene AI blocked operator-specific content.\n<pre>${report}</pre>\n`);
   }
 }

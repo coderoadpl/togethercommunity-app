@@ -49,14 +49,17 @@ const runShell = (script: string, env: Record<string, string>) => {
   }
 };
 
-const classifyRuntime = (raw: string, manifest: unknown, outcome: string, withSummary: boolean) => {
+const classifyRuntime = (raw: string, manifest: unknown, outcome: string, withSummary: boolean) =>
+  classifyWithManifestFile(raw, JSON.stringify(manifest), outcome, withSummary);
+
+const classifyWithManifestFile = (raw: string, manifestFile: string | undefined, outcome: string, withSummary: boolean) => {
   const directory = mkdtempSync(join(tmpdir(), 'hygiene-output-'));
   try {
     const execution = join(directory, 'execution.json');
     const summary = join(directory, 'summary');
     const output = join(directory, 'output');
     writeFileSync(summary, '');
-    writeFileSync(join(directory, 'oss-hygiene-manifest.json'), JSON.stringify(manifest));
+    if (manifestFile !== undefined) writeFileSync(join(directory, 'oss-hygiene-manifest.json'), manifestFile);
     writeFileSync(execution, raw === '' ? '' : JSON.stringify([{ type: 'result', subtype: 'success', structured_output: JSON.parse(raw) }]));
     const result = spawnSync(process.execPath, ['--import', tsxLoader, join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
       encoding: 'utf8', env: { ...process.env, EXECUTION_FILE: execution, TRY_OUTCOME: outcome, RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: withSummary ? summary : '' },
@@ -319,14 +322,88 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
       { path: 'example.txt', line: 12, kind: 'credential', reason: marker },
       { path: 'outside.txt', line: 23, kind: 'unknown-category', reason: marker },
     ] });
-    const report = safeVerdictReport(raw, ['example.txt']);
     const { result, summary, output } = classifyRuntime(raw, ['example.txt'], 'success', withSummary);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: example.txt\nOSS hygiene AI blocked finding: deployment: &lt;unverified-path&gt;\n');
+    expect(result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: "example.txt"\nOSS hygiene AI blocked finding: deployment: <unverified-path>\n');
     expect(result.stderr).toBe('');
-    expect(summary).toBe(withSummary ? `OSS hygiene AI blocked operator-specific content.\n<pre>${report}</pre>\n` : '');
-    expect(output).toContain('outcome<<');
-    expect(output).toContain('block');
+    expect(summary).toBe(withSummary ? 'OSS hygiene AI blocked operator-specific content.\n<pre>credential: example.txt\ndeployment: &lt;unverified-path&gt;</pre>\n' : '');
+    expect(output).toMatch(/^outcome<<(HYGIENE_[0-9a-f]{32})\nblock\n\1\n$/);
+  });
+
+  it('keeps the step summary text for ordinary names, metadata sources and markup characters', () => {
+    const manifest = ['docs/guide.md', 'src/a&b <c>.ts'];
+    const raw = JSON.stringify({ verdict: 'block', findings: [
+      { path: 'docs/guide.md', line: 1, kind: 'credential', reason: 'x' },
+      { path: 'src/a&b <c>.ts', line: 2, kind: 'deployment', reason: 'x' },
+      { path: '<commit-messages>', line: 3, kind: 'personal-data', reason: 'x' },
+      { path: '<pull-request>', line: 4, kind: 'deployment', reason: 'x' },
+    ] });
+    const { result, summary } = classifyRuntime(raw, manifest, 'success', true);
+    expect(result.status, result.stderr).toBe(0);
+    expect(summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>credential: docs/guide.md\ndeployment: src/a&amp;b &lt;c&gt;.ts\npersonal-data: &lt;commit-messages&gt;\ndeployment: &lt;pull-request&gt;</pre>\n');
+    expect(result.stdout).toBe([
+      'OSS hygiene AI outcome: block',
+      'OSS hygiene AI blocked finding: credential: "docs/guide.md"',
+      'OSS hygiene AI blocked finding: deployment: "src/a&b <c>.ts"',
+      'OSS hygiene AI blocked finding: personal-data: <commit-messages>',
+      'OSS hygiene AI blocked finding: deployment: <pull-request>',
+    ].join('\n') + '\n');
+  });
+
+  const encodedPaths: [string, string, string][] = [
+    ['a carriage return before an error command', '\r::error title=Forged::x', String.raw`"\r::error title=Forged::x"`],
+    ['a carriage return before a mask command', '\r::add-mask::x', String.raw`"\r::add-mask::x"`],
+    ['an ANSI escape sequence', 'ansi\x1b[2Kclear', String.raw`"ansi\u001b[2Kclear"`],
+    ['a legacy command marker inside the name', 'docs/name##[error]x.txt', String.raw`"docs/name\u0023\u0023[error]x.txt"`],
+    ['a line feed', 'first\nsecond', String.raw`"first\nsecond"`],
+    ['DEL', 'del\x7fname', String.raw`"del\u007fname"`],
+    ['a C1 control sequence introducer', 'csi\x9b2Jname', String.raw`"csi\u009b2Jname"`],
+    ['Unicode line and paragraph separators', 'line\u2028para\u2029end', String.raw`"line\u2028para\u2029end"`],
+    ['a bidirectional override', 'bidi\u202etxt.exe', String.raw`"bidi\u202etxt.exe"`],
+    ['an astral format character', 'tag\u{e0041}name', String.raw`"tag\udb40\udc41name"`],
+    ['an unpaired surrogate', 'lone\ud800name', String.raw`"lone\ud800name"`],
+    ['a literal escape sequence', 'literal\\u0023name', String.raw`"literal\\u0023name"`],
+    ['a double quote', 'quote"name', String.raw`"quote\"name"`],
+  ];
+
+  it.each(encodedPaths)('logs a change path with %s as one inert, reversible line', (_, path, log) => {
+    const raw = JSON.stringify({ verdict: 'block', findings: [{ path, line: 1, kind: 'credential', reason: 'x' }] });
+    const { result, summary } = classifyRuntime(raw, [path], 'success', true);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toBe(`OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: ${log}\n`);
+    expect(result.stdout.replaceAll('\n', '')).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ufffd]/u);
+    expect(result.stdout).not.toContain('##[');
+    expect(JSON.parse(log)).toBe(path);
+    expect(summary).toBe(Buffer.from(`OSS hygiene AI blocked operator-specific content.\n<pre>${safeVerdictReport(raw, [path])}</pre>\n`).toString('utf8'));
+  });
+
+  it('logs every encoded change path on its own distinct line', () => {
+    const manifest = encodedPaths.map(([, path]) => path);
+    const raw = JSON.stringify({ verdict: 'block', findings: manifest.map((path, index) => ({ path, line: index + 1, kind: 'credential', reason: 'x' })) });
+    const { result } = classifyRuntime(raw, manifest, 'success', false);
+    expect(result.status, result.stderr).toBe(0);
+    const lines = result.stdout.split('\n');
+    expect(lines).toEqual(['OSS hygiene AI outcome: block', ...encodedPaths.map(([, , log]) => `OSS hygiene AI blocked finding: credential: ${log}`), '']);
+    expect(new Set(lines).size).toBe(lines.length);
+  });
+
+  it.each([
+    ['a missing manifest', undefined],
+    ['malformed JSON', '["example.txt"'],
+    ['a numeric element', '[1]'],
+    ['a mixed array', '["example.txt",1,null]'],
+    ['a non-array value', '{"0":"example.txt"}'],
+    ['a null value', 'null'],
+  ])('fails closed on %s without printing findings', (_, manifestFile) => {
+    for (const withSummary of [true, false]) {
+      const { result, summary, output } = classifyWithManifestFile(block, manifestFile, 'success', withSummary);
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe('OSS hygiene AI outcome: block\n');
+      expect(result.stderr).toBe('OSS hygiene review preparation or classification failed.\n');
+      expect(output).toMatch(/^outcome<<(HYGIENE_[0-9a-f]{32})\nblock\n\1\n$/);
+      expect(summary).toBe('');
+    }
   });
 
   it('does not print a report for pass or infrastructure outcomes', () => {
@@ -337,10 +414,5 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
       expect(result.stderr).toBe('');
       expect(summary).toBe('');
     }
-  });
-
-  it('fails closed on an invalid manifest even without a step summary', () => {
-    const { result } = classifyRuntime(block, null, 'success', false);
-    expect(result.status).not.toBe(0);
   });
 });

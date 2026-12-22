@@ -41,7 +41,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `OPTIONS /api/public/checkout/session` | public | read | Checkout session start preflight |
 | `OPTIONS /api/public/auth-config` | public | read | Login capability discovery |
 | `OPTIONS /api/public/auth-resolve` | public | read | Constant sign-in method list; no identifier is read |
-| `GET /api/public/assets/:kind/:file` | public | read | Tenant image assets (covers, branding) redirected from private BYO storage |
+| `GET /api/public/assets/:kind/:file` | public | read | Tenant image assets (covers, branding) redirected from private BYO storage with cross-origin embedding allowed |
 | `GET /api/public/orders/qr/:token` | public | read | Opaque order token QR image without order or buyer details; verification requires staff authorization |
 | `GET /api/public/offer` | public | read | Public offer discovery |
 | `GET /api/public/navigation` | public | read | Anonymous tenant-home navigation |

@@ -3,6 +3,7 @@ export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './ch
 export * from './authorize.js';
 export * from './ports.js';
 export * from './surface-assignment-ports.js';
+export * from './surface-origin.js';
 export { routeWorkspaceStripeWebhook } from './usecases/stripe-webhook-delivery.js';
 export * from './currency-rate-port.js';
 export * from './meta-capi-ports.js';

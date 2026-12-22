@@ -241,7 +241,7 @@ network failures.
 constraints for every SQL migration. The existing migration lint validates them;
 they do not change the runner or authorize execution.
 
-The Vitest projects discover <!--count:test-files-->1080<!--/count-->
+The Vitest projects discover <!--count:test-files-->1081<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,

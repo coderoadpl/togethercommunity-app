@@ -42,6 +42,7 @@ const harness = vi.hoisted(() => {
     dispatchEmails: vi.fn(),
     dispatchAutoInvoices: vi.fn(),
     dispatchOrderRefundJobs: vi.fn(async () => ({ ok: true, value: { processedCount: 0, outcomes: {} } })),
+    dispatchFreeCheckoutFulfilments: vi.fn(async () => ({ ok: true, value: { processedCount: 0, outcomes: {} } })),
     releaseExpiredStockReservations: vi.fn(),
     sweepQuarantinedImages: vi.fn(async () => ({ ok: true, value: { tenants: 0, removed: 0, failed: 0 } })),
     sweepKeyDownloadFiles: vi.fn(async () => ({ ok: true, value: { tenants: 0, removed: 0, failed: 0 } })),
@@ -192,6 +193,7 @@ describe('entry.node composition', () => {
     expect(harness.deps.releaseExpiredStockReservations).not.toHaveBeenCalled();
     expect(harness.deps.dispatchEmails).not.toHaveBeenCalled();
     expect(harness.deps.dispatchOrderRefundJobs).not.toHaveBeenCalled();
+    expect(harness.deps.dispatchFreeCheckoutFulfilments).not.toHaveBeenCalled();
     expect(harness.dispatchKsef).not.toHaveBeenCalled();
     expect(harness.deps.dispatchAutoInvoices).not.toHaveBeenCalled();
   });
@@ -242,6 +244,7 @@ describe('entry.node composition', () => {
     harness.deps.sweepQuarantinedImages.mockRejectedValueOnce(new Error('images unavailable'));
     harness.deps.sweepKeyDownloadFiles.mockRejectedValueOnce(new Error('files unavailable'));
     harness.deps.dispatchOrderRefundJobs.mockRejectedValueOnce(new Error('refund jobs unavailable'));
+    harness.deps.dispatchFreeCheckoutFulfilments.mockRejectedValueOnce(new Error('free checkout fulfilments unavailable'));
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
 
@@ -278,6 +281,8 @@ describe('entry.node composition', () => {
     expect(harness.deps.dispatchEmails).toHaveBeenCalledWith('cron');
     expect(harness.deps.dispatchOrderRefundJobs).toHaveBeenCalledOnce();
     expect(stderr).toHaveBeenCalledWith('[order-refund] ticker dispatch failed: refund jobs unavailable\n');
+    expect(harness.deps.dispatchFreeCheckoutFulfilments).toHaveBeenCalledWith();
+    expect(stderr).toHaveBeenCalledWith('[free-checkout] ticker dispatch failed: free checkout fulfilments unavailable\n');
     expect(send).toHaveBeenCalledOnce();
     expect(events).toMatchObject([{ transactionId: 'purchase', status: 'sent', fbtraceId: 'trace' }]);
     expect(pending).toBe(false);

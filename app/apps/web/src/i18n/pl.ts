@@ -3396,6 +3396,7 @@ export const pl: Messages = {
     heading: 'Kursy',
     loading: 'Ładowanie kursów…',
     empty: 'Nie masz jeszcze żadnych kursów.',
+    emptyArchived: 'Nie masz zarchiwizowanych kursów.',
     searchPlaceholder: 'Szukaj kursu…',
     noMatches: 'Żaden kurs nie pasuje do wyszukiwania.',
     manage: 'Zarządzaj',

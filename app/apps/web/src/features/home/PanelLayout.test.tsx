@@ -5,6 +5,8 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
+import { useTheme } from '@mui/material/styles';
+import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
@@ -12,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
+import { deterministicHue } from '../../lib/hue.js';
 import { refreshForNotificationKind } from '../../notifications-data.js';
 import { DashboardPanel } from './DashboardPanel.js';
 import {
@@ -25,7 +28,9 @@ import {
 } from './panel-routes.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
+import { applyBranding, withAccentTokens } from '../../theme-branding.js';
 import { ThemeModeProvider } from '../../theme-mode.js';
+import { createThemeForMode } from '../../theme.js';
 import { PanelLayout } from './PanelLayout.js';
 import { activeSubsection, studioSection, studioSubsections } from './studio-navigation.js';
 
@@ -39,6 +44,12 @@ const meWithTenant = {
 
 const MarketingTestRoute = () => <div data-testid="marketing-route" />;
 const ProposalsTestRoute = () => <div data-testid="proposals-route" />;
+const ThemeProbeRoute = () => {
+  const theme = useTheme();
+  const offer = useQuery(actions.publicOffer);
+  if (offer.data === undefined) return null;
+  return <div data-testid="theme-probe" data-mode={theme.palette.mode} data-primary={theme.palette.primary.main} />;
+};
 
 const stubViewport = (isDesktop: boolean) => {
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -135,6 +146,7 @@ const renderPanelAt = async (
     component: MarketingTestRoute,
   });
   const proposalsRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'proposals', component: ProposalsTestRoute });
+  const themeProbeRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'theme-probe', component: ThemeProbeRoute });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       ...(renderPanelOnLogin ? [loginRoute] : []),
@@ -149,6 +161,7 @@ const renderPanelAt = async (
         settingsRoute,
         marketingRoute,
         proposalsRoute,
+        themeProbeRoute,
       ]),
     ]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
@@ -560,6 +573,30 @@ const serveProposalSummary = (pending: number) => {
   }));
   return reads;
 };
+
+describe('Studio theme', () => {
+  it('keeps the neutral Studio accent when the community has a brand colour', async () => {
+    stubViewport(true);
+    commonHandlers();
+    const branding = { logoUrl: null, logoDarkUrl: null, accentColor: '#0E7490', accentLight: null, faviconUrl: null };
+    server.use(
+      http.get('/api/public/offer', () =>
+        HttpResponse.json({
+          ok: true,
+          data: { tenant: { slug: 'acme', name: 'Acme', branding, socialLinks: [] }, contentVersion: 1, products: [] },
+        })),
+    );
+
+    await renderPanelAt('/panel/theme-probe');
+
+    const probe = await screen.findByTestId('theme-probe');
+    const scheme = probe.dataset.mode === 'dark' ? 'dark' : 'light';
+    const studio = createThemeForMode('shadcn', deterministicHue('acme'), scheme, 'studio');
+    const branded = applyBranding(studio, branding);
+    expect(branded.palette.primary.main).not.toBe(withAccentTokens(studio).palette.primary.main);
+    expect(probe.dataset.primary).toBe(withAccentTokens(studio).palette.primary.main);
+  });
+});
 
 describe('Owner proposal entry points', () => {
   it('shows pending proposals on Overview without adding a sidebar entry', async () => {

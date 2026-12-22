@@ -3348,6 +3348,7 @@ export const en: Messages = {
     heading: 'Courses',
     loading: 'Loading courses…',
     empty: 'No courses yet.',
+    emptyArchived: 'No archived courses.',
     searchPlaceholder: 'Search courses…',
     noMatches: 'No courses match your search.',
     manage: 'Manage',

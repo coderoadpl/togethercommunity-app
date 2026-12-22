@@ -33,7 +33,8 @@ import type { Campaign, CampaignEngagementStats } from '#core/domain/index.js';
 import type { z } from 'zod';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { ChevronDownIcon } from '../../../components/ui/account-icons.js';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../../../components/ui/MarkdownEditor.js';
@@ -568,7 +569,7 @@ export const CampaignsPanel = () => {
   const showTrackingDisabledAlert = trackingDisabled && campaigns.isSuccess && campaigns.data.campaigns.some((campaign) => !('statisticsUnavailable' in campaign) && shouldMaskEngagement(campaign.engagement, true));
 
   return (
-    <PanelPage width="studio" title={t.marketing.campaignsTitle} description={t.marketing.campaignsDescription} action={<Button component={Link} to="/panel/marketing/campaigns/new" variant="contained">+ {t.common.add}</Button>}>
+    <PanelPage width="studio" title={t.marketing.campaignsTitle} description={t.marketing.campaignsDescription}>
       {consents.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(consents.error, t), retry: { label: t.common.retry, onRetry: () => void consents.refetch() } }} /> : null}
       {reputation.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(reputation.error, t), retry: { label: t.common.retry, onRetry: () => void reputation.refetch() } }} /> : null}
       {reputation.data?.overallStatus === 'warn' ? (
@@ -578,34 +579,30 @@ export const CampaignsPanel = () => {
         <Alert severity="error">{t.marketing.campaignReputationCriticalBanner}</Alert>
       ) : null}
       {showTrackingDisabledAlert ? <Alert severity="info" action={<Button component={Link} to="/panel/integrations" hash="email" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}>{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
-      <ListSection
+      <PanelListSection
+        toolbar={{ actions: <Button component={Link} to="/panel/marketing/campaigns/new" variant="contained">+ {t.common.add}</Button> }}
+        status={campaigns.isPending ? { kind: 'loading', label: t.marketing.campaignsLoading } : campaigns.isError ? { kind: 'error', message: localizePanelError(campaigns.error, t), retry: { label: t.common.retry, onRetry: () => void campaigns.refetch() } } : undefined}
         isEmpty={campaigns.isSuccess && campaigns.data.campaigns.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.marketing.campaignsEmpty, action: <Button component={Link} to="/panel/marketing/campaigns/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.campaignsEmpty, action: <Button component={Link} to="/panel/marketing/campaigns/new">+ {t.common.add}</Button> }} />}
       >
-        {campaigns.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.campaignsLoading }} /> : campaigns.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(campaigns.error, t), retry: { label: t.common.retry, onRetry: () => void campaigns.refetch() } }} />
-        ) : (
-          <Stack useFlexGap spacing="1rem">
-            {campaigns.data.campaigns.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).map((campaign) => (
-              <MarketingSummaryRow
-                key={campaign.id}
-                title={campaign.name}
-                chips={<><CampaignStatusChip status={campaign.status} label={t.marketing.status[campaign.status]} /><Chip size="small" variant="outlined" label={consents.data?.definitions.find((definition) => definition.id === campaign.consentDefinitionId)?.key ?? campaign.consentDefinitionId} /></>}
-                summary={'statisticsUnavailable' in campaign ? <TelemetryUnavailable /> : (
-                  <Box component="span" sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: { xs: '0.25rem', sm: '1rem' }, flexWrap: 'wrap' }}>
-                    <span>{t.marketing.listSent({ sent: campaign.results.sent, candidates: campaignCandidateCount(campaign) })}</span>
-                    <span>{t.marketing.compactResults(campaign.results)}</span>
-                    {compactEngagement(campaign.engagement, shouldMaskEngagement(campaign.engagement, trackingDisabled), t)}
-                  </Box>
-                )}
-                date={campaignListDate(campaign, language, t)}
-                actions={<Button onClick={() => void navigate({ to: '/panel/marketing/campaigns/$campaignId', params: { campaignId: campaign.id } })}>{t.common.open}</Button>}
-                testId="marketing-campaign-row"
-              />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+        {campaigns.data?.campaigns.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).map((campaign) => (
+          <MarketingSummaryRow
+            key={campaign.id}
+            title={campaign.name}
+            chips={<><CampaignStatusChip status={campaign.status} label={t.marketing.status[campaign.status]} /><Chip size="small" variant="outlined" label={consents.data?.definitions.find((definition) => definition.id === campaign.consentDefinitionId)?.key ?? campaign.consentDefinitionId} /></>}
+            summary={'statisticsUnavailable' in campaign ? <TelemetryUnavailable /> : (
+              <Box component="span" sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: { xs: '0.25rem', sm: '1rem' }, flexWrap: 'wrap' }}>
+                <span>{t.marketing.listSent({ sent: campaign.results.sent, candidates: campaignCandidateCount(campaign) })}</span>
+                <span>{t.marketing.compactResults(campaign.results)}</span>
+                {compactEngagement(campaign.engagement, shouldMaskEngagement(campaign.engagement, trackingDisabled), t)}
+              </Box>
+            )}
+            date={campaignListDate(campaign, language, t)}
+            actions={<Button onClick={() => void navigate({ to: '/panel/marketing/campaigns/$campaignId', params: { campaignId: campaign.id } })}>{t.common.open}</Button>}
+            testId="marketing-campaign-row"
+          />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

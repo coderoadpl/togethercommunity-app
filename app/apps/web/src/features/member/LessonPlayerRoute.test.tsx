@@ -10,7 +10,8 @@ import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
-import { LessonPlayerRoute, validateLessonSearch } from './LessonPlayerRoute.js';
+import { validateLessonSearch } from './lesson-search.js';
+import { LessonPlayerRoute } from './LessonPlayerRoute.js';
 
 const lesson = (contents: PlayableLessonBlock[]): PlayableCourseLesson => ({
   id: 'l1',

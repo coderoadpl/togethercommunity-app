@@ -6,7 +6,8 @@ import { Link, Navigate, useNavigate, useParams } from '@tanstack/react-router';
 import type { TenantDocument, TenantDocumentVersion } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../../../components/ui/MarkdownEditor.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
@@ -180,25 +181,24 @@ export const DocumentsPanel = () => {
   const documents = useQuery(actions.marketingDocuments);
   const navigate = useNavigate();
   return (
-    <PanelPage width="studio" title={t.marketing.documentsTitle} description={t.marketing.documentsDescription} action={<Button component={Link} to="/panel/marketing/documents/new" variant="contained">+ {t.common.add}</Button>}>
+    <PanelPage width="studio" title={t.marketing.documentsTitle} description={t.marketing.documentsDescription}>
       <LegalScopeNotice />
-      <ListSection isEmpty={documents.isSuccess && documents.data.documents.length === 0} empty={<StatusView state={{ kind: 'empty', title: t.marketing.documentsEmpty, action: <Button component={Link} to="/panel/marketing/documents/new">+ {t.common.add}</Button> }} />}>
-        {documents.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.documentsLoading }} /> : documents.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(documents.error, t), retry: { label: t.common.retry, onRetry: () => void documents.refetch() } }} /> : (
-          <Stack spacing="1rem">
-            {documents.data.documents.map((document) => (
-              <MarketingSummaryRow
-                key={document.id}
-                title={document.title}
-                chips={<Chip size="small" label={document.status === 'published' ? t.marketing.published : t.marketing.draft} />}
-                summary={`/legal/${document.slug}`}
-                date={formatDateTime(document.updatedAt, language)}
-                actions={<Button onClick={() => void navigate({ to: '/panel/marketing/documents/$documentId', params: { documentId: document.id } })}>{t.marketing.documentDetails}</Button>}
-                testId="marketing-document-row"
-              />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+      <PanelListSection
+        toolbar={{ actions: <Button component={Link} to="/panel/marketing/documents/new" variant="contained">+ {t.common.add}</Button> }}
+        status={documents.isPending ? { kind: 'loading', label: t.marketing.documentsLoading } : documents.isError ? { kind: 'error', message: localizePanelError(documents.error, t), retry: { label: t.common.retry, onRetry: () => void documents.refetch() } } : undefined}
+        isEmpty={documents.isSuccess && documents.data.documents.length === 0} empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.documentsEmpty, action: <Button component={Link} to="/panel/marketing/documents/new">+ {t.common.add}</Button> }} />}>
+        {documents.data?.documents.map((document) => (
+          <MarketingSummaryRow
+            key={document.id}
+            title={document.title}
+            chips={<Chip size="small" label={document.status === 'published' ? t.marketing.published : t.marketing.draft} />}
+            summary={`/legal/${document.slug}`}
+            date={formatDateTime(document.updatedAt, language)}
+            actions={<Button onClick={() => void navigate({ to: '/panel/marketing/documents/$documentId', params: { documentId: document.id } })}>{t.marketing.documentDetails}</Button>}
+            testId="marketing-document-row"
+          />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

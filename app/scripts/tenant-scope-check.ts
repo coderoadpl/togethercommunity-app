@@ -208,10 +208,12 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   MarketingAppDeps: 'Server composition dispatch callbacks.',
   MarketingSignupDeps: 'Use-case email dispatch callback with no direct persistence access.',
   MarketingTickFailures: 'In-memory failure collector for one scheduled marketing pass; each tenant entry carries its tenant id.',
+  NativeValidationLocalizer: 'Browser form validation message boundary with no persistence access.',
   NotificationChannelPort: 'Notification delivery boundary with no persistence access.',
   NotificationStreamSource: 'Browser event-stream boundary.',
   NotificationsStreamHandle: 'Browser event-stream lifecycle handle.',
   NotificationsStreamOptions: 'Browser event-stream callback configuration.',
+  StaleChunkReloadTarget: 'Browser window event and reload surface with no tenant data access.',
   OrderRefundDispatchTrigger: 'Use-case refund dispatch callback with no persistence access.',
   PaymentEventRejectionDeps: 'Use-case email dispatch callback and operator logger.',
   PaymentProvider: 'External payment-provider boundary.',
@@ -256,6 +258,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   TestDatabase: 'Test-only ephemeral database handle with no tenant data.',
   TokenGenerator: 'Token source with no persistence access.',
   TransactionalEmailSender: 'Transactional email delivery boundary.',
+  VatRegister: 'External public VAT register lookup, the same for every tenant, with no application persistence access.',
   VideoLibraryPort: 'External video-library boundary.',
 };
 

@@ -400,6 +400,26 @@ export interface Messages {
     unsavedChangesConfirm: string;
     saving: string;
     saved: string;
+    rowActions: (params: { name: string }) => string;
+  };
+  nativeValidation: {
+    requiredCheckbox: string;
+    requiredOption: string;
+    requiredFile: string;
+    email: string;
+    url: string;
+    number: string;
+    invalidValue: string;
+    pattern: string;
+    patternWithHint: (params: { hint: string }) => string;
+    tooShort: (params: { min: number; length: number }) => string;
+    tooLong: (params: { max: number; length: number }) => string;
+    rangeUnderflow: (params: { min: string }) => string;
+    rangeOverflow: (params: { max: string }) => string;
+    dateUnderflow: (params: { min: string }) => string;
+    dateOverflow: (params: { max: string }) => string;
+    stepMismatch: (params: { lower: string; upper: string }) => string;
+    stepMismatchNearest: (params: { value: string }) => string;
   };
   copyField: {
     copy: string;
@@ -497,6 +517,7 @@ export interface Messages {
     sourceOnlyHint: string;
     characterCount: (params: { used: number; limit: number }) => string;
     overLimit: string;
+    loadFailed: string;
   };
   pagination: {
     rowsPerPage: string;
@@ -1211,6 +1232,7 @@ export interface Messages {
       personalization: string;
       variantGroup: string;
       variantLabel: string;
+      variantPosition: string;
       vatRate: string;
       vatExemptionBasis: string;
       accessItems: string;
@@ -1300,6 +1322,17 @@ export interface Messages {
     scanUnstable: (params: { count: number }) => string;
     queueFailed: string;
     scanFailed: string;
+    subtitle: (params: { name: string; date: string }) => string;
+    revenueCaption: string;
+    newMembers30Days: string;
+    membersTotal: (params: { count: number }) => string;
+    publishedProductsNoun: (params: { count: number }) => string;
+    coursesNoun: (params: { count: number }) => string;
+    spacesNoun: (params: { count: number }) => string;
+    toPackHint: string;
+    invoiceRequestsHint: string;
+    contentReportsHint: string;
+    decisionsHint: string;
   };
   onboarding: {
     title: string;
@@ -1316,22 +1349,14 @@ export interface Messages {
       firstMember: string;
       paymentsConfigured: string;
     };
-  };
-  studioSetup: {
-    panelTitle: string;
-    expand: (params: { title: string }) => string;
-    collapse: (params: { title: string }) => string;
-    close: (params: { title: string }) => string;
+    count: (params: { done: number; total: number }) => string;
   };
   tenantSetup: {
-    title: string;
-    progress: (params: { configured: number; total: number }) => string;
     allConfigured: string;
     requiredHeading: string;
     optionalHeading: string;
     itemConfigured: string;
     itemMissing: string;
-    showItems: string;
     hideItems: string;
     items: {
       stripe: { label: string; impact: string };
@@ -1344,6 +1369,9 @@ export interface Messages {
       branding: { label: string; impact: string };
       invoicing: { label: string; impact: string };
     };
+    bannerTitle: (params: { configured: number; total: number }) => string;
+    nextStep: (params: { label: string }) => string;
+    showAll: string;
   };
   emailLanguageSettings: {
     heading: string;
@@ -1588,6 +1616,14 @@ export interface Messages {
     showMore: string;
     showLess: string;
   };
+  billingLookup: {
+    action: string;
+    loading: string;
+    found: string;
+    notFound: string;
+    rateLimited: string;
+    unavailable: string;
+  };
   billingCorrection: {
     action: string;
     edit: string;
@@ -1663,6 +1699,8 @@ export interface Messages {
     groupHint: string;
     label: string;
     labelHint: string;
+    position: string;
+    positionHint: string;
     offerLabel: string;
     soldOut: string;
   };
@@ -2049,6 +2087,7 @@ export interface Messages {
     invoiceRequestedLabelled: (params: { value: string }) => string;
     invoiceRequestedCaption: (params: { value: string }) => string;
     invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
+    viewsAria: string;
   };
   coupons: {
     title: string;
@@ -2765,6 +2804,20 @@ export interface Messages {
     checkoutConsentsSaving: string;
     checkoutConsentsSave: string;
     accessIssuesHeading: string;
+    pageDescription: string;
+    colProduct: string;
+    colType: string;
+    colGives: string;
+    colPrice: string;
+    colSales: string;
+    colStatus: string;
+    colActions: string;
+    salesChannelPublic: string;
+    givesNothing: string;
+    givesNothingYet: string;
+    typeFilterAll: string;
+    selectPage: string;
+    readyFileCount: (params: { count: number }) => string;
   };
   access: {
     loading: string;
@@ -2926,10 +2979,14 @@ export interface Messages {
     versionRestoreConfirm: string;
     versionRestoreDone: (params: { ordinal: number }) => string;
     versionClose: string;
-    structureFilterAria: string;
+    visibilityFilterAria: string;
     filterAll: string;
-    filterWithModules: string;
-    filterWithoutModules: string;
+    filterPublic: string;
+    filterNotPublic: string;
+    statusPublic: string;
+    statusNotPublic: string;
+    pageDescription: string;
+    newCourseHint: string;
     saveModule: string;
   };
   lessons: {
@@ -2989,7 +3046,6 @@ export interface Messages {
     moveDown: (params: { index: number }) => string;
     removeBlock: (params: { index: number }) => string;
     delete: string;
-    deleteAria: (params: { name: string }) => string;
     deleteConfirmTitle: string;
     deleteConfirmIntro: (params: { name: string }) => string;
     deleteReferencesNone: string;
@@ -3061,6 +3117,12 @@ export interface Messages {
     filterAll: string;
     filterActive: string;
     filterExpired: string;
+    filterBanned: string;
+    headerSummary: (params: { total: number; active: number }) => string;
+    moreActions: string;
+    headerJoined: (params: { date: string }) => string;
+    headerLastActivity: (params: { time: string }) => string;
+    progressDetails: string;
     colEmail: string;
     colName: string;
     colProducts: string;
@@ -3482,6 +3544,9 @@ export interface Messages {
     backToDiscussion: string;
     backToAll: string;
     loadMore: string;
+    loadingMore: string;
+    loadMoreFailed: string;
+    loadedMorePosts: (params: { count: number }) => string;
     searchLabel: string;
     searchHint: string;
     searching: string;
@@ -3600,6 +3665,20 @@ export interface Messages {
     moderationHeading: string;
     moderationHint: string;
     noMatches: string;
+    headerSummary: (params: { spaces: number; posts: number }) => string;
+    openOnPlatform: string;
+    columnSpace: string;
+    columnFollowers: string;
+    columnPosts: string;
+    columnActions: string;
+    accessBuyers: (params: { products: string }) => string;
+    moderationTitle: string;
+    moderationAll: string;
+    moderationEmpty: string;
+    reportsOnPost: (params: { count: number }) => string;
+    accessInfoTitle: string;
+    accessInfoBody: string;
+    accessInfoLink: string;
   };
   account: {
     passwordDescription: string;
@@ -3906,6 +3985,7 @@ export interface Messages {
     remove: string;
     removeConfirmTitle: string;
     removeConfirm: (params: { domain: string }) => string;
+    removeConfirmCurrentAddress: string;
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;
@@ -4084,6 +4164,14 @@ export interface Messages {
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;
+    contactTitle: string;
+    paymentTitle: string;
+    optionalEmail: string;
+    hostedEmailHint: string;
+    productsVat: string;
+    suggestions: string;
+    addItem: string;
+    addItemFor: (params: { title: string }) => string;
     cartTitle: string;
     cartInvalidTitle: string;
     cartInvalidBody: string;
@@ -4106,7 +4194,8 @@ export interface Messages {
     stepDetailsAndPayment: string;
     itemCount: (params: { count: number }) => string;
     summaryDetails: string;
-    summaryDetailsShort: string;
+    summaryShow: string;
+    summaryHide: string;
     breakdownProducts: string;
     breakdownDiscount: string;
     breakdownDelivery: string;
@@ -4116,6 +4205,7 @@ export interface Messages {
     emailHint: string;
     couponEmailHint: string;
     payBlockedDelivery: string;
+    payBlockedFurgonetkaPoint: string;
     payBlockedLockerPhone: string;
     payBlockedLocker: string;
     payBlockedLockerRejected: string;
@@ -4127,6 +4217,7 @@ export interface Messages {
     cartLineSoldOut: string;
     cartPayBlockedLines: string;
     cartDeliveryNotChosen: string;
+    deliveryDetailsPending: string;
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {
@@ -4352,6 +4443,23 @@ export interface Messages {
     emptyDirectoryTitle: string;
     emptyDirectoryBody: string;
     contactsSectionTitle: string;
+    marketingSummary: (params: { lists: number }) => string;
+    filtersToggle: (params: { count: number }) => string;
+    statusFilterAria: string;
+    statusSubscribed: string;
+    statusUnsubscribed: string;
+    statusSuppressed: string;
+    columnContact: string;
+    columnStatus: string;
+    columnAdded: string;
+    memberLink: string;
+    noName: string;
+    openContact: string;
+    pillSubscribed: string;
+    pillUnsubscribed: string;
+    pillBounced: string;
+    pillComplaint: string;
+    pillBlocked: string;
   };
   marketing: {
     transactionalHeading: string;

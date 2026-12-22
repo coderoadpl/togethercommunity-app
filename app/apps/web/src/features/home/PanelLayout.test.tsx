@@ -73,6 +73,7 @@ const commonHandlers = () => {
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/reports', () =>
       HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 3 } })),
     http.get('/api/dm-reports', () =>
@@ -219,7 +220,7 @@ describe('Creator panel routing', () => {
     const { router } = await renderPanelAt('/panel');
     await waitFor(() => expect(document.title).toBe(`${en.dashboard.heading} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/products' }));
-    await waitFor(() => expect(document.title).toBe(`${en.products.heading} · Studio · Acme`));
+    await waitFor(() => expect(document.title).toBe(`${en.navigationGroups.offer} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/marketing/campaigns' }));
     await waitFor(() => expect(document.title).toBe('Acme'));
   });
@@ -408,7 +409,7 @@ describe('Creator panel routing', () => {
     await waitFor(() => expect(screen.queryByRole('navigation', { name: en.sections.aria })).toBeNull());
   });
 
-  it('names the tenant in the mobile topbar and repeats the brand block in the drawer', async () => {
+  it('shows the Together mark in the mobile topbar and names the tenant in the drawer', async () => {
     stubViewport(false);
     commonHandlers();
 
@@ -417,7 +418,8 @@ describe('Creator panel routing', () => {
 
     const topbar = screen.getByTestId('open-navigation').closest('header');
     if (topbar === null) throw new Error('The menu button must render inside the app bar');
-    expect(topbar).toHaveTextContent('Acme');
+    expect(within(topbar).getByTestId('panel-mobile-mark')).toBeInTheDocument();
+    expect(topbar).not.toHaveTextContent('Acme');
     expect(screen.queryByTestId('panel-brand-lockup')).toBeNull();
 
     await userEvent.click(screen.getByTestId('open-navigation'));
@@ -462,8 +464,8 @@ describe('Creator panel routing', () => {
     expect(screen.getByTestId('section-sales')).toHaveAttribute('aria-current', 'page');
   });
 
-  it.each([true, false])('links to the student view from the app bar and avatar menu on desktop=%s', async (desktop) => {
-    stubViewport(desktop);
+  it('links to the student view from the desktop app bar', async () => {
+    stubViewport(true);
     commonHandlers();
     await renderPanelAt('/panel/products');
     const link = await screen.findByTestId('panel-member-view-link');
@@ -471,7 +473,21 @@ describe('Creator panel routing', () => {
     expect(link).toHaveTextContent(en.panel.memberView);
     expect(link.querySelector('svg')).toBeInTheDocument();
     expect(window.getComputedStyle(link).getPropertyValue('min-height')).toBe('44px');
-    await userEvent.click(screen.getByTestId('user-menu'));
+  });
+
+  it('gives the phone app bar a labelled search trigger instead of the student view link', async () => {
+    stubViewport(false);
+    commonHandlers();
+    await renderPanelAt('/panel/products');
+    expect(await screen.findByTestId('command-palette-trigger')).toHaveTextContent(en.commandPalette.trigger);
+    expect(screen.queryByTestId('panel-member-view-link')).toBeNull();
+  });
+
+  it.each([true, false])('links to the student view from the avatar menu on desktop=%s', async (desktop) => {
+    stubViewport(desktop);
+    commonHandlers();
+    await renderPanelAt('/panel/products');
+    await userEvent.click(await screen.findByTestId('user-menu'));
     const menuLink = screen.getByTestId('user-menu-member-view');
     expect(menuLink).toHaveAttribute('href', '/start');
     expect(menuLink).toHaveTextContent(en.panel.memberView);

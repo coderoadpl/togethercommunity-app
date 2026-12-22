@@ -101,7 +101,7 @@ const waitForFixtureCall = async (page: Page, expected: string): Promise<void> =
 
 const scrollSettingsSectionIntoView = async (page: Page, testId: string): Promise<void> => {
   const section = page.getByTestId(testId);
-  const appBar = page.locator('header').filter({ has: page.getByTestId('panel-member-view-link') });
+  const appBar = page.locator('header').filter({ has: page.getByTestId('command-palette-trigger') });
   await section.waitFor(visible);
   await appBar.waitFor(visible);
   await section.evaluate((element) => element.scrollIntoView({ block: 'start' }));
@@ -224,7 +224,18 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'checkout',
     auth: 'public',
     path: '/checkout/product-studio-course-101',
-    ready: (page) => page.getByText('Together 101 Course').first().waitFor(visible),
+    ready: async (page) => {
+      await page.getByTestId('checkout-pay-cta').waitFor(visible);
+      if ((page.viewportSize()?.width ?? 0) < 896) {
+        const toggle = page.getByTestId('checkout-summary-toggle');
+        await toggle.waitFor(visible);
+        await page.getByTestId('checkout-mobile-summary-total').waitFor(visible);
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
+      const summary = page.getByTestId('checkout-summary');
+      await summary.getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor(visible);
+      await summary.getByTestId('checkout-summary-total').waitFor(visible);
+    },
   },
   {
     name: 'marketing-preferences',
@@ -593,12 +604,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      await page.getByTestId('studio-checklist-panel').waitFor(visible);
+      await page.getByTestId('tenant-setup-checklist').waitFor(visible);
       await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
-      await page.getByTestId('dashboard-aside').waitFor(visible);
+      await page.getByTestId('dashboard-getting-started').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
         const tiles = page.getByTestId('dashboard-tiles');
         const firstRowCount = await tiles.evaluate((grid) => {

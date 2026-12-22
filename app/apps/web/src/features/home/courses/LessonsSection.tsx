@@ -37,7 +37,11 @@ import {
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListRow } from '../../../components/ui/ListRow.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { LessonTextEditor } from './LessonTextEditor.js';
 import { EditorSaveBar } from './EditorSaveBar.js';
@@ -863,90 +867,77 @@ export const LessonsSection = () => {
     .filter((lesson) => matchesQuery(query, lesson.name))
     .filter((lesson) => typeFilter === 'all' || lesson.contents.some((block) => block.type === typeFilter));
   const paged = usePagedList(visibleLessons, `${query}|${typeFilter}`);
+  const loadedLessons = lessons.data?.lessons ?? [];
+  const typeCount = (value: BlockType | 'all') =>
+    value === 'all' ? loadedLessons.length : loadedLessons.filter((lesson) => lesson.contents.some((block) => block.type === value)).length;
 
   return (
-    <PanelPage
-      width="studio"
-      title={t.sections.lessons}
-      action={<Button component={Link} to="/panel/lessons/new" variant="contained">+ {t.common.add}</Button>}
-    >
-      <ListSection
+    <PanelPage width="studio" title={t.sections.lessons}>
+      <PanelListSection
+        status={lessons.isPending ? { kind: 'loading', label: t.lessons.loading } : lessons.isError ? { kind: 'error', message: errorMessage(lessons.error, t), retry: { label: t.common.retry, onRetry: () => void lessons.refetch() } } : undefined}
         toolbar={{
           search: (
-          <SearchField
-            value={search}
-            onChange={setSearch}
-            label={t.lessons.searchPlaceholder}
-            placeholder={t.lessons.searchPlaceholder}
-            testId="lessons-search"
-          />
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              label={t.lessons.searchPlaceholder}
+              placeholder={t.lessons.searchPlaceholder}
+              testId="lessons-search"
+            />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.lessons.typeFilterAria}>
-              {TYPE_FILTERS.map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={typeFilter === value ? 'filled' : 'outlined'}
-                  color={typeFilter === value ? 'primary' : 'default'}
-                  label={value === 'all' ? t.lessons.typeFilterAll : blockTypeLabel(t, value)}
-                  aria-pressed={typeFilter === value}
-                  data-testid={`lessons-type-filter-${value}`}
-                  onClick={() => setTypeFilter(value)}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.lessons.typeFilterAria}
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={TYPE_FILTERS.map((value) => ({
+                value,
+                label: value === 'all' ? t.lessons.typeFilterAll : blockTypeLabel(t, value),
+                ...(lessons.isSuccess ? { count: typeCount(value) } : {}),
+                'data-testid': `lessons-type-filter-${value}`,
+              }))}
+            />
           ),
+          actions: <Button component={Link} to="/panel/lessons/new" variant="contained">+ {t.common.add}</Button>,
         }}
         pagination={lessons.isSuccess && visibleLessons.length > 0 ? <ListPagination paged={paged} testId="lessons-pagination" /> : undefined}
         isEmpty={lessons.isSuccess && lessons.data.lessons.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.lessons.empty, action: <Button component={Link} to="/panel/lessons/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.lessons.empty, action: <Button component={Link} to="/panel/lessons/new">+ {t.common.add}</Button> }} />}
         noMatches={lessons.isSuccess && lessons.data.lessons.length > 0 && visibleLessons.length === 0 ? <Typography variant="body1">{t.lessons.noMatches}</Typography> : undefined}
       >
-        {lessons.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.lessons.loading }} />
-        ) : lessons.isError ? (
-          <StatusView state={{ kind: 'error', message: errorMessage(lessons.error, t), retry: { label: t.common.retry, onRetry: () => void lessons.refetch() } }} />
-        ) : (
-          <List disablePadding dense>
-            {paged.pageItems.map((lesson) => (
-              <ListItem
-                key={lesson.id}
-                data-testid="lesson-row"
-                secondaryAction={
-                  <Stack direction="row" useFlexGap spacing="0.25rem">
-                    <Button
-                      variant="text"
-                      component={Link} to={`/panel/lessons/${encodeURIComponent(lesson.id)}`}
-                    >
-                      {t.lessons.edit}
-                    </Button>
-                    <Button
-                      variant="text"
-                      color="error"
-                      aria-label={t.lessons.deleteAria({ name: lesson.name })}
-                      onClick={() => setDeleting(lesson)}
-                    >
-                      {t.lessons.delete}
-                    </Button>
-                  </Stack>
-                }
-              >
-                <ListItemText
-                  primary={<PanelTextLink to="/panel/lessons/$lessonId" params={{ lessonId: lesson.id }}>{lesson.name}</PanelTextLink>}
-                  secondary={
-                    <>
-                      {lesson.contents.length} {t.lessons.blockNoun({ count: lesson.contents.length })} ·{' '}
-                      {formatDate(lesson.createdAt, language)} · {modules.isSuccess ? t.studioEditor.usageCount({ courses: lessonUsage(lesson.id, modules.data.modules).courseIds.length, chapters: lessonUsage(lesson.id, modules.data.modules).chapters }) : modules.isError ? t.studioEditor.usageUnavailable : t.common.loading} · {t.studioEditor.derived}
-                    </>
-                  }
+        {paged.pageItems.map((lesson) => (
+          <ListRow
+            key={lesson.id}
+            data-testid="lesson-row"
+            title={<PanelTextLink to="/panel/lessons/$lessonId" params={{ lessonId: lesson.id }}>{lesson.name}</PanelTextLink>}
+            secondary={(
+              <>
+                {lesson.contents.length} {t.lessons.blockNoun({ count: lesson.contents.length })} ·{' '}
+                {formatDate(lesson.createdAt, language)} · {modules.isSuccess ? t.studioEditor.usageCount({ courses: lessonUsage(lesson.id, modules.data.modules).courseIds.length, chapters: lessonUsage(lesson.id, modules.data.modules).chapters }) : modules.isError ? t.studioEditor.usageUnavailable : t.common.loading} · {t.studioEditor.derived}
+              </>
+            )}
+            actions={(
+              <>
+                <Button variant="text" component={Link} to={`/panel/lessons/${encodeURIComponent(lesson.id)}`}>
+                  {t.lessons.edit}
+                </Button>
+                <RowActionsMenu
+                  label={t.common.rowActions({ name: lesson.name })}
+                  data-testid={`lesson-actions-${lesson.id}`}
+                  actions={[
+                    {
+                      label: t.lessons.delete,
+                      destructive: true,
+                      onSelect: () => setDeleting(lesson),
+                      'data-testid': `lesson-delete-${lesson.id}`,
+                    },
+                  ]}
                 />
-              </ListItem>
-            ))}
-          </List>
-        )}
-      </ListSection>
+              </>
+            )}
+          />
+        ))}
+      </PanelListSection>
 
       {deleting ? <LessonDeleteDialog lesson={deleting} onClose={() => setDeleting(null)} /> : null}
     </PanelPage>

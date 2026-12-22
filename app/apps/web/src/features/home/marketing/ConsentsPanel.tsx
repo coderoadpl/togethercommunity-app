@@ -21,7 +21,8 @@ import { Link, Navigate, useNavigate, useParams } from '@tanstack/react-router';
 import type { ConsentDefinition, ConsentDefinitionVersion } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { CopyButton } from '../../../components/ui/CopyField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
@@ -231,25 +232,24 @@ export const ConsentsPanel = () => {
   const consents = useQuery(actions.marketingConsents);
   const navigate = useNavigate();
   return (
-    <PanelPage width="studio" title={t.marketing.consentsTitle} description={t.marketing.consentsDescription} action={<Button component={Link} to="/panel/marketing/consents/new" variant="contained">+ {t.common.add}</Button>}>
+    <PanelPage width="studio" title={t.marketing.consentsTitle} description={t.marketing.consentsDescription}>
       <LegalScopeNotice />
-      <ListSection isEmpty={consents.isSuccess && consents.data.definitions.length === 0} empty={<StatusView state={{ kind: 'empty', title: t.marketing.consentsEmpty, action: <Button component={Link} to="/panel/marketing/consents/new">+ {t.common.add}</Button> }} />}>
-        {consents.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.consentsLoading }} /> : consents.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(consents.error, t), retry: { label: t.common.retry, onRetry: () => void consents.refetch() } }} /> : (
-          <Stack useFlexGap spacing="1rem">
-            {consents.data.definitions.map((definition) => (
-              <MarketingSummaryRow
-                key={definition.id}
-                title={definition.key}
-                chips={<><ConsentStatusChip status={definition.status} label={definition.status === 'active' ? t.marketing.active : t.marketing.archived} /><Chip size="small" color={definition.doubleOptIn ? 'success' : 'warning'} variant="outlined" label={definition.doubleOptIn ? t.marketing.doubleOptInChip : t.marketing.singleOptInChip} /></>}
-                summary={`${t.marketing.purposeMarketing} · ${t.marketing.channelEmail}`}
-                date={formatDateTime(definition.updatedAt, language)}
-                actions={<Button onClick={() => void navigate({ to: '/panel/marketing/consents/$consentId', params: { consentId: definition.id } })}>{t.marketing.consentCreator}</Button>}
-                testId="marketing-consent-row"
-              />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+      <PanelListSection
+        toolbar={{ actions: <Button component={Link} to="/panel/marketing/consents/new" variant="contained">+ {t.common.add}</Button> }}
+        status={consents.isPending ? { kind: 'loading', label: t.marketing.consentsLoading } : consents.isError ? { kind: 'error', message: localizePanelError(consents.error, t), retry: { label: t.common.retry, onRetry: () => void consents.refetch() } } : undefined}
+        isEmpty={consents.isSuccess && consents.data.definitions.length === 0} empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.consentsEmpty, action: <Button component={Link} to="/panel/marketing/consents/new">+ {t.common.add}</Button> }} />}>
+        {consents.data?.definitions.map((definition) => (
+          <MarketingSummaryRow
+            key={definition.id}
+            title={definition.key}
+            chips={<><ConsentStatusChip status={definition.status} label={definition.status === 'active' ? t.marketing.active : t.marketing.archived} /><Chip size="small" color={definition.doubleOptIn ? 'success' : 'warning'} variant="outlined" label={definition.doubleOptIn ? t.marketing.doubleOptInChip : t.marketing.singleOptInChip} /></>}
+            summary={`${t.marketing.purposeMarketing} · ${t.marketing.channelEmail}`}
+            date={formatDateTime(definition.updatedAt, language)}
+            actions={<Button onClick={() => void navigate({ to: '/panel/marketing/consents/$consentId', params: { consentId: definition.id } })}>{t.marketing.consentCreator}</Button>}
+            testId="marketing-consent-row"
+          />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

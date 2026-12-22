@@ -3082,12 +3082,12 @@ describe('fulfilment CLI', () => {
   it('passes product safety information and variant fields to product create and update', async () => {
     const compliance = { manufacturerName: 'Example Workshop', manufacturerAddress: 'Example Street 1', manufacturerEmail: 'safety@example.com', modelIdentifier: 'STAND-1' };
     await run('--json', 'product', 'create', '--title', 'Printed stand', '--type', 'physical', '--price-cents', '4900',
-      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA');
+      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA', '--variant-position', '3');
     expect(h.createProduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA',
+      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA', variantPosition: 3,
     }));
     await run('--json', 'product', 'update', 'product-1', '--compliance', 'null', '--clear-variant');
-    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null });
+    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null, variantPosition: null });
   });
 
   it('passes the responsible person of a manufacturer outside the EU and refuses it missing', async () => {

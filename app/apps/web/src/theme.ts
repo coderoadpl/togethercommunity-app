@@ -5786,7 +5786,7 @@ export const SettingsLayout = styled(Box)(({ theme }) => ({
   gap: 16,
   alignItems: 'start',
   [theme.breakpoints.up('lg')]: { gridTemplateColumns: '220px minmax(0, 1fr)', gap: 32 },
-  '& > .SettingsLayout-content': { minWidth: 0, maxWidth: 960, display: 'flex', flexDirection: 'column', gap: 16 },
+  '& > .SettingsLayout-content': { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 },
   '& > .SettingsLayout-content > h2': { ...theme.typography.h2, margin: 0 },
 }));
 

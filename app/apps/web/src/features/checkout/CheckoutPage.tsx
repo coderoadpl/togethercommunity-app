@@ -325,6 +325,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const checkoutSession = useMutation({
     ...actions.createCheckoutSession,
     onSuccess: (data) => {
+      if (data.clientSecret !== undefined) inline.markSessionHeld();
       if (inlineSessionRequestKey.current === null) return;
       if (data.url !== undefined) window.location.assign(data.url);
       else setInlineError(null);
@@ -441,7 +442,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       checkoutSession.mutate({
         ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
         ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
-        inlineAttemptId: inline.attemptId,
+        ...inline.attemptFields(inlineAvailable),
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),

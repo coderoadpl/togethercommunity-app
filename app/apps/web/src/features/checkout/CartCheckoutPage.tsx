@@ -336,6 +336,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
     onSuccess: (data) => {
+      if (data.clientSecret !== undefined) inline.markSessionHeld();
       if (inlineSessionRequestKey.current === null) return;
       if (data.url !== undefined) window.location.assign(data.url);
       else setInlineError(null);
@@ -379,7 +380,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
     ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
     ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
-    inlineAttemptId: inline.attemptId,
+    ...inline.attemptFields(inlineAvailable),
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
     email,

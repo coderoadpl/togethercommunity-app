@@ -234,7 +234,10 @@ export const stripeCheckoutSessionParams = (
     ...(input.couponCheckoutSessionId === undefined
       ? {}
       : { couponCheckoutSessionId: input.couponCheckoutSessionId }),
-    ...(input.inline !== true || input.inlineAttemptId === undefined ? {} : { inlineAttemptId: input.inlineAttemptId }),
+    ...(input.inlineAttempt === undefined ? {} : {
+      inlineAttemptId: input.inlineAttempt.id,
+      inlineAttemptGeneration: String(input.inlineAttempt.generation),
+    }),
   };
   if (Object.keys(metadata).length > 50 || Object.values(metadata).some((value) => value.length > 500)) {
     throw new Error('Checkout metadata exceeds Stripe limits');
@@ -517,6 +520,21 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
 };
 
 const OPEN_INLINE_SESSION_SCAN_LIMIT = 1000;
+
+const attemptGenerationOf = (metadata: Stripe.Metadata | null): number => {
+  const generation = metadata?.['inlineAttemptGeneration'] ?? '';
+  return /^[1-9]\d{0,9}$/.test(generation) ? Number(generation) : 0;
+};
+
+const expireOpenSession = async (client: Stripe, sessionId: string): Promise<{ expired: true } | { expired: false; cause: unknown }> => {
+  try {
+    await client.checkout.sessions.expire(sessionId);
+    return { expired: true };
+  } catch (cause) {
+    const current = await client.checkout.sessions.retrieve(sessionId).catch(() => null);
+    return current?.status === 'expired' ? { expired: true } : { expired: false, cause };
+  }
+};
 
 export const createStripePaymentProvider = (config: StripePaymentProviderConfig): PaymentProvider => {
   const createClient = config.clientFactory ?? ((restrictedKey: string) => new Stripe(restrictedKey));
@@ -1030,14 +1048,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     expireCheckoutSession: async (input, credential) => {
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
-      try {
-        await client.value.client.checkout.sessions.expire(input.sessionId);
-        return ok({ expired: true });
-      } catch (cause) {
-        const current = await client.value.client.checkout.sessions.retrieve(input.sessionId).catch(() => null);
-        if (current?.status === 'expired') return ok({ expired: true });
-        return err(asDiagnostic('Stripe could not expire the session', client.value.redact(cause)));
-      }
+      const expired = await expireOpenSession(client.value.client, input.sessionId);
+      return expired.expired ? ok({ expired: true }) : err(asDiagnostic('Stripe could not expire the session', client.value.redact(expired.cause)));
     },
     expireOpenInlineSessions: async (input, credential) => {
       const client = await clientFor(input.tenantId, input.mode, credential);
@@ -1054,7 +1066,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           scanned += 1;
           if (scanned > OPEN_INLINE_SESSION_SCAN_LIMIT) return err(validation('Too many open checkout sessions to search'));
           if (session.metadata?.['tenantId'] !== input.tenantId || session.metadata['inlineAttemptId'] !== input.inlineAttemptId) continue;
-          await client.value.client.checkout.sessions.expire(session.id);
+          if (attemptGenerationOf(session.metadata) >= input.beforeGeneration) continue;
+          const outcome = await expireOpenSession(client.value.client, session.id);
+          if (!outcome.expired) return err(asDiagnostic('Stripe could not expire an open inline session', client.value.redact(outcome.cause)));
           expired += 1;
         }
         return ok({ expired });

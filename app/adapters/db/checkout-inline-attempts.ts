@@ -1,30 +1,43 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 
 import { stripeModeSchema } from '#core/domain/index.js';
-import type { CheckoutInlineAttemptRepository, InlineAttemptState, InlineCheckoutSession } from '#core/server/index.js';
+import type { CheckoutInlineAttemptRepository, InlineAttemptSession, InlineAttemptState } from '#core/server/index.js';
 
 import { checkoutInlineAttempts } from './checkout-inline-attempt-schema.js';
 import type { Db } from './client.js';
 
 const stateColumns = {
   generation: checkoutInlineAttempts.generation,
-  providerSessionId: checkoutInlineAttempts.providerSessionId,
+  sessionClaimedAt: checkoutInlineAttempts.sessionClaimedAt,
   providerSessionMode: checkoutInlineAttempts.providerSessionMode,
-  unrecordedSince: checkoutInlineAttempts.unrecordedSince,
+  providerKeyVersion: checkoutInlineAttempts.providerKeyVersion,
+  providerSessionId: checkoutInlineAttempts.providerSessionId,
 };
 
 interface StateRow {
   generation: number;
-  providerSessionId: string | null;
+  sessionClaimedAt: string | null;
   providerSessionMode: string | null;
-  unrecordedSince: string | null;
+  providerKeyVersion: string | null;
+  providerSessionId: string | null;
 }
 
-const sessionOf = (row: StateRow): InlineCheckoutSession | null =>
-  row.providerSessionId === null ? null : { sessionId: row.providerSessionId, mode: stripeModeSchema.parse(row.providerSessionMode) };
+const sessionOf = (row: StateRow): InlineAttemptSession | null =>
+  row.sessionClaimedAt === null || row.providerKeyVersion === null ? null : {
+    claimedAt: row.sessionClaimedAt,
+    mode: stripeModeSchema.parse(row.providerSessionMode),
+    keyVersion: row.providerKeyVersion,
+    sessionId: row.providerSessionId,
+  };
 
-const advancedFrom = (row: StateRow): InlineAttemptState =>
-  ({ generation: row.generation + 1, session: sessionOf(row), unrecordedSince: row.unrecordedSince });
+const sessionColumns = (session: InlineAttemptSession | null) => ({
+  sessionClaimedAt: session?.claimedAt ?? null,
+  providerSessionMode: session?.mode ?? null,
+  providerKeyVersion: session?.keyVersion ?? null,
+  providerSessionId: session?.sessionId ?? null,
+});
+
+const advancedFrom = (row: StateRow): InlineAttemptState => ({ generation: row.generation + 1, session: sessionOf(row) });
 
 const attemptRow = (tenantId: string, attemptId: string) =>
   and(eq(checkoutInlineAttempts.tenantId, tenantId), eq(checkoutInlineAttempts.attemptId, attemptId));
@@ -38,29 +51,29 @@ export const createCheckoutInlineAttemptRepository = (db: Db): CheckoutInlineAtt
     const [current] = await tx.select(stateColumns).from(checkoutInlineAttempts).where(attemptRow(tenantId, attemptId)).for('update');
     if (current === undefined) throw new Error('Inline checkout attempt claim found no row');
     await tx.update(checkoutInlineAttempts)
-      .set({ generation: current.generation + 1, unrecordedSince: current.unrecordedSince ?? now, updatedAt: now })
+      .set({ generation: current.generation + 1, updatedAt: now })
       .where(attemptRow(tenantId, attemptId));
     return advancedFrom(current);
   }),
   retire: (tenantId, attemptId, expectedGeneration, now) => db.transaction(async (tx) => {
     const [current] = await tx.select(stateColumns).from(checkoutInlineAttempts).where(attemptRow(tenantId, attemptId)).for('update');
-    if (current === undefined || (expectedGeneration !== null && current.generation !== expectedGeneration)) return null;
+    if (current?.generation !== expectedGeneration) return null;
     await tx.update(checkoutInlineAttempts)
       .set({ generation: current.generation + 1, updatedAt: now })
       .where(attemptRow(tenantId, attemptId));
     return advancedFrom(current);
   }),
-  settle: async (tenantId, attemptId, generation, unrecordedSince, now) => {
+  settle: async (tenantId, attemptId, generation, session, now) => {
     const rows = await db.update(checkoutInlineAttempts)
-      .set({ providerSessionId: null, providerSessionMode: null, unrecordedSince, updatedAt: now })
+      .set({ ...sessionColumns(session), updatedAt: now })
       .where(generationRow(tenantId, attemptId, generation))
       .returning({ attemptId: checkoutInlineAttempts.attemptId });
     return rows.length === 1;
   },
-  record: async (tenantId, attemptId, generation, session, now) => {
+  record: async (tenantId, attemptId, generation, sessionId, now) => {
     const rows = await db.update(checkoutInlineAttempts)
-      .set({ providerSessionId: session.sessionId, providerSessionMode: session.mode, unrecordedSince: null, updatedAt: now })
-      .where(generationRow(tenantId, attemptId, generation))
+      .set({ providerSessionId: sessionId, updatedAt: now })
+      .where(and(generationRow(tenantId, attemptId, generation), isNotNull(checkoutInlineAttempts.sessionClaimedAt)))
       .returning({ attemptId: checkoutInlineAttempts.attemptId });
     return rows.length === 1;
   },

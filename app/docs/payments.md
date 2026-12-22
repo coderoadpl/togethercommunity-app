@@ -741,18 +741,54 @@ need shipping, checkout keeps using the hosted page.
 
 The buyer fills in the form and submits it once; only then does the server
 create a custom-mode Checkout Session and the page load Stripe.js. Each page
-holds one purchase attempt, and every checkout request from the page names it,
-whether it asks for the inline form or the hosted page. The server stores the
-attempt, its generation and the current provider session, and expires the
-previous session before it creates the next one, inline or hosted; if that
-session can no longer be expired (because a payment is already under way) the
-request is refused. The server tags every inline session with its attempt and
-marks the attempt as unrecorded until the new session is stored; if the server
-stops between creating the session and storing it, the next request for that
-attempt first expires the open inline sessions tagged with it, and is refused
-when it cannot. A session whose generation was replaced while it was being
-created is expired. An inline session expires at the provider after at most 60
-minutes.
+holds one purchase attempt. A request for the inline form names the attempt; a
+request for the hosted page names it only after the page has received an inline
+session for it (for example when the inline form then failed to start). A page
+that never went inline therefore sends the same hosted request as before this
+feature, and the server touches no attempt storage for it.
+
+Per attempt the server stores a generation and at most one provider session:
+when it was claimed, its payment mode, a key version (the id and last update
+time of the stored restricted key, never the key) and, once stored, the session
+id. A request claims the next generation and releases the held session first: a
+recorded session is expired, and an unrecorded one (the server stopped between
+creating and storing it) is found by listing the open sessions tagged with the
+attempt and expiring those of older generations. Every session bound to an
+attempt, inline or hosted, carries the attempt id and generation in its metadata
+and expires at the provider at most 60 minutes after its claim. A request
+returns its session only after storing it under its own generation; a request
+overtaken by a newer claim expires what it created and is refused. A hosted
+request naming an attempt binds to it whether or not the deployment flag is on,
+so a page that went inline keeps working through a rollback; when the attempt
+cannot be bound (organization payment account, or no usable workspace key) the
+request is refused with a request to reload the page.
+
+Invariant: for one attempt, after any request has returned a session, at most
+one returned session is open at the provider, for every interleaving of inline
+and hosted requests and retires. Every claim and retire raises the generation
+before it releases anything, so an older request can no longer store its
+session, and the held session is expired before anything newer is created. A
+sweep expires only sessions of generations older than the sweeping request's own
+claim (a session without a readable generation counts as older), so a late sweep
+never expires a newer request's session. The deterministic interleaving tests in
+`core/server/usecases/checkout.test.ts` cover inline and hosted requests in
+sequence, a newer request overtaking one during creation, a newer claim before
+an older sweep finishes, a late sweep, a lost record and a retire during
+creation.
+
+The release uses only a credential for the stored mode whose key version
+matches the stored one. When that key was removed, cannot be decrypted or was
+replaced (for example by another account's key), or the workspace now checks
+out in the other mode without such a key, the session stays held and the
+attempt is refused as in progress. 75 minutes after the claim (the 60-minute
+lifetime plus 15 minutes of clock margin) every session of that claim has
+expired at the provider, so the held session is dropped without a provider call
+and the attempt continues. Any other failure to expire also refuses the request;
+a session that is already expired counts as released, and one session that
+cannot be expired fails the whole sweep. A free order (a zero total or a free
+coupon) closes the attempt first and is refused when the held session cannot be
+released. A failure after the stock reservation, including a failed claim or
+record, releases the reservation.
 
 Each response with an inline session carries its generation. When the buyer
 changes the order, the page asks `POST /api/public/checkout/inline-retire` to
@@ -763,9 +799,9 @@ refuses every request while the deployment flag is off.
 Repeating an identical request does not return the earlier provider session:
 the provider idempotency key covers only retries inside one request, because
 each request carries fresh checkout and consent record ids. A repeated request
-replaces the earlier session instead. Two concurrent requests for one attempt
-during a server failure can still leave one session open until its 60-minute
-expiry.
+replaces the earlier session instead. A session whose request never returned it
+(the server stopped after creating it) never reaches the buyer and expires after
+at most 60 minutes unless a later request sweeps it first.
 While a payment is confirming, the order summary, the form and the test-mode
 switch are locked, and only one confirmation can run per page.
 
@@ -777,8 +813,27 @@ replaced, and the return page clears it once the server confirms the test
 payment as paid. The content security policy for this form is described in
 [Security](security.md#account-and-delivery-boundaries). The Stripe origins are
 part of the policy of every checkout form document in every environment,
-whether or not the flag is on; that policy change is the only effect of this
-feature that a production deployment shows.
+whether or not the flag is on.
+
+An installation that never enables the flag sees these changes:
+
+- the Stripe origins in the policy of checkout form documents; Stripe.js is
+  never requested;
+- migration 0204 adds the `checkout_inline_attempts` table, which stays empty;
+- `POST /api/public/checkout/inline-retire` exists and refuses every request,
+  and saving a publishable key is refused;
+- checkout requests accept the optional fields `inline`, `expectedMode`,
+  `inlinePublishableKey` and `inlineAttemptId`; buyer pages send none of them,
+  staff pages send `expectedMode` with hosted requests, and a request whose
+  expected mode no longer matches the workspace's mode is refused;
+- the return page reads the confirmed mode and purchase kind from the status
+  response and confirms free orders by their `free_` reference;
+- the status route clears the test-mode cookie once a test session is paid;
+- expiring a session that the provider refuses to expire now reads it back and
+  counts an already expired session as expired;
+- saving or removing a restricted key also removes the stored publishable key
+  of that slot, and a publishable key is never written on its own;
+- a direct sales link checkout whose provider returns no hosted URL is refused.
 
 To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
 deployment, save the workspace's sandbox `rk_test_` restricted key (with the

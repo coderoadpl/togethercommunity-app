@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessionInputSchema, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/language.js';
@@ -197,6 +197,10 @@ vi.mock('@stripe/react-stripe-js/checkout', () => ({
     } },
 }));
 
+const inlineFields = { inline: true, expectedMode: true, inlinePublishableKey: true, inlineAttemptId: true } as const;
+const previousStrictCartSchema = checkoutCartInputSchema.omit(inlineFields).strict();
+const previousStrictProductSchema = checkoutSessionInputSchema.omit(inlineFields).strict();
+
 const inlineSessionBody = z.object({ inline: z.literal(true).optional(), inlineAttemptId: z.string().optional() });
 
 const serveInlineCheckout = () => {
@@ -239,6 +243,22 @@ beforeEach(() => {
 describe('inline payment attempt', () => {
   beforeEach(() => {
     confirmPayment.mockReset();
+  });
+
+  it.each(['cart', 'single'] as const)('sends a hosted request from a page that never held an inline session without an attempt: %s', async (kind) => {
+    const bodies: unknown[] = [];
+    serve();
+    server.use(anonymousMe(),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+      http.post('/api/public/checkout/session', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Stop before redirect' } }, { status: 400 });
+      }),
+    );
+    await openInlineCheckout(kind);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).not.toHaveProperty('inlineAttemptId');
+    expect((kind === 'cart' ? previousStrictCartSchema : previousStrictProductSchema).safeParse(bodies[0]).success).toBe(true);
   });
 
   it.each(['cart', 'single'] as const)('freezes the order while a payment is confirming and retires the replaced session afterwards: %s', async (kind) => {
@@ -801,8 +821,8 @@ describe('hosted cart checkout', () => {
       invoiceRequested: true,
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
-      inlineAttemptId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
     });
+    expect(previousStrictCartSchema.safeParse(bodies[0]).success).toBe(true);
   });
 
   it('shows the responsible person in the shape of the manufacturer, each e-mail row closer to its party than to the other party', async () => {

@@ -13,6 +13,7 @@ export const useInlineCheckoutAttempt = () => {
   const held = useRef(false);
   const [confirming, setConfirming] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [sessionHeld, setSessionHeld] = useState(false);
   const { mutate: retireAttempt } = useMutation(actions.retireInlineCheckout);
   const lock = useMemo<InlineConfirmLock>(() => ({
     acquire: () => {
@@ -30,5 +31,7 @@ export const useInlineCheckoutAttempt = () => {
     if (generation !== undefined) retireAttempt({ attemptId, generation });
   }, [attemptId, retireAttempt]);
   const fallBack = useCallback(() => setUnavailable(true), []);
-  return { attemptId, confirming, lock, unavailable, retire, fallBack };
+  const markSessionHeld = useCallback(() => setSessionHeld(true), []);
+  const attemptFields = useCallback((inlineRequested: boolean) => (inlineRequested || sessionHeld ? { inlineAttemptId: attemptId } : {}), [attemptId, sessionHeld]);
+  return { attemptId, confirming, lock, unavailable, retire, fallBack, markSessionHeld, attemptFields };
 };

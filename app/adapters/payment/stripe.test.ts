@@ -478,12 +478,15 @@ describe('stripeCheckoutSessionParams', () => {
     expect(params).not.toHaveProperty('branding_settings');
   });
 
-  it('tags only inline sessions with their attempt', () => {
+  it('tags a session bound to an attempt with its id and generation', () => {
     const input = { tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900, currency: 'PLN',
       successUrl: 'https://alpha.example.com/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://alpha.example.com/cancel',
-      customerEmail: 'buyer@example.test', inlineAttemptId: 'attempt-1' };
-    expect(stripeCheckoutSessionParams({ ...input, inline: true }).metadata).toMatchObject({ inlineAttemptId: 'attempt-1' });
+      customerEmail: 'buyer@example.test' };
+    const tags = { inlineAttemptId: 'attempt-1', inlineAttemptGeneration: '3' };
+    expect(stripeCheckoutSessionParams({ ...input, inline: true, inlineAttempt: { id: 'attempt-1', generation: 3 } }).metadata).toMatchObject(tags);
+    expect(stripeCheckoutSessionParams({ ...input, inlineAttempt: { id: 'attempt-1', generation: 3 } }).metadata).toMatchObject(tags);
     expect(stripeCheckoutSessionParams(input).metadata).not.toHaveProperty('inlineAttemptId');
+    expect(stripeCheckoutSessionParams(input).metadata).not.toHaveProperty('inlineAttemptGeneration');
   });
 
   it('keeps every metadata value inside the Stripe 500-character cap', () => {
@@ -1424,28 +1427,98 @@ it.each([['expired', true], ['complete', false], ['open', false]] as const)(
   },
 );
 
-it('expires only the open sessions of the named attempt in the workspace', async () => {
+type ListedSession = { id: string; tenantId: string; attemptId: string; generation?: string };
+
+const sweepHarness = (pages: ListedSession[][], refuseExpiry: (id: string) => 'expired' | 'open' | null = () => null) => {
   const requests: string[] = [];
-  const session = (id: string, tenantId: string, inlineAttemptId: string) => ({ id, object: 'checkout.session', status: 'open', metadata: { tenantId, inlineAttemptId } });
+  const asSession = (listed: ListedSession, status: string) => ({
+    id: listed.id, object: 'checkout.session', status,
+    metadata: { tenantId: listed.tenantId, inlineAttemptId: listed.attemptId, ...(listed.generation === undefined ? {} : { inlineAttemptGeneration: listed.generation }) },
+  });
+  const all = pages.flat();
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_test_inline') },
     clientFactory: (key) => new Stripe(key, {
       maxNetworkRetries: 0,
       httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request) => {
-        requests.push(String(input));
-        return String(input).endsWith('/expire') ? stripeJson({ id: 'cs_test_match', object: 'checkout.session', status: 'expired' })
-          : stripeJson({ object: 'list', url: '/v1/checkout/sessions', has_more: false, data: [
-            session('cs_test_match', 'tenant-1', 'attempt-1'), session('cs_test_other_attempt', 'tenant-1', 'attempt-2'), session('cs_test_neighbour', 'tenant-2', 'attempt-1'),
-          ] });
+        const url = new URL(String(input));
+        requests.push(decodeURIComponent(url.pathname + url.search));
+        const expiring = /\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname)?.[1];
+        if (expiring !== undefined) {
+          const refusal = refuseExpiry(expiring);
+          return refusal === null
+            ? stripeJson({ id: expiring, object: 'checkout.session', status: 'expired' })
+            : stripeJson({ error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in [open] can be expired.' } }, 400);
+        }
+        const retrieved = all.find((listed) => url.pathname === `/v1/checkout/sessions/${listed.id}`);
+        if (retrieved !== undefined) return stripeJson(asSession(retrieved, refuseExpiry(retrieved.id) ?? 'expired'));
+        const after = url.searchParams.get('starting_after');
+        const page = after === null ? 0 : pages.findIndex((candidate) => candidate.at(-1)?.id === after) + 1;
+        return stripeJson({ object: 'list', url: '/v1/checkout/sessions', has_more: page < pages.length - 1,
+          data: (pages[page] ?? []).map((listed) => asSession(listed, 'open')) });
       }),
     }),
   }));
-  const credential = { restrictedKey: 'rk_test_inline' };
-  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z' }, credential))
-    .toEqual(ok({ expired: 1 }));
-  expect(requests[0]).toContain('status=open');
-  expect(decodeURIComponent(requests[0] ?? '')).toContain('created[gte]=1797932700');
-  expect(requests.slice(1)).toEqual([expect.stringContaining('/v1/checkout/sessions/cs_test_match/expire')]);
+  const sweep = (beforeGeneration: number) => payment.expireOpenInlineSessions?.({
+    mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration,
+  }, { restrictedKey: 'rk_test_inline' });
+  const expiredIds = () => requests.flatMap((request) => /\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(request)?.[1] ?? []);
+  return { requests, sweep, expiredIds };
+};
+
+it('expires only the open sessions of the named attempt in the workspace', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_match', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_other_attempt', tenantId: 'tenant-1', attemptId: 'attempt-2', generation: '1' },
+    { id: 'cs_test_neighbour', tenantId: 'tenant-2', attemptId: 'attempt-1', generation: '1' },
+  ]]);
+  expect(await harness.sweep(2)).toEqual(ok({ expired: 1 }));
+  expect(harness.requests[0]).toContain('status=open');
+  expect(harness.requests[0]).toContain('created[gte]=1797932700');
+  expect(harness.expiredIds()).toEqual(['cs_test_match']);
+});
+
+it('follows every page of open sessions', async () => {
+  const harness = sweepHarness([
+    [{ id: 'cs_test_page_1', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' }, { id: 'cs_test_unrelated', tenantId: 'tenant-1', attemptId: 'attempt-9' }],
+    [{ id: 'cs_test_page_2', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '2' }],
+    [{ id: 'cs_test_page_3', tenantId: 'tenant-1', attemptId: 'attempt-1' }],
+  ]);
+  expect(await harness.sweep(3)).toEqual(ok({ expired: 3 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_page_1', 'cs_test_page_2', 'cs_test_page_3']);
+  expect(harness.requests.filter((request) => request.includes('starting_after='))).toEqual([
+    expect.stringContaining('starting_after=cs_test_unrelated'), expect.stringContaining('starting_after=cs_test_page_2'),
+  ]);
+});
+
+it('expires only generations older than the caller and treats an unreadable generation as older', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_untagged', tenantId: 'tenant-1', attemptId: 'attempt-1' },
+    { id: 'cs_test_malformed', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: 'two' },
+    { id: 'cs_test_older', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '2' },
+    { id: 'cs_test_own', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '3' },
+    { id: 'cs_test_newer', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '4' },
+  ]]);
+  expect(await harness.sweep(3)).toEqual(ok({ expired: 3 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_untagged', 'cs_test_malformed', 'cs_test_older']);
+});
+
+it('counts a session that expired during the sweep as done', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_gone', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_open', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+  ]], (id) => (id === 'cs_test_gone' ? 'expired' : null));
+  expect(await harness.sweep(2)).toEqual(ok({ expired: 2 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_gone', 'cs_test_open']);
+});
+
+it('fails the sweep when one session cannot be expired', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_stuck', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_open', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+  ]], (id) => (id === 'cs_test_stuck' ? 'open' : null));
+  expect(await harness.sweep(2)).toMatchObject({ ok: false });
+  expect(harness.expiredIds()).toEqual(['cs_test_stuck']);
 });
 
 it('reports a failed search for open inline sessions', async () => {
@@ -1456,7 +1529,7 @@ it('reports a failed search for open inline sessions', async () => {
       httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500)),
     }),
   }));
-  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z' }, { restrictedKey: 'rk_test_inline' }))
+  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration: 2 }, { restrictedKey: 'rk_test_inline' }))
     .toMatchObject({ ok: false });
 });
 

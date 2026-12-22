@@ -12247,10 +12247,13 @@ describe('staff Stripe test mode routes', () => {
     const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
     const now = '2026-12-22T12:00:00.000Z';
     const claimed = await attempts.repository.claim(acme.id, attemptId, now);
-    await attempts.repository.record(acme.id, attemptId, claimed.generation, { sessionId: 'cs_inline_open', mode: 'live' }, now);
+    const keyVersion = 'stripe.restrictedKey:2026-09-12T12:00:00.000Z';
+    await attempts.repository.settle(acme.id, attemptId, claimed.generation, { claimedAt: now, mode: 'live', keyVersion, sessionId: null }, now);
+    await attempts.repository.record(acme.id, attemptId, claimed.generation, 'cs_inline_open', now);
     const expire = vi.fn(async () => ok({ expired: true as const }));
     const overrides: Partial<AppDeps> = {
       stripeElementsEnabled: true,
+      clock: { nowIso: () => now },
       secretCrypto: crypto,
       checkoutInlineAttempts: attempts.repository,
       payment: { ...base.payment, expireCheckoutSession: expire },

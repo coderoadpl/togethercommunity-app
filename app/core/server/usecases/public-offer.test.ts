@@ -305,6 +305,26 @@ describe('getPublicOffer', () => {
     });
   });
 
+  it('keeps public-offer bytes unchanged when variant positions are unset', async () => {
+    const products = [
+      { ...product('first', 't-acme', true, 'physical'), variantGroup: 'group', variantLabel: 'First' },
+      { ...product('second', 't-acme', true, 'physical'), variantGroup: 'group', variantLabel: 'Second' },
+    ];
+    const explicitNulls = products.map((item) => ({ ...item, variantPosition: null }));
+    const withoutPositions = await getPublicOffer(tenant, { products: fakeProducts(products), prices: noPrices, lessons: noLessons, courses: noCourses, tenants: fakeTenants() });
+    const withExplicitNulls = await getPublicOffer(tenant, { products: fakeProducts(explicitNulls), prices: noPrices, lessons: noLessons, courses: noCourses, tenants: fakeTenants() });
+    expect(JSON.stringify(withExplicitNulls)).toBe(JSON.stringify(withoutPositions));
+  });
+
+  it('orders only variants while preserving top-level product order', async () => {
+    const first = { ...product('first', 't-acme', true, 'physical'), variantGroup: 'group', variantLabel: 'First', variantPosition: 1 };
+    const second = { ...product('second', 't-acme', true, 'physical'), variantGroup: 'group', variantLabel: 'Second', variantPosition: 0 };
+    const result = await getPublicOffer(tenant, { products: fakeProducts([first, second]), prices: noPrices, lessons: noLessons, courses: noCourses, tenants: fakeTenants() });
+    if (!result.ok) throw new Error('offer failed');
+    expect(result.value.products.map((item) => item.id)).toEqual(['first', 'second']);
+    expect(result.value.products[0]?.variants.map((variant) => variant.productId)).toEqual(['second', 'first']);
+  });
+
   it('exposes the personalisation setting of a product as plain seller text', async () => {
     const personalization = {
       label: 'Add an engraving', description: 'Up to three <b>short</b> lines.', inputLabel: 'Engraving text', maxLength: 40,

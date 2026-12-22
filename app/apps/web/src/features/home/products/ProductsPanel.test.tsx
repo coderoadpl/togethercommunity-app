@@ -1103,6 +1103,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     await user.click(screen.getByLabelText(en.productVariants.group));
     await user.paste('printed-stand');
     await user.type(screen.getByLabelText(en.productVariants.label), 'Black');
+    await user.type(screen.getByLabelText(en.productVariants.position), '3');
     await user.click(within(screen.getByTestId('product-compliance')).getByRole('button'));
     await user.click(await screen.findByLabelText(en.productSafety.manufacturerName));
     await user.paste('Example Workshop');
@@ -1123,6 +1124,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       id: 'draft-1',
       variantGroup: 'printed-stand',
       variantLabel: 'Black',
+      variantPosition: 3,
       compliance: {
         manufacturerName: 'Example Workshop',
         manufacturerAddress: 'Example Street 1, Warsaw',
@@ -1135,6 +1137,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       },
     })]);
     expect(screen.queryByLabelText(en.productSafety.responsiblePersonName)).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText(en.productVariants.position));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual(expect.objectContaining({ variantPosition: null }));
   });
 
   it('requires the responsible person when the manufacturer is outside the EU and saves it', async () => {

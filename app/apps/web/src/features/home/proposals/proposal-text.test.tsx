@@ -6,9 +6,30 @@ import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { languagePreference } from '../../../theme-mode.js';
+import { ProposalFieldRows } from './ProposalChanges.js';
 import { enumValueLabel, fieldLabel, fileTypeLabel, Isolated, itemOperationTitle, operationTitle, proposalTitle, Sentence } from './proposal-text.js';
 
 describe('proposal text', () => {
+  it.each(['en', 'pl'] as const)('renders variant position proposal labels in %s', (language) => {
+    languagePreference.save(language);
+    const translations = { en, pl }[language].changeProposals;
+    const { container } = render(
+      <LanguageProvider>
+        <ProposalFieldRows
+          proposal={{
+            operation: 'product.update',
+            input: { id: 'product-mug', variantPosition: 0 },
+            effect: { variantPosition: { before: 2, after: 0 } },
+          }}
+          targetKind="product"
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByText(translations.fields.variantPosition)).toBeInTheDocument();
+    expect(container).not.toHaveTextContent('variantPosition');
+    expect(fieldLabel(translations, 'variantPosition', 'product')).toBe(translations.fields.variantPosition);
+  });
+
   it('labels every enumerated value it knows and falls back to the raw value', () => {
     expect(enumValueLabel(en, 'type', 'physical')).toBe(en.salesLinks.physical);
     expect(enumValueLabel(pl, 'visibility', 'unlisted')).toBe(pl.products.unlisted);

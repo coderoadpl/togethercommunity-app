@@ -1827,18 +1827,26 @@ them as newer than its version 10 and leaves the rows intact.
 Variants are separate products, each with its own price, stock, slug and
 checkout. `variantGroup` (1–60 lowercase letters, digits and hyphens) links
 products of one workspace; `variantLabel` (1–60 characters, for example
-`Black · ASA`) names the variant. Studio shows both under **Variants** in the
-editor of physical products; the API, the CLI and the import API accept them on
-every product.
+`Black · ASA`) names the variant. Optional `variantPosition` is an integer from
+`0` to `9999`, or `null` for no configured position. Studio shows these fields
+under **Variants** in the editor of physical products; the API, the CLI and the
+import API accept them on every product. Both `product create/update` and
+`shop products create/update` accept `--variant-position <number>`.
+`--clear-variant` clears the group, label and position.
 
 The public offer returns `variants: [{ productId, slug, label, soldOut, available }]` for a
 product whose group has at least two published products, including the product
-itself, in creation order; otherwise the list is empty. A variant without a
-label uses its title. The summary shows the current product as selected.
-Other chips link to the sibling checkout, keeping attribution, requested
-currency, an allowed return URL and a link code. A normal click switches in
-place as described in [Checkout layout](#layout-of-the-together-checkout-page).
-A sold-out variant is disabled with "Sold out". The sold-out flag and the `available` count are the public stock
+itself; otherwise the list is empty. Positioned variants come first in ascending
+`variantPosition` order. Equal positions and unset positions retain their original
+creation order, with unset positions last. Sold-out variants keep their configured
+place. This affects only each product's `variants` array, never the top-level
+public-offer product order; when no positions are set, the response is unchanged.
+A variant without a label uses its title. The checkout page renders the variants as
+chips under the order summary row: the current product is selected, and the others
+link to the sibling checkout while keeping attribution, requested currency, an
+allowed return URL and a link code. A normal click switches in place as described
+in [Checkout layout](#layout-of-the-together-checkout-page). A sold-out variant is
+disabled with "Sold out". The sold-out flag and the `available` count are the public stock
 of the sibling: a tracked variant without an available piece is sold out, an
 untracked one never is and has `available: null`. The offer reads the stock of the offered products and of every published
 sibling in their groups in one query.
@@ -1848,8 +1856,11 @@ never offered as a variant of a standalone product; inside a sales link it is an
 eligible variant like any other. See
 [Products sold only through sales links](sales-links.md#products-sold-only-through-sales-links).
 
-Sales-link offers, including one-line offers, group chips by eligible
-line in the summary. A chip stays on `/offer/<slug>` and carries repeatable
+Sales-link offers, including one-line offers, group chips by eligible line in
+the summary and show them below each eligible line name. Each line's variants
+use the same `variantPosition` ordering rules, including stable ties, unset
+positions last and sold-out placement; the saved sales-link line order stays
+unchanged. A chip stays on `/offer/<slug>` and carries repeatable
 `variant=<baseProductId>.<chosenProductId>` query parameters. Eligible siblings
 are published products of the same workspace and variant group, with the same
 type and delivery method, exactly one active non-imported one-time price in the

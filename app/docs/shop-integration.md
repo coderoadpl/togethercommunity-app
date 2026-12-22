@@ -292,7 +292,11 @@ Use an actual accessible image URL and applicable manufacturer/safety data, not
 the placeholders. `5` is only an example VAT value. Choose `deliveryMethod:
 "pickup"` instead for local collection. Physical products cannot grant digital
 `accessItems`. Separate variants can be separate products with `variantGroup`
-and `variantLabel`. Creation returns `data.product`; save `data.product.id`.
+and `variantLabel`. Optional `variantPosition` accepts an integer from `0` to
+`9999`, or `null`; lower positions come first within a variant group, with unset
+positions last and ties keeping creation order. The CLI exposes the same value as
+`--variant-position <number>` on both session and shop-key create/update commands.
+Creation returns `data.product`; save `data.product.id`.
 New products have `published: false`.
 
 The CLI equivalent starts with `product create --type physical --title Paperback

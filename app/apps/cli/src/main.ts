@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema, workspaceInvoicingSourceInputSchema, workspaceShippingSourceInputSchema, workspaceFurgonetkaSourceInputSchema, workspaceStorageSourceInputSchema, STORAGE_CONFIG_GROUP } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, variantPositionSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema, workspacePaymentSourceInputSchema, workspaceEmailSourceInputSchema, workspaceInvoicingSourceInputSchema, workspaceShippingSourceInputSchema, workspaceFurgonetkaSourceInputSchema, workspaceStorageSourceInputSchema, STORAGE_CONFIG_GROUP } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -249,6 +249,7 @@ const storageConfigurationOptionsSchema = z.object({
   secretAccessKey: z.string().min(1),
 });
 const productVatOptionSchema = z.enum(['5', '8', '23', 'exempt']).transform((value) => value === 'exempt' ? value : value === '5' ? 5 as const : value === '8' ? 8 as const : 23 as const);
+const variantPositionOptionSchema = z.string().regex(/^(0|[1-9]\d*)$/, 'Variant position must be a non-negative integer').transform((value) => Number.parseInt(value, 10)).pipe(variantPositionSchema);
 const productCreateOptionsSchema = z.object({
   vatRate: productVatOptionSchema.optional(),
   vatExemptionBasis: z.string().optional(),
@@ -271,6 +272,7 @@ const productCreateOptionsSchema = z.object({
   imagesFile: z.string().min(1).optional(),
   variantGroup: variantGroupSchema.optional(),
   variantLabel: variantLabelSchema.optional(),
+  variantPosition: variantPositionOptionSchema.optional(),
 });
 const productUpdateOptionsSchema = z.object({
   vatRate: productVatOptionSchema.optional(),
@@ -289,6 +291,7 @@ const productUpdateOptionsSchema = z.object({
   imagesFile: z.string().min(1).optional(),
   variantGroup: variantGroupSchema.optional(),
   variantLabel: variantLabelSchema.optional(),
+  variantPosition: variantPositionOptionSchema.optional(),
   clearVariant: z.boolean().default(false),
 });
 const ordersPersonalizationOptionsSchema = z.object({ text: z.string() });
@@ -1793,6 +1796,7 @@ product
   .option('--no-personalization', 'offer no buyer personalisation')
   .option('--variant-group <slug>', 'products sharing a variant group are offered as variants of each other')
   .option('--variant-label <label>', 'label of this product in its variant group, e.g. "Black · ASA"')
+  .option('--variant-position <number>', 'non-negative position within its variant group (0-9999)')
   .action(
     withInput(z.tuple([productCreateOptionsSchema]), async (ctx, [options]) => {
       if (options.price !== undefined && options.priceCents !== undefined) {
@@ -1844,6 +1848,7 @@ product
           ...images.value,
           ...(options.variantGroup === undefined ? {} : { variantGroup: options.variantGroup }),
           ...(options.variantLabel === undefined ? {} : { variantLabel: options.variantLabel }),
+          ...(options.variantPosition === undefined ? {} : { variantPosition: options.variantPosition }),
           ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
           ...(options.salesChannel === undefined ? {} : { salesChannel: options.salesChannel }),
           ...(options.deliveryMethod === undefined ? {} : { deliveryMethod: options.deliveryMethod }),
@@ -1920,15 +1925,16 @@ product
   .option('--no-personalization', 'remove the buyer personalisation')
   .option('--variant-group <slug>', 'products sharing a variant group are offered as variants of each other')
   .option('--variant-label <label>', 'label of this product in its variant group')
-  .option('--clear-variant', 'remove the variant group and label')
+  .option('--variant-position <number>', 'non-negative position within its variant group (0-9999)')
+  .option('--clear-variant', 'remove the variant group, label and position')
   .action(
     withInput(z.tuple([z.string().min(1), productUpdateOptionsSchema]), async (ctx, [id, options]) => {
       if (options.coverUrl !== undefined && options.clearCover) {
         emit(err(validation('Provide only one of --cover-url and --clear-cover')), ctx.json, () => '');
         return;
       }
-      if (options.clearVariant && (options.variantGroup !== undefined || options.variantLabel !== undefined)) {
-        emit(err(validation('Provide only one of --clear-variant and --variant-group/--variant-label')), ctx.json, () => '');
+      if (options.clearVariant && (options.variantGroup !== undefined || options.variantLabel !== undefined || options.variantPosition !== undefined)) {
+        emit(err(validation('Provide only one of --clear-variant and --variant-group/--variant-label/--variant-position')), ctx.json, () => '');
         return;
       }
       const compliance = await productComplianceOption(options.compliance);
@@ -1951,9 +1957,10 @@ product
           ...(compliance.value === undefined ? {} : { compliance: compliance.value }),
           ...personalization.value,
           ...images.value,
-          ...(options.clearVariant ? { variantGroup: null, variantLabel: null } : {}),
+          ...(options.clearVariant ? { variantGroup: null, variantLabel: null, variantPosition: null } : {}),
           ...(options.variantGroup === undefined ? {} : { variantGroup: options.variantGroup }),
           ...(options.variantLabel === undefined ? {} : { variantLabel: options.variantLabel }),
+          ...(options.variantPosition === undefined ? {} : { variantPosition: options.variantPosition }),
           ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
           ...(options.salesChannel === undefined ? {} : { salesChannel: options.salesChannel }),
           ...(options.deliveryMethod === undefined ? {} : { deliveryMethod: options.deliveryMethod }),

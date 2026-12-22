@@ -68,6 +68,27 @@ describe('surface origin inheritance', () => {
     }
   });
 
+  it.each<{
+    name: string;
+    remainingAssignments: SurfaceAssignment[];
+    expected: [string, string, string, string];
+  }>([
+    { name: 'no assignment remains', remainingAssignments: [], expected: ['alias.example.net', 'alias.example.net', 'alias.example.net', 'alias.example.net'] },
+    { name: 'a checkout assignment remains', remainingAssignments: [assignment('checkout', 'pay.example.net')], expected: [platform, platform, platform, 'pay.example.net'] },
+  ])('keeps the temporary post-removal fallback when $name', async ({ remainingAssignments, expected }) => {
+    const { state, deps, resolver } = fixture([assignment('main', 'main.example.net'), ...remainingAssignments], [
+      domain('main.example.net', { verifiedAt: '2026-01-01T00:00:00.000Z' }),
+      domain('alias.example.net', { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+      domain('pay.example.net', { verifiedAt: '2026-03-01T00:00:00.000Z' }),
+    ]);
+    expect(await resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://main.example.net');
+    state.domains = state.domains.filter((entry) => entry.id !== 'main.example.net');
+    state.assignments = remainingAssignments;
+    invalidateSurfaceOrigins(tenant.id, deps);
+    expect(await Promise.all(allSurfaces.map((surface) => resolver.resolveSurfaceOrigin(tenant, surface))))
+      .toEqual(expected.map((host) => `https://${host}`));
+  });
+
   it('ignores missing, unverified, foreign and subdomain assignment targets', async () => {
     const { resolver } = fixture([
       assignment('main', 'main.example.net'), assignment('studio', 'missing.example.net'),

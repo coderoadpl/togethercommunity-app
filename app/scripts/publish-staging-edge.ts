@@ -110,15 +110,15 @@ export const traefikService = (service: unknown): TraefikService => {
 };
 
 const nodeSchema = z.object({ metadata: z.object({ name: z.string().min(1) }), status: z.unknown() });
-const nodeStatusSchema = z.object({ addresses: z.array(z.object({ address: z.string() })).min(1) });
+const nodeStatusSchema = z.object({ addresses: z.array(z.object({ address: z.string() })) });
 export const nodeAddresses = (nodes: unknown): string[] =>
   z.object({ items: z.array(nodeSchema) }).parse(nodes).items.flatMap((node) => {
-    const status = nodeStatusSchema.safeParse(node.status);
-    if (!status.success) {
-      refuse(`node ${node.metadata.name} reports no addresses, so a client address equal to one of its addresses could not be recognised`);
+    const addresses = (nodeStatusSchema.safeParse(node.status).data?.addresses ?? []).map((entry) => entry.address).filter((address) => isIP(address) !== 0);
+    if (addresses.length === 0) {
+      refuse(`node ${node.metadata.name} reports no IP address, so a client address equal to one of its addresses could not be recognised`);
     }
-    return status.data.addresses.map((entry) => entry.address);
-  }).filter((address) => isIP(address) !== 0).map(canonicalAddress);
+    return addresses.map(canonicalAddress);
+  });
 
 export const checkClientAddresses = (options: PublishOptions, clusterAddresses: readonly string[]): void => {
   for (const client of [options.clientIpv4, options.clientIpv6]) {
@@ -557,11 +557,23 @@ const ECHO_SERVER = [
 
 export const probeLabels = (nonce: string) => ({ 'app.kubernetes.io/name': 'together-edge-probe', [PROBE_LABEL]: nonce });
 export const reachLabels = (nonce: string) => ({ 'app.kubernetes.io/name': 'together-reach-probe', [PROBE_LABEL]: nonce });
-const ECHO_PROBE_KINDS = ['Pod', 'Service', 'NetworkPolicy', 'Ingress'];
-const probeObjects = (name: string, kinds: readonly string[]) => kinds.map((kind) => `${kind.toLowerCase()}/${name}`);
+const OWNED_KINDS = ['Pod', 'Service', 'NetworkPolicy', 'Ingress'] as const;
+const ownedKindSchema = z.enum(OWNED_KINDS);
+type OwnedKind = z.infer<typeof ownedKindSchema>;
+export type Owned = { kind: OwnedKind; name: string; uid: string };
+const RESOURCE_PATHS: Record<OwnedKind, string> = {
+  Pod: '/api/v1/namespaces/{namespace}/pods/',
+  Service: '/api/v1/namespaces/{namespace}/services/',
+  NetworkPolicy: '/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/',
+  Ingress: '/apis/networking.k8s.io/v1/namespaces/{namespace}/ingresses/',
+};
+const objectPath = (namespace: string, object: Owned) => `${RESOURCE_PATHS[object.kind].replace('{namespace}', namespace)}${object.name}`;
+const ownedRef = (object: Owned) => `${object.kind.toLowerCase()}/${object.name}`;
+const ownedSchema = z.object({ kind: ownedKindSchema, metadata: z.object({ name: z.string().min(1), uid: z.string().min(1) }) });
+const ECHO_PROBE_KINDS: readonly OwnedKind[] = OWNED_KINDS;
 const echoProbePath = (nonce: string) => `/.well-known/together-edge-probe/${nonce}`;
 
-type ProbeKind = { namespace: string; prefix: string; kinds: readonly string[]; labels: (nonce: string) => Record<string, string> };
+type ProbeKind = { namespace: string; prefix: string; kinds: readonly OwnedKind[]; labels: (nonce: string) => Record<string, string> };
 const PROBE_KINDS: readonly ProbeKind[] = [
   { namespace: NAMESPACE, prefix: 'together-edge-probe-', kinds: ECHO_PROBE_KINDS, labels: probeLabels },
   { namespace: 'default', prefix: 'together-reach-probe-', kinds: ['Pod'], labels: reachLabels },
@@ -570,6 +582,7 @@ const labelledSchema = z.object({
   kind: z.string(),
   metadata: z.object({
     name: z.string(),
+    uid: z.string().min(1),
     labels: z.record(z.string(), z.string()).default({}),
     ownerReferences: z.array(z.unknown()).default([]),
   }),
@@ -586,7 +599,7 @@ const routesOnlyItsProbePath = (spec: unknown, name: string, nonce: string) => {
     && rule.http.paths.every((path) => path.path === echoProbePath(nonce) && path.backend.service.name === name));
 };
 
-export type Leftovers = { namespace: string; objects: string[]; foreign: string[]; nonces: string[] };
+export type Leftovers = { namespace: string; objects: Owned[]; foreign: string[]; nonces: string[] };
 export const classifyLeftovers = (namespace: string, list: unknown): Leftovers => {
   const kind = PROBE_KINDS.find((candidate) => candidate.namespace === namespace);
   if (kind === undefined) refuse(`no probe is ever created in namespace ${namespace}`);
@@ -594,15 +607,16 @@ export const classifyLeftovers = (namespace: string, list: unknown): Leftovers =
   for (const item of z.object({ items: z.array(labelledSchema) }).parse(list).items) {
     const nonce = item.metadata.labels[PROBE_LABEL] ?? '';
     const name = `${kind.prefix}${nonce}`;
+    const ownedKind = kind.kinds.find((candidate) => candidate === item.kind);
     const ours = PROBE_NONCE.test(nonce)
-      && kind.kinds.includes(item.kind)
+      && ownedKind !== undefined
       && item.metadata.name === name
       && sameLabels(item.metadata.labels, kind.labels(nonce))
       && item.metadata.ownerReferences.length === 0
       && (item.kind !== 'Ingress' || routesOnlyItsProbePath(item.spec, name, nonce));
     if (!ours) leftovers.foreign.push(`${item.kind}/${item.metadata.name} in ${namespace}`);
     else {
-      leftovers.objects.push(`${item.kind.toLowerCase()}/${name}`);
+      leftovers.objects.push({ kind: ownedKind, name, uid: item.metadata.uid });
       if (item.kind === 'Ingress') leftovers.nonces.push(nonce);
     }
   }
@@ -640,7 +654,7 @@ export const echoProbe = (nonce: string, image: string, hosts: readonly string[]
     },
     routedIngress(name, labels, {}, hosts.map((host) => ({ host, path, pathType: 'Exact', service: name }))),
   ];
-  return { name, path, yaml: toYaml(manifests), route: expectedRoute(name, hosts, path, 'Exact'), objects: probeObjects(name, ECHO_PROBE_KINDS) };
+  return { name, path, manifests, route: expectedRoute(name, hosts, path, 'Exact') };
 };
 
 export const REACHABILITY_PROBE = [
@@ -679,7 +693,7 @@ export const reachProbe = (nonce: string, image: string, targets: readonly strin
       }],
     },
   };
-  return { name, yaml: toYaml([pod]), objects: probeObjects(name, ['Pod']) };
+  return { name, manifest: pod };
 };
 
 const traefikPodsSchema = z.object({
@@ -701,7 +715,8 @@ const retry = async (tools: Tools, attempts: number, attempt: () => boolean | Pr
 type Cleanup = { name: string; run: () => string | null };
 
 const zodProblems = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join('.') || '(root)'} ${issue.message}`).join('; ');
-const createdPodSchema = z.object({ metadata: z.object({ uid: z.string().min(1) }), status: z.object({ phase: z.string().optional() }).optional() });
+const podIdentitySchema = z.object({ metadata: z.object({ uid: z.string().min(1) }), status: z.object({ phase: z.string().optional() }).optional() });
+const DELETE_OPTIONS_KIND = { apiVersion: 'v1', kind: 'DeleteOptions' } as const;
 
 export const publish = async (options: PublishOptions, tools: Tools, overlay: string): Promise<void> => {
   const kubectl = (args: readonly string[], input?: string) =>
@@ -716,15 +731,30 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     }
     return 'failed';
   };
-  const remove = (namespace: string, objects: readonly string[]): string[] => {
-    let left: string[] = [...objects];
+  const stillHeld = (namespace: string, object: Owned) => {
+    const read = kubectl(['-n', namespace, 'get', ownedRef(object), '--ignore-not-found', '-o', 'json']);
+    if (read.status !== 0) return true;
+    if (read.stdout.trim() === '') return false;
+    const uid = ownedSchema.safeParse(JSON.parse(read.stdout)).data?.metadata.uid;
+    return uid === undefined || uid === object.uid;
+  };
+  const remove = (namespace: string, objects: readonly Owned[]): string[] => {
+    let left = [...objects];
     for (let check = 0; check < REMOVAL_CHECKS && left.length > 0; check += 1) {
       if (check > 0) tools.pause(REMOVAL_PAUSE_MS);
-      kubectl(['-n', namespace, 'delete', ...objects, '--ignore-not-found', '--wait=false']);
-      const listed = kubectl(['-n', namespace, 'get', ...objects, '--ignore-not-found', '-o', 'name']);
-      left = listed.status === 0 ? listed.stdout.trim().split('\n').filter(Boolean) : [...objects];
+      for (const object of left) {
+        kubectl(['delete', '--raw', objectPath(namespace, object), '-f', '-'], JSON.stringify({ ...DELETE_OPTIONS_KIND, preconditions: { uid: object.uid } }));
+      }
+      left = left.filter((object) => stillHeld(namespace, object));
     }
-    return left;
+    return left.map(ownedRef);
+  };
+  const create = (manifest: unknown, what: string): Owned => {
+    const result = kubectl(['create', '-f', '-', '-o', 'json'], toYaml([manifest]));
+    if (result.status !== 0) refuse(`could not create ${what}, and an object already under its name is left untouched: ${result.stderr.trim()}`);
+    const created = ownedSchema.safeParse(JSON.parse(result.stdout));
+    if (!created.success) refuse(`could not tell which object was created as ${what}: ${zodProblems(created.error)}`);
+    return { kind: created.data.kind, name: created.data.metadata.name, uid: created.data.metadata.uid };
   };
   const unpublishCleanup: Cleanup = {
     name: 'public Ingress',
@@ -739,7 +769,7 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     const note = cleanup.run();
     return note === null ? [] : [note];
   });
-  const removing = (name: string, namespace: string, objects: readonly string[]): Cleanup => ({
+  const removing = (name: string, namespace: string, objects: readonly Owned[]): Cleanup => ({
     name,
     run: () => {
       const left = remove(namespace, objects);
@@ -761,13 +791,27 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     kubectl(['get', '--raw', `/api/v1/namespaces/kube-system/pods/${pod}:${String(port)}/proxy${path}`]);
   const unservedApi = (pod: string, path: string, result: CommandResult): never =>
     refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
+  const refusesPastEnd = (result: CommandResult) => result.status !== 0 && PAST_LAST_PAGE.test(result.stderr.trim());
+  const confirmEnd = (pod: string, port: number, path: string, entries: readonly { name: string }[]) => {
+    const last = entries.at(-1);
+    if (last === undefined) return;
+    const single = (page: number) => traefikApi(pod, port, `${path}?page=${String(page)}&per_page=1`);
+    const atLast = single(entries.length);
+    const lastNames = atLast.status === 0 ? z.array(z.object({ name: z.string() })).safeParse(JSON.parse(atLast.stdout)).data?.map((entry) => entry.name) : undefined;
+    if (JSON.stringify(lastNames) !== JSON.stringify([last.name]) || !refusesPastEnd(single(entries.length + 1))) {
+      refuse(`traefik pod ${pod} refused the page of ${path} after ${String(entries.length)} entries, but at one entry a page it did not answer entry ${String(entries.length)} with ${last.name} and refuse the next, so the list cannot be proven complete`);
+    }
+  };
   const traefikList = <S extends z.ZodType<{ name: string }, z.ZodTypeDef, unknown>>(pod: string, port: number, path: string, item: S): z.infer<S>[] => {
     const entries: z.infer<S>[] = [];
     const names = new Set<string>();
     for (let page = 1; ; page += 1) {
       const result = traefikApi(pod, port, `${path}?page=${String(page)}&per_page=${String(PAGE_SIZE)}`);
       if (result.status !== 0) {
-        if (page > 1 && PAST_LAST_PAGE.test(result.stderr.trim())) return entries;
+        if (page > 1 && PAST_LAST_PAGE.test(result.stderr.trim())) {
+          confirmEnd(pod, port, path, entries);
+          return entries;
+        }
         unservedApi(pod, path, result);
       }
       const parsed = z.array(item).safeParse(JSON.parse(result.stdout));
@@ -823,7 +867,7 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     for (const { namespace, objects, nonces } of leftovers.filter((found) => found.objects.length > 0)) {
       const left = remove(namespace, objects);
       if (left.length > 0) refuse(`probes of earlier runs in ${namespace} were not confirmed removed; still present: ${left.join(', ')}`);
-      tools.log(`Removed probes of earlier runs in ${namespace}: ${objects.join(', ')}`);
+      tools.log(`Removed probes of earlier runs in ${namespace}: ${objects.map(ownedRef).join(', ')}`);
       retired.push(...nonces.map((nonce) => expectedRoute(`together-edge-probe-${nonce}`, hosts, echoProbePath(nonce), 'Exact')));
     }
 
@@ -837,25 +881,36 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       .filter((pod) => pod.status.phase === 'Running')
       .map((pod) => ({ name: pod.metadata.name, port: pod.spec.containers.flatMap((container) => container.ports).find((port) => port.name === 'traefik')?.containerPort }));
     if (traefikPods.length === 0) refuse('no running traefik pod carries app.kubernetes.io/name=traefik');
-    const readTraefik = (): TraefikView[] => traefikPods.map(({ name, port }) => {
-      if (port === undefined) refuse(`traefik pod ${name} has no port named traefik for its internal entry point`);
+    const traefikLists = (name: string, port: number) => ({
+      entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
+      routers: traefikList(name, port, '/api/http/routers', routerSchema),
+      tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
+    });
+    const podSnapshot = (name: string, port: number): TraefikView | string => {
       let mismatch = '';
       for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt += 1) {
         if (attempt > 0) tools.pause(REMOVAL_PAUSE_MS);
         const before = routerTotals(name, port);
-        const view = {
-          pod: name,
-          entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
-          routers: traefikList(name, port, '/api/http/routers', routerSchema),
-          tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
-        };
+        const first = traefikLists(name, port);
+        const second = traefikLists(name, port);
         const after = routerTotals(name, port);
-        const listed = { http: view.routers.length, tcp: view.tcpRouters.length };
-        if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(listed) === JSON.stringify(before)) return view;
-        mismatch = `${JSON.stringify(before)} before the lists and ${JSON.stringify(after)} after, but listed ${JSON.stringify(listed)}`;
+        const listed = { http: second.routers.length, tcp: second.tcpRouters.length };
+        if (JSON.stringify(first) !== JSON.stringify(second)) mismatch = `traefik pod ${name} listed different entries in two consecutive walks`;
+        else if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(listed) === JSON.stringify(before)) return { pod: name, ...second };
+        else mismatch = `traefik pod ${name} counts routers in /api/overview as ${JSON.stringify(before)} before the lists and ${JSON.stringify(after)} after, but listed ${JSON.stringify(listed)}`;
       }
-      refuse(`traefik pod ${name} counts routers in /api/overview as ${mismatch} in ${String(SNAPSHOT_ATTEMPTS)} reads, so the lists cannot be proven complete`);
-    });
+      return `${mismatch} in ${String(SNAPSHOT_ATTEMPTS)} reads, so the lists cannot be proven complete`;
+    };
+    const readTraefik = (): TraefikView[] | string => {
+      const views: TraefikView[] = [];
+      for (const { name, port } of traefikPods) {
+        if (port === undefined) refuse(`traefik pod ${name} has no port named traefik for its internal entry point`);
+        const snapshot = podSnapshot(name, port);
+        if (typeof snapshot === 'string') return snapshot;
+        views.push(snapshot);
+      }
+      return views;
+    };
     const solverRoutes = () => acmeSolverRoutes(
       json(['-n', NAMESPACE, 'get', 'ingress', '-l', 'acme.cert-manager.io/http01-solver=true'], 'the HTTP-01 solver Ingresses'),
       json(['-n', NAMESPACE, 'get', 'challenges.acme.cert-manager.io'], 'the ACME challenges'),
@@ -863,7 +918,9 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     );
     const routeReports = (routes: readonly ExpectedRoute[]) => {
       const tolerated = [...retired, ...solverRoutes()];
-      return readTraefik().map((view) => {
+      const views = readTraefik();
+      if (typeof views === 'string') return views;
+      return views.map((view) => {
         const problems = entryPointTrustProblems(view.entryPoints.find((entryPoint) => entryPoint.name === APP_ENTRYPOINT));
         if (problems.length > 0) refuse(`traefik pod ${view.pod}: ${problems.join('; ')}`);
         const report = inspectRoutes(view, publicEntryPoints(view, service), hosts, routes, tolerated);
@@ -871,7 +928,24 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
         return report;
       });
     };
-    routeReports([]);
+    const unprovenAtStart = routeReports([]);
+    if (typeof unprovenAtStart === 'string') refuse(unprovenAtStart);
+    const awaitRoutes = async (routes: readonly ExpectedRoute[], what: string): Promise<RouteShape[]> => {
+      let shapes: RouteShape[] = [];
+      let unproven = '';
+      const picked = await retry(tools, 24, () => {
+        const reports = routeReports(routes);
+        if (typeof reports === 'string') {
+          unproven = reports;
+          return false;
+        }
+        unproven = '';
+        shapes = reports.flatMap((report) => report.shapes);
+        return reports.every((report) => report.missing.length === 0);
+      });
+      if (!picked) refuse(unproven === '' ? `traefik did not pick up ${what}` : `traefik did not pick up ${what}: ${unproven}`);
+      return shapes;
+    };
 
     if (!isReady(json(['get', 'clusterissuer', 'letsencrypt'], 'ClusterIssuer letsencrypt'), false)) refuse('ClusterIssuer letsencrypt is not Ready');
     apply(toYaml(select(manifests, TLS_OBJECTS)), 'the certificate and its HTTP-01 solver policy');
@@ -900,19 +974,14 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
 
     const nonce = randomBytes(6).toString('hex');
     const probe = echoProbe(nonce, image, hosts, header);
-    const removeProbe = removing('edge probe', NAMESPACE, probe.objects);
+    const probeObjects: Owned[] = [];
+    const removeProbe = removing('edge probe', NAMESPACE, probeObjects);
     cleanups.push(removeProbe);
-    apply(probe.yaml, 'the edge probe');
+    for (const manifest of probe.manifests) probeObjects.push(create(manifest, `the edge probe ${manifest.kind}`));
     if (!await retry(tools, 36, () => isReady(json(['-n', NAMESPACE, 'get', 'pod', probe.name], `pod ${probe.name}`), false))) {
       refuse('the edge probe did not become ready within three minutes');
     }
-    let probeShapes: RouteShape[] = [];
-    if (!await retry(tools, 24, () => {
-      const reports = routeReports([probe.route]);
-      probeShapes = reports.flatMap((report) => report.shapes);
-      return reports.every((report) => report.missing.length === 0);
-    })) refuse('traefik did not pick up the edge probe routers');
-    const probeShape = checkProbeShapes(probeShapes);
+    const probeShape = checkProbeShapes(await awaitRoutes([probe.route], 'the edge probe routers'));
     for (const { host, addresses } of edge) {
       for (const address of addresses) {
         for (const echoCase of cases) {
@@ -941,13 +1010,13 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       `together-app.${NAMESPACE}.svc.cluster.local:${String(APP_PORT)}`,
       ...appEndpoints.map((endpoint) => `${urlHost(endpoint.address)}:${String(APP_PORT)}`),
     ]);
-    const removeReachProbe = removing('reachability probe', 'default', reach.objects);
+    const reachObjects: Owned[] = [];
+    const removeReachProbe = removing('reachability probe', 'default', reachObjects);
     cleanups.push(removeReachProbe);
-    const created = kubectl(['create', '-f', '-', '-o', 'json'], reach.yaml);
-    if (created.status !== 0) refuse(`could not create the reachability probe: ${created.stderr.trim()}`);
-    const reachUid = createdPodSchema.parse(JSON.parse(created.stdout)).metadata.uid;
+    const { uid: reachUid } = create(reach.manifest, `the reachability probe pod ${reach.name}`);
+    reachObjects.push({ kind: 'Pod', name: reach.name, uid: reachUid });
     const reachPhase = () => {
-      const pod = createdPodSchema.parse(json(['-n', 'default', 'get', 'pod', reach.name], `the reachability probe pod ${reach.name} this run created`));
+      const pod = podIdentitySchema.parse(json(['-n', 'default', 'get', 'pod', reach.name], `the reachability probe pod ${reach.name} this run created`));
       if (pod.metadata.uid !== reachUid) {
         refuse(`pod ${reach.name} is now ${pod.metadata.uid}, not the pod ${reachUid} this run created, so its answer is not this run's`);
       }
@@ -977,12 +1046,7 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
 
     apply(toYaml([publicIngress(hosts, { cluster, verifiedAt: tools.now() })]), 'the public Ingress');
     const appRoute = expectedRoute(PUBLIC_INGRESS, hosts, '/', 'Prefix');
-    let appShapes: RouteShape[] = [];
-    if (!await retry(tools, 24, () => {
-      const reports = routeReports([appRoute]);
-      appShapes = reports.flatMap((report) => report.shapes);
-      return reports.every((report) => report.missing.length === 0);
-    })) refuse('traefik did not pick up the public Ingress');
+    const appShapes = await awaitRoutes([appRoute], 'the public Ingress');
     const drifted = appShapes.filter((shape) => JSON.stringify(shape) !== JSON.stringify(probeShape));
     if (drifted.length > 0) refuse(`the app routers ${JSON.stringify(drifted)} differ from the observed probe router ${JSON.stringify(probeShape)}`);
 

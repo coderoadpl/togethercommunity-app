@@ -98,7 +98,9 @@ type Stored = z.infer<typeof storedSchema>;
 type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null> };
 type Json = Record<string, unknown>;
 type Removal = 'works' | 'errors' | 'is ignored';
-type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page';
+type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page' | 'rejects page 2';
+type TraefikList = '/api/entrypoints' | '/api/http/routers' | '/api/tcp/routers';
+const TRAEFIK_LISTS: readonly TraefikList[] = ['/api/entrypoints', '/api/http/routers', '/api/tcp/routers'];
 type RouterTotals = { http: number; tcp: number };
 type ReachPod = 'created' | 'replaced' | 'missing';
 type Cluster = {
@@ -113,6 +115,8 @@ type Cluster = {
   traefikPods: Json[];
   api: boolean;
   paging: Paging;
+  pagedLists: readonly TraefikList[];
+  beforeList: (path: TraefikList, query: URLSearchParams) => void;
   overview: (totals: RouterTotals, read: number) => unknown;
   entryPoints: Json[];
   quote: '"' | '`';
@@ -136,6 +140,7 @@ type Cluster = {
   internal: (forged: readonly string[]) => string;
   ingressRemoval: Removal;
   probeRemoval: Removal;
+  takenBeforeCreate: (kind: string, name: string) => boolean;
   objects: Map<string, Stored>;
 };
 
@@ -190,6 +195,8 @@ const healthy = (): Cluster => ({
   }],
   api: true,
   paging: 'honours per_page',
+  pagedLists: TRAEFIK_LISTS,
+  beforeList: () => undefined,
   overview: (totals) => ({ http: { routers: { total: totals.http } }, tcp: { routers: { total: totals.tcp } } }),
   entryPoints: [
     { name: 'traefik', address: ':9000/tcp', forwardedHeaders: {} },
@@ -223,15 +230,25 @@ const healthy = (): Cluster => ({
   internal: () => '404',
   ingressRemoval: 'works',
   probeRemoval: 'works',
+  takenBeforeCreate: () => false,
   objects: new Map(),
 });
 
-const QUALIFIED_KIND: Record<string, string> = { networkpolicy: 'networkpolicy.networking.k8s.io', ingress: 'ingress.networking.k8s.io' };
 const objectKey = (namespace: string, kind: string, name: string) => `${namespace}/${kind.toLowerCase()}/${name}`;
-const store = (cluster: Cluster, manifest: unknown) => {
+let storedObjects = 0;
+const store = (cluster: Cluster, manifest: unknown): string => {
   const stored = storedSchema.parse(manifest);
-  cluster.objects.set(objectKey(stored.metadata.namespace ?? 'together', stored.kind, stored.metadata.name), stored);
+  storedObjects += 1;
+  const uid = typeof stored.metadata['uid'] === 'string' ? stored.metadata['uid'] : `uid-${String(storedObjects)}`;
+  cluster.objects.set(objectKey(stored.metadata.namespace ?? 'together', stored.kind, stored.metadata.name), { ...stored, metadata: { ...stored.metadata, uid } });
+  return uid;
 };
+const uidOf = (cluster: Cluster, key: string) => {
+  const uid = cluster.objects.get(key)?.metadata['uid'];
+  return typeof uid === 'string' ? uid : null;
+};
+const ANOTHER_OBJECT = 'uid-of-another-object';
+const LATER_POD = 'uid-of-a-later-pod';
 const storedIn = (cluster: Cluster, namespace: string, kind: string) => [...cluster.objects.entries()]
   .filter(([key]) => key.startsWith(`${namespace}/${kind.toLowerCase()}/`)).map(([, value]) => value);
 const ingressesOf = (cluster: Cluster): Ingress[] => storedIn(cluster, 'together', 'Ingress').map((value) => ingressSchema.parse(value));
@@ -258,6 +275,14 @@ const routersOf = (cluster: Cluster): Json[] => ingressesOf(cluster)
   })));
 
 type Call = { program: string; args: string[]; input?: string };
+const RESOURCE_PATH = /^\/(api\/v1|apis\/networking\.k8s\.io\/v1)\/namespaces\/(together|default)\/([a-z]+)\/([a-z0-9-]+)$/u;
+const RESOURCE_KINDS: Record<string, { group: string; kind: string } | undefined> = {
+  pods: { group: 'api/v1', kind: 'Pod' },
+  services: { group: 'api/v1', kind: 'Service' },
+  networkpolicies: { group: 'apis/networking.k8s.io/v1', kind: 'NetworkPolicy' },
+  ingresses: { group: 'apis/networking.k8s.io/v1', kind: 'Ingress' },
+};
+const deleteOptionsSchema = z.object({ apiVersion: z.literal('v1'), kind: z.literal('DeleteOptions'), preconditions: z.object({ uid: z.string().min(1) }) }).strict();
 type HarnessOptions = {
   interruptAfter?: (call: Call) => boolean;
   failAfter?: (call: Call) => boolean;
@@ -269,17 +294,18 @@ const headerArguments = (call: Call) => call.args.flatMap((arg, index) => call.a
 const isEcho = (call: Call) => call.program === 'curl' && (call.args.at(-1) ?? '').includes('/.well-known/together-edge-probe/');
 const isIngressRemoval = (call: Call) => call.args.join(' ').endsWith('-n together delete ingress together-app --ignore-not-found');
 const isDelete = (call: Call) => call.program === 'kubectl' && call.args.includes('delete');
-const isProbeApply = (call: Call) => call.args.includes('apply') && call.input?.includes('together-edge-probe-') === true;
-const isProbeRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-edge-probe-'));
 const writesManifests = (call: Call) => call.args.includes('apply') || call.args.includes('create');
+const isProbeApply = (call: Call) => writesManifests(call) && call.input?.includes('together-edge-probe-') === true;
+const isProbeRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('/api/v1/namespaces/together/pods/together-edge-probe-'));
 const isReachApply = (call: Call) => writesManifests(call) && call.input?.includes('together-reach-probe-') === true;
-const isReachRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-reach-probe-'));
+const isReachRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('/api/v1/namespaces/default/pods/together-reach-probe-'));
+const preconditionUid = (call: Call) => z.object({ preconditions: z.object({ uid: z.string() }) }).parse(JSON.parse(call.input ?? '{}')).preconditions.uid;
 const isReachRead = (call: Call) => /^-n default get pod together-reach-probe-[0-9a-f]{12} -o json$/u.test(call.args.slice(3).join(' '));
 const isReachLog = (call: Call) => call.args.includes('logs');
 const isPublicApply = (call: Call) => call.args.includes('apply') && call.input?.includes('edge-verified-at') === true;
 const rawPaths = (calls: readonly Call[]) => calls.flatMap((call) => {
   const raw = call.args[call.args.indexOf('--raw') + 1];
-  return call.args.includes('--raw') && raw !== undefined ? [raw.replace(/^.*\/proxy/u, '')] : [];
+  return call.args.includes('--raw') && raw?.includes('/proxy/') === true ? [raw.replace(/^.*\/proxy/u, '')] : [];
 });
 
 const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
@@ -300,18 +326,20 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (cluster.paging === 'ignores per_page') return 25;
     return requested;
   };
-  const page = (list: readonly unknown[], query: URLSearchParams): CommandResult => {
+  const page = (path: TraefikList, list: readonly unknown[], query: URLSearchParams): CommandResult => {
+    cluster.beforeList(path, query);
+    const paging = cluster.pagedLists.includes(path) ? cluster.paging : 'honours per_page';
     const number = Number(query.get('page') ?? '1');
     const requested = Number(query.get('per_page') ?? '100');
-    if (!(requested > 0) || !(number > 0) || cluster.paging === 'rejects every page') return failed(BAD_REQUEST);
-    const size = pageSize(requested);
-    const start = cluster.paging === 'ignores page' ? 0 : (number - 1) * size;
+    if (!(requested > 0) || !(number > 0) || paging === 'rejects every page' || (paging === 'rejects page 2' && number === 2)) return failed(BAD_REQUEST);
+    const size = paging === 'honours per_page' ? requested : pageSize(requested);
+    const start = paging === 'ignores page' ? 0 : (number - 1) * size;
     if (start !== 0 && start >= list.length) {
-      if (cluster.paging === 'answers an empty page past the end') return json([]);
-      if (cluster.paging === 'fails past the end') return failed('Error from server (ServiceUnavailable): the server is currently unable to handle the request');
+      if (paging === 'answers an empty page past the end') return json([]);
+      if (paging === 'fails past the end') return failed('Error from server (ServiceUnavailable): the server is currently unable to handle the request');
       return failed(BAD_REQUEST);
     }
-    return json(list.slice(start, start + (cluster.paging === 'truncates pages' ? Math.min(size, 40) : size)));
+    return json(list.slice(start, start + (paging === 'truncates pages' ? Math.min(size, 40) : size)));
   };
   const httpRouters = () => [...cluster.otherRouters, ...routersOf(cluster)];
   const traefikApi = (path: string): CommandResult => {
@@ -321,9 +349,9 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
       overviewReads += 1;
       return json(cluster.overview({ http: httpRouters().length, tcp: cluster.tcpRouters.length }, overviewReads));
     }
-    if (url.pathname === '/api/entrypoints') return page(cluster.entryPoints, url.searchParams);
-    if (url.pathname === '/api/http/routers') return page(httpRouters(), url.searchParams);
-    if (url.pathname === '/api/tcp/routers') return page(cluster.tcpRouters, url.searchParams);
+    if (url.pathname === '/api/entrypoints') return page(url.pathname, cluster.entryPoints, url.searchParams);
+    if (url.pathname === '/api/http/routers') return page(url.pathname, httpRouters(), url.searchParams);
+    if (url.pathname === '/api/tcp/routers') return page(url.pathname, cluster.tcpRouters, url.searchParams);
     return failed(`unexpected traefik path ${path}`);
   };
 
@@ -333,29 +361,42 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (cluster.ingressRemoval === 'works') cluster.objects.delete('together/ingress/together-app');
     return ok('ingress.networking.k8s.io/together-app');
   };
-  const deleteObjects = (namespace: string, refs: readonly string[]) => {
-    if (cluster.probeRemoval === 'errors') return failed('forbidden');
-    if (cluster.probeRemoval === 'works') for (const ref of refs) cluster.objects.delete(`${namespace}/${ref}`);
-    return ok();
+  const deleteObject = (path: string, input: string) => {
+    const target = RESOURCE_PATH.exec(path);
+    const kind = RESOURCE_KINDS[target?.[3] ?? ''];
+    if (target === null || kind === undefined || kind.group !== target[1]) throw new Error(`unexpected resource path ${path}`);
+    const { preconditions } = deleteOptionsSchema.parse(JSON.parse(input));
+    if (cluster.probeRemoval === 'errors') return failed('Error from server (Forbidden): forbidden');
+    const key = objectKey(target[2] ?? '', kind.kind, target[4] ?? '');
+    const uid = uidOf(cluster, key);
+    if (uid === null) return failed(`Error from server (NotFound): ${target[3] ?? ''} "${target[4] ?? ''}" not found`);
+    if (uid !== preconditions.uid) return failed(`Error from server (Conflict): Precondition failed: UID in precondition: ${preconditions.uid}, UID in object meta: ${uid}`);
+    if (cluster.probeRemoval === 'works') cluster.objects.delete(key);
+    return ok('{"kind":"Status","status":"Success"}');
   };
-  const listObjects = (namespace: string, refs: readonly string[]) => cluster.probeRemoval === 'errors' ? failed('forbidden') : ok(refs
-    .filter((ref) => cluster.objects.has(`${namespace}/${ref}`))
-    .map((ref) => {
-      const [kind = '', name = ''] = ref.split('/');
-      return `${QUALIFIED_KIND[kind] ?? kind}/${name}`;
-    })
-    .join('\n'));
+  const readObject = (namespace: string, kind: string, name: string) => {
+    if (cluster.probeRemoval === 'errors') return failed('Error from server (Forbidden): forbidden');
+    const object = cluster.objects.get(objectKey(namespace, kind, name));
+    return object === undefined ? ok('') : json(object);
+  };
   const labelled = (namespace: string, kinds: string) => json({ items: kinds.split(',')
     .flatMap((kind) => storedIn(cluster, namespace, kind))
     .filter((object) => 'togethercommunity.app/edge-probe' in object.metadata.labels) });
-  const uids = new Map<string, string>();
   let reachReads = 0;
   const reachStatus = (name: string) => {
     reachReads += 1;
+    const key = objectKey('default', 'Pod', name);
     const pod = cluster.reachPod(reachReads);
-    if (pod === 'missing') return failed(`Error from server (NotFound): pods "${name}" not found`);
-    if (pod === 'replaced') return json({ metadata: { name, uid: 'uid-of-a-later-pod' }, status: { phase: 'Succeeded' } });
-    return json({ metadata: { name, uid: uids.get(objectKey('default', 'Pod', name)) }, status: { phase: cluster.reachPhase } });
+    const stored = cluster.objects.get(key);
+    if (pod === 'missing' || stored === undefined) {
+      cluster.objects.delete(key);
+      return failed(`Error from server (NotFound): pods "${name}" not found`);
+    }
+    if (pod === 'replaced') {
+      cluster.objects.set(key, { ...stored, metadata: { ...stored.metadata, uid: LATER_POD } });
+      return json({ metadata: { name, uid: LATER_POD }, status: { phase: 'Succeeded' } });
+    }
+    return json({ metadata: { name, uid: uidOf(cluster, key) }, status: { phase: cluster.reachPhase } });
   };
   const podStatus = (namespace: string, name: string) => {
     const pod = cluster.objects.get(objectKey(namespace, 'Pod', name));
@@ -373,11 +414,12 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (manifest === undefined || manifests.length !== 1) throw new Error('kubectl create expects exactly one object');
     const stored = storedSchema.parse(manifest);
     const key = objectKey(stored.metadata.namespace ?? 'together', stored.kind, stored.metadata.name);
-    if (cluster.objects.has(key)) return failed(`Error from server (AlreadyExists): pods "${stored.metadata.name}" already exists`);
-    store(cluster, manifest);
-    const uid = `uid-${String(uids.size + 1)}`;
-    uids.set(key, uid);
-    return json({ ...manifest, metadata: { ...manifest.metadata, uid } });
+    if (!cluster.objects.has(key) && cluster.takenBeforeCreate(stored.kind, stored.metadata.name)) {
+      store(cluster, { ...stored, metadata: { ...stored.metadata, uid: ANOTHER_OBJECT } });
+    }
+    if (cluster.objects.has(key)) return failed(`Error from server (AlreadyExists): ${stored.kind} "${stored.metadata.name}" already exists`);
+    const uid = store(cluster, manifest);
+    return json({ ...stored, metadata: { ...stored.metadata, uid } });
   };
 
   const kubectl = (args: readonly string[], input?: string): CommandResult => {
@@ -394,10 +436,10 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     const command = rest.join(' ');
     const raw = /^get --raw \/api\/v1\/namespaces\/kube-system\/pods\/traefik-0:9000\/proxy(\/.+)$/u.exec(command);
     if (raw !== null) return traefikApi(raw[1] ?? '');
-    const removal = /^-n (together|default) delete ((?:[a-z]+\/[a-z0-9-]+ )+)--ignore-not-found --wait=false$/u.exec(command);
-    if (removal !== null) return deleteObjects(namespace, (removal[2] ?? '').trim().split(' '));
-    const listing = /^-n (together|default) get ((?:[a-z]+\/[a-z0-9-]+ )+)--ignore-not-found -o name$/u.exec(command);
-    if (listing !== null) return listObjects(namespace, (listing[2] ?? '').trim().split(' '));
+    const removal = /^delete --raw (\S+) -f -$/u.exec(command);
+    if (removal !== null) return deleteObject(removal[1] ?? '', input ?? '');
+    const owned = /^-n (together|default) get (pod|service|networkpolicy|ingress)\/([a-z0-9-]+) --ignore-not-found -o json$/u.exec(command);
+    if (owned !== null) return readObject(namespace, owned[2] ?? '', owned[3] ?? '');
     const pod = /^-n (together|default) get pod (together-(?:edge|reach)-probe-[0-9a-f]{12}) -o json$/u.exec(command);
     if (pod !== null) return podStatus(namespace, pod[2] ?? '');
     if (/^-n default logs pod\/together-reach-probe-[0-9a-f]{12} -c probe$/u.test(command)) return ok(`${cluster.reach}\n`);
@@ -534,6 +576,25 @@ const leftoverEchoProbe = (cluster: Cluster) => {
     metadata: { name: `together-reach-probe-${LEFTOVER}`, namespace: 'default', labels: { 'app.kubernetes.io/name': 'together-reach-probe', 'togethercommunity.app/edge-probe': LEFTOVER } },
   });
 };
+const removalOf = (namespace: string, name: string) => [
+  `delete --raw /api/v1/namespaces/${namespace}/pods/${name} -f -`,
+  `delete --raw /api/v1/namespaces/${namespace}/services/${name} -f -`,
+  `delete --raw /apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies/${name} -f -`,
+  `delete --raw /apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${name} -f -`,
+  ...['pod', 'service', 'networkpolicy', 'ingress'].map((kind) => `-n ${namespace} get ${kind}/${name} --ignore-not-found -o json`),
+];
+const listWalk = (list: string, count: number) => [
+  ...Array.from({ length: Math.max(Math.ceil(count / 100), 1) + 1 }, (_, index) => `/api/${list}?page=${String(index + 1)}&per_page=100`),
+  ...count === 0 ? [] : [`/api/${list}?page=${String(count)}&per_page=1`, `/api/${list}?page=${String(count + 1)}&per_page=1`],
+];
+const snapshotPaths = (entryPoints: number, routers: number, tcpRouters: number) => {
+  const walk = [...listWalk('entrypoints', entryPoints), ...listWalk('http/routers', routers), ...listWalk('tcp/routers', tcpRouters)];
+  return ['/api/overview', ...walk, ...walk, '/api/overview'];
+};
+const extraEntryPoints = (count: number) => Array.from({ length: count }, (_, index) => ({ name: `extra-${String(index)}`, address: `:${String(10000 + index)}/tcp`, forwardedHeaders: {} }));
+const unrelatedTcpRouters = (count: number) => Array.from({ length: count }, (_, index) => ({
+  name: `unrelated-${String(index)}@kubernetescrd`, rule: `HostSNI(\`db-${String(index)}.example.org\`)`, entryPoints: ['websecure'],
+}));
 const forgedHeaderNames = (call: Call) => headerArguments(call).map((line) => line.slice(0, line.indexOf(':')));
 
 const without = (object: Json, field: string): Json => Object.fromEntries(Object.entries(object).filter(([key]) => key !== field));
@@ -649,11 +710,9 @@ describe('publish-staging-edge', () => {
       `Removed probes of earlier runs in default: pod/together-reach-probe-${LEFTOVER}`,
     ]));
     expect(probesOf(cluster)).toEqual([]);
-    const leftoverRemoval = indexOf((call) => isDelete(call) && call.args.includes(`pod/together-edge-probe-${LEFTOVER}`));
-    expect(calls[leftoverRemoval + 1]?.args.slice(3)).toEqual([
-      '-n', 'together', 'get', `pod/together-edge-probe-${LEFTOVER}`, `service/together-edge-probe-${LEFTOVER}`,
-      `networkpolicy/together-edge-probe-${LEFTOVER}`, `ingress/together-edge-probe-${LEFTOVER}`, '--ignore-not-found', '-o', 'name',
-    ]);
+    const leftoverRemoval = indexOf((call) => isDelete(call) && call.args.includes(`/api/v1/namespaces/together/pods/together-edge-probe-${LEFTOVER}`));
+    expect(calls.slice(leftoverRemoval, leftoverRemoval + 8).map((call) => call.args.slice(3).join(' '))).toEqual(removalOf('together', `together-edge-probe-${LEFTOVER}`));
+    expect(new Set(calls.slice(leftoverRemoval, leftoverRemoval + 4).map(preconditionUid)).size).toBe(4);
     expect(indexOf((call) => call.args.includes('-l') && call.args.includes('togethercommunity.app/edge-probe'))).toBeLessThan(indexOf(isIngressRemoval));
     expect(indexOf(isIngressRemoval)).toBeLessThan(leftoverRemoval);
     expect(leftoverRemoval).toBeLessThan(indexOf((call) => call.args.includes('service') && call.args.includes('traefik')));
@@ -732,27 +791,34 @@ describe('publish-staging-edge', () => {
     });
     const reason = await harness(cluster).refusal();
     expect(reason).toContain(`probes of earlier runs in together were not confirmed removed; still present: pod/together-edge-probe-${LEFTOVER}, `
-      + `service/together-edge-probe-${LEFTOVER}, networkpolicy.networking.k8s.io/together-edge-probe-${LEFTOVER}, ingress.networking.k8s.io/together-edge-probe-${LEFTOVER}.`);
+      + `service/together-edge-probe-${LEFTOVER}, networkpolicy/together-edge-probe-${LEFTOVER}, ingress/together-edge-probe-${LEFTOVER}.`);
     expect(reason).toContain('No public Ingress exists.');
   });
 
   it('labels every probe, bounds its life and removes the edge probe right after the observation', async () => {
     const { calls, indexOf, run } = harness(healthy());
     await run();
-    const manifests = parseManifests(calls.find(isProbeApply)?.input ?? '');
+    const creates = calls.filter(isProbeApply);
+    expect(creates.map((call) => call.args.slice(3))).toEqual(Array.from({ length: 4 }, () => ['create', '-f', '-', '-o', 'json']));
+    const manifests = creates.flatMap((call) => parseManifests(call.input ?? ''));
     const nonces = manifests.map((manifest) => labelsSchema.parse(manifest).metadata.labels['togethercommunity.app/edge-probe']);
     expect(nonces).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^[0-9a-f]{12}$/u)));
     const echo = podSchema.parse(manifests[0]);
     expect(echo.spec.activeDeadlineSeconds).toBe(600);
     expect(echo.spec.terminationGracePeriodSeconds).toBe(1);
-    expect(indexOf(isProbeRemoval)).toBe(calls.findLastIndex(isEcho) + 1);
-    expect(calls[indexOf(isProbeRemoval) + 1]?.args.slice(3, 6)).toEqual(['-n', 'together', 'get']);
+    const removal = indexOf(isProbeRemoval);
+    expect(removal).toBe(calls.findLastIndex(isEcho) + 1);
+    expect(calls.slice(removal, removal + 8).map((call) => call.args.slice(3).join(' '))).toEqual(removalOf('together', echo.metadata.name));
     const reach = podSchema.parse(parseManifests(calls.find(isReachApply)?.input ?? '')[0]);
     expect(reach.metadata.labels).toEqual({ 'app.kubernetes.io/name': 'together-reach-probe', 'togethercommunity.app/edge-probe': nonces[0] });
     expect(reach.spec.activeDeadlineSeconds).toBe(300);
     expect(reach.spec.terminationGracePeriodSeconds).toBe(1);
     expect(reach.spec.containers[0]?.command.slice(-2)).toEqual(['together-app.together.svc.cluster.local:48730', '10.42.0.7:48730']);
-    expect(calls[indexOf(isReachRemoval) + 1]?.args.slice(3, 6)).toEqual(['-n', 'default', 'get']);
+    const reachRemoval = indexOf(isReachRemoval);
+    expect(calls.slice(reachRemoval, reachRemoval + 2).map((call) => call.args.slice(3).join(' '))).toEqual([
+      `delete --raw /api/v1/namespaces/default/pods/${reach.metadata.name} -f -`,
+      `-n default get pod/${reach.metadata.name} --ignore-not-found -o json`,
+    ]);
   });
 
   it('reports whether the app port refused or dropped the probe from outside the namespace', async () => {
@@ -812,7 +878,36 @@ describe('publish-staging-edge', () => {
     ['the API ignores per_page and a router for a public host sits on a later page', (cluster) => {
       cluster.paging = 'ignores per_page';
       shadowAfter(cluster, 100);
-    }, 'router shadow@file'],
+    }, 'refused the page of /api/entrypoints after 3 entries, but at one entry a page it did not answer entry 3 with websecure and refuse the next, so the list cannot be proven complete'],
+    ['the API refuses a later page of the entry points for another reason than its end', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(98));
+      cluster.paging = 'rejects page 2';
+      cluster.pagedLists = ['/api/entrypoints'];
+    }, 'refused the page of /api/entrypoints after 100 entries, but at one entry a page it did not answer entry 100 with extra-96 and refuse the next, so the list cannot be proven complete'],
+    ['the API ignores page on the HTTP routers only and a router for a public host sits beyond the first page', (cluster) => {
+      cluster.paging = 'ignores page';
+      cluster.pagedLists = ['/api/http/routers'];
+      shadowAfter(cluster, 100);
+    }, 'listed dashboard@internal again on page 2 of /api/http/routers, so its pages do not advance and the list cannot be proven complete'],
+    ['the API ignores page on the TCP routers only', (cluster) => {
+      cluster.paging = 'ignores page';
+      cluster.pagedLists = ['/api/tcp/routers'];
+      cluster.tcpRouters = unrelatedTcpRouters(1);
+    }, 'listed unrelated-0@kubernetescrd again on page 2 of /api/tcp/routers, so its pages do not advance and the list cannot be proven complete'],
+    ['a TCP router passes TLS through for every host beyond the first page of TCP routers', (cluster) => {
+      cluster.tcpRouters = [...unrelatedTcpRouters(150), { name: 'passthrough@kubernetescrd', rule: 'HostSNI(`*`)', entryPoints: ['websecure'] }];
+    }, 'TCP router passthrough@kubernetescrd'],
+    ['the overview counts more routers after the lists than before while the lists match the first count', (cluster) => {
+      cluster.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read % 2 === 0 ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
+    }, 'counts routers in /api/overview as {"http":2,"tcp":0} before the lists and {"http":3,"tcp":0} after, but listed {"http":2,"tcp":0} in 3 reads'],
+    ['the lists change between two walks in every read', (cluster) => {
+      cluster.beforeList = (path, query) => {
+        const [first] = cluster.otherRouters;
+        if (path === '/api/http/routers' && query.get('page') === '1' && query.get('per_page') === '100' && first !== undefined) {
+          cluster.otherRouters[0] = { ...first, name: first.name === 'dashboard@internal' ? 'dashboard-next@internal' : 'dashboard@internal' };
+        }
+      };
+    }, 'traefik pod traefik-0 listed different entries in two consecutive walks in 3 reads, so the lists cannot be proven complete'],
     ['the API ignores page and a router for a public host sits beyond the first page', (cluster) => {
       cluster.paging = 'ignores page';
       shadowAfter(cluster, 100);
@@ -820,7 +915,7 @@ describe('publish-staging-edge', () => {
     ['the API answers pages shorter than per_page and so skips a router for a public host', (cluster) => {
       cluster.paging = 'truncates pages';
       shadowAfter(cluster, 48);
-    }, 'counts routers in /api/overview as {"http":51,"tcp":0} before the lists and {"http":51,"tcp":0} after, but listed {"http":40,"tcp":0} in 3 reads'],
+    }, 'refused the page of /api/http/routers after 40 entries, but at one entry a page it did not answer entry 40 with unrelated-37@file and refuse the next'],
     ['the API answers an empty page past the end of a list', (cluster) => {
       cluster.paging = 'answers an empty page past the end';
     }, 'answered page 2 of /api/entrypoints with an empty page instead of refusing a page past the end, so the list cannot be proven complete'],
@@ -838,13 +933,19 @@ describe('publish-staging-edge', () => {
     }, 'answered /api/overview in an unknown shape: http.routers.total Required'],
     ['a node reports no status', (cluster) => {
       cluster.nodeItems = [{ metadata: { name: 'node-1' } }];
-    }, 'node node-1 reports no addresses'],
+    }, 'node node-1 reports no IP address'],
     ['a node reports no addresses', (cluster) => {
       cluster.nodeItems = [{ metadata: { name: 'node-1' }, status: {} }];
-    }, 'node node-1 reports no addresses'],
+    }, 'node node-1 reports no IP address'],
     ['a node reports an empty address list', (cluster) => {
       cluster.nodeItems = [{ metadata: { name: 'node-1' }, status: { addresses: [{ type: 'InternalIP', address: NODE }] } }, { metadata: { name: 'node-2' }, status: { addresses: [] } }];
-    }, 'node node-2 reports no addresses'],
+    }, 'node node-2 reports no IP address'],
+    ['a node reports only a host name', (cluster) => {
+      cluster.nodeItems = [
+        { metadata: { name: 'node-1' }, status: { addresses: [{ type: 'InternalIP', address: NODE }] } },
+        { metadata: { name: 'node-2' }, status: { addresses: [{ type: 'Hostname', address: 'node-2' }] } },
+      ];
+    }, 'node node-2 reports no IP address, so a client address equal to one of its addresses could not be recognised'],
     ['a router for a public host reports no entry point', (cluster) => {
       cluster.otherRouters.push({ name: 'stray@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'stray@file', status: 'enabled' });
     }, 'traefik reports no entry point for router stray@file'],
@@ -954,7 +1055,7 @@ describe('publish-staging-edge', () => {
     }, 'The edge probe was not confirmed removed; still present in together: pod/together-edge-probe-'],
     ['the edge probe removal is ignored', (cluster) => {
       cluster.probeRemoval = 'is ignored';
-    }, 'networkpolicy.networking.k8s.io/together-edge-probe-'],
+    }, 'networkpolicy/together-edge-probe-'],
     ['another namespace reaches the app port', (cluster) => {
       cluster.reach = JSON.stringify({ control: 'connected', targets: [{ target: '10.42.0.7:48730', outcome: 'connected' }] });
     }, 'reached 10.42.0.7:48730'],
@@ -1034,12 +1135,23 @@ describe('publish-staging-edge', () => {
     ['a hundred unrelated routers fill the first page', (cluster) => {
       cluster.otherRouters.push(...unrelatedRouters(100));
     }],
+    ['more entry points than fit on a page exist', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(98));
+    }],
+    ['the lists change between two walks once', (cluster) => {
+      let reads = 0;
+      cluster.beforeList = (path, query) => {
+        const [first] = cluster.otherRouters;
+        reads += path === '/api/http/routers' && query.get('page') === '1' && query.get('per_page') === '100' ? 1 : 0;
+        if (reads === 2 && first !== undefined) cluster.otherRouters[0] = { ...first, name: 'dashboard-next@internal' };
+      };
+    }],
   ])('publishes when %s', async (_case, change) => {
     const cluster = withCluster(change);
     const { calls, run } = harness(cluster);
     await run();
     expect(isPublished(cluster)).toBe(true);
-    expect(rawPaths(calls).filter((path) => path !== '/api/overview').every((path) => path.endsWith('&per_page=100'))).toBe(true);
+    expect(rawPaths(calls).filter((path) => path !== '/api/overview').every((path) => /\?page=[1-9]\d*&per_page=(?:100|1)$/u.test(path))).toBe(true);
   });
 
   it('walks each list page by page until Traefik refuses the page past its end, between two overview reads', async () => {
@@ -1048,18 +1160,56 @@ describe('publish-staging-edge', () => {
     });
     const { calls, run } = harness(cluster);
     await run();
-    expect(rawPaths(calls).slice(0, 10)).toEqual([
-      '/api/overview',
+    const snapshot = snapshotPaths(3, 252, 0);
+    expect(rawPaths(calls).slice(0, snapshot.length)).toEqual(snapshot);
+    expect(snapshot.slice(1, 13)).toEqual([
       '/api/entrypoints?page=1&per_page=100',
       '/api/entrypoints?page=2&per_page=100',
+      '/api/entrypoints?page=3&per_page=1',
+      '/api/entrypoints?page=4&per_page=1',
       '/api/http/routers?page=1&per_page=100',
       '/api/http/routers?page=2&per_page=100',
       '/api/http/routers?page=3&per_page=100',
       '/api/http/routers?page=4&per_page=100',
+      '/api/http/routers?page=252&per_page=1',
+      '/api/http/routers?page=253&per_page=1',
       '/api/tcp/routers?page=1&per_page=100',
       '/api/tcp/routers?page=2&per_page=100',
-      '/api/overview',
     ]);
+  });
+
+  it('walks the TCP routers page by page and confirms their end', async () => {
+    const cluster = withCluster((value) => {
+      value.tcpRouters = unrelatedTcpRouters(250);
+    });
+    const { calls, run } = harness(cluster);
+    await run();
+    expect(isPublished(cluster)).toBe(true);
+    const snapshot = snapshotPaths(3, 2, 250);
+    expect(rawPaths(calls).slice(0, snapshot.length)).toEqual(snapshot);
+    expect(listWalk('tcp/routers', 250)).toEqual([
+      ...[1, 2, 3, 4].map((page) => `/api/tcp/routers?page=${String(page)}&per_page=100`),
+      '/api/tcp/routers?page=250&per_page=1',
+      '/api/tcp/routers?page=251&per_page=1',
+    ]);
+  });
+
+  it.each<[string, number, string]>([
+    ['the edge probe routers', 3, 'traefik did not pick up the edge probe routers'],
+    ['the public Ingress', 5, 'traefik did not pick up the public Ingress'],
+  ])('waits for %s while the lists cannot be proven complete and names why when that lasts', async (_case, firstWaitRead, message) => {
+    const settles = withCluster((value) => {
+      value.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read >= firstWaitRead && read < firstWaitRead + 6 ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
+    });
+    await harness(settles).run();
+    expect(isPublished(settles)).toBe(true);
+    const lasts = withCluster((value) => {
+      value.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read >= firstWaitRead ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
+    });
+    const { calls, refusal } = harness(lasts);
+    expect(await refusal()).toMatch(new RegExp(`${message}: traefik pod traefik-0 counts routers in /api/overview as \\{"http":\\d+,"tcp":0\\} before the lists and \\{"http":\\d+,"tcp":0\\} after, but listed \\{"http":\\d+,"tcp":0\\} in 3 reads, so the lists cannot be proven complete`, 'u'));
+    expect(rawPaths(calls).filter((path) => path === '/api/overview')).toHaveLength(firstWaitRead - 1 + 24 * 6);
+    expect(isPublished(lasts)).toBe(false);
   });
 
   it('reads the lists again when the overview changed while they were read', async () => {
@@ -1069,8 +1219,8 @@ describe('publish-staging-edge', () => {
     const { calls, run } = harness(cluster);
     await run();
     expect(isPublished(cluster)).toBe(true);
-    const walk = ['/api/overview', ...['entrypoints', 'http/routers', 'tcp/routers'].flatMap((list) => [1, 2].map((page) => `/api/${list}?page=${String(page)}&per_page=100`)), '/api/overview'];
-    expect(rawPaths(calls).slice(0, 16)).toEqual([...walk, ...walk]);
+    const snapshot = snapshotPaths(3, 2, 0);
+    expect(rawPaths(calls).slice(0, 2 * snapshot.length)).toEqual([...snapshot, ...snapshot]);
   });
 
   it.each<[string, string, (read: number) => ReachPod]>([
@@ -1085,7 +1235,39 @@ describe('publish-staging-edge', () => {
     const { calls, refusal } = harness(cluster);
     expect(await refusal()).toMatch(/pod together-reach-probe-[0-9a-f]{12} is now uid-of-a-later-pod, not the pod uid-\d+ this run created, so its answer is not this run's/u);
     expect(calls.filter(isPublicApply)).toEqual([]);
+    expect(storedIn(cluster, 'default', 'Pod').map((pod) => pod.metadata['uid'])).toEqual([LATER_POD]);
+    expect(calls.filter(isReachRemoval).map(preconditionUid)).toEqual([expect.stringMatching(/^uid-\d+$/u)]);
     expect(isPublished(cluster)).toBe(false);
+  });
+
+  it.each<[string, string, string, string, string]>([
+    ['the reachability probe pod', 'Pod', 'together-reach-probe-', 'default', 'could not create the reachability probe pod together-reach-probe-'],
+    ['the edge probe Service', 'Service', 'together-edge-probe-', 'together', 'could not create the edge probe Service'],
+  ])('leaves an object that already holds the name of %s in place and removes only what this run created', async (_case, kind, prefix, namespace, message) => {
+    const cluster = withCluster((value) => {
+      value.takenBeforeCreate = (created, name) => created === kind && name.startsWith(prefix);
+    });
+    const { calls, refusal } = harness(cluster);
+    const reason = await refusal();
+    expect(reason).toContain(message);
+    expect(reason).toContain(`, and an object already under its name is left untouched: Error from server (AlreadyExists): ${kind} "${prefix}`);
+    expect(storedIn(cluster, namespace, kind).map((object) => object.metadata['uid'])).toEqual([ANOTHER_OBJECT]);
+    expect(probesOf(cluster)).toEqual([expect.stringMatching(new RegExp(`^${namespace}/${kind.toLowerCase()}/${prefix}[0-9a-f]{12}$`, 'u'))]);
+    const removals = calls.filter((call) => isDelete(call) && call.args.includes('--raw'));
+    expect(removals.map(preconditionUid)).not.toContain(ANOTHER_OBJECT);
+    expect(removals.some((call) => call.args.some((arg) => arg.startsWith(`/api/v1/namespaces/${namespace}/${kind.toLowerCase()}s/`)))).toBe(false);
+    expect(isPublished(cluster)).toBe(false);
+  });
+
+  it('leaves a pod that replaced the reachability probe in place when the process is interrupted', async () => {
+    const cluster = withCluster((value) => {
+      value.reachPod = () => 'replaced';
+    });
+    const { exitNotes, run } = harness(cluster, { interruptAfter: isReachRead });
+    await run().catch(() => undefined);
+    expect(exitNotes()).toEqual(['No public Ingress exists.']);
+    expect(storedIn(cluster, 'default', 'Pod').map((pod) => pod.metadata['uid'])).toEqual([LATER_POD]);
+    expect(probesOf(cluster)).toEqual([expect.stringMatching(/^default\/pod\/together-reach-probe-[0-9a-f]{12}$/u)]);
   });
 
   it('refuses the reachability answer when the probe pod is gone after its answer is read', async () => {
@@ -1168,8 +1350,8 @@ describe('publish-staging-edge', () => {
     const cluster = healthy();
     const { exitNotes, run } = harness(cluster, {
       interruptAfter: (call) => {
-        if (isReachApply(call)) cluster.probeRemoval = 'is ignored';
-        return isReachApply(call);
+        if (isReachRead(call)) cluster.probeRemoval = 'is ignored';
+        return isReachRead(call);
       },
     });
     await run().catch(() => undefined);

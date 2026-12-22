@@ -226,16 +226,34 @@ given. It stops at the first failed step:
 | Inspect earlier probes (read-only) | an object labelled `togethercommunity.app/edge-probe` in `together` or `default` is not exactly a probe this command creates (name from its label, kind, the full label set, no owner, and for an Ingress only its own probe path and Service); the object is named, left untouched, and nothing is changed |
 | Unpublish and sweep | an Ingress `together-app` left by an earlier run cannot be removed in three attempts, or the probes of earlier runs are not confirmed gone within a minute after their removal; what it removed is printed |
 | Inspect the Traefik Service | it is not `LoadBalancer` with `externalTrafficPolicy: Local`, or has no address |
-| Check the client addresses | `--client-ipv4` or `--client-ipv6` equals a node or load-balancer address, or a node reports no addresses |
+| Check the client addresses | `--client-ipv4` or `--client-ipv6` equals a node or load-balancer address, or a node reports no IP address of its own (a host name alone does not count) |
 | Resolve the three hosts | a host has no A record, an A or AAAA record is not a Traefik address, or an AAAA record exists without `--client-ipv6` |
-| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy, reading the entrypoint, HTTP router and TCP router lists page by page, 100 entries a page, until Traefik refuses the page past the end, and reading its router totals from `/api/overview` before and after the three lists: the API does not answer; the first page is refused or a later page fails in any other way; a page after the first comes back empty or repeats a name; a list holds more than 6400 entries; the HTTP or TCP router totals before and after differ from each other or from the count read, in three reads in a row; an answer lacks a field a decision depends on (router name, provider, rule, service and status; entrypoint name, address and `forwardedHeaders`; TCP router name and rule; the overview's router totals); a router for the three hosts reports no entrypoint; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver. A solver router is accepted only when its Ingress is named `cm-acme-http-solver-*`, has exactly one owner, a live `acme.cert-manager.io/v1` Challenge of type HTTP-01 for one of the three hosts from the `letsencrypt` ClusterIssuer, and routes exactly that host and `/.well-known/acme-challenge/<token>` to a `cm-acme-http-solver-*` Service on 8089; anything less specific could hide a foreign router behind a solver's name |
+| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy, reading the entrypoint, HTTP router and TCP router lists page by page, 100 entries a page, until Traefik refuses a page, then confirming that end at one entry a page (after N entries, page N must hold exactly the last entry read and page N+1 must be refused); each read takes the router totals from `/api/overview`, walks the three lists twice and takes the totals again: the API does not answer; the first page is refused or a later page fails in any other way; the end is not confirmed at one entry a page; a page after the first comes back empty or repeats a name; a list holds more than 6400 entries; the two walks differ, or the HTTP or TCP router totals before and after differ from each other or from the count read, in three reads in a row (while the command waits for its own routers to appear, such a read counts as not yet, and a wait that runs out names it); an answer lacks a field a decision depends on (router name, provider, rule, service and status; entrypoint name, address and `forwardedHeaders`; TCP router name and rule; the overview's router totals); a router for the three hosts reports no entrypoint; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver. A solver router is accepted only when its Ingress is named `cm-acme-http-solver-*`, has exactly one owner, a live `acme.cert-manager.io/v1` Challenge of type HTTP-01 for one of the three hosts from the `letsencrypt` ClusterIssuer, and routes exactly that host and `/.well-known/acme-challenge/<token>` to a `cm-acme-http-solver-*` Service on 8089; anything less specific could hide a foreign router behind a solver's name |
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
 | Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
 | Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
-| Edge probe | the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
+| Edge probe | one of its four objects cannot be created under a fresh name, the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
 | Negative control | a one-off pod in `default`, run from the app image, cannot be created under a fresh name, is replaced under its name by a pod with another UID or is gone at any read up to and including the one after its log is read, does not complete within five minutes, cannot reach cluster DNS, reaches the app Service or any app pod on 48730, or is not confirmed removed afterwards |
 | Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |
 | Apply the Ingress, then check | Traefik does not show the app routers within two minutes, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`; plain HTTP to `/api/health` gives any outcome other than the accepted set below, a failed connection included; or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
+
+What the list reading proves, and what it does not. Through the API-server
+proxy, `kubectl` reports any refused page only as
+`Error from server (BadRequest)`, without Traefik's message, and it does not
+show Traefik's `X-Next-Page` header, so a refused page alone does not prove
+that a list ended. Traefik refuses a page only when it starts at or past the
+end of the list (`pagination()` in `pkg/api/criterion.go`, lines 59-86 in
+v2.11.31 and 96-123 in v3.6.4). The confirmation at one entry a page ties the
+refusal to the length read: an API that refuses page 2 for another reason does
+not also answer page N with the last entry and refuse page N+1. For the HTTP
+and TCP routers the overview totals check the count as well; Traefik reports
+no total for entrypoints, so for them the confirmation is the only evidence of
+the end. Matching totals and two identical walks are not an atomic snapshot:
+a router that exists only between two reads, changes that alter both walks in
+the same way, or an API that consistently answers as if a list ended early can
+still go unseen. This was established against the Traefik v2.11.31 and v3.6.4
+source and `kubectl` v1.38.0; check it again after upgrading Traefik on the
+cluster or `kubectl` on the applying machine.
 
 Plain HTTP is accepted only as Traefik's own not-found answer (status 404 with
 the body `404 page not found`, meaning no router serves the host on the
@@ -259,9 +277,13 @@ The time of the run and the cluster (the `kube-system` namespace UID) are
 written onto the Ingress annotations. The probe pods carry
 `activeDeadlineSeconds` (600 for the echo, 300 for the negative control), and
 the echo backend is removed as soon as its last request has been checked.
-Each removal is confirmed by listing what is left; a probe that is not
-confirmed gone is named in the refusal, stops at its deadline, and the next
-run removes it. Until Traefik drops their routers, routers of removed probes
+Each probe object is created on its own, and the command removes only the
+objects it created, each by the UID its creation returned (a delete with a UID
+precondition), and earlier probes by the UID read when they were inspected. An
+object that already held the name, or one that replaced a probe under its
+name, is left in place. Each removal is confirmed by reading the name back; a
+probe that is not confirmed gone is named in the refusal, stops at its
+deadline, and the next run removes it. Until Traefik drops their routers, routers of removed probes
 are accepted only by their exact route.
 
 ### On refusal and interruption

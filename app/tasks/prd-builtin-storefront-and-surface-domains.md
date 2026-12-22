@@ -676,7 +676,8 @@ without a moment when it does not answer.
   (30 seconds) caches, keyed by normalized hostname. Their absolute expiry starts
   with the request and is never extended by hits; removal or unverification must
   stop passing on every replica within 60 seconds without shared invalidation.
-  A single-name answer read before the newest successful snapshot started cannot
+  A single-name answer whose read the replica started before the newest
+  successful snapshot read, even within the same clock millisecond, cannot
   admit or stay cached for a name that snapshot lacks.
   Names absent from the snapshot share a PostgreSQL-backed allowance of 120
   single-name lookups per fixed 60-second window across replicas. Older-window

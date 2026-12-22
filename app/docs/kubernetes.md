@@ -590,7 +590,12 @@ request object from runtime logs, including HTTP errors.
   configured hosts without database work. Each app replica also holds a snapshot
   of existing one-level workspace subdomains and every verified
   `tenant_domains` name of either kind (custom domains and `subdomain` rows),
-  read in one SQL statement; the single-name lookup admits the same rows. Requests trigger at most one snapshot refresh every
+  read in one SQL statement. A name outside the fresh snapshot goes to the
+  single-name lookup, which admits the same rows with one precedence rule: in
+  multi-workspace mode a one-level name under the platform domain is checked
+  against workspace slugs only, so a verified `subdomain` row for such a name
+  without a matching workspace is refused there and admitted only once a
+  snapshot holds it. Requests trigger at most one snapshot refresh every
   30 seconds, coalesced per replica and independent of the shared unknown-name
   allowance. Snapshot expiry is absolute, 60 seconds from the read's start;
   hits and refresh failures never extend it. Snapshot memory is O(workspaces +
@@ -607,9 +612,10 @@ request object from runtime logs, including HTTP errors.
   Single-name positive answers expire after 60 seconds and negatives after
   30 seconds from request start, never renewed on hits. Each replica keeps
   separate caches of at most 512 entries each; negative traffic cannot evict
-  positives. Snapshot and single-name answers are ordered by the time their
-  read started: a successful snapshot drops cached positives read before it
-  started for names it lacks, and a single-name read that started before the
+  positives. Snapshot and single-name answers are ordered by the order in
+  which the replica started their reads, also within one clock millisecond;
+  expiry alone uses the clock. A successful snapshot drops cached positives
+  read before it started for names it lacks, and a single-name read that started before the
   newest successful snapshot cannot admit or cache a name that snapshot lacks.
   A single-name read that started after it is newer evidence and still admits
   a name verified a moment ago. A removed or unverified domain is therefore

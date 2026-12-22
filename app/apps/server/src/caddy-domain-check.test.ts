@@ -217,6 +217,52 @@ describe('Caddy domain check', () => {
     expect(test.domains.findByDomain).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ['single-name', 'after', 404, 404],
+    ['single-name', 'before', 204, 404],
+    ['snapshot', 'after', 204, 204],
+    ['snapshot', 'before', 204, 204],
+  ] as const)('orders a %s read that starts first in the same millisecond and completes %s the snapshot installs', async (first, completes, answerStatus, nextStatus) => {
+    vi.useFakeTimers();
+    const test = harness();
+    expect((await test.ask('warm.example.net')).status).toBe(404);
+    test.advance(29_500);
+    const claim = deferred<boolean>();
+    test.buckets.claim.mockImplementationOnce(() => claim.promise);
+    const answer = test.ask('shop.example.net');
+    await flush();
+    test.advance(500);
+    const read = deferred<ReturnType<typeof verifiedDomain> | null>();
+    test.domains.findByDomain.mockImplementationOnce(() => read.promise);
+    const snapshot = deferred<{ workspaceSlugs: string[]; verifiedDomains: string[] }>();
+    test.directory.readSnapshot.mockImplementationOnce(() => snapshot.promise);
+    const startSingleName = async () => {
+      claim.resolve(true);
+      await flush();
+      expect(test.domains.findByDomain).toHaveBeenLastCalledWith('shop.example.net');
+    };
+    const startSnapshot = async () => {
+      const other = test.ask('other.example.net');
+      await flush();
+      expect(test.directory.readSnapshot).toHaveBeenCalledTimes(2);
+      return { other };
+    };
+    if (first === 'single-name') await startSingleName();
+    const { other } = await startSnapshot();
+    if (first === 'snapshot') await startSingleName();
+    const finishSingleName = async () => { read.resolve(verifiedDomain()); await flush(); };
+    const install = async () => { snapshot.resolve({ workspaceSlugs: [], verifiedDomains: [] }); await flush(); };
+    if (completes === 'before') await finishSingleName();
+    await install();
+    if (completes === 'after') await finishSingleName();
+    expect((await answer).status).toBe(answerStatus);
+    expect((await other).status).toBe(404);
+    expect((await test.ask('shop.example.net')).status).toBe(nextStatus);
+    const shopReads = test.domains.findByDomain.mock.calls.filter(([host]) => host === 'shop.example.net');
+    expect(shopReads).toHaveLength(nextStatus === 404 ? 2 : 1);
+    expect(test.logger.error).not.toHaveBeenCalled();
+  });
+
   it('shares the unknown allowance across replicas without spending it on snapshot names', async () => {
     const test = harness(createInMemoryTenantDomainRepository([verifiedDomain()]));
     const second = test.replica();

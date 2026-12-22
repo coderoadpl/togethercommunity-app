@@ -27,11 +27,12 @@ interface AdmissionDeps {
 interface Snapshot {
   names: ReadonlySet<string>;
   readStartedAt: number;
+  readOrder: number;
 }
 
 interface CachedAnswer {
   expiresAt: number;
-  observedAt: number;
+  readOrder: number;
 }
 
 type LookupPhase = 'queue' | 'snapshot' | 'claim' | 'lookup';
@@ -95,13 +96,23 @@ export const createCertificateAdmission = (
   let snapshot: Snapshot | undefined;
   let nextSnapshotRefreshAt = Number.NEGATIVE_INFINITY;
   let snapshotRefresh: Promise<void> | undefined;
+  let lastReadOrder = 0;
   const now = () => Date.parse(deps.clock.nowIso());
+  const startRead = (): number => {
+    lastReadOrder += 1;
+    return lastReadOrder;
+  };
 
-  const installSnapshot = (names: ReadonlySet<string>, readStartedAt: number): void => {
-    snapshot = { names, readStartedAt };
+  const installSnapshot = (names: ReadonlySet<string>, readStartedAt: number, readOrder: number): void => {
+    snapshot = { names, readStartedAt, readOrder };
     for (const [name, cached] of positives) {
-      if (cached.observedAt < readStartedAt && !names.has(name)) positives.delete(name);
+      if (cached.readOrder < readOrder && !names.has(name)) positives.delete(name);
     }
+  };
+
+  const readSnapshotInOrder = async () => {
+    const readOrder = startRead();
+    return { readOrder, rows: await deps.directory.readSnapshot() };
   };
 
   const refreshSnapshot = (): Promise<void> => {
@@ -111,16 +122,17 @@ export const createCertificateAdmission = (
     nextSnapshotRefreshAt = readStartedAt + SNAPSHOT_REFRESH_MS;
     const refresh = (async () => {
       try {
-        const result = await withDeadline(Promise.resolve().then(() => deps.directory.readSnapshot()), LOOKUP_DEADLINE_MS);
+        const result = await withDeadline(readSnapshotInOrder(), LOOKUP_DEADLINE_MS);
         if (result.timedOut || now() >= readStartedAt + LOOKUP_DEADLINE_MS) {
           deps.logger.error('[certificate-admission] snapshot refresh timed out');
           return;
         }
-        const names = new Set(result.value.verifiedDomains.map((name) => name.toLowerCase()));
+        const { readOrder, rows } = result.value;
+        const names = new Set(rows.verifiedDomains.map((name) => name.toLowerCase()));
         if (!config.singleTenantMode) {
-          for (const slug of result.value.workspaceSlugs) names.add(`${slug}.${baseDomain}`.toLowerCase());
+          for (const slug of rows.workspaceSlugs) names.add(`${slug}.${baseDomain}`.toLowerCase());
         }
-        installSnapshot(names, readStartedAt);
+        installSnapshot(names, readStartedAt, readOrder);
       } catch {
         deps.logger.error('[certificate-admission] snapshot refresh failed');
       } finally {
@@ -134,8 +146,8 @@ export const createCertificateAdmission = (
   const snapshotAdmits = (host: string, at: number): boolean =>
     snapshot !== undefined && at < snapshot.readStartedAt + SNAPSHOT_MAX_AGE_MS && snapshot.names.has(host);
 
-  const supersededBySnapshot = (host: string, observedAt: number): boolean =>
-    snapshot !== undefined && observedAt < snapshot.readStartedAt && !snapshot.names.has(host);
+  const supersededBySnapshot = (host: string, readOrder: number): boolean =>
+    snapshot !== undefined && readOrder < snapshot.readOrder && !snapshot.names.has(host);
 
   const suppressClaimsUntil = (windowEnd: number): void => {
     claimsSuppressedUntil = Math.max(claimsSuppressedUntil, windowEnd);
@@ -181,7 +193,7 @@ export const createCertificateAdmission = (
 
   const readAnswer = async (task: CertificateAdmissionLookupTask): Promise<LookupOutcome> => {
     task.phase = 'lookup';
-    const observedAt = now();
+    const readOrder = startRead();
     let verified: boolean;
     try {
       verified = await pointLookup(task.host);
@@ -189,9 +201,9 @@ export const createCertificateAdmission = (
       return reportFailure(task, 'admission lookup failed');
     }
     if (deadlinePassed(task)) return 'deadline';
-    if (verified && supersededBySnapshot(task.host, observedAt)) return false;
+    if (verified && supersededBySnapshot(task.host, readOrder)) return false;
     const expiresAt = task.startedAt + (verified ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
-    remember(verified ? positives : negatives, task.host, { expiresAt, observedAt }, now());
+    remember(verified ? positives : negatives, task.host, { expiresAt, readOrder }, now());
     return verified;
   };
 

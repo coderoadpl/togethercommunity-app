@@ -1322,6 +1322,17 @@ export interface Messages {
     scanUnstable: (params: { count: number }) => string;
     queueFailed: string;
     scanFailed: string;
+    subtitle: (params: { name: string; date: string }) => string;
+    revenueCaption: string;
+    newMembers30Days: string;
+    membersTotal: (params: { count: number }) => string;
+    publishedProductsNoun: (params: { count: number }) => string;
+    coursesNoun: (params: { count: number }) => string;
+    spacesNoun: (params: { count: number }) => string;
+    toPackHint: string;
+    invoiceRequestsHint: string;
+    contentReportsHint: string;
+    decisionsHint: string;
   };
   onboarding: {
     title: string;
@@ -1338,22 +1349,14 @@ export interface Messages {
       firstMember: string;
       paymentsConfigured: string;
     };
-  };
-  studioSetup: {
-    panelTitle: string;
-    expand: (params: { title: string }) => string;
-    collapse: (params: { title: string }) => string;
-    close: (params: { title: string }) => string;
+    count: (params: { done: number; total: number }) => string;
   };
   tenantSetup: {
-    title: string;
-    progress: (params: { configured: number; total: number }) => string;
     allConfigured: string;
     requiredHeading: string;
     optionalHeading: string;
     itemConfigured: string;
     itemMissing: string;
-    showItems: string;
     hideItems: string;
     items: {
       stripe: { label: string; impact: string };
@@ -1366,6 +1369,9 @@ export interface Messages {
       branding: { label: string; impact: string };
       invoicing: { label: string; impact: string };
     };
+    bannerTitle: (params: { configured: number; total: number }) => string;
+    nextStep: (params: { label: string }) => string;
+    showAll: string;
   };
   emailLanguageSettings: {
     heading: string;
@@ -2081,6 +2087,7 @@ export interface Messages {
     invoiceRequestedLabelled: (params: { value: string }) => string;
     invoiceRequestedCaption: (params: { value: string }) => string;
     invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
+    viewsAria: string;
   };
   coupons: {
     title: string;
@@ -2797,6 +2804,20 @@ export interface Messages {
     checkoutConsentsSaving: string;
     checkoutConsentsSave: string;
     accessIssuesHeading: string;
+    pageDescription: string;
+    colProduct: string;
+    colType: string;
+    colGives: string;
+    colPrice: string;
+    colSales: string;
+    colStatus: string;
+    colActions: string;
+    salesChannelPublic: string;
+    givesNothing: string;
+    givesNothingYet: string;
+    typeFilterAll: string;
+    selectPage: string;
+    readyFileCount: (params: { count: number }) => string;
   };
   access: {
     loading: string;
@@ -3644,6 +3665,20 @@ export interface Messages {
     moderationHeading: string;
     moderationHint: string;
     noMatches: string;
+    headerSummary: (params: { spaces: number; posts: number }) => string;
+    openOnPlatform: string;
+    columnSpace: string;
+    columnFollowers: string;
+    columnPosts: string;
+    columnActions: string;
+    accessBuyers: (params: { products: string }) => string;
+    moderationTitle: string;
+    moderationAll: string;
+    moderationEmpty: string;
+    reportsOnPost: (params: { count: number }) => string;
+    accessInfoTitle: string;
+    accessInfoBody: string;
+    accessInfoLink: string;
   };
   account: {
     passwordDescription: string;
@@ -3950,6 +3985,7 @@ export interface Messages {
     remove: string;
     removeConfirmTitle: string;
     removeConfirm: (params: { domain: string }) => string;
+    removeConfirmCurrentAddress: string;
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;
@@ -4408,6 +4444,23 @@ export interface Messages {
     emptyDirectoryTitle: string;
     emptyDirectoryBody: string;
     contactsSectionTitle: string;
+    marketingSummary: (params: { lists: number }) => string;
+    filtersToggle: (params: { count: number }) => string;
+    statusFilterAria: string;
+    statusSubscribed: string;
+    statusUnsubscribed: string;
+    statusSuppressed: string;
+    columnContact: string;
+    columnStatus: string;
+    columnAdded: string;
+    memberLink: string;
+    noName: string;
+    openContact: string;
+    pillSubscribed: string;
+    pillUnsubscribed: string;
+    pillBounced: string;
+    pillComplaint: string;
+    pillBlocked: string;
   };
   marketing: {
     transactionalHeading: string;

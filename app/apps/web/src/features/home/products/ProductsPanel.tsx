@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, IconButton, Paper, Snackbar, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, MenuItem, Paper, Select, Snackbar, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { PanelTextLink } from '../PanelBackLink.js';
-import type { Product, ProductAccessIssues, ProductStock, StaffSpace } from '#core/domain/index.js';
+import { PRODUCT_TYPES, type Product, type ProductAccessIssues, type ProductStock, type ProductType, type StaffSpace } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
-import { PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, ResponsiveTable, StatusView } from '../../../components/layout/index.js';
 import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { FilterChips } from '../../../components/ui/FilterChips.js';
-import { ListCover, ListRow } from '../../../components/ui/ListRow.js';
+import { ListCover } from '../../../components/ui/ListRow.js';
+import { PlusIcon } from '../../../components/ui/account-icons.js';
 import { RowActionsMenu } from '../RowActionsMenu.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
@@ -20,6 +21,9 @@ import { formatPrice } from '../../../lib/format.js';
 import { DeleteProductDraftDialog } from './DeleteProductDraftAction.js';
 import { productTypeLabel } from './product-type.js';
 import { productStockSummary } from './ProductStockSection.js';
+import { ListRowSecondary, ListRowTitle, OfferMutedText, OfferTag, OfferTagList, ProductsTableFrame, ProductsTableProduct, ProductsTableText, StatusPill, VisuallyHidden } from '../../../theme.js';
+
+const parseTypeFilter = (value: string): ProductType | 'all' => PRODUCT_TYPES.find((type) => type === value) ?? 'all';
 
 const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError, accessIssuesUnknown, selected, disabled, onSelect }: {
   product: Product;
@@ -48,9 +52,9 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
   const publishProduct = useMutation({ ...actions.publishProduct, onSuccess: refresh });
   const unpublishProduct = useMutation({ ...actions.unpublishProduct, onSuccess: refresh });
   const activePrice = prices.data?.prices.find((price) => price.active && price.imported !== true);
-  const spaceCount = spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id)).length;
+  const productSpaces = spaces.filter((space) => space.visibility === 'product' && space.productIds.includes(product.id));
   const fileCount = downloads.data?.assets.filter((asset) => asset.status === 'ready' && !asset.supersededAt).length ?? 0;
-  const hasDelivery = product.type === 'physical' || product.accessItems.length > 0 || spaceCount > 0 || fileCount > 0;
+  const hasDelivery = product.type === 'physical' || product.accessItems.length > 0 || productSpaces.length > 0 || fileCount > 0;
   const deliveryPending = !hasDelivery && (spacesPending || (product.type === 'digital_download' && downloads.isPending));
   const deliveryError = !hasDelivery && !deliveryPending && (spacesError || (product.type === 'digital_download' && downloads.isError));
   const blockers = product.published ? [] : [
@@ -62,50 +66,90 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
     if (await copyText(checkoutUrl)) { setCopied(true); setCopyFallbackUrl(null); }
     else setCopyFallbackUrl(checkoutUrl);
   };
-  return <ListRow
-    data-testid="product-row"
-    titleTag="p"
-    cover={<><Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} /><ListCover src={product.coverUrl ?? null} name={product.title} /></>}
-    title={<PanelTextLink to="/panel/products/$productId" params={{ productId: product.id }}>{product.title}</PanelTextLink>}
-    secondary={<Box component="span" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Box>}
-    status={<>
-      {activePrice === undefined ? null : <Typography variant="body2">{formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography>}
-      <Chip size="small" color={product.published ? 'success' : 'default'} label={product.published ? t.products.published : t.products.draft} />
-      {product.visibility === 'unlisted' ? <Chip size="small" label={t.products.unlisted} /> : null}
-      {product.salesChannel === 'sales_links_only' ? <Chip size="small" label={t.products.salesChannelSalesLinksOnly} data-testid={`product-sales-links-only-${product.id}`} /> : null}
-    </>}
-    actions={<>
-      {product.salesChannel === 'sales_links_only' ? null : <IconButton size="small" aria-label={t.products.copyCheckoutLink} data-testid={`copy-checkout-${product.id}`} onClick={() => void copy()}>↗</IconButton>}
-      <Button size="small" component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`}>{t.products.manage}</Button>
-      {!product.published ? <Button size="small" disabled={disabled || publishProduct.isPending || blockers.length > 0} onClick={() => setConfirmation('publish')}>{t.products.publish}</Button> : null}
-      <RowActionsMenu
-        label={`${t.studioEditor.more}: ${product.title}`}
-        actions={[product.published
-          ? { label: t.products.unpublish, disabled: disabled || unpublishProduct.isPending, onSelect: () => setConfirmation('unpublish') }
-          : { label: t.products.deleteDraft, destructive: true, onSelect: () => setConfirmation('delete') }]}
-      />
-    </>}
-  >
-    {stock === undefined ? null : <Typography variant="caption" component="p" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
-    {product.published && !hasDelivery && !deliveryPending && !deliveryError ? <Alert severity="warning">{t.studioEditor.noDelivery}</Alert> : null}
-    {deliveryError ? <Typography variant="caption">{t.studioEditor.deliveryUnknown}</Typography> : null}
-    {blockers.length > 0 ? <Box component="details" data-testid={`publish-blockers-${product.id}`}><Typography component="summary" variant="caption">{t.studioEditor.next}</Typography>{blockers.map((reason) => <Typography key={reason} variant="caption" component="p">{reason}</Typography>)}</Box> : null}
-    {issue ? <Box component="details" data-testid="product-access-issues"><Typography component="summary">{t.products.accessIssuesChip}</Typography>{[
-      { label: t.products.missingCoursesLabel, ids: issue.missingCourseIds },
-      { label: t.products.missingModulesLabel, ids: issue.missingModuleIds },
-      { label: t.products.missingLessonsLabel, ids: issue.missingLessonIds },
-      { label: t.products.unreachableModulesLabel, ids: issue.unreachableModuleIds },
-      { label: t.products.unreachableLessonsLabel, ids: issue.unreachableLessonIds },
-    ].filter((row) => row.ids.length > 0).map((row) => <Typography key={row.label} component="p" variant="caption">{row.label}: {row.ids.join(', ')}</Typography>)}</Box> : null}
-    {accessIssuesUnknown ? <Typography variant="caption">{t.products.accessIssuesUnknownChip}</Typography> : null}
-    {copyFallbackUrl === null ? null : <Stack data-testid={`copy-fallback-${product.id}`}><Alert severity="warning">{t.products.checkoutLinkCopyFailed}</Alert><CopyField label={t.products.publishPublicUrl} hint={t.products.checkoutLinkManualHint} value={copyFallbackUrl} testId={`checkout-url-${product.id}`} /></Stack>}
-    {publishProduct.isError || unpublishProduct.isError ? <Alert severity="error">{localizePanelError(publishProduct.error ?? unpublishProduct.error, t)}</Alert> : null}
-    <Snackbar open={copied} autoHideDuration={3000} onClose={() => setCopied(false)} message={t.products.checkoutLinkCopied} />
-    <ConfirmDialog open={confirmation === 'publish'} title={t.products.publishConfirmTitle} body={<Stack spacing={1}><Typography>{t.products.publishConfirmIntro}</Typography>{product.salesChannel === 'sales_links_only' ? <Typography>{t.products.salesChannelSalesLinksOnly}</Typography> : <CopyField label={t.products.publishPublicUrl} value={checkoutUrl} testId={`publish-url-${product.id}`} />}<Typography>{t.products.publishActivePrice}: {activePrice === undefined ? '—' : formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography></Stack>} cancelLabel={t.common.cancel} confirmLabel={t.products.publishConfirm} pending={publishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => publishProduct.mutate({ id: product.id })} />
-    <DeleteProductDraftDialog product={product} open={confirmation === 'delete'} onClose={() => setConfirmation(null)} />
-    <ConfirmDialog open={confirmation === 'unpublish'} title={t.products.unpublishConfirmTitle} body={t.products.unpublishConfirmBody} cancelLabel={t.common.cancel} confirmLabel={t.products.unpublishConfirm} pending={unpublishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => unpublishProduct.mutate({ id: product.id })} />
-  </ListRow>;
+  const priceLabel = activePrice === undefined ? null : formatPrice(activePrice.amountCents, activePrice.currency, language);
+  const statusLabel = product.published ? t.products.published : t.products.draft;
+  const nothingAfterPurchase = !hasDelivery && !deliveryPending && !deliveryError;
+  const mutationError = publishProduct.isError || unpublishProduct.isError;
+  return <>
+    <TableRow data-testid="product-row" hover selected={selected}>
+      <TableCell padding="checkbox" className="ProductsTable-select">
+        <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
+      </TableCell>
+      <TableCell>
+        <ProductsTableProduct>
+          <ListCover src={product.coverUrl ?? null} name={product.title} />
+          <ProductsTableText>
+            <ListRowTitle component="p"><PanelTextLink to="/panel/products/$productId" params={{ productId: product.id }}>{product.title}</PanelTextLink></ListRowTitle>
+            <ListRowSecondary component="p" className="ProductsTable-narrow">{[productTypeLabel(product.type, t), priceLabel, statusLabel].filter((part) => part !== null).join(' · ')}</ListRowSecondary>
+            {product.published && nothingAfterPurchase ? <OfferTag warning className="ProductsTable-givesNarrow" title={t.studioEditor.noDelivery}>{t.products.givesNothing}</OfferTag> : null}
+          </ProductsTableText>
+        </ProductsTableProduct>
+        {blockers.length > 0 ? <Box component="details" data-testid={`publish-blockers-${product.id}`}><OfferMutedText component="summary">{t.studioEditor.next}</OfferMutedText>{blockers.map((reason) => <OfferMutedText key={reason} component="p">{reason}</OfferMutedText>)}</Box> : null}
+        {issue ? <Box component="details" data-testid="product-access-issues"><OfferMutedText component="summary">{t.products.accessIssuesChip}</OfferMutedText>{[
+          { label: t.products.missingCoursesLabel, ids: issue.missingCourseIds },
+          { label: t.products.missingModulesLabel, ids: issue.missingModuleIds },
+          { label: t.products.missingLessonsLabel, ids: issue.missingLessonIds },
+          { label: t.products.unreachableModulesLabel, ids: issue.unreachableModuleIds },
+          { label: t.products.unreachableLessonsLabel, ids: issue.unreachableLessonIds },
+        ].filter((row) => row.ids.length > 0).map((row) => <OfferMutedText key={row.label} component="p">{row.label}: {row.ids.join(', ')}</OfferMutedText>)}</Box> : null}
+        {accessIssuesUnknown ? <OfferMutedText component="p">{t.products.accessIssuesUnknownChip}</OfferMutedText> : null}
+      </TableCell>
+      <TableCell className="ProductsTable-md">
+        <Typography variant="body2" component="span" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)}</Typography>
+      </TableCell>
+      <TableCell className="ProductsTable-lg">
+        <OfferTagList>
+          {product.type === 'physical' ? <OfferTag>{t.shipping.deliveryMethods[product.deliveryMethod]}</OfferTag> : null}
+          {product.accessItems.length > 0 ? <OfferTag>{product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}</OfferTag> : null}
+          {productSpaces.map((space) => <OfferTag key={space.id} title={`${t.studioEditor.spaces}: ${space.name}`}>{space.name}</OfferTag>)}
+          {fileCount > 0 ? <OfferTag title={t.studioEditor.readyFiles}>{t.products.readyFileCount({ count: fileCount })}</OfferTag> : null}
+          {nothingAfterPurchase ? product.published ? <OfferTag warning title={t.studioEditor.noDelivery}>{t.products.givesNothing}</OfferTag> : <OfferMutedText component="span">{t.products.givesNothingYet}</OfferMutedText> : null}
+        </OfferTagList>
+        {stock === undefined ? null : <OfferMutedText component="p" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</OfferMutedText>}
+        {deliveryError ? <OfferMutedText component="p">{t.studioEditor.deliveryUnknown}</OfferMutedText> : null}
+      </TableCell>
+      <TableCell className="ProductsTable-md" align="right">
+        {priceLabel === null ? <OfferMutedText component="span">—</OfferMutedText> : <Typography variant="body2" component="span">{priceLabel}</Typography>}
+      </TableCell>
+      <TableCell className="ProductsTable-lg">
+        {product.salesChannel === 'sales_links_only'
+          ? <Typography variant="body2" component="p" data-testid={`product-sales-links-only-${product.id}`}>{t.products.salesChannelSalesLinksOnly}</Typography>
+          : <Typography variant="body2" component="p">{t.products.salesChannelPublic}</Typography>}
+        {product.visibility === 'unlisted' ? <OfferMutedText component="p">{t.products.unlisted}</OfferMutedText> : null}
+      </TableCell>
+      <TableCell className="ProductsTable-md">
+        <StatusPill tone={product.published ? 'positive' : 'neutral'}>{statusLabel}</StatusPill>
+      </TableCell>
+      <TableCell align="right" className="ProductsTable-actions">
+        <RowActionsMenu
+          label={`${t.studioEditor.more}: ${product.title}`}
+          actions={[
+            { label: t.products.manage, to: `/panel/products/${encodeURIComponent(product.id)}` },
+            product.salesChannel === 'sales_links_only' ? null : { label: t.products.copyCheckoutLink, 'data-testid': `copy-checkout-${product.id}`, onSelect: () => void copy() },
+            product.published ? null : { label: t.products.publish, disabled: disabled || publishProduct.isPending || blockers.length > 0, onSelect: () => setConfirmation('publish') },
+            product.published
+              ? { label: t.products.unpublish, disabled: disabled || unpublishProduct.isPending, onSelect: () => setConfirmation('unpublish') }
+              : { label: t.products.deleteDraft, destructive: true, onSelect: () => setConfirmation('delete') },
+          ]}
+        />
+        <Snackbar open={copied} autoHideDuration={3000} onClose={() => setCopied(false)} message={t.products.checkoutLinkCopied} />
+        <ConfirmDialog open={confirmation === 'publish'} title={t.products.publishConfirmTitle} body={<Stack spacing={1}><Typography>{t.products.publishConfirmIntro}</Typography>{product.salesChannel === 'sales_links_only' ? <Typography>{t.products.salesChannelSalesLinksOnly}</Typography> : <CopyField label={t.products.publishPublicUrl} value={checkoutUrl} testId={`publish-url-${product.id}`} />}<Typography>{t.products.publishActivePrice}: {priceLabel ?? '—'}</Typography></Stack>} cancelLabel={t.common.cancel} confirmLabel={t.products.publishConfirm} pending={publishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => publishProduct.mutate({ id: product.id })} />
+        <DeleteProductDraftDialog product={product} open={confirmation === 'delete'} onClose={() => setConfirmation(null)} />
+        <ConfirmDialog open={confirmation === 'unpublish'} title={t.products.unpublishConfirmTitle} body={t.products.unpublishConfirmBody} cancelLabel={t.common.cancel} confirmLabel={t.products.unpublishConfirm} pending={unpublishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => unpublishProduct.mutate({ id: product.id })} />
+      </TableCell>
+    </TableRow>
+    {copyFallbackUrl === null && !mutationError ? null : (
+      <TableRow className="ProductsTable-notice">
+        <TableCell colSpan={PRODUCT_COLUMN_COUNT}>
+          {copyFallbackUrl === null ? null : <Stack data-testid={`copy-fallback-${product.id}`}><Alert severity="warning">{t.products.checkoutLinkCopyFailed}</Alert><CopyField label={t.products.publishPublicUrl} hint={t.products.checkoutLinkManualHint} value={copyFallbackUrl} testId={`checkout-url-${product.id}`} /></Stack>}
+          {mutationError ? <Alert severity="error">{localizePanelError(publishProduct.error ?? unpublishProduct.error, t)}</Alert> : null}
+        </TableCell>
+      </TableRow>
+    )}
+  </>;
 };
+
+const PRODUCT_COLUMN_COUNT = 8;
 
 export const ProductsPanel = () => {
   const t = useTranslations();
@@ -115,6 +159,7 @@ export const ProductsPanel = () => {
   const spaces = useQuery(actions.staffSpaces);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const [typeFilter, setTypeFilter] = useState<ProductType | 'all'>('all');
   const [selected, setSelected] = useState<string[]>([]);
   const [bulkConfirmation, setBulkConfirmation] = useState<boolean | null>(null);
   const [bulkPending, setBulkPending] = useState(false);
@@ -126,8 +171,9 @@ export const ProductsPanel = () => {
   const visibleProducts = (products.data?.products ?? [])
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((product) => matchesQuery(query, product.title))
-    .filter((product) => statusFilter === 'all' || (statusFilter === 'published' ? product.published : !product.published));
-  const paged = usePagedList(visibleProducts, `${query}|${statusFilter}`);
+    .filter((product) => statusFilter === 'all' || (statusFilter === 'published' ? product.published : !product.published))
+    .filter((product) => typeFilter === 'all' || product.type === typeFilter);
+  const paged = usePagedList(visibleProducts, `${query}|${statusFilter}|${typeFilter}`);
   const selectedOnPage = selected.filter((id) => paged.pageItems.some((product) => product.id === id));
   if (selectedOnPage.length !== selected.length) setSelected(selectedOnPage);
   const bulkPublish = useMutation(actions.publishProduct);
@@ -151,12 +197,15 @@ export const ProductsPanel = () => {
   };
   const loadedProducts = products.data?.products ?? [];
   const changeStatusFilter = (value: 'all' | 'published' | 'draft') => { setStatusFilter(value); setSelected([]); };
+  const pageSelected = paged.pageItems.length > 0 && paged.pageItems.every((product) => selected.includes(product.id));
+  const togglePage = (checked: boolean) => setSelected(checked ? paged.pageItems.map((product) => product.id) : []);
 
   return (
     <PanelPage
       width="studio"
-      title={t.sections.products}
-      action={<Button component={Link} to="/panel/products/sales-links">{t.salesLinks.heading}</Button>}
+      title={t.navigationGroups.offer}
+      description={t.products.pageDescription}
+      action={<Button component={Link} to="/panel/products/new" variant="contained" startIcon={<PlusIcon />}>{t.products.create}</Button>}
     >
       {accessIssues.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(accessIssues.error, t), retry: { label: t.common.retry, onRetry: () => void accessIssues.refetch() } }} /> : null}
       {spaces.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(spaces.error, t), retry: { label: t.common.retry, onRetry: () => void spaces.refetch() } }} /> : null}
@@ -184,7 +233,18 @@ export const ProductsPanel = () => {
               ]}
             />
           ),
-          actions: <Button component={Link} to="/panel/products/new" variant="contained">+ {t.common.add}</Button>,
+          actions: (
+            <Select
+              size="small"
+              value={typeFilter}
+              onChange={(event) => { setTypeFilter(parseTypeFilter(event.target.value)); setSelected([]); }}
+              inputProps={{ 'aria-label': t.products.typeLabel }}
+              data-testid="products-type-filter"
+            >
+              <MenuItem value="all">{t.products.typeFilterAll}</MenuItem>
+              {PRODUCT_TYPES.map((type) => <MenuItem key={type} value={type}>{productTypeLabel(type, t)}</MenuItem>)}
+            </Select>
+          ),
         }}
         status={products.isPending
           ? { kind: 'loading', label: t.products.loading }
@@ -193,9 +253,27 @@ export const ProductsPanel = () => {
             : undefined}
         pagination={visibleProducts.length > 0 ? <ListPagination paged={paged} testId="products-pagination" /> : undefined}
         isEmpty={products.isSuccess && loadedProducts.length === 0}
-        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.products.empty, action: <Button component={Link} to="/panel/products/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.products.empty }} />}
         noMatches={visibleProducts.length === 0 ? <Typography variant="body1">{t.products.noMatches}</Typography> : undefined}
       >
+        <ProductsTableFrame>
+        <ResponsiveTable>
+        <Table size="small" aria-label={t.navigationGroups.offer}>
+          <TableHead>
+            <TableRow>
+              <TableCell padding="checkbox" className="ProductsTable-select">
+                <Checkbox checked={pageSelected} indeterminate={!pageSelected && selected.length > 0} disabled={bulkPending} onChange={(_event, checked) => togglePage(checked)} slotProps={{ input: { 'aria-label': t.products.selectPage } }} />
+              </TableCell>
+              <TableCell>{t.products.colProduct}</TableCell>
+              <TableCell className="ProductsTable-md ProductsTable-type">{t.products.colType}</TableCell>
+              <TableCell className="ProductsTable-lg">{t.products.colGives}</TableCell>
+              <TableCell className="ProductsTable-md ProductsTable-price" align="right">{t.products.colPrice}</TableCell>
+              <TableCell className="ProductsTable-lg ProductsTable-sales">{t.products.colSales}</TableCell>
+              <TableCell className="ProductsTable-md ProductsTable-status">{t.products.colStatus}</TableCell>
+              <TableCell className="ProductsTable-actions"><VisuallyHidden>{t.products.colActions}</VisuallyHidden></TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
         {paged.pageItems.map((product) => (
           <ProductRow
             key={product.id}
@@ -211,6 +289,10 @@ export const ProductsPanel = () => {
             onSelect={() => setSelected((current) => current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id])}
           />
         ))}
+          </TableBody>
+        </Table>
+        </ResponsiveTable>
+        </ProductsTableFrame>
       </PanelListSection>
       </Box>
     {bulkProgress === null ? null : <Typography role="status">{t.studioEditor.progress(bulkProgress)}</Typography>}

@@ -2,7 +2,7 @@ import { ConsumerSalesCard } from './ConsumerSalesCard.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderBillingState, OrderInvoiceRequestState, OrderInvoiceState } from './OrderInvoiceCells.js';
 import { OrderMemberIdentity, orderMemberTitle } from './OrderMemberIdentity.js';
-import { OrderProductSummary } from './OrderProductSummary.js';
+import { hasOrderMarkers, OrderMarkers, OrderProductSummary } from './OrderProductSummary.js';
 import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
 import { RefundStatusChip } from './OrderRefundJob.js';
 import { ChevronIcon } from './refund-icons.js';
@@ -47,27 +47,35 @@ import type { StudioDataGridProps, StudioGridColumn, StudioGridLeadingColumn } f
 import { loadStudioDataGrid, reloadStudioGridPage } from '../../../components/ui/data-grid/load-studio-data-grid.js';
 import { GRID_PAGE_SIZE_OPTIONS, validGridFilters, type GridLayoutSchema } from '../../../components/ui/data-grid/grid-layout.js';
 import { useSavedGridLayout } from '../data-grid/use-saved-grid-layout.js';
-import { ListSection, PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
+import { ChevronDownIcon, DownloadIcon, ShieldCheckIcon } from '../../../components/ui/account-icons.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListCover } from '../../../components/ui/ListRow.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { ErrorBoundary } from '../../../components/ui/ErrorBoundary.js';
 import { SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
-import { SalesCardAmount, SalesCardControl, SalesCardOrderLink, SalesDateLink, SalesDateTime, SalesGridMember, SalesOrderCard, SalesOrderCardList, STUDIO_GRID_CONTROL_CLASS, STUDIO_GRID_WRAP_CHIPS_CLASS, StudioGridCellStack, StudioGridChipRow, StudioGridEllipsis, StudioGridNoWrap, StudioGridSkeleton, StudioGridSkeletonFooter, StudioGridSkeletonHeader, StudioGridSkeletonRow, VisuallyHidden } from '../../../theme.js';
+import { SalesCardAmount, SalesCardControl, SalesCardLine, SalesCardMember, SalesCardOrderLink, SalesCardSummary, SalesDateLink, SalesDateTime, SalesGridMember, SalesListBody, SalesOrderCard, SalesOrderCardList, SalesProductCell, SalesProductText, SalesProductType, StatusPill, type StatusTone, STUDIO_GRID_CONTROL_CLASS, STUDIO_GRID_WRAP_CHIPS_CLASS, StudioGridCellStack, StudioGridChipRow, StudioGridEllipsis, StudioGridNoWrap, StudioGridSkeleton, StudioGridSkeletonFooter, StudioGridSkeletonHeader, StudioGridSkeletonRow, VisuallyHidden } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
+import { productTypeLabel } from '../products/product-type.js';
 
 const canSendHeldInvoice = (order: OrderListItem): boolean => order.invoice?.ksef?.state === 'held' && !needsInvoiceBillingDetails(order);
 
-const ORDER_COLUMNS = ['date', 'member', 'product', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'invoiceRequested', 'billing', 'orderNumber'] as const;
+const ORDER_COLUMNS = ['member', 'product', 'date', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'invoiceRequested', 'billing', 'orderNumber'] as const;
 type OrderColumn = (typeof ORDER_COLUMNS)[number];
-const NARROW_HIDDEN: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'invoiceRequested', 'billing'];
+const OPTIONAL_COLUMNS: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'invoiceRequested', 'billing', 'orderNumber'];
 const SORT_FIELDS = { date: 'createdAt', amount: 'amountCents' } as const;
+const ORDER_VIEWS = ['all', 'to_pack', 'invoice_requested', 'refunded', 'held'] as const satisfies readonly OrderView[];
+const STATUS_TONES: Record<OrderListItem['status'], StatusTone> = { paid: 'positive', pending: 'warning', failed: 'negative', refunded: 'neutral', partially_refunded: 'warning' };
+const FULFILMENT_TONES: Record<NonNullable<ReturnType<typeof orderFulfilmentDisplay>>, StatusTone> = { to_pack: 'warning', label_ready: 'info', shipped: 'positive' };
 
-const ordersLayoutSchema = (narrow: boolean): GridLayoutSchema => ({
-  columns: ORDER_COLUMNS.map((field) => ({ field, visible: !(narrow && NARROW_HIDDEN.includes(field)) })),
+const ORDERS_LAYOUT_SCHEMA: GridLayoutSchema = {
+  columns: ORDER_COLUMNS.map((field) => ({ field, visible: !OPTIONAL_COLUMNS.includes(field) })),
   sortFields: Object.keys(SORT_FIELDS),
   filters: ORDER_FILTER_VALIDATORS,
-});
+};
 
 const orderSort = (layout: ListLayout): OrderSort | null => {
   const sort = layout.sort;
@@ -95,7 +103,7 @@ const OrdersGridSkeleton = ({ rowCount }: { rowCount: number }) => {
     <Skeleton key={index} width={`${width}%`} animation={false} />
   ));
   return (
-    <StudioGridSkeleton role="status">
+    <StudioGridSkeleton role="status" className="SalesList-flush">
       <VisuallyHidden>{t.dataGrid.loading}</VisuallyHidden>
       <StudioGridSkeletonHeader aria-hidden>{cells}</StudioGridSkeletonHeader>
       {Array.from({ length: Math.min(rowCount, 3) }, (_, index) => (
@@ -134,7 +142,6 @@ export const SalesPanel = () => {
   const { tenant, userId, impersonating = false } = usePanelContext();
   const theme = useTheme();
   const phone = useMediaQuery(theme.breakpoints.down('sm'), { noSsr: true });
-  const narrow = useMediaQuery(theme.breakpoints.down('xl'), { noSsr: true });
   const docked = useMediaQuery('(min-width:1208px)', { noSsr: true });
   const [inspectorId, setInspectorId] = useState<string | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
@@ -148,8 +155,7 @@ export const SalesPanel = () => {
   const [batchReturn, setBatchReturn] = useState<{ page: number; pageSize: number; ids: string[]; query: string } | null>(null);
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const urlSearch = validateOrdersSearch(useSearch({ strict: false }));
-  const schema = ordersLayoutSchema(narrow);
-  const saved = useSavedGridLayout({ tenantId: tenant.id, userId, listId: 'orders', schema, readOnly: impersonating });
+  const saved = useSavedGridLayout({ tenantId: tenant.id, userId, listId: 'orders', schema: ORDERS_LAYOUT_SCHEMA, readOnly: impersonating });
   const layout = saved.layout;
   const [selected, setSelected] = useState<string[]>([]);
   const [sendingSelected, setSendingSelected] = useState(false);
@@ -183,7 +189,7 @@ export const SalesPanel = () => {
   const heldView = urlSearch.view === 'held';
   const storedFilters: OrderFilters = hasOrderFilters(urlSearch)
     ? Object.fromEntries(ORDER_FILTER_KEYS.flatMap((key) => (urlSearch[key] === undefined ? [] : [[key, urlSearch[key]]])))
-    : validGridFilters(layout.filters, schema);
+    : validGridFilters(layout.filters, ORDERS_LAYOUT_SCHEMA);
   const filters: OrderFilters = heldView ? Object.fromEntries(Object.entries(storedFilters).filter(([key]) => key !== 'invoice')) : storedFilters;
   useEffect(() => {
     if (heldView && urlSearch.invoice === 'without') void navigate({ to: '/panel/sales', search: { ...urlSearch, invoice: 'with' }, replace: true });
@@ -227,7 +233,7 @@ export const SalesPanel = () => {
     saved.change({ ...next, filters });
   };
   const setFilters = (next: OrderFilters) => {
-    const clean = validGridFilters(next, schema);
+    const clean = validGridFilters(next, ORDERS_LAYOUT_SCHEMA);
     writeUrl(clean, search, urlSearch.view);
     saved.change({ ...layout, filters: clean });
     resetPage();
@@ -353,13 +359,14 @@ export const SalesPanel = () => {
     partially_refunded: t.sales.partially_refunded,
   } as const;
 
-  const statusColors = {
-    paid: 'success',
-    pending: 'warning',
-    failed: 'error',
-    refunded: 'default',
-    partially_refunded: 'default',
-  } as const;
+  const orderStage = (order: OrderListItem): { label: string; tone: StatusTone } => {
+    if (order.status !== 'paid') return { label: statusLabels[order.status], tone: STATUS_TONES[order.status] };
+    if (order.invoice?.ksef?.state === 'held') return { label: t.sales.waitingForKsef, tone: 'info' };
+    const displayFulfilment = orderFulfilmentDisplay(order);
+    return displayFulfilment == null
+      ? { label: statusLabels.paid, tone: STATUS_TONES.paid }
+      : { label: t.shipping.fulfilmentStatuses[displayFulfilment], tone: FULFILMENT_TONES[displayFulfilment] };
+  };
 
   const filterLabels: Record<OrderFilterKey, string> = {
     mode: t.sales.mode,
@@ -419,6 +426,8 @@ export const SalesPanel = () => {
     }];
   });
   const viewLabels: Record<OrderView, string> = { all: t.sales.all, to_pack: t.shipping.fulfilmentStatuses.to_pack, invoice_requested: t.sales.invoiceRequestedColumn, refunded: t.sales.refunded, held: t.sales.waitingForKsef };
+  const activeView: OrderView = urlSearch.view ?? (filters.invoiceRequested === 'yes' ? 'invoice_requested' : filters.fulfilmentStatus === 'to_pack' ? 'to_pack' : filters.status === 'refunded' ? 'refunded' : 'all');
+  const productById = new Map((products.data?.products ?? []).map((product) => [product.id, product]));
 
   const orderLink = (order: OrderListItem) => (
     <SalesDateLink component={Link} to={`/panel/sales/${encodeURIComponent(order.id)}`} onClick={(event: MouseEvent<HTMLAnchorElement>) => openInspector(event, order.id)} aria-label={formatDateTime(order.createdAt, language, SALES_LINK_TIME_ZONE)} data-testid="sales-order-link">
@@ -431,7 +440,7 @@ export const SalesPanel = () => {
     : t.sales.staffRefund.listChip({ amount: formatPrice(order.staffRefundAmountCents, order.currency, language), state });
   const statusChips = (order: OrderListItem) => (
     <>
-      <Chip size="small" color={statusColors[order.status]} label={statusLabels[order.status]} />
+      <StatusPill tone={STATUS_TONES[order.status]} data-tone={STATUS_TONES[order.status]}>{statusLabels[order.status]}</StatusPill>
       <OrderCancelledChip cancelReason={order.cancelReason} refundJobStatus={order.refundJobStatus} />
       {order.cancelReason != null || order.staffRefundStatus === undefined ? null : (
         <RefundStatusChip
@@ -445,8 +454,7 @@ export const SalesPanel = () => {
   const fulfilmentChip = (order: OrderListItem) => {
     const state = orderFulfilmentDisplay(order);
     return state == null ? null : (
-      <Chip size="small" variant="outlined" color={state === 'to_pack' ? 'warning' : state === 'label_ready' ? 'info' : 'success'}
-        label={t.shipping.fulfilmentStatuses[state]} data-testid="sales-fulfilment-chip" />
+      <StatusPill tone={FULFILMENT_TONES[state]} data-tone={FULFILMENT_TONES[state]} data-testid="sales-fulfilment-chip">{t.shipping.fulfilmentStatuses[state]}</StatusPill>
     );
   };
   const selectBox = (order: OrderListItem) => (
@@ -459,12 +467,12 @@ export const SalesPanel = () => {
   );
   const billingVisible = layout.columns.some((column) => column.field === 'billing' && column.visible);
   const invoiceRequestedVisible = layout.columns.some((column) => column.field === 'invoiceRequested' && column.visible);
-  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }) => (
+  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }, testChip = true) => (
     <StudioGridCellStack>
       <OrderInvoiceState order={order} />
       {captions?.request === true ? <OrderInvoiceRequestState order={order} variant="caption" /> : null}
       {captions?.billing === true ? <OrderBillingState order={order} caption /> : null}
-      {order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
+      {testChip && order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
       {canWriteInvoice && canSendHeldInvoice(order) ? (
         <SalesCardControl data-testid="sales-ksef-control">
           <Button size="small" disabled={sending} onClick={() => setSendConfirmation({ ids: [order.id], bulk: false })}>
@@ -499,18 +507,25 @@ export const SalesPanel = () => {
     column('member', { flex: 1, minWidth: 120, maxWidth: 240, renderCell: ({ row }) => (
       <SalesGridMember title={orderMemberTitle(row, t.deletedContent.member)}><OrderMemberIdentity order={row} /></SalesGridMember>
     ) }),
-    column('product', { flex: 3, minWidth: 180, filterKeys: ['productId'], renderCell: ({ row }) => (
-      <Box sx={{ minWidth: 0, width: '100%' }}>
-        <OrderProductSummary order={row} />
-        {!sourceVisible && orderSource(row) !== '' ? <Typography variant="caption" color="textSecondary" sx={{ display: 'block' }} data-testid="sales-row-source">{t.sales.source}: {orderSource(row)}</Typography> : null}
-      </Box>
-    ) }),
+    column('product', { flex: 3, minWidth: 180, filterKeys: ['productId'], renderCell: ({ row }) => {
+      const product = productById.get(row.productId);
+      return (
+        <SalesProductCell>
+          <ListCover src={product?.coverUrl ?? null} name={row.productTitle} />
+          <SalesProductText>
+            <OrderProductSummary order={row} />
+            {product === undefined ? null : <SalesProductType>{productTypeLabel(product.type, t)}</SalesProductType>}
+            {!sourceVisible && orderSource(row) !== '' ? <Typography variant="caption" color="textSecondary" sx={{ display: 'block' }} data-testid="sales-row-source">{t.sales.source}: {orderSource(row)}</Typography> : null}
+          </SalesProductText>
+        </SalesProductCell>
+      );
+    } }),
     column('kind', { width: 108, filterKeys: ['kind'], renderCell: ({ row }) => <StudioGridNoWrap>{row.kind === 'one_time' ? t.sales.oneTime : t.sales.recurring}</StudioGridNoWrap> }),
     column('amount', { width: 96, sortable: true, filterKeys: ['mode'], renderCell: ({ row }) => <StudioGridNoWrap>{formatPrice(row.amountCents, row.currency, language)}</StudioGridNoWrap> }),
     column('coupon', { flex: 0.6, minWidth: 104, maxWidth: 180, filterKeys: ['couponId'], renderCell: ({ row }) => <StudioGridEllipsis title={row.couponCode ?? undefined} data-testid="sales-row-coupon">{row.couponCode ?? '—'}</StudioGridEllipsis> }),
     column('source', { flex: 0.6, minWidth: 96, maxWidth: 200, filterKeys: ['source'], renderCell: ({ row }) => <StudioGridEllipsis title={orderSource(row) || undefined}>{orderSource(row) || '—'}</StudioGridEllipsis> }),
-    column('status', { width: 88, cellClassName: STUDIO_GRID_WRAP_CHIPS_CLASS, filterKeys: ['status'], renderCell: ({ row }) => <StudioGridChipRow>{statusChips(row)}</StudioGridChipRow> }),
-    column('fulfilment', { width: 104, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
+    column('status', { width: 100, cellClassName: STUDIO_GRID_WRAP_CHIPS_CLASS, filterKeys: ['status'], renderCell: ({ row }) => <StudioGridChipRow>{statusChips(row)}</StudioGridChipRow> }),
+    column('fulfilment', { width: 128, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
     column('invoice', {
       width: 136,
       filterKeys: [...(heldView ? [] : ['invoice']), ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
@@ -540,8 +555,8 @@ export const SalesPanel = () => {
 
   return (
     <PanelPage title={t.sections.sales} width="wide" action={<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-      <Button href="/panel/orders/verify" variant="outlined">{t.orderVerification.title}</Button>
-      <Button variant="outlined" aria-haspopup="menu" aria-expanded={exportAnchor !== null} onClick={(event) => setExportAnchor(event.currentTarget)}>{t.sales.exportMenu}</Button>
+      <Button href="/panel/orders/verify" variant="outlined" startIcon={<ShieldCheckIcon />}>{t.orderVerification.title}</Button>
+      <Button variant="outlined" startIcon={<DownloadIcon />} endIcon={<ChevronDownIcon />} aria-haspopup="menu" aria-expanded={exportAnchor !== null} onClick={(event) => setExportAnchor(event.currentTarget)}>{t.sales.exportMenu}</Button>
     </Stack>}>
       <Menu anchorEl={exportAnchor} open={exportAnchor !== null} onClose={() => setExportAnchor(null)}>
         <MenuItem disabled={exporting !== null || searchPending || listFilters.mode === 'test' || heldView} onClick={() => { setExportAnchor(null); void download('csv'); }} data-testid="sales-export-csv">
@@ -580,7 +595,7 @@ export const SalesPanel = () => {
       {canWriteInvoice ? <RejectedPaymentsSection /> : null}
       <Box sx={{ display: 'grid', gridTemplateColumns: compact ? 'minmax(0, 1fr) 420px' : 'minmax(0, 1fr)', '@media (min-width:1920px)': { gridTemplateColumns: compact ? 'minmax(0, 1fr) 480px' : 'minmax(0, 1fr)' }, gap: '1rem', alignItems: 'start', minWidth: 0 }}>
       <Box sx={{ minWidth: 0 }}>
-      <ListSection
+      <PanelListSection
         data-testid="sales-list"
         toolbar={{
           search: (
@@ -593,6 +608,14 @@ export const SalesPanel = () => {
               label={t.sales.searchPlaceholder}
               placeholder={t.sales.searchPlaceholder}
               testId="sales-search"
+            />
+          ),
+          filters: (
+            <FilterChips
+              label={t.sales.viewsAria}
+              options={ORDER_VIEWS.map((view) => ({ value: view, label: viewLabels[view], 'data-testid': view === 'invoice_requested' ? 'sales-quick-invoice' : `sales-quick-${view}` }))}
+              value={activeView}
+              onChange={chooseView}
             />
           ),
         }}
@@ -629,33 +652,30 @@ export const SalesPanel = () => {
           />
         }
       >
-        <GridFilterBar
-          count={listSuccess ? heldView && scan.incomplete ? t.sales.heldScanAtLeast({ count: scan.rows.length }) : t.sales.orderCount({ count: orderPage?.total ?? 0 }) : null}
-          chips={chips}
-          onClearAll={() => setFilters({})}
-          quickActions={<Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {(['all', 'to_pack', 'invoice_requested', 'refunded', 'held'] as const).map((view) => {
-              const active = view === (urlSearch.view ?? (filters.invoiceRequested === 'yes' ? 'invoice_requested' : filters.fulfilmentStatus === 'to_pack' ? 'to_pack' : filters.status === 'refunded' ? 'refunded' : 'all'));
-              return <Chip key={view} label={viewLabels[view]} color={active ? 'primary' : 'default'} variant={active ? 'filled' : 'outlined'} aria-pressed={active} onClick={() => chooseView(view)} data-testid={view === 'invoice_requested' ? 'sales-quick-invoice' : `sales-quick-${view}`} />;
-            })}
-          </Stack>}
-          renderAllFilters={() => renderFilters(heldView ? ORDER_FILTER_KEYS.filter((key) => key !== 'invoice') : ORDER_FILTER_KEYS)}
-          {...(phone ? {} : { onOpenColumns: () => setColumnsOpen(true) })}
-        />
-        {heldView ? <Stack spacing={1} sx={{ mb: 1 }}>
-          <Chip size="small" variant="outlined" label={t.sales.heldScanDerived} sx={{ alignSelf: 'flex-start' }} />
-          {scan.isError && !listError ? <Alert severity="warning" action={<Button onClick={() => void scan.refetch()}>{t.common.retry}</Button>}>{t.sales.heldScanIncomplete}</Alert> : null}
-          {scan.truncated ? <Alert severity="info">{t.sales.heldScanCap}</Alert> : null}
-          {scan.isFetching ? <Typography role="status">{t.sales.heldScanLoading}</Typography> : null}
-        </Stack> : null}
+        <SalesListBody>
+        <Box className="SalesList-inset">
+          <GridFilterBar
+            count={listSuccess ? heldView && scan.incomplete ? t.sales.heldScanAtLeast({ count: scan.rows.length }) : t.sales.orderCount({ count: orderPage?.total ?? 0 }) : null}
+            chips={chips}
+            onClearAll={() => setFilters({})}
+            renderAllFilters={() => renderFilters(heldView ? ORDER_FILTER_KEYS.filter((key) => key !== 'invoice') : ORDER_FILTER_KEYS)}
+            {...(phone ? {} : { onOpenColumns: () => setColumnsOpen(true) })}
+          />
+          {heldView ? <Stack spacing={1} sx={{ mb: 1 }}>
+            <Chip size="small" variant="outlined" label={t.sales.heldScanDerived} sx={{ alignSelf: 'flex-start' }} />
+            {scan.isError && !listError ? <Alert severity="warning" action={<Button onClick={() => void scan.refetch()}>{t.common.retry}</Button>}>{t.sales.heldScanIncomplete}</Alert> : null}
+            {scan.truncated ? <Alert severity="info">{t.sales.heldScanCap}</Alert> : null}
+            {scan.isFetching ? <Typography role="status">{t.sales.heldScanLoading}</Typography> : null}
+          </Stack> : null}
+        </Box>
         {listPending ? (
-          <StatusView state={{ kind: 'loading', label: t.sales.loading }} />
+          <StatusView surface={false} state={{ kind: 'loading', label: t.sales.loading }} />
         ) : listError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(heldView ? scan.error : orders.error, t), retry: { label: t.common.retry, onRetry: () => void (heldView ? scan.refetch() : orders.refetch()) } }} />
+          <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(heldView ? scan.error : orders.error, t), retry: { label: t.common.retry, onRetry: () => void (heldView ? scan.refetch() : orders.refetch()) } }} />
         ) : (orderPage?.total ?? 0) === 0 ? (
-          <Typography>{t.sales.noMatches}</Typography>
+          <Box className="SalesList-inset"><Typography sx={{ pb: '1rem' }}>{t.sales.noMatches}</Typography></Box>
         ) : compact ? (
-          <Box><SalesOrderCardList data-testid="sales-compact">
+          <Box><SalesOrderCardList data-testid="sales-compact" className="SalesList-flush">
             {rows.map((order) => <SalesOrderCard key={order.id} data-testid="sales-row">
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
                 {canWriteInvoice ? selectBox(order) : null}
@@ -666,12 +686,7 @@ export const SalesPanel = () => {
                   </Stack>
                   <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', minWidth: 0 }}>
                     <Typography variant="caption" noWrap title={order.id} sx={{ minWidth: 0 }}>{order.id.length > 16 ? `${order.id.slice(0, 8)}…${order.id.slice(-6)}` : order.id}</Typography>
-                    <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>{(() => {
-                      if (order.status !== 'paid') return statusLabels[order.status];
-                      if (order.invoice?.ksef?.state === 'held') return t.sales.waitingForKsef;
-                      const displayFulfilment = orderFulfilmentDisplay(order);
-                      return displayFulfilment == null ? statusLabels[order.status] : t.shipping.fulfilmentStatuses[displayFulfilment];
-                    })()}</Typography>
+                    <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>{orderStage(order).label}</Typography>
                   </Stack>
                 </SalesDateLink>
               </Stack>
@@ -680,32 +695,41 @@ export const SalesPanel = () => {
             <TablePagination component="div" count={orderPage?.total ?? 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS} onPageChange={(_event, next) => { setSelected([]); selectInspector(null); setPage(next); }} onRowsPerPageChange={(event) => { setSelected([]); selectInspector(null); setPageSize(Number(event.target.value)); setPage(0); }} labelRowsPerPage={t.pagination.rowsPerPage} labelDisplayedRows={({ from, to, count }) => t.pagination.displayedRows({ from, to, count })} sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />
           </Box>
         ) : phone ? (
-          <SalesOrderCardList data-testid="sales-cards">
-            {rows.map((order) => (
-              <SalesOrderCard key={order.id} data-testid="sales-row">
-                <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                  <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                    <SalesCardControl><OrderMemberIdentity order={order} underline="always" /></SalesCardControl>
-                  </Box>
-                  <SalesCardAmount>{formatPrice(order.amountCents, order.currency, language)}</SalesCardAmount>
-                </Stack>
-                <Typography variant="body2" component="div"><OrderProductSummary order={order} /></Typography>
-                <SalesCardOrderLink component={Link} to={`/panel/sales/${encodeURIComponent(order.id)}`} variant="body2" underline="none" data-testid="sales-card-order-link">
-                  {formatDateTime(order.createdAt, language, SALES_LINK_TIME_ZONE)}
-                  <ChevronIcon />
-                </SalesCardOrderLink>
-                <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', gap: '0.35rem', mt: '0.15rem' }}>
-                  {statusChips(order)}
-                  {fulfilmentChip(order)}
-                </Stack>
-                <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                  {canWriteInvoice ? selectBox(order) : null}
-                  <SalesCardControl>{invoiceCell(order)}</SalesCardControl>
-                  <SalesCardControl><OrderBillingState order={order} /></SalesCardControl>
-                  <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
-                </Stack>
-              </SalesOrderCard>
-            ))}
+          <SalesOrderCardList data-testid="sales-cards" className="SalesList-flush">
+            {rows.map((order) => {
+              const stage = orderStage(order);
+              const [firstLine = order.productTitle, ...moreLines] = order.lines?.map((line) => line.name) ?? [];
+              const summary = [moreLines.length === 0 ? firstLine : `${firstLine} ${t.sales.moreItems({ count: moreLines.length })}`, formatDateTime(order.createdAt, language, SALES_LINK_TIME_ZONE)].join(' · ');
+              return (
+                <SalesOrderCard key={order.id} data-testid="sales-row">
+                  <SalesCardLine>
+                    <SalesCardMember><OrderMemberIdentity order={order} underline="always" nameOnly /></SalesCardMember>
+                    <SalesCardAmount>{formatPrice(order.amountCents, order.currency, language)}</SalesCardAmount>
+                  </SalesCardLine>
+                  <SalesCardOrderLink component={Link} to={`/panel/sales/${encodeURIComponent(order.id)}`} variant="body2" underline="none" data-testid="sales-card-order-link">
+                    <SalesCardSummary title={summary}>{summary}</SalesCardSummary>
+                    <StatusPill tone={stage.tone}>{stage.label}</StatusPill>
+                    <ChevronIcon />
+                  </SalesCardOrderLink>
+                  {order.cancelReason != null || order.staffRefundStatus !== undefined || hasOrderMarkers(order) ? (
+                    <StudioGridChipRow>
+                      <OrderMarkers order={order} />
+                      <OrderCancelledChip cancelReason={order.cancelReason} refundJobStatus={order.refundJobStatus} />
+                      {order.cancelReason != null || order.staffRefundStatus === undefined ? null : (
+                        <RefundStatusChip status={order.staffRefundStatus} label={staffRefundChipLabel(order, t.sales.staffRefund.states[order.staffRefundStatus])} data-testid="sales-staff-refund-chip" />
+                      )}
+                    </StudioGridChipRow>
+                  ) : null}
+                  {order.invoice != null || order.invoiceRequested === true ? (
+                    <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                      {canWriteInvoice ? selectBox(order) : null}
+                      <SalesCardControl>{invoiceCell(order, undefined, false)}</SalesCardControl>
+                      <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
+                    </Stack>
+                  ) : null}
+                </SalesOrderCard>
+              );
+            })}
           </SalesOrderCardList>
         ) : (
           <LazyOrdersGrid
@@ -730,7 +754,8 @@ export const SalesPanel = () => {
             renderFilters={renderFilters}
           />
         )}
-      </ListSection>
+        </SalesListBody>
+      </PanelListSection>
       </Box>
       {compact && inspectorId !== null ? <Paper variant="outlined" component="aside" aria-label={t.sales.inspector} data-testid="order-inspector" sx={{ minWidth: 0, position: 'sticky', top: '1rem', maxHeight: 'calc(100dvh - 5rem)', overflowY: 'auto', overflowX: 'hidden' }}>
         <Paper square elevation={0} sx={{ position: 'sticky', top: 0, zIndex: 1 }}>

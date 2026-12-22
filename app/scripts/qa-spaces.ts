@@ -307,7 +307,7 @@ try {
   await panelPage.getByLabel(en.spacesPanel.descriptionLabel).fill('Created by adversarial browser QA.');
   await panelPage.getByTestId('space-form-submit').click();
   await panelPage.waitForURL('**/panel/spaces', { timeout: 15000 });
-  const createdRow = panelPage.getByRole('heading', { name: 'QA space' });
+  const createdRow = panelPage.getByRole('link', { name: 'QA space', exact: true });
   await createdRow.waitFor({ state: 'visible' });
   record('panel CRUD: create via form lands back on the list with the new space', true);
   await shoot(panelPage, 'panel-spaces-created-desktop');
@@ -331,7 +331,7 @@ try {
   await panelPage.getByLabel(en.spacesPanel.nameLabel).fill('QA space (edited)');
   await panelPage.getByTestId('space-form-submit').click();
   await panelPage.waitForURL('**/panel/spaces', { timeout: 15000 });
-  await panelPage.getByRole('heading', { name: 'QA space (edited)' }).waitFor({ state: 'visible' });
+  await panelPage.getByRole('link', { name: 'QA space (edited)', exact: true }).waitFor({ state: 'visible' });
   record('panel CRUD: edit renames the space', true);
 
   await panelPage.getByTestId(`space-actions-${qaSpaceId}`).click();

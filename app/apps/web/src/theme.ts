@@ -4161,7 +4161,7 @@ export const CourseStatTile = styled(StatTile)(({ theme }) => ({
   },
 }));
 
-export const StatTileButton = styled(ButtonBase)(({ theme }) => ({
+const StatTileButton = styled(ButtonBase)(({ theme }) => ({
   display: 'flex',
   alignItems: 'stretch',
   flexDirection: 'column',
@@ -4204,7 +4204,20 @@ export const PanelTabsBar = styled(Box)(({ theme }) => ({
   marginBottom: 20,
   '& > .MuiTabs-root': { flex: '0 1 auto', minWidth: 0 },
   '& .MuiTab-root': { flexDirection: 'row' },
-  '& > .PanelTabs-secondary': { flexBasis: '100%', borderTop: `1px solid ${theme.palette.divider}` },
+  '&:has(> .PanelTabs-secondary)': { borderBottom: 'none' },
+  '&:has(> .PanelTabs-secondary) > .MuiTabs-root:first-of-type': { flexBasis: '100%', borderBottom: `1px solid ${theme.palette.divider}` },
+  '& > .PanelTabs-secondary': {
+    flex: '0 1 auto',
+    minHeight: 0,
+    marginTop: 20,
+    padding: 3,
+    borderRadius: 10,
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.action.hover,
+    '& .MuiTabs-indicator': { display: 'none' },
+    '& .MuiTab-root': { minHeight: 30, padding: '0 12px', borderRadius: 7, fontSize: '0.8125rem' },
+    '& .MuiTab-root.Mui-selected': { backgroundColor: theme.palette.background.paper, boxShadow: `0 1px 2px ${alpha(theme.palette.common.black, 0.08)}` },
+  },
   '& > .PanelTabs-aside': { marginLeft: 'auto' },
 }));
 
@@ -4375,21 +4388,7 @@ export const PanelRowMeta = styled(Stack)(({ theme }) => ({
   color: theme.palette.text.secondary,
 }));
 
-export const DividedList = styled(List)(({ theme }) => ({
-  '& .MuiListItem-root': {
-    border: 'none',
-    borderRadius: 0,
-    marginBottom: 0,
-    paddingLeft: 0,
-    paddingRight: 0,
-    backgroundColor: 'transparent',
-    borderBottom: `1px solid ${theme.palette.divider}`,
-  },
-  '& .MuiListItem-root:first-of-type': { borderTop: 'none' },
-  '& .MuiListItem-root:last-of-type': { borderBottom: 'none' },
-}));
-
-export const StatTileIcon = styled(SvgIcon)(({ theme }) => ({
+const StatTileIcon = styled(SvgIcon)(({ theme }) => ({
   fontSize: '1.3rem',
   color: theme.palette.text.primary,
 }));
@@ -5552,7 +5551,7 @@ export const StudioNewCourseLink = styled(Box)<AsElement & { to?: string }>(({ t
   '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
 }));
 
-export type StatusTone = 'positive' | 'neutral' | 'warning' | 'negative';
+export type StatusTone = 'positive' | 'neutral' | 'warning' | 'negative' | 'info';
 
 export const StatusPill = styled('span', {
   shouldForwardProp: (prop) => prop !== 'tone',
@@ -5582,9 +5581,63 @@ export const StatusPill = styled('span', {
       neutral: theme.palette.text.disabled,
       warning: theme.palette.warning.main,
       negative: theme.palette.error.main,
+      info: theme.palette.info.main,
     }[tone],
   },
 }));
+export const ProductsTableFrame = styled(Box)(({ theme }) => ({
+  '& table': { tableLayout: 'fixed', width: '100%' },
+  '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500, whiteSpace: 'nowrap' },
+  '& .ProductsTable-select': { width: 52 },
+  '& .ProductsTable-type': { width: 132 },
+  '& .ProductsTable-price': { width: 128 },
+  '& .ProductsTable-sales': { width: 150 },
+  '& .ProductsTable-status': { width: 136 },
+  '& .ProductsTable-actions': { width: 56 },
+  '& .ProductsTable-narrow, & .ProductsTable-givesNarrow': { display: 'none' },
+  '& .ProductsTable-notice > td': { paddingTop: 0 },
+  [theme.breakpoints.down('lg')]: {
+    '& .ProductsTable-lg': { display: 'none' },
+    '& .ProductsTable-givesNarrow': { display: 'inline-block', marginTop: 4 },
+  },
+  [theme.breakpoints.down('md')]: {
+    '& .ProductsTable-md': { display: 'none' },
+    '& .ProductsTable-narrow': { display: 'block' },
+  },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
+    '& .ProductsTable-select': { width: 44 },
+    '& .ProductsTable-actions': { width: 48 },
+  },
+}));
+export const ProductsTableProduct = styled('div')({ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 });
+export const ProductsTableText = styled('div')({ minWidth: 0, flex: 1 });
+export const OfferTagList = styled('div')({ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 });
+export const OfferTag = styled('span', { shouldForwardProp: (prop) => prop !== 'warning' })<{ warning?: boolean }>(({ theme, warning }) => ({
+  ...ellipsis,
+  display: 'inline-block',
+  maxWidth: '100%',
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: `1px solid ${warning ? theme.palette.warning.main : theme.palette.divider}`,
+  color: warning ? (theme.palette.mode === 'light' ? theme.palette.warning.dark : theme.palette.warning.light) : theme.palette.text.secondary,
+  fontSize: '0.75rem',
+  fontWeight: 500,
+  lineHeight: '20px',
+}));
+export const OfferMutedText = styled(Typography)<AsElement>(({ theme }) => ({ color: theme.palette.text.secondary, fontSize: '0.75rem' }));
+export const SalesListBody = styled('div')({
+  minWidth: 0,
+  '& .MuiDataGrid-root.MuiDataGrid-root, & .SalesList-flush.SalesList-flush': { border: 0, borderRadius: 0 },
+  '& > .SalesList-inset': { padding: '12px 12px 0' },
+});
+export const SalesProductCell = styled('div')({ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, width: '100%' });
+export const SalesProductText = styled('div')({ minWidth: 0, flex: 1 });
+export const SalesProductType = styled('span')(({ theme }) => ({ ...theme.typography.caption, ...ellipsis, display: 'block', color: theme.palette.text.secondary }));
+export const SalesCardLine = styled('div')({ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, minWidth: 0 });
+export const SalesCardSummary = styled('span')({ ...ellipsis, minWidth: 0, flex: 1 });
+export const SalesCardMember = styled(SalesCardControl)({ minWidth: 0, '& > span': { whiteSpace: 'nowrap', overflowWrap: 'normal' } });
 
 const AVATAR_HUES = ['#2563EB', '#16A34A', '#D97706', '#DB2777', '#7C3AED', '#0891B2'] as const;
 
@@ -5732,4 +5785,448 @@ export const RailFact = styled(Box)<AsElement>(({ theme }) => ({
   lineHeight: '1.25rem',
   '& > dt': { color: theme.palette.text.secondary },
   '& > dd': { margin: 0, color: theme.palette.text.primary, textAlign: 'right' },
+}));
+
+export type KpiTone = 'revenue' | 'orders' | 'members' | 'subscriptions';
+
+export const KpiTile = styled(StatTileButton)(({ theme }) => ({
+  gap: 10,
+  minHeight: '9rem',
+  padding: '18px 18px 16px',
+  borderRadius: 12,
+  '& .KpiTile-head': { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 },
+  '& .KpiTile-label': { color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  '& .KpiTile-value': {
+    display: 'flex',
+    flexDirection: 'column',
+    color: theme.palette.text.primary,
+    fontFamily: theme.numericFontFamily,
+    fontSize: '1.5rem',
+    fontWeight: 700,
+    lineHeight: 1.2,
+    fontVariantNumeric: 'tabular-nums',
+  },
+  '& .KpiTile-value > span + span': { fontSize: '1.25rem' },
+  '& .KpiTile-caption': { marginTop: 'auto', color: theme.palette.text.secondary, fontSize: '0.75rem', lineHeight: '1rem' },
+}));
+
+export const KpiTileIcon = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'tone',
+})<{ tone: KpiTone }>(({ theme, tone }) => {
+  const base = {
+    revenue: theme.palette.error.main,
+    orders: theme.palette.info.main,
+    members: theme.palette.success.main,
+    subscriptions: theme.palette.warning.main,
+  }[tone];
+  return {
+    display: 'inline-grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: alpha(base, theme.palette.mode === 'dark' ? 0.22 : 0.1),
+    color: theme.palette.mode === 'dark' ? lighten(base, 0.3) : darken(base, 0.1),
+    '& > svg': { width: 16, height: 16, fill: 'currentColor' },
+  };
+});
+
+export const CountPillLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 8,
+  minHeight: 34,
+  padding: '0 10px 0 12px',
+  borderRadius: 8,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.primary,
+  fontSize: '0.875rem',
+  textDecoration: 'none',
+  transition: 'border-color 120ms ease',
+  '&:hover': { borderColor: theme.palette.text.primary },
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '& > .CountPill-value': { fontFamily: theme.numericFontFamily, fontWeight: 700, fontVariantNumeric: 'tabular-nums' },
+  '& > svg': { width: 16, height: 16, fill: theme.palette.text.secondary },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export const DashboardCard = styled(Box)<AsElement>(({ theme }) => ({
+  minWidth: 0,
+  overflow: 'hidden',
+  borderRadius: 12,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  '& > .DashboardCard-header': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    minHeight: 52,
+    padding: '10px 18px',
+    borderBottom: `1px solid ${theme.palette.divider}`,
+  },
+  '& > .DashboardCard-header h2': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 10,
+    margin: 0,
+    color: theme.palette.text.primary,
+    fontSize: '0.9375rem',
+    fontWeight: 600,
+    lineHeight: '1.375rem',
+  },
+  '& .DashboardCard-count': {
+    display: 'inline-grid',
+    placeItems: 'center',
+    minWidth: 20,
+    height: 20,
+    padding: '0 6px',
+    borderRadius: 10,
+    backgroundColor: theme.palette.action.selected,
+    color: theme.palette.text.secondary,
+    fontSize: '0.75rem',
+    fontWeight: 600,
+  },
+  '& > .DashboardCard-body': { display: 'flex', flexDirection: 'column', gap: 10, padding: 18 },
+  '& > .DashboardCard-text': {
+    margin: 0,
+    padding: '14px 18px 18px',
+    color: theme.palette.text.secondary,
+    fontSize: '0.8125rem',
+    lineHeight: '1.25rem',
+  },
+  '& > .DashboardCard-text > a': { display: 'inline-block', marginTop: 2, color: theme.palette.text.primary, fontWeight: 500 },
+}));
+
+export const DashboardCardLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  color: theme.palette.text.primary,
+  fontSize: '0.8125rem',
+  fontWeight: 500,
+  textDecoration: 'underline',
+  textUnderlineOffset: 3,
+  whiteSpace: 'nowrap',
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+}));
+
+export const QueueList = styled('ul')(({ theme }) => ({
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  '& > li': { borderBottom: `1px solid ${theme.palette.divider}` },
+  '& > li:last-of-type': { borderBottom: 'none' },
+  '& .QueueList-extra': {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    padding: '0 18px 12px 66px',
+    color: theme.palette.text.secondary,
+    fontSize: '0.75rem',
+    [theme.breakpoints.down('sm')]: { paddingLeft: 18 },
+  },
+}));
+
+export const QueueRowLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: '32px minmax(0, 1fr) auto 16px',
+  alignItems: 'center',
+  columnGap: 16,
+  minHeight: 60,
+  padding: '10px 18px',
+  color: theme.palette.text.primary,
+  textDecoration: 'none',
+  transition: 'background-color 120ms ease',
+  '&:hover': { backgroundColor: theme.palette.action.hover },
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: -2 },
+  '& > .QueueRow-icon': {
+    display: 'grid',
+    placeItems: 'center',
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.default,
+    color: theme.palette.text.secondary,
+  },
+  '& > .QueueRow-icon > svg, & > svg': { width: 16, height: 16, fill: 'currentColor' },
+  '& > .QueueRow-text': { display: 'flex', flexDirection: 'column', minWidth: 0 },
+  '& .QueueRow-title': { fontSize: '0.875rem', fontWeight: 600, lineHeight: '1.25rem' },
+  '& .QueueRow-hint': { color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  '& > .QueueRow-count': {
+    fontFamily: theme.numericFontFamily,
+    fontSize: '1.125rem',
+    fontWeight: 700,
+    fontVariantNumeric: 'tabular-nums',
+    textAlign: 'right',
+  },
+  '& > svg': { color: theme.palette.text.secondary },
+  [theme.breakpoints.down('sm')]: { gridTemplateColumns: 'minmax(0, 1fr) auto 16px', '& > .QueueRow-icon': { display: 'none' } },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export const QuickActionLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  minHeight: 54,
+  padding: '0 14px',
+  borderRadius: 10,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.primary,
+  fontSize: '0.875rem',
+  fontWeight: 500,
+  textDecoration: 'none',
+  transition: 'border-color 120ms ease',
+  '&:hover': { borderColor: theme.palette.text.primary },
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '& > .QuickAction-icon': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    border: `1px solid ${theme.palette.divider}`,
+    color: theme.palette.text.secondary,
+  },
+  '& > .QuickAction-icon > svg': { width: 16, height: 16, fill: 'currentColor' },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export const RecentMemberLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  minHeight: 58,
+  padding: '8px 18px',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  color: theme.palette.text.primary,
+  textDecoration: 'none',
+  '&:last-of-type': { borderBottom: 'none' },
+  '&:hover': { backgroundColor: theme.palette.action.hover },
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: -2 },
+  '& > .RecentMember-text': { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 },
+  '& .RecentMember-name': { ...ellipsis, fontSize: '0.875rem', fontWeight: 600, lineHeight: '1.25rem' },
+  '& .RecentMember-detail': { ...ellipsis, color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  '& > .RecentMember-time': { flex: 'none', color: theme.palette.text.secondary, fontSize: '0.8125rem', whiteSpace: 'nowrap' },
+}));
+
+export const StudioTableFrame = styled(Box)(({ theme }) => ({
+  minWidth: 0,
+  '& table': { width: '100%', borderCollapse: 'collapse' },
+  '& th': {
+    height: 40,
+    padding: '0 10px',
+    borderBottom: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.default,
+    color: theme.palette.text.secondary,
+    fontSize: '0.75rem',
+    fontWeight: 500,
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+  },
+  '& td': {
+    height: 52,
+    padding: '6px 10px',
+    borderBottom: `1px solid ${theme.palette.divider}`,
+    color: theme.palette.text.primary,
+    fontSize: '0.875rem',
+    verticalAlign: 'middle',
+  },
+  '& tbody tr:last-of-type td': { borderBottom: 'none' },
+  '& .StudioTable-numeric': { textAlign: 'right', fontFamily: theme.numericFontFamily, fontVariantNumeric: 'tabular-nums' },
+  '& .StudioTable-muted': { color: theme.palette.text.secondary, fontSize: '0.8125rem', whiteSpace: 'nowrap' },
+  '& .StudioTable-actions': { width: 52, textAlign: 'right' },
+  '& .StudioTable-narrow': { display: 'none' },
+  [theme.breakpoints.down('md')]: {
+    '& table': { tableLayout: 'fixed' },
+    '& .StudioTable-wide': { display: 'none' },
+    '& .StudioTable-narrow': { display: 'flex', flexWrap: 'wrap', columnGap: 8, rowGap: 4, marginTop: 4, minWidth: 0 },
+  },
+}));
+
+export const SpaceIdentity = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  minWidth: 0,
+  '& > .SpaceIdentity-cover': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 40,
+    height: 40,
+    overflow: 'hidden',
+    borderRadius: 8,
+    backgroundColor: theme.palette.action.hover,
+    color: theme.palette.text.secondary,
+    fontSize: '0.875rem',
+    fontWeight: 600,
+  },
+  '& > .SpaceIdentity-cover > img': { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+  '& > .SpaceIdentity-text': { display: 'flex', flexDirection: 'column', minWidth: 0 },
+  '& .SpaceIdentity-name': {
+    ...ellipsis,
+    color: theme.palette.text.primary,
+    fontSize: '0.875rem',
+    fontWeight: 500,
+    lineHeight: '1.25rem',
+    textDecoration: 'none',
+  },
+  '& .SpaceIdentity-name:hover': { textDecoration: 'underline' },
+  '& .SpaceIdentity-name:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '& .SpaceIdentity-access': { ...ellipsis, color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+}));
+
+export const ModerationItem = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  minWidth: 0,
+  '& > .ModerationItem-icon': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 28,
+    height: 28,
+    borderRadius: '50%',
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: alpha(theme.palette.error.main, 0.06),
+    color: theme.palette.error.main,
+  },
+  '& > .ModerationItem-icon > svg': { width: 14, height: 14, fill: 'currentColor' },
+  '& > .ModerationItem-text': { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 },
+  '& .ModerationItem-reason': { ...ellipsis, color: theme.palette.text.primary, fontSize: '0.875rem', fontWeight: 600 },
+  '& .ModerationItem-where': { ...ellipsis, color: theme.palette.text.secondary, fontSize: '0.8125rem' },
+  '& > .ModerationItem-time': { flex: 'none', color: theme.palette.text.secondary, fontSize: '0.8125rem', whiteSpace: 'nowrap' },
+}));
+
+export const ContactIdentity = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 0,
+  '& .ContactIdentity-name': {
+    ...ellipsis,
+    color: theme.palette.text.primary,
+    fontSize: '0.875rem',
+    fontWeight: 600,
+    lineHeight: '1.25rem',
+    textDecoration: 'none',
+  },
+  '& a.ContactIdentity-name:hover': { textDecoration: 'underline' },
+  '& .ContactIdentity-name:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '& .ContactIdentity-detail': {
+    ...ellipsis,
+    color: theme.palette.text.secondary,
+    fontSize: '0.8125rem',
+    lineHeight: '1.125rem',
+  },
+  '& .ContactIdentity-detail > a': { color: theme.palette.text.primary, textUnderlineOffset: 2 },
+}));
+
+export const ListNameChip = styled('span')(({ theme }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  maxWidth: 160,
+  height: 24,
+  padding: '0 6px',
+  borderRadius: 4,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.default,
+  color: theme.palette.text.primary,
+  fontSize: '0.75rem',
+  lineHeight: 1,
+  '& > span': { ...ellipsis, minWidth: 0 },
+}));
+
+const studioProgressInk = (theme: Theme): string => (theme.palette.mode === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive);
+
+export const SetupBanner = styled(Box)<AsElement>(({ theme }) => ({
+  minWidth: 0,
+  borderRadius: 12,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  '& > .SetupBanner-row': { display: 'flex', alignItems: 'center', gap: 14, minHeight: 58, padding: '10px 18px' },
+  '& .SetupBanner-text': { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0 },
+  '& .SetupBanner-title': { margin: 0, color: theme.palette.text.primary, fontSize: '0.875rem', fontWeight: 600, lineHeight: '1.25rem' },
+  '& .SetupBanner-next': { margin: 0, color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  '& .SetupBanner-toggle': { flex: 'none', color: theme.palette.text.secondary, fontWeight: 500 },
+  '& .SetupBanner-toggle svg': { width: 16, height: 16, fill: 'currentColor' },
+  '& > .SetupBanner-list': { display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 18px 16px', borderTop: `1px solid ${theme.palette.divider}` },
+}));
+
+export const SetupRing = styled('span')(({ theme }) => ({
+  position: 'relative',
+  display: 'inline-grid',
+  placeItems: 'center',
+  flex: 'none',
+  width: 36,
+  height: 36,
+  '& > svg': { position: 'absolute', inset: 0, width: 36, height: 36, transform: 'rotate(-90deg)' },
+  '& .SetupRing-track': { fill: 'none', stroke: theme.palette.divider, strokeWidth: 3 },
+  '& .SetupRing-value': { fill: 'none', stroke: studioProgressInk(theme), strokeWidth: 3, strokeLinecap: 'round' },
+  '& > .SetupRing-label': {
+    position: 'relative',
+    color: theme.palette.text.primary,
+    fontFamily: theme.numericFontFamily,
+    fontSize: '0.625rem',
+    fontWeight: 700,
+    fontVariantNumeric: 'tabular-nums',
+  },
+}));
+
+export const GettingStartedProgress = styled(LinearProgress)(({ theme }) => ({
+  height: 6,
+  borderRadius: 999,
+  backgroundColor: theme.palette.action.selected,
+  '& .MuiLinearProgress-bar': { borderRadius: 999, backgroundColor: studioProgressInk(theme) },
+}));
+
+export const GettingStartedSteps = styled('ul')(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 2,
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  '& .GettingStarted-step': {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    width: '100%',
+    minHeight: 34,
+    padding: '0 6px',
+    border: 0,
+    borderRadius: 8,
+    background: 'none',
+    color: theme.palette.text.primary,
+    font: 'inherit',
+    fontSize: '0.875rem',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  '& .GettingStarted-step:hover': { backgroundColor: theme.palette.action.hover },
+  '& .GettingStarted-step:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 0 },
+  '& .GettingStarted-mark': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 18,
+    height: 18,
+    borderRadius: '50%',
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.default,
+  },
+  '& .GettingStarted-mark > svg': { width: 12, height: 12, fill: theme.palette.success.main },
+  '& .GettingStarted-mark[data-done="true"]': { borderColor: 'transparent', backgroundColor: alpha(theme.palette.success.main, 0.12) },
+}));
+
+export const ImportOrderHint = styled('p')(({ theme }) => ({
+  margin: 0,
+  color: theme.palette.text.secondary,
+  fontSize: '0.8125rem',
+  lineHeight: '1.25rem',
 }));

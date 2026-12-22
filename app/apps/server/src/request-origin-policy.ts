@@ -226,6 +226,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.marketingCampaignSchedule,
     API_ROUTES.marketingCampaignUpdate,
     API_ROUTES.marketingCampaignAction,
+    API_ROUTES.marketingCampaignUncertainResolve,
+    API_ROUTES.marketingCampaignUncertainRetry,
     API_ROUTES.marketingCampaignTest,
     API_ROUTES.marketingCampaignAudience,
     API_ROUTES.marketingAudiencePreview,

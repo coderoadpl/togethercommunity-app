@@ -147,6 +147,10 @@ export { marketingBodyTextSchema, marketingReplyToSchema } from './marketing-ema
 
 export * from './marketing-audience.js';
 
+export * from './marketing-ses-outcome.js';
+
+export * from './marketing-uncertain.js';
+
 export * from './activity-report.js';
 export * from './stripe-subscription.js';
 

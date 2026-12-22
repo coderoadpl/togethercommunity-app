@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 694. Exported `Ctx` use-case rows: 521.
+Closed capability count: 160. Route rows: 697. Exported `Ctx` use-case rows: 524.
 
 ## Human-readable diff
 
@@ -505,6 +505,9 @@ no changes
 | `POST /api/marketing/campaigns` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/schedule` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/campaigns/:id` | marketing:campaign:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/marketing/campaigns/:id/uncertain` | marketing:campaign:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/marketing/campaigns/:id/uncertain` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/marketing/campaigns/:id/uncertain/retry` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/update` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/action` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/test` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -1069,6 +1072,9 @@ no changes
 | `marketing-sns-inbox.ts#processMarketingSnsInbox` | webhook:process | owner, admin, webhook | owner, admin, webhook | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
 | `marketing-sns-inbox.ts#retryMarketingSnsInbox` | marketing:ses:write | owner, admin | owner, admin | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
 | `marketing-sns-inbox.ts#listMarketingSnsInbox` | marketing:ses:read | owner, admin | owner, admin | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
+| `marketing-uncertain.ts#getCampaignUncertain` | marketing:campaign:read | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
+| `marketing-uncertain.ts#markCampaignUncertainNotSent` | marketing:campaign:write | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
+| `marketing-uncertain.ts#retryCampaignUncertain` | marketing:campaign:send | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
 | `member-billing-orders.ts#listMemberBillingOrders` | member:billing:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-billing-orders.ts authorization call |
 | `member-commerce.ts#getMemberCommerceOverview` | member:commerce:read | owner, admin | owner, admin | yes | core/server/usecases/member-commerce.ts authorization call |
 | `member-data-export.ts#exportMyData` | member:data-export:self-read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-data-export.ts authorization call |
@@ -1294,13 +1300,13 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
 | api-key | `apps/server/src/internal-app.ts:52` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:240` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1385` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1387` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1409` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1423` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:2004` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:2004` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:242` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1431` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1433` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1455` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1469` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:2052` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:2052` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |

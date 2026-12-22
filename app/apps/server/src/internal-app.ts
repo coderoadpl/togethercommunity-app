@@ -93,6 +93,8 @@ import {
   m2mEnrollRequestSchema,
   marketingAudiencePreviewInputSchema,
   marketingCampaignActionInputSchema,
+  marketingCampaignUncertainMarkNotSentInputSchema,
+  marketingCampaignUncertainRetryInputSchema,
   marketingCampaignCreateInputSchema,
   marketingCampaignScheduleInputSchema,
   marketingCampaignUpdateInputSchema,
@@ -430,6 +432,9 @@ import {
   startDmConversation,
   unblockDmParticipant,
   pauseCampaign,
+  getCampaignUncertain,
+  markCampaignUncertainNotSent,
+  retryCampaignUncertain,
   pollSesOnboarding,
   previewMarketingAudience,
   probeStorageConnection,
@@ -519,7 +524,7 @@ import {
 
 import { ctxOf } from './ctx-of.js';
 import type { AppVars } from './app-vars.js';
-import type { AppDeps } from './composition.js';
+import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { readJson } from './read-json.js';
 import { impersonationDeps } from './impersonation-guard.js';
 import { checkoutConsentEvidence } from './auth-network.js';
@@ -896,6 +901,47 @@ const dispatchDueOrderRefunds = async (
   } catch (error) {
     deps.logger.error(`[order-refund] tick dispatch failed: ${safeErrorMessage(error)}`);
   }
+};
+
+type MarketingUncertainRouteDeps = Pick<AppDeps, 'clock'> & {
+  marketing?: Pick<MarketingAppDeps, 'campaigns' | 'marketingOutbox' | 'sesSettings' | 'uncertainPolicy'> & {
+    scheduler: Pick<MarketingAppDeps['scheduler'], 'scheduleCampaignTick'>;
+  };
+};
+
+export const registerMarketingUncertainRoutes = (app: Hono<AppVars>, deps: MarketingUncertainRouteDeps): void => {
+  const uncertainDeps = () => {
+    if (deps.marketing === undefined) return null;
+    return {
+      campaigns: deps.marketing.campaigns,
+      marketingOutbox: deps.marketing.marketingOutbox,
+      sesSettings: deps.marketing.sesSettings,
+      clock: deps.clock,
+      policy: deps.marketing.uncertainPolicy,
+      scheduler: deps.marketing.scheduler,
+    };
+  };
+  app.get(API_PATHS.marketingCampaignUncertain, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    return respond(await getCampaignUncertain(ctxOf(c), { campaignId: c.req.param('id') }, marketing));
+  });
+  app.post(API_ROUTES.marketingCampaignUncertainResolve.path, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    const parsed = marketingCampaignUncertainMarkNotSentInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid uncertain resolution payload', parsed.error.flatten())));
+    if (parsed.data.campaignId !== c.req.param('id')) return respond(err(validation('Campaign id does not match the path')));
+    return respond(await markCampaignUncertainNotSent(ctxOf(c), parsed.data, marketing));
+  });
+  app.post(API_ROUTES.marketingCampaignUncertainRetry.path, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    const parsed = marketingCampaignUncertainRetryInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid uncertain retry payload', parsed.error.flatten())));
+    if (parsed.data.campaignId !== c.req.param('id')) return respond(err(validation('Campaign id does not match the path')));
+    return respond(await retryCampaignUncertain(ctxOf(c), parsed.data, marketing));
+  });
 };
 
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
@@ -1610,6 +1656,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!hidden.ok) return respond(hidden);
     return respond(result.ok ? ok({ campaign: hidden.value ? campaignWithoutStatistics(result.value) : result.value }) : result);
   });
+
+  registerMarketingUncertainRoutes(app, deps);
 
   app.post(API_PATHS.marketingCampaignUpdate, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));

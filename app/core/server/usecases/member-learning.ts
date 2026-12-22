@@ -5,7 +5,7 @@ import {
   validation,
   type AppError,
   type Course,
-  type CourseLesson,
+  type CourseLessonOutline,
   type CourseModule,
   type MemberCourseLearningSummary,
   type MemberLearningSummary,
@@ -36,7 +36,7 @@ export interface CourseProgressCounts {
 export const countCourseProgress = (input: {
   course: Course;
   modules: CourseModule[];
-  lessonsById: Map<string, CourseLesson>;
+  lessonsById: Map<string, CourseLessonOutline>;
   lookup: AccessLookup;
   completedLessonIds: readonly string[];
 }): CourseProgressCounts | null => {

@@ -49,6 +49,24 @@ const runShell = (script: string, env: Record<string, string>) => {
   }
 };
 
+const classifyRuntime = (raw: string, manifest: unknown, outcome: string, withSummary: boolean) => {
+  const directory = mkdtempSync(join(tmpdir(), 'hygiene-output-'));
+  try {
+    const execution = join(directory, 'execution.json');
+    const summary = join(directory, 'summary');
+    const output = join(directory, 'output');
+    writeFileSync(summary, '');
+    writeFileSync(join(directory, 'oss-hygiene-manifest.json'), JSON.stringify(manifest));
+    writeFileSync(execution, raw === '' ? '' : JSON.stringify([{ type: 'result', subtype: 'success', structured_output: JSON.parse(raw) }]));
+    const result = spawnSync(process.execPath, ['--import', tsxLoader, join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
+      encoding: 'utf8', env: { ...process.env, EXECUTION_FILE: execution, TRY_OUTCOME: outcome, RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: withSummary ? summary : '' },
+    });
+    return { result, summary: readFileSync(summary, 'utf8'), output: readFileSync(output, 'utf8') };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
+
 const changeFixture = (patches: Change['patches']): Change => ({
   lines: [], patches, transient: [], messages: 'Generic contribution\n', pullRequest: 'Generic title\nGeneric body\n', skipped: [], paths: patches.map((patch) => patch.path),
 });
@@ -295,26 +313,34 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     expect(() => partitionChange(huge)).toThrow('exceeds eight parts');
   });
 
-  it('keeps model prose and unverified paths out of both stdout and summaries', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'hygiene-output-'));
+  it.each([true, false])('prints only sanitized block findings with step summary enabled: %s', (withSummary) => {
     const marker = 'SYNTHETIC-NOT-PUBLIC-MARKER';
     const raw = JSON.stringify({ verdict: 'block', findings: [
-      { path: 'example.txt', line: 1, kind: 'credential', reason: marker },
-      { path: marker, line: 2, kind: marker, reason: marker },
+      { path: 'example.txt', line: 12, kind: 'credential', reason: marker },
+      { path: 'outside.txt', line: 23, kind: 'unknown-category', reason: marker },
     ] });
     const report = safeVerdictReport(raw, ['example.txt']);
-    expect(report).toContain('credential: example.txt');
-    expect(report).not.toContain(marker);
-    const execution = join(directory, 'execution.json');
-    const summary = join(directory, 'summary');
-    const output = join(directory, 'output');
-    writeFileSync(join(directory, 'oss-hygiene-manifest.json'), JSON.stringify(['example.txt']));
-    writeFileSync(execution, JSON.stringify([{ type: 'result', subtype: 'success', structured_output: JSON.parse(raw) }]));
-    const result = spawnSync(process.execPath, ['--import', tsxLoader, join(root, 'app/scripts/oss-hygiene-review.ts'), 'classify'], {
-      encoding: 'utf8', env: { ...process.env, RAW: marker, EXECUTION_FILE: execution, TRY_OUTCOME: 'success', RUNNER_TEMP: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
-    });
+    const { result, summary, output } = classifyRuntime(raw, ['example.txt'], 'success', withSummary);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout + result.stderr + readFileSync(summary, 'utf8')).not.toContain(marker);
-    expect(readFileSync(output, 'utf8')).toContain('block');
+    expect(result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: example.txt\nOSS hygiene AI blocked finding: deployment: &lt;unverified-path&gt;\n');
+    expect(result.stderr).toBe('');
+    expect(summary).toBe(withSummary ? `OSS hygiene AI blocked operator-specific content.\n<pre>${report}</pre>\n` : '');
+    expect(output).toContain('outcome<<');
+    expect(output).toContain('block');
+  });
+
+  it('does not print a report for pass or infrastructure outcomes', () => {
+    for (const [raw, outcome, expected] of [[pass, 'success', 'pass'], ['', 'skipped', 'infra'], [pass, 'failure', 'infra']] as const) {
+      const { result, summary } = classifyRuntime(raw, null, outcome, true);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`OSS hygiene AI outcome: ${expected}\n`);
+      expect(result.stderr).toBe('');
+      expect(summary).toBe('');
+    }
+  });
+
+  it('fails closed on an invalid manifest even without a step summary', () => {
+    const { result } = classifyRuntime(block, null, 'success', false);
+    expect(result.status).not.toBe(0);
   });
 });

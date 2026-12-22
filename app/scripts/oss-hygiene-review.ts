@@ -239,10 +239,12 @@ function classify(): void {
   const outcome = classifyVerdict(raw, process.env.TRY_OUTCOME ?? '');
   output('outcome', outcome);
   console.log(`OSS hygiene AI outcome: ${outcome}`);
-  if (outcome === 'block' && process.env.GITHUB_STEP_SUMMARY) {
+  if (outcome === 'block') {
     const manifest: unknown = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-manifest.json'), 'utf8'));
     if (!Array.isArray(manifest) || !manifest.every((path: unknown): path is string => typeof path === 'string')) throw new Error('Invalid manifest');
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OSS hygiene AI blocked operator-specific content.\n<pre>${safeVerdictReport(raw, manifest)}</pre>\n`);
+    const report = safeVerdictReport(raw, manifest);
+    for (const line of report.split('\n')) console.log(`OSS hygiene AI blocked finding: ${line}`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `OSS hygiene AI blocked operator-specific content.\n<pre>${report}</pre>\n`);
   }
 }
 

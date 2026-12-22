@@ -82,6 +82,7 @@ const shippingRates = [
 ];
 
 const serve = (input: {
+  catalogue?: readonly string[];
   token?: string | null;
   checkoutReturnOrigins?: string[];
   freeFromCents?: number;
@@ -101,6 +102,11 @@ const serve = (input: {
     http.get('/api/public/offer', ({ request }) => {
       record(request);
       const ref = new URL(request.url).searchParams.get('productRef') ?? '';
+      if (ref === '' && input.catalogue !== undefined) return HttpResponse.json({ ok: true, data: {
+        tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
+        products: Object.values(products).filter((entry) => input.catalogue?.includes(entry.id))
+          .map((entry) => ({ ...entry, vatRate: 23, ...input.overrides?.[entry.id] })),
+      } });
       const product = Object.entries(products).find(([id, entry]) => (id === ref || entry.slug === ref) && !(input.missing ?? []).includes(id))?.[1];
       return product === undefined
         ? HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'No product' } }, { status: 404 })
@@ -213,6 +219,26 @@ describe('hosted cart checkout', () => {
     document.getElementById('inpost-geowidget-style')?.remove();
   });
 
+  it('adds only available same-currency offers to the cart without losing contact, recalculating VAT and the submitted lines', async () => {
+    const bodies: unknown[] = [];
+    serve({ catalogue: [poster, ebook, organizer, mug, bag], overrides: { [poster]: soldOutStock, [ebook]: { vatRate: 23 } }, onSession: (body) => bodies.push(body) });
+    renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+    const rail = await screen.findByRole('complementary', { name: en.checkout.cartTitle });
+    const add = await within(rail).findByRole('button', { name: `${en.checkout.addItem}: Cart Organizer` });
+    expect(within(rail).getAllByRole('button', { name: /^Add: /u })).toEqual([add]);
+    const contact = screen.getByLabelText(en.checkout.emailLabel);
+    await userEvent.type(contact, 'buyer@example.test');
+    await userEvent.click(add);
+    expect(contact).toHaveValue('buyer@example.test');
+    expect(window.location.search).not.toContain('buyer');
+    expect(within(rail).getByTestId(`cart-line-${organizer}`)).toBeVisible();
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(4000)));
+    expect(within(screen.getByTestId('cart-summary-vat')).getByRole('definition')).toHaveTextContent(exact(pln(747)));
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies[0]).toMatchObject({ email: 'buyer@example.test', lines: [{ productId: ebook, quantity: 1 }, { productId: organizer, quantity: 1 }] }));
+  });
+
   it.each(['single', 'cart'] as const)('renders and submits an explicit EUR fixed price on the %s page', async (path) => {
     const bodies: unknown[] = [];
     const coupons: unknown[] = [];
@@ -305,8 +331,8 @@ describe('hosted cart checkout', () => {
       expect(screen.queryByText(/Parcel locker/u)).not.toBeInTheDocument();
       expect(screen.queryByTestId('checkout-breakdown-total')).not.toBeInTheDocument();
       await userEvent.click(screen.getByTestId('checkout-currency-reset'));
-      expect(assign).toHaveBeenCalledOnce();
-      const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+      expect(assign).not.toHaveBeenCalled();
+      const url = new URL(window.location.href);
       expect(url.pathname).toBe('/checkout/poster');
       expect(url.searchParams.has('currency')).toBe(false);
       expect(url.searchParams.get('code')).toBe('CART');
@@ -365,9 +391,13 @@ describe('hosted cart checkout', () => {
       await screen.findByRole('heading', { name: en.checkout.cartTitle });
       await userEvent.click(line(poster).getByRole('button', { name: en.checkout.cartDecrease({ title: 'Poster' }) }));
       await userEvent.click(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
+      const email = screen.getByLabelText(en.checkout.emailLabel);
+      await userEvent.type(email, 'buyer@example.test');
       await userEvent.click(screen.getByTestId('cart-currency-EUR'));
-      expect(assign).toHaveBeenCalledOnce();
-      const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+      expect(screen.getByLabelText(en.checkout.emailLabel)).toHaveValue('buyer@example.test');
+      expect(summaryAmount('products')).toHaveTextContent(exact(eur(1000)));
+      expect(assign).not.toHaveBeenCalled();
+      const url = new URL(window.location.href);
       expect(url.searchParams.get('lines')).toBe(`${poster}.2~${organizer}.1`);
       expect(url.searchParams.get('currency')).toBe('EUR');
       view.unmount();
@@ -625,7 +655,7 @@ describe('hosted cart checkout', () => {
     expect(summaryAmount('products')).toHaveTextContent(exact(pln(37500)));
   });
 
-  it('sums the cart in one summary right above the pay button, the total last', async () => {
+  it('sums the cart in one summary rail linked to the checkout form, the total last', async () => {
     serve();
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
     await screen.findByRole('heading', { name: en.checkout.cartTitle });
@@ -634,7 +664,10 @@ describe('hosted cart checkout', () => {
       `${en.checkout.breakdownDelivery} ${en.checkout.cartDeliveryNotChosen}`,
       `${en.checkout.breakdownTotal} ${pln(9500)}`,
     ]);
-    expect(screen.getByTestId('cart-summary').nextElementSibling).toBe(screen.getByTestId('checkout-pay-cta'));
+    const rail = screen.getByRole('complementary', { name: en.checkout.cartTitle });
+    expect(rail).toContainElement(screen.getByTestId('cart-summary'));
+    expect(rail).not.toContainElement(screen.getByTestId('checkout-pay-cta'));
+    expect(rail.closest('form')).toBe(screen.getByTestId('checkout-pay-cta').closest('form'));
     await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
     expect(summaryRows()).toEqual([
       `${en.checkout.breakdownProducts} ${pln(9500)}`,
@@ -660,7 +693,7 @@ describe('hosted cart checkout', () => {
     serve({ freeFromCents: 9500 });
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
     const hint = en.shipping.freeDeliveryFrom({ price: pln(9500) });
-    await userEvent.click(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)} ${hint}`) }));
+    await userEvent.click(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}, ${hint}`) }));
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1999)));
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(7999)));
     await userEvent.click(line(poster).getByRole('button', { name: en.checkout.cartIncrease({ title: 'Poster' }) }));
@@ -1073,7 +1106,7 @@ describe('hosted cart checkout', () => {
       const requests: string[] = [];
       serve({ requests });
       renderCheckoutRoutes(path);
-      expect(await screen.findByText('Cart Organizer')).toBeInTheDocument();
+      expect(await screen.findByRole('heading', { name: 'Cart Organizer', level: 1 })).toBeVisible();
       expect(requests).toContain('GET /api/public/offer?productRef=cart');
       expect(screen.queryByRole('heading', { name: en.checkout.cartTitle })).not.toBeInTheDocument();
       expect(screen.queryByTestId(`cart-line-${poster}`)).not.toBeInTheDocument();

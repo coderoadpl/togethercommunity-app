@@ -84,7 +84,7 @@ describe('checkout content', () => {
     window.localStorage.clear();
   });
 
-  it('lists products, discount and delivery behind the summary with a total equal to the pay button', async () => {
+  it('lists products, discount and delivery in the summary with a total equal to the pay button', async () => {
     window.history.replaceState(null, '', '/checkout/stand?code=SAVE');
     serve({ couponValid: true });
     renderCheckout();
@@ -256,7 +256,7 @@ describe('checkout content', () => {
     expect(within(locality).getAllByRole('textbox')).toEqual([screen.getByLabelText(en.checkout.postalCodeLabel), screen.getByLabelText(en.checkout.cityLabel)]);
   });
 
-  it('shows a Polish eyebrow that does not name payment above the steps', async () => {
+  it('shows a Polish eyebrow that does not name payment above the product', async () => {
     languagePreference.save('pl');
     serve();
     renderCheckout(<LanguageProvider><CheckoutPage productRef="stand" /></LanguageProvider>);
@@ -337,6 +337,7 @@ describe('sales-link checkout content', () => {
     expect(breakdownRows(within(summary).getByTestId('checkout-price-breakdown'))).toEqual([
       `${en.checkout.breakdownProducts} ${pln(6150)}`,
       `${en.checkout.breakdownDelivery} ${pln(1999)}`,
+      `${en.checkout.productsVat} ${pln(1150)}`,
       `${en.checkout.breakdownTotal} ${pln(8149)}`,
     ]);
     expect(within(summary).queryByText(new RegExp(`^${en.salesLinks.total}:`, 'u'))).not.toBeInTheDocument();

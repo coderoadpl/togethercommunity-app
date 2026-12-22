@@ -145,7 +145,7 @@ export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoi
       <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '[0-9]{10}' }} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
-      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>
+      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)' }}>
         <InvoiceInput field={fields.postalCode} />
         <InvoiceInput field={fields.city} />
       </Box>
@@ -283,20 +283,6 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
         if (canApply && !isApplied) apply();
       }}
     >
-      {applied === undefined ? (
-        <FormControl fullWidth>
-          <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
-          <OutlinedInput
-            id="checkout-coupon"
-            inputRef={inputRef}
-            inputProps={{ 'data-testid': 'checkout-coupon-input' }}
-            value={code}
-            onChange={(event) => onCodeChange(event.target.value)}
-          />
-        </FormControl>
-      ) : null}
-      {children}
-      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {row !== null && applied !== undefined ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', columnGap: '0.75rem' }}>
           <Typography role="status" data-testid="checkout-coupon-applied" sx={{ overflowWrap: 'anywhere' }}>
@@ -318,8 +304,22 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             {t.checkout.couponRemove}
           </Button>
         </Box>
-      ) : (
-        <>
+      ) : null}
+      <Box sx={{ display: isApplied && children == null ? 'none' : 'grid', gridTemplateColumns: children == null ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)', alignItems: 'end', gap: '0.625rem' }}>
+        {!isApplied ? (
+          <FormControl fullWidth>
+            <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
+            <OutlinedInput
+              id="checkout-coupon"
+              inputRef={inputRef}
+              inputProps={{ 'data-testid': 'checkout-coupon-input' }}
+              value={code}
+              onChange={(event) => onCodeChange(event.target.value)}
+            />
+          </FormControl>
+        ) : null}
+        {children}
+        {!isApplied ? (
           <Button
             type="button"
             variant="outlined"
@@ -327,13 +327,15 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             data-testid="checkout-coupon-apply"
             disabled={!canApply}
             aria-describedby={emptyReason ? emptyReasonId : undefined}
+            sx={{ minHeight: '3rem' }}
             onClick={apply}
           >
             {validation.isPending ? t.checkout.couponApplying : t.checkout.couponApply}
           </Button>
-          {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
-        </>
-      )}
+        ) : null}
+      </Box>
+      {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
+      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {validation.data === undefined ? null : (
         <Paper variant="outlined" sx={{ p: '0.75rem' }} data-testid="checkout-coupon-breakdown">
           <Stack useFlexGap spacing="0.25rem">

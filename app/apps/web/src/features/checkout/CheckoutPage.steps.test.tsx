@@ -95,14 +95,29 @@ describe('checkout step one', () => {
     expect(screen.queryByTestId('terms-consent')).not.toBeInTheDocument();
     expect(screen.getByTestId('checkout-next-step')).toHaveTextContent(exact(en.checkout.nextStep({ email: true, address: false, terms: true })));
     expect(pay).toHaveAccessibleDescription(en.checkout.nextStep({ email: true, address: false, terms: true }));
-    const steps = screen.getByRole('list', { name: en.checkout.stepsLabel });
-    expect(within(steps).getAllByRole('listitem').map((item) => item.textContent)).toEqual([`1${en.checkout.stepOrder}`, `2${en.checkout.stepDetailsAndPayment}`]);
-    expect(within(steps).getAllByRole('listitem')[0]).toHaveAttribute('aria-current', 'step');
+    const rail = screen.getByRole('complementary', { name: en.checkout.cartTitle });
+    expect(within(rail).getByTestId('checkout-price-breakdown')).toBeVisible();
+    expect(screen.getByLabelText(en.checkout.optionalEmail)).not.toBeRequired();
+    expect(screen.getByRole('heading', { name: en.checkout.paymentTitle })).toBeVisible();
+    expect(pay.closest('form')).toBe(rail.closest('form'));
+    await userEvent.click(screen.getByRole('button', { name: en.checkout.cartTitle }));
+    expect(rail).toHaveFocus();
 
     await userEvent.click(pay);
     await waitFor(() => expect(sessions).toHaveLength(1));
     expect(sessions[0]).toMatchObject({ productId: 'course-1', language: 'en' });
     expect(sessions[0]).not.toHaveProperty('email');
+    expect(sessions[0]).not.toHaveProperty('termsAccepted');
+  });
+
+  it('prefills a hosted payment with an optional contact without accepting hosted terms on the page', async () => {
+    const sessions: unknown[] = [];
+    serve({ sessions });
+    renderCheckout();
+    await userEvent.type(await screen.findByLabelText(en.checkout.optionalEmail), 'buyer@example.org');
+    expect(screen.getByTestId('checkout-next-step')).toHaveTextContent(exact(en.checkout.nextStep({ email: false, address: false, terms: true })));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(sessions[0]).toMatchObject({ email: 'buyer@example.org' }));
     expect(sessions[0]).not.toHaveProperty('termsAccepted');
   });
 
@@ -435,21 +450,20 @@ describe('checkout step one', () => {
     renderCheckout();
 
     const summary = await screen.findByTestId('checkout-summary');
-    expect(within(summary).getByText(exact(pln(4900)))).toBeVisible();
-    expect(within(summary).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(summary).getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(4900)));
+    expect(within(summary).queryByRole('button', { name: en.checkout.summaryDetails })).not.toBeInTheDocument();
   });
 
-  it('places delivery with the locker picker under its option before the invoice and code rows and names the step after it', async () => {
+  it('keeps the code in the summary, then delivery with its locker picker before the invoice', async () => {
     const sessions: unknown[] = [];
     serve({ sessions, product: { type: 'physical', deliveryMethod: 'shipping' }, payment: { shippingRates } });
     renderCheckout();
 
     const delivery = await screen.findByTestId('checkout-delivery');
     expect(following(delivery, screen.getByRole('button', { name: en.checkout.invoiceReveal }))).toBe(true);
-    expect(following(delivery, screen.getByRole('button', { name: en.checkout.couponReveal }))).toBe(true);
+    expect(following(screen.getByRole('button', { name: en.checkout.couponReveal }), delivery)).toBe(true);
     expect(following(screen.getByTestId('checkout-summary'), delivery)).toBe(true);
-    const steps = screen.getByRole('list', { name: en.checkout.stepsLabel });
-    expect(within(steps).getAllByRole('listitem')[0]).toHaveTextContent(en.checkout.stepDelivery);
+    expect(screen.getByRole('complementary')).not.toContainElement(delivery);
 
     const pay = screen.getByTestId('checkout-pay-cta');
     expect(pay).toBeDisabled();
@@ -502,7 +516,8 @@ describe('sales-link checkout step one', () => {
 
     expect(await screen.findByRole('heading', { name: 'Stand bundle' })).toBeVisible();
     const summary = screen.getByTestId('checkout-summary');
-    expect(within(summary).getByText(en.checkout.itemCount({ count: 2 }), { exact: false })).toHaveTextContent(exact(`${en.checkout.itemCount({ count: 2 })} · ${pln(6150)}`));
+    expect(within(summary).getByText(en.checkout.itemCount({ count: 2 }))).toBeVisible();
+    expect(within(summary).getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(6150)));
     const lines = within(summary).getByTestId('offer-lines');
     expect(lines).not.toBeVisible();
     await userEvent.click(within(summary).getByRole('button', { name: en.checkout.summaryDetails }));

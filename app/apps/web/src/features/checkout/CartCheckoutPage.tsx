@@ -11,13 +11,13 @@ import {
   IconButton,
   Link as MuiLink,
   OutlinedInput,
-  Paper,
   Stack,
   SvgIcon,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import DOMPurify from 'dompurify';
 import { z } from 'zod';
 
 import {
@@ -27,6 +27,8 @@ import {
   CART_LINES_PARAM,
   CHECKOUT_RETURN_PARAM,
   cartCurrencies,
+  cartLinesSchema,
+  splitProductGross,
   cartLineMaxQuantity,
   effectiveShippingCents,
   resolveSellableOneTimePrice,
@@ -50,7 +52,9 @@ import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/Produ
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { CardTitle, CartStockNote, CheckoutFieldset, DataValue, EmberCtaButton, FinePrint } from '../../theme.js';
+import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutThumb, DataValue, EmberCtaButton, FinePrint } from '../../theme.js';
+import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
+import { CheckoutLayout } from './CheckoutLayout.js';
 import { CheckoutPage } from './CheckoutPage.js';
 import { checkoutRefusal, checkoutSessionError, completeEmail, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { DeliveryStep } from './DeliveryStep.js';
@@ -173,6 +177,13 @@ const cartLineAreas = (stepper: boolean, note: boolean) => {
   };
 };
 
+const SuggestionDescription = ({ product }: { product: OfferProduct }) => {
+  const text = useMemo(() => DOMPurify.sanitize(product.description, {
+    ALLOWED_TAGS: [], RETURN_DOM_FRAGMENT: true,
+  }).textContent?.trim() ?? '', [product.description]);
+  return text === '' || text === product.title ? null : <Typography variant="body2">{text}</Typography>;
+};
+
 const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
   item: Extract<CartItem, { kind: 'ready' }>;
   disabled: boolean;
@@ -186,22 +197,24 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
   const stepper = max > 1;
   const Note = stockCapped ? CartStockNote : FinePrint;
   return (
-    <Paper variant="outlined" sx={{ p: '0.75rem' }} data-testid={`cart-line-${item.productId}`}>
+    <Box data-testid={`cart-line-${item.productId}`}>
       <Box sx={{
         display: 'grid',
-        gridTemplateColumns: { xs: '4.5rem minmax(0, 1fr) auto', sm: '4.5rem auto minmax(0, 1fr) auto' },
+        gridTemplateColumns: { xs: '3.75rem minmax(0, 1fr) auto', sm: '3.75rem auto minmax(0, 1fr) auto' },
         gridTemplateAreas: cartLineAreas(stepper, note !== null),
         gridTemplateRows: { sm: 'auto auto 1fr' },
         columnGap: '0.75rem',
         rowGap: '0.35rem',
       }}>
-        <Box sx={{ gridArea: 'cover' }}>
+        <CheckoutThumb sx={{ gridArea: 'cover' }}>
           {hasGalleryImages(product.images)
             ? <ProductGalleryThumb coverUrl={product.coverUrl} images={product.images} title={product.title} testId={`cart-line-gallery-${item.productId}`} />
             : <Cover src={product.coverUrl} title={product.title} alt={product.title} />}
-        </Box>
+          <output aria-hidden="true">{quantity}</output>
+        </CheckoutThumb>
         <Stack useFlexGap spacing="0.35rem" sx={{ gridArea: 'info', minWidth: 0 }}>
-          <Typography variant="h3" component="h2">{product.title}</Typography>
+          <Typography variant="subtitle1" component="h2">{product.title}</Typography>
+          {product.variants.length > 1 ? <FinePrint>{product.variants.find((variant) => variant.productId === item.productId)?.label}</FinePrint> : null}
           <Typography variant="body2" color="text.secondary">
             {t.checkout.cartUnitPrice({ price: formatPrice(item.unitCents, item.currency, language) })}
           </Typography>
@@ -242,13 +255,15 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
           </DataValue>
         </Box>
       </Box>
-    </Paper>
+    </Box>
   );
 };
 
 const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly CartLine[]; offers: readonly ProductOffer[] }) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  useSuppressGlobalChrome();
+  const catalogue = useQuery(actions.publicOffer);
   const [lines, setLines] = useState(initialLines);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
@@ -275,6 +290,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const product = offer.data?.products.find((candidate) => candidate.id === productId);
     return product === undefined ? [] : [[productId, product] as const];
   }));
+  for (const product of catalogue.data?.products ?? []) {
+    if (!initialLines.some((line) => line.productId === product.id)) productsById.set(product.id, product);
+  }
   const productsInCart = lines.flatMap((line) => {
     const product = productsById.get(line.productId);
     return product === undefined ? [] : [product];
@@ -321,7 +339,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
-      if (error.appError.code === 'sold_out') for (const { offer } of offers) void offer.refetch();
+      if (error.appError.code === 'sold_out') {
+        for (const { offer } of offers) void offer.refetch();
+        if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
+      }
     },
   });
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
@@ -378,6 +399,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   });
 
   const changeLines = (next: readonly CartLine[]) => {
+    const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
+    setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
     couponValidation.reset();
     checkoutSession.reset();
@@ -416,17 +439,28 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   if (items.length === 0) return <CartNotice title={t.checkout.cartEmptyTitle} body={t.checkout.cartEmptyBody} />;
 
+  const suggestions = !allReady || currency === null ? [] : (catalogue.data?.products ?? []).flatMap((product) => {
+    if (product.personalization != null || product.vatRate == null || product.variants.length > 1 ||
+      lines.some((line) => line.productId === product.id)) return [];
+    const line = { productId: product.id, quantity: 1 };
+    const item = cartItem(line, productsById.get(product.id), requestedCurrency);
+    return item.kind === 'ready' && item.currency === currency && item.unitCents > 0 && cartLinesSchema.safeParse([...cartLines, line]).success
+      ? [{ item, line }] : [];
+  }).slice(0, 2);
   const cartSummary = (summaryCurrency: string) => {
     const money = (cents: number) => formatPrice(cents, summaryCurrency, language);
+    const vat = appliedCoupon === undefined && allReady ? readyItems.reduce<number | null>((sum, item) =>
+      sum === null || item.product.vatRate == null ? null : sum + splitProductGross(item.unitCents * item.quantity, item.product.vatRate).vatCents, 0) : null;
     return {
       lines: [
         { label: t.checkout.breakdownProducts, amount: money(appliedCoupon?.breakdown.originalCents ?? subtotalCents), testId: 'cart-summary-products' },
-        ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'cart-summary-discount' }]),
+        ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, discount: true, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'cart-summary-discount' }]),
         ...(delivery.status === 'not_required' ? [] : [{
           label: t.checkout.breakdownDelivery,
           amount: delivery.status === 'ready' ? money(deliveryCents) : t.checkout.cartDeliveryNotChosen,
           testId: 'cart-summary-delivery',
         }]),
+        ...(vat === null ? [] : [{ label: t.checkout.productsVat, amount: money(vat), testId: 'cart-summary-vat' }]),
       ],
       total: { label: t.checkout.breakdownTotal, amount: money(payableCents), testId: 'cart-summary-total' },
     };
@@ -438,185 +472,193 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     return product === undefined ? checkoutSessionError(error, t) : t.checkout.cartStockRefusal({ title: product.title });
   };
   const pending = checkoutSession.isPending || lockerHold.holding;
-  const formDisabled = pending;
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!stripeConfigured && payableCents > 0) return;
-    lockerHold.submit();
-  };
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
     : delivery.status === 'incomplete' && delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
       : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
       : null;
 
-  return (
-    <FocusCard
-      brand={<BrandMark size="compact" />}
-      eyebrow={t.checkout.checkoutEyebrow}
-      footer={socialFooter}
-      width="wide"
-      onSubmit={submit}
-    >
-      <CheckoutFieldset role="presentation" disabled={lockerHold.holding}>
-      <Stack useFlexGap spacing="1rem">
-        <CardTitle variant="h1">{t.checkout.cartTitle}</CardTitle>
-        {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
-        {currencyOptions.length > 1 ? (
-          <FormControl>
-            <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
-            <RadioGroup
-              aria-labelledby="cart-currency-choice"
-              value={requestedCurrency ?? currency ?? ''}
-              onChange={(event) => {
-                const params = new URLSearchParams(window.location.search);
-                params.set('currency', event.target.value);
-                params.set(CART_LINES_PARAM, formatCartLinesParam(lines.map((line) => {
-                  const ready = readyItems.find((item) => item.productId === line.productId);
-                  return { ...line, quantity: ready?.quantity ?? line.quantity };
-                })));
-                window.location.assign(`${window.location.pathname}?${params.toString()}`);
-              }}
-            >
-              {currencyOptions.map((currencyCode) => (
-                <FormControlLabel key={currencyCode} value={currencyCode} control={<Radio />} label={currencyCode} data-testid={`cart-currency-${currencyCode}`} />
-              ))}
-            </RadioGroup>
-          </FormControl>
-        ) : null}
-        <Stack useFlexGap spacing="0.75rem" data-testid="cart-lines">
-          {items.map((item) => {
-            const remove = () => changeLines(lines.filter((line) => line.productId !== item.productId));
-            if (item.kind === 'ready') {
-              return (
-                <CartLineRow key={item.productId} item={item} disabled={formDisabled} onRemove={remove}
-                  onQuantityChange={(quantity) => changeLines(lines.map((line) => line.productId === item.productId ? { ...line, quantity } : line))} />
-              );
-            }
-            return (
-              <Alert key={item.productId} severity="error" data-testid={`cart-line-${item.productId}`} sx={{ '& .MuiAlert-message': { flexGrow: 1 } }}>
-                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' }, columnGap: '0.75rem', alignItems: 'start' }}>
-                  <Box component="span">{cartLineAlert(item, t)}</Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', height: { sm: '1lh' } }}>
-                    <Button type="button" color="inherit" size="small" onClick={remove} sx={{ px: 0, minWidth: '2.75rem', justifyContent: 'flex-start' }}
-                      {...(item.kind === 'missing' ? {} : { 'aria-label': t.checkout.cartRemove({ title: item.product.title }) })}>
-                      {t.checkout.cartRemoveLine}
-                    </Button>
-                  </Box>
-                </Box>
-              </Alert>
-            );
-          })}
-        </Stack>
-        {currencyRefusal === null ? null : <Alert severity="error" data-testid="cart-currency-refusal">{currencyRefusal}</Alert>}
-        {readyItems.flatMap(({ product }) => product.compliance == null ? [] : [
-          <ProductSafetyInfo key={product.id} compliance={product.compliance} expanded={product.type === 'physical'}
-            productTitle={readyItems.length > 1 ? product.title : undefined} />,
-        ])}
-        <FormControl fullWidth>
-          <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
-          <OutlinedInput
-            id="checkout-email"
-            type="email"
-            value={email}
+  const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
+    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!payDisabled) lockerHold.submit();
+  };
+  const summary = (
+    <Stack useFlexGap spacing="1.125rem">
+      <CardTitle variant="h1">{t.checkout.cartTitle}</CardTitle>
+      {currencyOptions.length > 1 ? (
+        <FormControl>
+          <FormLabel id="cart-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
+          <RadioGroup
+            aria-labelledby="cart-currency-choice"
+            value={requestedCurrency ?? currency ?? ''}
             onChange={(event) => {
-              setEmail(event.target.value);
-              couponValidation.reset();
+              const params = new URLSearchParams(window.location.search);
+              params.set('currency', event.target.value);
+              params.set(CART_LINES_PARAM, formatCartLinesParam(lines.map((line) => {
+                const ready = readyItems.find((item) => item.productId === line.productId);
+                return { ...line, quantity: ready?.quantity ?? line.quantity };
+              })));
+              window.history.replaceState(window.history.state, '', `${window.location.pathname}?${params.toString()}`);
+              changeLines([...lines]);
             }}
-            autoComplete="email"
-            required
-          />
+          >
+            {currencyOptions.map((currencyCode) => (
+              <FormControlLabel key={currencyCode} value={currencyCode} control={<Radio />} label={currencyCode} data-testid={`cart-currency-${currencyCode}`} />
+            ))}
+          </RadioGroup>
         </FormControl>
-        {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
-          testConfigured={paymentConfig.data.testConfigured}
-          testEnabled={testEnabled}
-          disabled={testSession.isPending || checkoutSession.isPending}
-          onChange={(enabled) => testSession.mutate({ enabled })}
-          error={testSession.error}
-        /> : null}
-        <InvoiceFields invoice={invoice} />
-        {currency === null ? null : <CouponField
-          visible={couponVisible}
-          testEnabled={testEnabled}
-          code={couponCode}
-          onVisibilityChange={(visible) => dispatchCheckout({ type: 'couponVisibilityChanged', visible })}
-          onCodeChange={(code) => {
-            dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
+      ) : null}
+      <Stack useFlexGap spacing="0.75rem" data-testid="cart-lines">
+        {items.map((item) => {
+          const remove = () => changeLines(lines.filter((line) => line.productId !== item.productId));
+          if (item.kind === 'ready') {
+            return (
+              <CartLineRow key={item.productId} item={item} disabled={pending} onRemove={remove}
+                onQuantityChange={(quantity) => changeLines(lines.map((line) => line.productId === item.productId ? { ...line, quantity } : line))} />
+            );
+          }
+          return (
+            <Alert key={item.productId} severity="error" data-testid={`cart-line-${item.productId}`} sx={{ '& .MuiAlert-message': { flexGrow: 1 } }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' }, columnGap: '0.75rem', alignItems: 'start' }}>
+                <Box component="span">{cartLineAlert(item, t)}</Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', height: { sm: '1lh' } }}>
+                  <Button type="button" color="inherit" size="small" onClick={remove} sx={{ px: 0, minWidth: '2.75rem', justifyContent: 'flex-start' }}
+                    {...(item.kind === 'missing' ? {} : { 'aria-label': t.checkout.cartRemove({ title: item.product.title }) })}>
+                    {t.checkout.cartRemoveLine}
+                  </Button>
+                </Box>
+              </Box>
+            </Alert>
+          );
+        })}
+      </Stack>
+      {currencyRefusal === null ? null : <Alert severity="error" data-testid="cart-currency-refusal">{currencyRefusal}</Alert>}
+      {readyItems.flatMap(({ product }) => product.compliance == null ? [] : [
+        <ProductSafetyInfo key={product.id} compliance={product.compliance} expanded={product.type === 'physical'}
+          productTitle={readyItems.length > 1 ? product.title : undefined} />,
+      ])}
+      {currency === null ? null : <CouponField
+        visible={couponVisible}
+        testEnabled={testEnabled}
+        code={couponCode}
+        onVisibilityChange={(visible) => dispatchCheckout({ type: 'couponVisibilityChanged', visible })}
+        onCodeChange={(code) => {
+          dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
+          couponValidation.reset();
+        }}
+        onApply={() => {
+          setAutoCouponCode(couponCode);
+          setAutoValidatedFor(autoValidationKey);
+          couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), ...(email === '' ? {} : { email }), couponCode });
+        }}
+        validation={{ isPending: couponValidation.isPending, data: cartCoupon, error: couponValidation.error }}
+        currency={currency}
+        language={language}
+        recurring={false}
+        showLowestPrice={cartCoupon?.breakdown.currency === currency}
+        breakdown="discount"
+      />}
+      {currency === null ? null : (
+        <Box data-testid="cart-summary">
+          <CheckoutPriceBreakdown {...cartSummary(currency)} />
+        </Box>
+      )}
+      {suggestions.length === 0 ? null : (
+        <Stack useFlexGap spacing="0.75rem">
+          <Typography variant="h2">{t.checkout.suggestions}</Typography>
+          {suggestions.map(({ item: { product, currency: unitCurrency, unitCents }, line }) => (
+            <CheckoutAddOn variant="outlined" key={product.id}>
+              <CheckoutThumb><Cover src={product.coverUrl ?? product.images[0]?.url ?? null} title={product.title} alt="" /></CheckoutThumb>
+              <Box>
+                <strong>{product.title}</strong>
+                <Typography component="div" variant="body2">{formatPrice(unitCents, unitCurrency, language)}</Typography>
+                <SuggestionDescription product={product} />
+              </Box>
+              <Button variant="outlined" type="button" aria-label={`${t.checkout.addItem}: ${product.title}`}
+                onClick={() => changeLines([...cartLines, line])}>{t.checkout.addItem}</Button>
+            </CheckoutAddOn>
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+  return (
+    <CheckoutLayout summary={summary} footer={socialFooter} onSubmit={submit} disabled={pending} payDisabled={payDisabled}>
+      {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
+      <Typography variant="h2">{t.checkout.contactTitle}</Typography>
+      <FormControl fullWidth>
+        <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
+        <OutlinedInput
+          id="checkout-email"
+          type="email"
+          value={email}
+          onChange={(event) => {
+            setEmail(event.target.value);
             couponValidation.reset();
           }}
-          onApply={() => {
-            setAutoCouponCode(couponCode);
-            setAutoValidatedFor(autoValidationKey);
-            couponValidation.mutate({ lines: cartLines, ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }), ...(email === '' ? {} : { email }), couponCode });
-          }}
-          validation={{ isPending: couponValidation.isPending, data: cartCoupon, error: couponValidation.error }}
+          autoComplete="email"
+          required
+        />
+      </FormControl>
+      <MarketingConsentFields
+        consents={marketingConsents}
+        selected={marketingConsentDefinitionIds}
+        onChange={(definitionId, checked) => setMarketingConsentDefinitionIds((current) =>
+          checked ? [...current, definitionId] : current.filter((id) => id !== definitionId))}
+      />
+      {shippingRequired && currency !== null ? (
+        <DeliveryStep
+          layout="cards"
+          rates={shippingRates}
+          unlockedRateIds={unlockedRateIds}
+          productsTotalCents={subtotalCents}
+          productsPayableCents={productsPayableCents}
+          state={checkoutState}
+          dispatch={dispatchCheckout}
+          checkLocker={checkLocker}
           currency={currency}
           language={language}
-          recurring={false}
-          showLowestPrice={cartCoupon?.breakdown.currency === currency}
-          breakdown="discount"
-        />}
-        {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
-        <MarketingConsentFields
-          consents={marketingConsents}
-          selected={marketingConsentDefinitionIds}
-          onChange={(definitionId, checked) => setMarketingConsentDefinitionIds((current) =>
-            checked ? [...current, definitionId] : current.filter((id) => id !== definitionId))}
+          geowidget={paymentConfig.data.inpostGeowidgetWithheld ? { status: 'withheld_for_staff' } : geowidgetAccess({
+            token: paymentConfig.data.inpostGeowidgetToken,
+            staffSession: paymentConfig.data.canTest,
+            testMode: testEnabled,
+          })}
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+            && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
+          disabled={pending}
         />
-        {shippingRequired && currency !== null ? (
-          <DeliveryStep
-            rates={shippingRates}
-            unlockedRateIds={unlockedRateIds}
-            productsTotalCents={subtotalCents}
-            productsPayableCents={productsPayableCents}
-            state={checkoutState}
-            dispatch={dispatchCheckout}
-            checkLocker={checkLocker}
-            currency={currency}
-            language={language}
-            geowidget={paymentConfig.data.inpostGeowidgetWithheld ? { status: 'withheld_for_staff' } : geowidgetAccess({
-              token: paymentConfig.data.inpostGeowidgetToken,
-              staffSession: paymentConfig.data.canTest,
-              testMode: testEnabled,
-            })}
-            furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
-              && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
-            disabled={pending}
-          />
-        ) : null}
-        {currency === null ? null : (
-          <Box data-testid="cart-summary">
-            <CheckoutPriceBreakdown {...cartSummary(currency)} />
-          </Box>
-        )}
-        <EmberCtaButton
-          type="submit"
-          variant="contained"
-          fullWidth
-          data-testid="checkout-pay-cta"
-          aria-describedby={payReason === null ? undefined : payReasonId}
-          disabled={
-            !allReady ||
-            currency === null ||
-            delivery.status === 'incomplete' ||
-            testSession.isPending || pending ||
-            couponResolving ||
-            (testEnabled && payableCents === 0) ||
-            (payableCents > 0 && !stripeConfigured)
-          }
-        >
-          {currency === null ? t.checkout.cartPay : payableCents === 0
-            ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price: formatPrice(payableCents, currency, language) })
-            : pending ? t.checkout.payPending : t.checkout.payIdle({ price: formatPrice(payableCents, currency, language) })}
-        </EmberCtaButton>
-        {payReason === null ? null : (
-          <Typography id={payReasonId} variant="body2" color="text.secondary" data-testid="cart-pay-reason">{payReason}</Typography>
-        )}
-        {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
-        {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
-      </Stack>
-      </CheckoutFieldset>
-    </FocusCard>
+      ) : null}
+      {shippingRequired && payableCents > 0 && stripeConfigured ? <FinePrint>{t.checkout.hostedAddressHint}</FinePrint> : null}
+      <Typography variant="h2">{t.checkout.paymentTitle}</Typography>
+      {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
+        testConfigured={paymentConfig.data.testConfigured}
+        testEnabled={testEnabled}
+        disabled={testSession.isPending || checkoutSession.isPending}
+        onChange={(enabled) => testSession.mutate({ enabled })}
+        error={testSession.error}
+      /> : null}
+      <InvoiceFields invoice={invoice} />
+      {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
+      <EmberCtaButton
+        type="submit"
+        variant="contained"
+        fullWidth
+        data-testid="checkout-pay-cta"
+        aria-describedby={payReason === null ? undefined : payReasonId}
+        disabled={payDisabled}
+      >
+        {currency === null ? t.checkout.cartPay : payableCents === 0
+          ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price: formatPrice(payableCents, currency, language) })
+          : pending ? t.checkout.payPending : t.checkout.payIdle({ price: formatPrice(payableCents, currency, language) })}
+      </EmberCtaButton>
+      {payReason === null ? null : (
+        <Typography id={payReasonId} variant="body2" color="text.secondary" data-testid="cart-pay-reason">{payReason}</Typography>
+      )}
+      {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+      {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
+    </CheckoutLayout>
   );
 };
 

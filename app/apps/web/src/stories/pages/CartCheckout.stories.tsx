@@ -33,6 +33,9 @@ const product = (key: CartProduct, change: Record<string, unknown>) => ({
   slug: key,
   coverUrl: '/icons/pwa-512.png',
   marketingConsents: [],
+  vatRate: 23,
+  variants: [],
+  images: [],
   stock: untracked,
   ...change,
 });
@@ -55,6 +58,7 @@ const cartFixture = (scenario: string, lines: readonly CartLineSpec[], extra: { 
   route: `${HOSTED_CART_PATH}?${CART_LINES_PARAM}=${lines.map((line) => `${ids[line.key]}.${String(line.quantity)}`).join('~')}${extra.code === undefined ? '' : `&code=${extra.code}`}`,
   calls: {
     ...checkout.calls,
+    'publicOffer:[]': { ok: true, value: { ...recordedOffer, tenant, products: Object.values(products) } },
     ...Object.fromEntries(lines.map((line) => [
       `publicOffer:["${ids[line.key]}"]`,
       { ok: true, value: { ...recordedOffer, tenant, products: [{ ...products[line.key], ...line.change }] } },
@@ -181,7 +185,7 @@ export const LimitOneLineMobile: Story = withMobile(LimitOneLine);
 export const SummaryWithDiscountAndDelivery: Story = {
   parameters: {
     fixture: discountFixture,
-    docs: { description: { story: 'A discount code from the link and a paid courier: the summary above the pay button lists products, discount, delivery and the total to pay.' } },
+    docs: { description: { story: 'A discount code from the link and a paid courier: the cart summary lists products, discount, delivery and the total to pay.' } },
   },
   play: async ({ canvasElement }) => applyDiscountWithCourier(canvasElement),
 };

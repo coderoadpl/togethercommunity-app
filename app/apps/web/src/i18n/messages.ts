@@ -4082,6 +4082,14 @@ export interface Messages {
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;
+    contactTitle: string;
+    paymentTitle: string;
+    optionalEmail: string;
+    hostedEmailHint: string;
+    hostedAddressHint: string;
+    productsVat: string;
+    suggestions: string;
+    addItem: string;
     cartTitle: string;
     cartInvalidTitle: string;
     cartInvalidBody: string;

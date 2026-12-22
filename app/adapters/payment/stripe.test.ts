@@ -70,6 +70,14 @@ const stripeJson = (body: unknown, status = 200): Response =>
     headers: { 'content-type': 'application/json', 'request-id': 'req_123' },
   });
 
+const subscriptionInvoiceLine = (proration: boolean, end: number) => ({
+  parent: {
+    type: 'subscription_item_details', invoice_item_details: null,
+    subscription_item_details: { invoice_item: null, proration, proration_details: null, subscription: 'sub_1', subscription_item: 'si_1' },
+  } satisfies Stripe.InvoiceLineItem.Parent,
+  period: { start: 900_000_000, end },
+});
+
 const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payments?: unknown, livemode = true, subscriptionMetadata?: Record<string, string>): string =>
   JSON.stringify({
     id: 'evt_clover_renewal', type, api_version: '2025-09-30.clover', livemode,
@@ -817,6 +825,42 @@ describe('verifyWebhookEvent', () => {
   });
 
   it.each([
+    ['normal renewal', [subscriptionInvoiceLine(false, 916_387_200)], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ['proration only', [subscriptionInvoiceLine(true, 1_900_000_000)], { periodEnd: null, renewsSubscription: false }],
+    ['mixed invoice', [
+      { parent: {
+        type: 'invoice_item_details', subscription_item_details: null,
+        invoice_item_details: { invoice_item: 'ii_1', proration: false, proration_details: null, subscription: null },
+      } satisfies Stripe.InvoiceLineItem.Parent, period: { start: 900_000_000, end: 2_000_000_000 } },
+      subscriptionInvoiceLine(true, 1_900_000_000), subscriptionInvoiceLine(false, 916_387_200),
+    ], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+  ] as const)('maps the paid subscription period for a Clover %s', async (_label, lines, expected) => {
+    const payload = JSON.stringify({
+      id: 'evt_clover_period', type: 'invoice.paid', api_version: STRIPE_WEBHOOK_API_VERSION,
+      data: { object: {
+        id: 'in_clover_period', parent: { subscription_details: { subscription: 'sub_1' } },
+        amount_paid: 4900, currency: 'pln', period_end: 2_100_000_000, lines: { data: lines },
+      } },
+    });
+
+    const result = await verify(payload);
+
+    expect(result).toMatchObject({ ok: true, value: { invoice: expected } });
+    if (result.ok && expected.periodEnd !== null) expect(result.value.invoice).not.toHaveProperty('renewsSubscription');
+  });
+
+  it('does not renew from a replayed legacy proration invoice or its invoice-level period', async () => {
+    const payload = JSON.stringify({
+      id: 'evt_legacy_proration', type: 'invoice.paid', api_version: '2024-06-20',
+      data: { object: {
+        id: 'in_legacy_proration', subscription: 'sub_1', period_end: 2_100_000_000,
+        lines: { data: [{ type: 'subscription', proration: true, period: { end: 1_900_000_000 } }] },
+      } },
+    });
+    expect(await verify(payload)).toMatchObject({ ok: true, value: { invoice: { periodEnd: null, renewsSubscription: false } } });
+  });
+
+  it.each([
     ['invoice.paid', 'paid'],
     ['invoice.payment_failed', 'open'],
   ] as const)('selects the newest %s payment independently of list order', async (type, status) => {
@@ -840,7 +884,29 @@ describe('verifyWebhookEvent', () => {
     });
   });
 
-  describe.each(['invoice.paid', 'invoice.payment_failed'] as const)('%s invoice payment lookup', (type) => {
+  it.each([
+    ['missing', undefined], ['null', null], ['empty', { data: [] }],
+  ] as const)('accepts a failed invoice with %s payments without resolving credentials or looking up payments', async (_label, payments) => {
+    const ownership = vi.fn(async () => ok('owned' as const));
+    const api = webhookProviderOverHttp(
+      () => { throw new Error('Unexpected invoice lookup'); }, ownership,
+      async () => err(validation('Stripe credentials are unavailable')),
+    );
+
+    const result = await api.verify(invoiceWebhook('invoice.payment_failed', payments));
+
+    expect(result).toMatchObject({ ok: true, value: {
+      type: 'invoice.payment_failed', objectId: 'in_renewal',
+      invoice: { subscriptionId: 'sub_1', amountCents: 5900, periodEnd: '1999-01-15T08:00:00.000Z' },
+    } });
+    if (result.ok) expect(result.value).not.toHaveProperty('invoiceNeedsPaymentLookup');
+    expect(ownership).toHaveBeenCalledOnce();
+    expect(api.resolvedSecrets).toEqual([]);
+    expect(api.requests).toEqual([]);
+  });
+
+  describe('invoice.paid invoice payment lookup', () => {
+    const type = 'invoice.paid';
     it.each([
       ['missing', undefined], ['null', null], ['empty', { data: [] }],
     ] as const)('loads %s payments from a Clover invoice using the tenant key', async (_label, payments) => {

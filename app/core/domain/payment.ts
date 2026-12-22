@@ -286,6 +286,11 @@ export const stripeInvoiceObjectSchema = z.object({
       data: z.array(z.object({
         type: z.string().optional(),
         proration: z.boolean().optional(),
+        parent: z.object({
+          type: z.string(),
+          subscription_item_details: z.object({ proration: z.boolean() }).nullish(),
+          invoice_item_details: z.object({ proration: z.boolean() }).nullish(),
+        }).nullish(),
         period: z.object({ end: z.number() }).optional(),
       })),
     })

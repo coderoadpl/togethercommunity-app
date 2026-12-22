@@ -343,14 +343,17 @@ const mostRecentInvoicePayment = (payments: StripeInvoice['payments']) =>
   payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
-const invoicePeriodEnd = (invoice: StripeInvoice): number | null => {
+const invoiceSubscriptionPeriod = (invoice: StripeInvoice): Pick<NonNullable<PaymentWebhookEvent['invoice']>, 'periodEnd' | 'renewsSubscription'> => {
   const lines = invoice.lines?.data ?? [];
-  const subscriptionLines = lines.filter((line) => line.type === 'subscription' && line.proration !== true);
-  const legacyLines = lines.filter((line) => line.type === undefined && line.proration !== true);
+  const subscriptionLines = lines.filter((line) => line.parent != null
+    ? line.parent.type === 'subscription_item_details' && line.parent.subscription_item_details?.proration === false
+    : line.type === 'subscription' && line.proration !== true);
+  const legacyLines = lines.filter((line) => line.parent == null && line.type === undefined && line.proration !== true);
   const candidates = subscriptionLines.length > 0 ? subscriptionLines : legacyLines;
-  return candidates.map((line) => line.period?.end).filter((end): end is number => end !== undefined).toSorted((left, right) => right - left)[0]
-    ?? invoice.period_end
-    ?? null;
+  if (lines.length > 0 && candidates.length === 0) return { periodEnd: null, renewsSubscription: false };
+  const end = candidates.map((line) => line.period?.end).filter((value): value is number => value !== undefined).toSorted((left, right) => right - left)[0]
+    ?? invoice.period_end;
+  return { periodEnd: epochToIso(end) };
 };
 
 const toInvoiceEvent = (eventId: string, type: string, object: unknown): PaymentWebhookEvent | null => {
@@ -372,7 +375,7 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
       paymentIntentId: idOrNull(payment?.payment_intent) ?? idOrNull(invoice.data.payment_intent),
       amountCents: amount ?? null,
       currency: invoice.data.currency?.toUpperCase() ?? null,
-      periodEnd: epochToIso(invoicePeriodEnd(invoice.data)),
+      ...invoiceSubscriptionPeriod(invoice.data),
     },
   };
 };
@@ -1164,7 +1167,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           const mapped = toInvoiceEvent(event.id, event.type, invoice.data);
           if (mapped !== null) return ok({
             ...mapped, ...tenantMetadata, livemode: event.livemode,
-            ...((invoice.data.payments?.data.length ?? 0) === 0 ? { invoiceNeedsPaymentLookup: true as const } : {}),
+            ...(event.type === 'invoice.paid' && (invoice.data.payments?.data.length ?? 0) === 0 ? { invoiceNeedsPaymentLookup: true as const } : {}),
           });
         }
       }
@@ -1214,7 +1217,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (ownership.value === 'conflict') return ok(event);
         if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
       }
-      if (invoiceNeedsPaymentLookup !== true || event.livemode !== (input.mode === 'live')) return ok(event);
+      if (event.type !== 'invoice.paid' || invoiceNeedsPaymentLookup !== true || event.livemode !== (input.mode === 'live')) return ok(event);
       const retrieved = await retrieveInvoicePayments(event.objectId, input);
       if (!retrieved.ok) return retrieved;
       const payment = mostRecentInvoicePayment(retrieved.value.payments);

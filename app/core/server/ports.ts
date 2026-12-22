@@ -1465,6 +1465,7 @@ export interface PaymentWebhookEvent {
     amountCents: number | null;
     currency: string | null;
     periodEnd: string | null;
+    renewsSubscription?: false;
   } | null;
   adjustment?: {
     chargeId: string | null;

@@ -212,7 +212,9 @@ describe('recordStripeWebhookOutcome', () => {
     expect(dispatchEmail).toHaveBeenCalledTimes(2);
 
     advance('2026-11-20T12:00:00.000Z');
-    await recordStripeWebhookOutcome(tenant, { ...event, invoiceNeedsPaymentLookup: false }, ok({ processed: true }), deps);
+    const recovered = { ...event };
+    delete recovered.invoiceNeedsPaymentLookup;
+    await recordStripeWebhookOutcome(tenant, recovered, ok({ processed: true }), deps);
 
     expect([...store.rows.values()]).toEqual([expect.objectContaining({
       eventId: event.id, attempts: 2, resolvedAt: '2026-11-20T12:00:00.000Z',
@@ -221,18 +223,18 @@ describe('recordStripeWebhookOutcome', () => {
     expect(dispatchEmail).toHaveBeenCalledTimes(2);
   });
 
-  it.each<Partial<PaymentWebhookEvent>>([
-    { mode: 'test', livemode: false },
-    { mode: 'test', livemode: true },
-    { mode: 'live', livemode: false },
-    { foreignTenant: true },
-    { invoiceNeedsPaymentLookup: false },
-    { type: 'invoice.payment_failed' },
-  ])('does not record or notify an ineligible invoice lookup failure: %j', async (overrides) => {
+  it.each<[Partial<PaymentWebhookEvent>, boolean]>([
+    [{ mode: 'test', livemode: false }, true],
+    [{ mode: 'test', livemode: true }, true],
+    [{ mode: 'live', livemode: false }, true],
+    [{ foreignTenant: true }, true],
+    [{}, false],
+    [{ type: 'invoice.payment_failed' }, true],
+  ])('does not record or notify an ineligible invoice lookup failure: %j, lookup=%s', async (overrides, needsLookup) => {
     const { deps, store, outbox, dispatchEmail } = setup();
     const event: PaymentWebhookEvent = {
       id: 'evt_invoice_ineligible', type: 'invoice.paid', objectId: 'in_1', livemode: true, mode: 'live',
-      checkoutSession: null, invoiceNeedsPaymentLookup: true, ...overrides,
+      checkoutSession: null, ...(needsLookup ? { invoiceNeedsPaymentLookup: true as const } : {}), ...overrides,
     };
 
     await recordStripeWebhookOutcome(tenant, event, err(internal()), deps);

@@ -2232,6 +2232,27 @@ describe('fulfillStripeWebhook', () => {
     ]);
   });
 
+  it('records a paid proration without renewing a past-due subscription or its grant', async () => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-unpaid-cycle', type: 'invoice.payment_failed', invoiceId: 'in-unpaid-cycle', subscriptionId: 'sub-1',
+    }), h.deps);
+    const subscriptionBefore = h.subscriptions.get(h.subscription.id);
+    const grantBefore = structuredClone([...h.grants.values()]);
+    const event: PaymentWebhookEvent = {
+      ...invoiceEvent({ id: 'evt-proration', type: 'invoice.paid', invoiceId: 'in-proration', subscriptionId: 'sub-1' }),
+      invoice: { subscriptionId: 'sub-1', periodEnd: null, renewsSubscription: false, amountCents: 500, currency: 'PLN', paymentIntentId: 'pi-proration' },
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(subscriptionBefore);
+    expect([...h.grants.values()]).toEqual(grantBefore);
+    expect(h.orders).toHaveLength(3);
+    expect(h.orders[2]).toMatchObject({ status: 'paid', amountCents: 500, providerObjectIds: { invoice: 'in-proration', paymentIntent: 'pi-proration' } });
+  });
+
   it.each(['past_due', 'unpaid', 'active'])(
     'keeps the paid period and access when an unpaid renewal is reported as %s',
     async (status) => {
@@ -3099,7 +3120,7 @@ describe('fulfillStripeWebhook', () => {
     }
   });
 
-  it('keeps the rejection and staff notification outbox idempotent when renewal invoice enrichment fails', async () => {
+  it.each(['missing subscription', 'business refusal', 'thrown failure'] as const)('resolves an idempotent invoice lookup rejection after recovery despite %s', async (recovery) => {
     const h = createLegacyCheckoutHarness();
     const { secretCrypto } = h.checkoutDeps;
     if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
@@ -3116,9 +3137,10 @@ describe('fulfillStripeWebhook', () => {
     const dispatchEmail = vi.fn();
     const deps = {
       ...h.webhookDeps,
+      tenantSecrets: h.checkoutDeps.tenantSecrets,
       payment: {
         ...h.webhookDeps.payment,
-        enrichWebhookInvoice: async () => err(internal('Stripe invoice enrichment failed')),
+        enrichWebhookInvoice: vi.fn<NonNullable<PaymentProvider['enrichWebhookInvoice']>>(async () => err(internal('Stripe invoice enrichment failed'))),
       },
       tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }] },
       dispatchEmail,
@@ -3132,7 +3154,11 @@ describe('fulfillStripeWebhook', () => {
       paymentEventRejections: {
         recordSourceRefusal: async () => undefined,
         record,
-        resolve: async () => undefined,
+        resolve: async (tenantId: string, eventId: string, resolvedAt: string) => {
+          const key = `${tenantId}:${eventId}`;
+          const row = rows.get(key);
+          if (row !== undefined && row.resolvedAt === null) rows.set(key, { ...row, resolvedAt });
+        },
         listUnresolved: async () => [],
       },
     };
@@ -3153,6 +3179,27 @@ describe('fulfillStripeWebhook', () => {
     expect(second).toEqual(first);
     expect(record).toHaveBeenCalledTimes(2);
     expect([...rows.values()]).toEqual([expect.objectContaining({ eventId: event.id, checkoutSessionId: null, attempts: 2, resolvedAt: null })]);
+    expect(outbox).toHaveLength(1);
+
+    const recovered = { ...event };
+    delete recovered.invoiceNeedsPaymentLookup;
+    if (recovery === 'business refusal') recovered.objectId = null;
+    if (recovery === 'thrown failure') vi.spyOn(deps.authPort, 'initialize').mockRejectedValue(new Error('Auth unavailable'));
+    deps.payment.enrichWebhookInvoice.mockResolvedValue(ok(recovered));
+    const resolvedAt = '2026-11-15T12:00:00.000Z';
+    h.setNow(resolvedAt);
+
+    if (recovery === 'thrown failure') {
+      await expect(applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).rejects.toThrow('Auth unavailable');
+    } else {
+      const retried = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
+      expect(retried).toEqual(recovery === 'business refusal'
+        ? err(validation('Payment event is missing its object id'))
+        : ok({ received: true, processed: false }));
+    }
+
+    expect([...rows.values()]).toEqual([expect.objectContaining({ eventId: event.id, attempts: 2, resolvedAt })]);
+    expect(record).toHaveBeenCalledTimes(2);
     expect(outbox).toHaveLength(1);
   });
 

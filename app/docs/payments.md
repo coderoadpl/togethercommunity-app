@@ -709,9 +709,12 @@ behavior instead of adopting Clover's new flexible default. Subscription and
 invoice webhook handling continues to use item billing periods and invoice
 subscription references.
 
-For `invoice.paid` and `invoice.payment_failed`, Clover payment correlation comes
-from `payments.data`, which is not included by default. For an invoice matched to
-a local subscription or order, when that list is missing or empty, Together
+For `invoice.paid`, Clover payment correlation comes from `payments.data`, which
+is not included by default. `invoice.payment_failed` uses any references already
+included in the signed event, without a payment lookup, so a lookup failure cannot
+block the subscription's past-due transition or the member's payment-failed notice.
+For a paid invoice matched to a local subscription or order, when that list is
+missing or empty, Together
 retrieves the invoice with `expand: ['payments']` using the tenant's restricted
 key for the webhook's live or test slot. The key needs read
 access to Invoices. Only the payment references are taken from the lookup; the

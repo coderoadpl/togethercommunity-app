@@ -88,10 +88,14 @@ export const applyStripeWebhookDelivery = async (
     : err(appError(error.code, `Organization webhook refused: ${error.code}`));
   let sourceDetached = false;
   let consumed = false;
+  let invoiceLookupCompleted = false;
   const recordOutcome = async (event: PaymentWebhookEvent, outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
       await recordStripeWebhookOutcome(tenant, event, outcome.ok ? ok({ ...outcome.value, consumed }) : outcome, deps, async (operation) => {
-        const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders }));
+        const recorded = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
+          if (invoiceLookupCompleted) await tx.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
+          return operation({ ...deps, ...tx, ...tx.tenantReaders });
+        });
         if (!recorded.admitted) sourceDetached = true;
         return recorded.admitted ? recorded.value : undefined;
       });
@@ -114,6 +118,9 @@ export const applyStripeWebhookDelivery = async (
     await recordOutcome(verifiedEvent, enriched);
     return fulfillmentError(enriched.error);
   }
+  invoiceLookupCompleted = deps.payment.enrichWebhookInvoice !== undefined && verifiedEvent.type === 'invoice.paid' &&
+    verifiedEvent.checkoutSession === null && verifiedEvent.invoiceNeedsPaymentLookup === true &&
+    verifiedEvent.foreignTenant !== true && enriched.value.foreignTenant !== true && verifiedEvent.livemode === (admission.mode === 'live');
   const event = enriched.value;
   const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard, () => { consumed = true; }).catch(async (cause: unknown) => {
     await recordOutcome(event, err(internal()));

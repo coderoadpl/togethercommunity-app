@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { crossBorderVatContracts } from '#core/contract/index.js';
-import { CROSS_BORDER_VAT_DISABLED, orderVatDecisionSchema, type Identity, type OrderVatDecision } from '#core/domain/index.js';
+import { orderVatDecisionSchema, type Identity, type OrderVatDecision } from '#core/domain/index.js';
 import type { InvoiceCrossBorderDeps } from '#core/server/index.js';
+import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerCrossBorderVatRoutes } from './cross-border-vat-routes.js';
@@ -17,34 +18,44 @@ const identity = (staffRole: 'owner' | null): Identity => ({
 });
 
 const decision: OrderVatDecision = orderVatDecisionSchema.parse({
-  orderId: 'order-eu', decidedAt: '2027-03-02T10:00:00.000Z', taxYear: 2027, buyerCountry: 'DE', currency: 'EUR',
+  orderId: 'order-eu', mode: 'live', status: 'decided', decidedAt: '2027-03-02T10:00:00.000Z', taxYear: 2027, taxPointDate: '2027-03-02',
+  buyerCountry: 'DE', deliveryCountry: null, currency: 'EUR', exchangeRate: null,
   lines: [{ index: 0, row: 'E2', supplyKind: 'electronic_service', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 }, netCents: 8403, vatCents: 1597, grossCents: 10_000, countsTowardThreshold: true }],
-  thresholdNetPlnCents: 35_720, destinationTaxation: true,
-  vies: { status: 'not_given', countryCode: null, vatNumber: null, requestIdentifier: null, checkedAt: null },
+  thresholdNetPlnCents: 35_720, thresholdExceeded: true, destinationTaxation: true, destinationTaxationChosen: false,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
   evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'payment_card', country: 'DE' }],
-  flags: [], legalBasis: ['art. 28k'],
+  flags: [], manualReasons: [], legalBasis: ['art. 28k'],
 });
 
-const crossBorder: InvoiceCrossBorderDeps = {
-  settings: {
-    findSettings: async () => ({
-      name: 'Acme', socialLinks: [], signInNotice: { enabled: false, text: '' }, billingPortalUrl: null, bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null,
-      logoUrl: null, logoDarkUrl: null, accentColor: null, accentLight: null, faviconUrl: null, ogTitle: null, ogDescription: null, ogImageUrl: null,
-      supportEmail: null, supportUrl: null, termsUrl: null, privacyUrl: null, defaultHomeSpaceId: null,
-      crossBorderVat: { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossOptIn: true },
-    }),
-  },
-  decisions: {
-    record: async (_tenantId, value) => value,
-    findByOrder: async (tenantId, orderId) => tenantId === 'workspace' && orderId === decision.orderId ? decision : null,
-    thresholdTotals: async () => ({ currentYearNetPlnCents: 4_200_100, previousYearNetPlnCents: 1_000_000, unconvertedOrders: 1 }),
-  },
-  exchangeRates: { midRateBefore: async () => { throw new Error('not used'); } },
-  vies: { checkVatNumber: async () => { throw new Error('not used'); } },
-  paymentCountry: { cardCountry: async () => null },
+const unused = (): never => { throw new Error('not used'); };
+
+const crossBorder = (): InvoiceCrossBorderDeps => {
+  const decisions = createOrderVatDecisionsFake({
+    findOrder: async () => null,
+    totals: { currentYearNetPlnCents: 4_100_000, previousYearNetPlnCents: 1_000_000, currentYearExceeded: true, pendingOrders: 1, manualOrders: 2 },
+    firstDestinationChoiceSaleDate: '2026-03-02',
+  });
+  decisions.stored.set(decision.orderId, decision);
+  return {
+    settings: {
+      findSettings: async () => ({
+        name: 'Acme', socialLinks: [], signInNotice: { enabled: false, text: '' }, billingPortalUrl: null, bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null,
+        logoUrl: null, logoDarkUrl: null, accentColor: null, accentLight: null, faviconUrl: null, ogTitle: null, ogDescription: null, ogImageUrl: null,
+        supportEmail: null, supportUrl: null, termsUrl: null, privacyUrl: null, defaultHomeSpaceId: null,
+        crossBorderVat: { enabled: true, destinationTaxationChosen: true, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
+      }),
+    },
+    decisions: {
+      ...decisions.repository,
+      findByOrder: async (tenantId, orderId) => tenantId === 'workspace' ? decisions.repository.findByOrder(tenantId, orderId) : null,
+    },
+    exchangeRates: { midRateBefore: unused },
+    vies: { checkVatNumber: unused },
+    paymentCountry: { cardCountry: unused },
+  };
 };
 
-const harness = (staffRole: 'owner' | null, deps: InvoiceCrossBorderDeps | null = crossBorder) => {
+const harness = (staffRole: 'owner' | null, deps: InvoiceCrossBorderDeps | null = crossBorder()) => {
   const app = new Hono<AppVars>();
   app.use('*', async (c, next) => { c.set('identity', identity(staffRole)); await next(); });
   registerCrossBorderVatRoutes(app, { ...(deps === null ? {} : { crossBorder: deps }), clock: { nowIso: () => '2027-03-02T10:00:00.000Z' } });
@@ -52,12 +63,13 @@ const harness = (staffRole: 'owner' | null, deps: InvoiceCrossBorderDeps | null 
 };
 
 describe('cross-border VAT HTTP contracts', () => {
-  it('returns the OSS threshold counter of the Warsaw tax year', async () => {
+  it('returns the OSS threshold counter of the Warsaw tax year with pending, manual and binding details', async () => {
     const response = await harness('owner').request('/api/sales/oss-threshold');
     expect(response.status).toBe(200);
     expect(z.object({ data: crossBorderVatContracts.ossThresholdCounter.output }).parse(await response.json()).data).toEqual({
-      enabled: true, ossOptIn: true, taxYear: 2027, currentYearNetPlnCents: 4_200_100, previousYearNetPlnCents: 1_000_000,
-      thresholdPlnCents: 4_200_000, exceeded: true, unconvertedOrders: 1,
+      enabled: true, destinationTaxationChosen: true, ossRegistered: true, taxYear: 2027,
+      currentYearNetPlnCents: 4_100_000, previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true,
+      pendingOrders: 1, manualOrders: 2, destinationChoiceBindingEnds: '2028-03-02',
     });
   });
 

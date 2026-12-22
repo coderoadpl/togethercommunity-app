@@ -1,30 +1,44 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { orderSchema, type OrderVatDecision } from '#core/domain/index.js';
+import { OSS_THRESHOLD_PLN_CENTS, ok, orderSchema, type OrderVatDecision } from '#core/domain/index.js';
+import type { OssThresholdTotals } from '#core/server/index.js';
 
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
-import { members, orders, products, tenants, user } from './schema.js';
+import { members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
-const orderIds = ['current-a', 'current-b', 'current-unconverted', 'previous', 'older', 'other-tenant'] as const;
+const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
+const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
-const decision = (orderId: string, taxYear: number, thresholdNetPlnCents: number | null): OrderVatDecision => ({
+const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): OrderVatDecision => ({
   orderId,
+  mode: 'live',
+  status: 'decided',
   decidedAt: now,
-  taxYear,
+  taxYear: 2027,
+  taxPointDate: '2027-01-02',
   buyerCountry: 'DE',
+  deliveryCountry: null,
   currency: 'EUR',
+  exchangeRate: null,
   lines: [],
-  thresholdNetPlnCents,
+  thresholdNetPlnCents: 0,
+  thresholdExceeded: false,
   destinationTaxation: false,
-  vies: { status: 'not_given', countryCode: null, vatNumber: null, requestIdentifier: null, checkedAt: null },
+  destinationTaxationChosen: false,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
   evidence: [],
   flags: [],
+  manualReasons: [],
   legalBasis: [],
+  ...overrides,
 });
+
+const input = (orderId: string, overrides: { mode?: 'live' | 'test'; taxYear?: number } = {}) =>
+  ({ orderId, mode: overrides.mode ?? 'live', taxYear: overrides.taxYear ?? 2027 });
 
 beforeAll(async () => {
   database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl);
@@ -32,41 +46,97 @@ beforeAll(async () => {
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
   await database.db.insert(members).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
   await database.db.insert(products).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
-  await database.db.insert(orders).values(orderIds.map((id) => {
-    const tenantId = id === 'other-tenant' ? 'other' : 'workspace';
-    return orderSchema.parse({
-      id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
-      provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now,
-    });
-  }));
+  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }];
+  await database.db.insert(orders).values(rows.map(({ id, tenantId }) => orderSchema.parse({
+    id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
+    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: id === 'test-mode' ? 'test' : 'live',
+  })));
 });
 
 afterAll(async () => { await database?.close(); });
 
 describe('order VAT decision repository', () => {
-  it('keeps the first decision for an order and never overwrites it', async () => {
+  it('stores the first final decision for an order and never replaces it', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
-    const first = decision('current-a', 2027, 40_000);
+    const first = decision('first', { thresholdNetPlnCents: 40_000 });
 
-    expect(await repository.record('workspace', first)).toEqual(first);
-    expect(await repository.record('workspace', { ...first, destinationTaxation: true, thresholdNetPlnCents: 1 })).toEqual(first);
-    expect(await repository.findByOrder('workspace', 'current-a')).toEqual(first);
-    expect(await repository.findByOrder('other', 'current-a')).toBeNull();
+    expect(await repository.decide('workspace', input('first'), (locked) => {
+      expect(locked.order).toMatchObject({ status: 'paid', mode: 'live' });
+      expect(locked.stored).toBeNull();
+      return ok(first);
+    })).toEqual(ok(first));
+    expect(await repository.decide('workspace', input('first'), (locked) => locked.stored === null ? ok(first) : ok(locked.stored))).toEqual(ok(first));
+    await expect(repository.decide('workspace', input('first'), () => ok(decision('first', { thresholdNetPlnCents: 1 })))).rejects.toThrow('cannot be replaced');
+    expect(await repository.findByOrder('workspace', 'first')).toEqual(first);
+    expect(await repository.findByOrder('other', 'first')).toBeNull();
   });
 
-  it('sums the threshold base per tax year and workspace and counts unconverted orders', async () => {
+  it('replaces a pending entry once the decision is final', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
-    await repository.record('workspace', decision('current-b', 2027, 2_500));
-    await repository.record('workspace', decision('current-unconverted', 2027, null));
-    await repository.record('workspace', decision('previous', 2026, 4_200_001));
-    await repository.record('workspace', decision('older', 2025, 9_999_999));
-    await repository.record('other', decision('other-tenant', 2027, 7_000_000));
+    const pending = decision('pending', { status: 'pending', thresholdNetPlnCents: null });
+    const final = decision('pending', { thresholdNetPlnCents: 1_000 });
 
-    expect(await repository.thresholdTotals('workspace', 2027)).toEqual({
-      currentYearNetPlnCents: 42_500,
-      previousYearNetPlnCents: 4_200_001,
-      unconvertedOrders: 1,
+    await repository.decide('workspace', input('pending'), () => ok(pending));
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ pendingOrders: 1 });
+    await repository.decide('workspace', input('pending'), (locked) => {
+      expect(locked.stored).toEqual(pending);
+      return ok(final);
     });
-    expect(await repository.thresholdTotals('workspace', 2029)).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, unconvertedOrders: 0 });
+    expect(await repository.findByOrder('workspace', 'pending')).toEqual(final);
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ pendingOrders: 0 });
+  });
+
+  it('serializes concurrent decisions of one workspace so each sees the sales stored before it', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const seen: number[] = [];
+    const before = (await repository.thresholdTotals('workspace', 'live', 2027, null)).currentYearNetPlnCents;
+    const results = await Promise.all(raceOrderIds.map((orderId) => repository.decide('workspace', input(orderId), (locked) => {
+      seen.push(locked.totals.currentYearNetPlnCents - before);
+      return ok(decision(orderId, {
+        thresholdNetPlnCents: 1_000_000,
+        thresholdExceeded: locked.totals.currentYearExceeded || locked.totals.currentYearNetPlnCents + 1_000_000 > OSS_THRESHOLD_PLN_CENTS,
+      }));
+    })));
+
+    expect(results.every((result) => result.ok)).toBe(true);
+    expect([...seen].sort((a, b) => a - b)).toEqual(raceOrderIds.map((_, index) => index * 1_000_000));
+    const crossings = results.filter((result) => result.ok && result.value.thresholdExceeded);
+    expect(crossings.length).toBe(raceOrderIds.length - 4);
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ currentYearExceeded: true });
+  });
+
+  it('keeps test-mode decisions out of the live totals and carries the previous year crossing', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    await repository.decide('workspace', input('test-mode', { mode: 'test' }), () => ok(decision('test-mode', { mode: 'test', thresholdNetPlnCents: 9_000_000, thresholdExceeded: true })));
+    await repository.decide('workspace', input('previous', { taxYear: 2026 }), () => ok(decision('previous', { taxYear: 2026, thresholdNetPlnCents: 5, thresholdExceeded: true })));
+    await repository.decide('workspace', input('manual'), () => ok(decision('manual', { status: 'manual', thresholdNetPlnCents: 7 })));
+
+    const live: OssThresholdTotals = await repository.thresholdTotals('workspace', 'live', 2028, null);
+    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1 });
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ previousYearNetPlnCents: 5, previousYearExceeded: true, manualOrders: 1 });
+    expect(await repository.thresholdTotals('workspace', 'test', 2027, null)).toMatchObject({ currentYearNetPlnCents: 9_000_000, manualOrders: 0 });
+  });
+
+  it('leaves the order being decided out of its own totals', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    await repository.decide('workspace', input('excluded'), () => ok(decision('excluded', { thresholdNetPlnCents: 123 })));
+
+    const all = await repository.thresholdTotals('workspace', 'live', 2027, null);
+    const others = await repository.thresholdTotals('workspace', 'live', 2027, 'excluded');
+    expect(all.currentYearNetPlnCents - others.currentYearNetPlnCents).toBe(123);
+  });
+
+  it('ties every stored decision to an order of the same workspace', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+
+    await expect(database.db.insert(orderVatDecisions).values({
+      orderId: 'other-order', tenantId: 'workspace', mode: 'live', status: 'decided', taxYear: 2027, decidedAt: now,
+      thresholdNetPlnCents: 0, thresholdExceeded: false, domestic: true, decision: decision('other-order'),
+    })).rejects.toThrow();
+    await expect(repository.decide('other', input('first'), () => ok(decision('first')))).rejects.toThrow('another workspace');
+    expect(await repository.decide('other', input('other-order'), (locked) => {
+      expect(locked.order).toMatchObject({ status: 'paid' });
+      return ok(decision('other-order'));
+    })).toMatchObject({ ok: true });
   });
 });

@@ -4,7 +4,7 @@ import { ksefInvoiceDataSchema, orderLineSchema, orderSchema, type Identity } fr
 import { summarizeUninvoicedConsumerSales } from '#core/server/index.js';
 
 import { createConsumerSalesRepository } from './consumer-sales.js';
-import { coupons, invoiceEvents, invoices, members, orders, products, tenants, user } from './schema.js';
+import { coupons, invoiceEvents, invoices, members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -120,5 +120,19 @@ describe('consumer sales selection through the use case and local database', () 
     const result = await summarize();
     if (!result.ok) throw new Error('Summary failed');
     expect(result.value.orderIds).not.toContain('absent');
+  });
+});
+
+describe('stored cross-border VAT decisions in the consumer sales selection', () => {
+  it('reports orders with a non-domestic or manual stored decision separately instead of as domestic consumer sales', async () => {
+    const july = '2026-07-10T12:00:00.000Z';
+    await database.db.insert(orders).values([order('domestic-decision', { createdAt: july }), order('oss-decision', { currency: 'EUR', createdAt: july }), order('manual-decision', { createdAt: july }), order('undecided', { createdAt: july })]);
+    await database.db.insert(orderVatDecisions).values([
+      { orderId: 'domestic-decision', domestic: true, status: 'decided' as const },
+      { orderId: 'oss-decision', domestic: false, status: 'decided' as const },
+      { orderId: 'manual-decision', domestic: false, status: 'manual' as const },
+    ].map((row) => ({ ...row, tenantId: 'workspace', mode: 'live' as const, taxYear: 2026, decidedAt: july, thresholdNetPlnCents: 100, thresholdExceeded: false, decision: {} })));
+    const summary = await summarize('2026-07-01', '2026-07-31');
+    expect(summary).toMatchObject({ ok: true, value: { orderIds: ['domestic-decision', 'undecided'], crossBorderOrderIds: ['manual-decision', 'oss-decision'], totals: { orderCount: 2, grossCents: 210 } } });
   });
 });

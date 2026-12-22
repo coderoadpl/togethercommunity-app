@@ -62,7 +62,7 @@ const headingFor = (error: unknown, t: Messages): string => {
     case 'workspace_quota_exceeded':
     case 'erasure_key_mismatch':
     case 'exchange_rate_unavailable':
-    case 'cross_border_rate_missing':
+    case 'cross_border_manual_handling':
     case 'internal':
       return t.errors.headingGeneric;
   }

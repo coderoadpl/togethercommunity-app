@@ -9,8 +9,36 @@ row. It describes how the platform behaves; it is not tax advice. Rows marked
 listed again at the end.
 
 Cross-border handling is off by default (**Settings → Sales and invoicing →
-Cross-border VAT**). While it is off, checkout accepts Polish billing addresses
-only and invoices stay PLN-only, exactly as before.
+Cross-border VAT**). The switch does not change checkout: the hosted payment
+page records whatever billing and shipping country the buyer gives (only the
+platform's own billing form is limited to Polish addresses). While the switch
+is off, no VAT decision is taken and invoices follow the domestic path exactly
+as before. An order that already has a stored decision keeps it after the
+switch is turned off.
+
+**Fail-closed rule.** Wherever the correct treatment depends on a fact Together
+does not hold with certainty, the order gets the decision status `manual` with
+one or more reasons from the list below, no invoice is issued for it
+automatically or on request, and staff handle the sale outside Together. The
+sale still counts toward the OSS threshold whenever its amount is known.
+
+| Reason | When |
+|---|---|
+| `order_lines_missing` | the order has no stored lines |
+| `billing_country_missing` | the order has no billing country (there is no fallback to PL) |
+| `delivery_country_missing` | a goods line without a shipping country |
+| `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
+| `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
+| `oss_registration_missing` | destination taxation applies but the workspace has not recorded its OSS registration |
+| `seller_vat_exempt` | the workspace issues VAT-exempt invoices |
+| `location_evidence_incomplete` | a consumer service with only one item of location evidence |
+| `location_evidence_conflict` | the two items of location evidence name different countries |
+| `vies_unavailable` | VIES could not be reached or gave no answer |
+| `vies_requester_error` | VIES rejected the requester details (`INVALID_REQUESTER_INFO`) |
+| `vat_number_country_mismatch` | the VAT number prefix differs from the billing country |
+| `vat_number_not_tied_to_buyer` | VIES confirms the number but the registered name differs from the buyer's company name |
+| `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
+| `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
 
 ## Sources
 
@@ -36,15 +64,19 @@ poz. 1446 and poz. 1556) were not reviewed.
 art. 28k ust. 2 pkt 1). A workspace that uses the VAT exemption under art. 113
 cannot enable cross-border handling.
 
-**Buyer kind.** A buyer is a *business* only when the EU VAT id they entered is
-confirmed as valid by VIES at purchase time (Regulation art. 18(1)(a)). A buyer
-with no EU VAT id, or with an id that VIES rejects, is a *consumer*
-(Regulation art. 18(2)). A Polish buyer with a NIP stays on the domestic path. A
+**Buyer kind.** A buyer is a *business* only when VIES confirms the EU VAT id
+they entered as valid and the name VIES returns matches the company name on the
+order (Regulation art. 18(1)(a)). A buyer with no EU VAT id, or with an id that
+VIES reports as invalid, is a *consumer* (Regulation art. 18(2)). Every other
+VIES outcome (unreachable, requester error, prefix of another country, valid
+number registered to another name) sends the order to manual handling. VIES is
+consulted once per order; the stored result is never checked again. A Polish buyer with a NIP stays on the domestic path. A
 buyer outside the EU is classified by country alone because every row for a
 non-EU buyer has the same outcome for both kinds.
 
 **Buyer country.** `PL`, an EU member state (`EU`), or any other country
-(`non-EU`). Greece is `GR` in addresses (FA(3) `KodKraju`) and `EL` in VAT ids
+(`non-EU`). Services use the billing country; goods and their shipping use the
+shipping country of the order. Greece is `GR` in addresses (FA(3) `KodKraju`) and `EL` in VAT ids
 (FA(3) `KodUE`). Territories outside the EU VAT area (Canary Islands, Aland,
 Mount Athos, French overseas departments and others) are not modelled; staff
 must handle them outside the automatic path.
@@ -79,10 +111,10 @@ rate (5%, 8%, 23% or exempt) from `core/domain/product-vat.ts`.
 | E4 | consumer | EU | goods | Destination VAT under OSS once the threshold is exceeded (including the crossing sale) or after opting in | Destination standard rate table; product must have the 23% Polish standard rate | `P_13_5`, `P_14_5`; row `P_12_XII` | Where transport ends | VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 2 and 4; Directive art. 33(a), art. 59c |
 | E5 | consumer | EU | virtual education (course, when selected) | Destination VAT under OSS from the first sale; no threshold. **Needs accountant confirmation** | Destination standard rate table; product must have the 23% Polish standard rate | as E2 | Buyer's residence | VAT Act art. 28g ust. 3; Directive art. 54(1) |
 | B1 | business with VIES-valid EU VAT id | EU | electronic service or virtual education | Not taxed in Poland; buyer accounts for VAT (reverse charge) | none | row `P_12` = `np II`; `P_13_9`; `Adnotacje/P_18` = 1; buyer `KodUE` + `NrVatUE`; seller `PrefiksPodatnika` = `PL` | Buyer's seat | VAT Act art. 28b ust. 1, art. 106e ust. 1 pkt 18 and pkt 24, art. 100 ust. 1 pkt 4; Directive art. 44, art. 196 |
-| B2 | business with VIES-valid EU VAT id | EU | goods | 0% intra-Community supply (WDT), when the workspace is registered for VAT-UE; staff must attach transport evidence | 0% | row `P_12` = `0 WDT`; `P_13_6_2`; buyer `KodUE` + `NrVatUE`; seller `PrefiksPodatnika` = `PL` | Poland (exempt with credit) | VAT Act art. 13 ust. 1–2, art. 41 ust. 3, art. 42 ust. 1, 1a and 3, art. 106e ust. 1 pkt 24; Directive art. 138(1) and (1a) |
-| B3 | business with VIES-valid EU VAT id | EU | goods | Domestic Polish VAT when the workspace is **not** registered for VAT-UE (the 0% condition of art. 42 ust. 1 pkt 2 is not met). **Needs accountant confirmation** | Product rate | as D1 | Poland | VAT Act art. 42 ust. 1 pkt 2, art. 97 ust. 1 |
-| B4 | business without a valid EU VAT id (VIES says invalid or none given) | EU | any | Treated as a consumer: rows E1–E5. **Needs accountant confirmation** | as E1–E5 | as E1–E5 | as E1–E5 | Regulation art. 18(2); VAT Act art. 13 ust. 2 (WDT requires the buyer's VAT identification) |
-| B5 | business whose VIES check could not complete (service unavailable) | EU | any | Treated as a consumer (rows E1–E5) and the order is flagged `vies_unavailable` for staff | as E1–E5 | as E1–E5 | as E1–E5 | Regulation art. 18(1)(a) (status not confirmed) and art. 18(2) |
+| B2 | business with VIES-valid EU VAT id | EU | goods | 0% intra-Community supply (WDT), when the workspace is registered for VAT-UE. Together does not issue it: the order goes to manual handling (`intra_community_supply`) because the WDT tax point cannot be established from order data | 0% | row `P_12` = `0 WDT`; `P_13_6_2`; buyer `KodUE` + `NrVatUE`; seller `PrefiksPodatnika` = `PL` | Poland (exempt with credit) | VAT Act art. 13 ust. 1–2, art. 41 ust. 3, art. 42 ust. 1, 1a and 3, art. 106e ust. 1 pkt 24; Directive art. 138(1) and (1a) |
+| B3 | business with VIES-valid EU VAT id | EU | goods | Domestic Polish VAT when the workspace is **not** registered for VAT-UE (the 0% condition of art. 42 ust. 1 pkt 3 is not met). **Needs accountant confirmation** | Product rate | as D1 | Poland | VAT Act art. 42 ust. 1 pkt 3, art. 97 ust. 1 |
+| B4 | business without a valid EU VAT id (VIES says invalid) | EU | any | Treated as a consumer: rows E1–E5. **Needs accountant confirmation** | as E1–E5 | as E1–E5 | as E1–E5 | Regulation art. 18(2); VAT Act art. 13 ust. 2 (WDT requires the buyer's VAT identification) |
+| B5 | business whose VIES check could not complete or could not be tied to the buyer | EU | any | Manual handling (`vies_unavailable`, `vies_requester_error`, `vat_number_country_mismatch`, `vat_number_not_tied_to_buyer`); no automatic treatment | none | none | not decided | Regulation art. 18(1)(a) (status not confirmed) |
 | N1 | any | non-EU | electronic service or virtual education | Not taxed in Poland | none | row `P_12` = `np I`; `P_13_8`; buyer `KodKraju` + `NrID` or `BrakID` | Buyer's country | VAT Act art. 28k ust. 1 (consumer), art. 28g ust. 3 (consumer, virtual education), art. 28b ust. 1 (business); Directive art. 44, art. 54(1), art. 58 |
 | N2 | any | non-EU | goods | 0% export when the workspace (or its carrier) ships the goods out of the EU; the order is flagged `export_evidence_required` | 0% | row `P_12` = `0 EX`; `P_13_6_3`; buyer `KodKraju` + `NrID` or `BrakID` | Poland (exempt with credit) | VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive art. 146(1)(a) |
 
@@ -90,11 +122,12 @@ Further rules that every row shares:
 
 - **Blocked combinations.** Rows E2, E4 and E5 need a destination rate. A product
   whose Polish rate is not 23% (5%, 8% or exempt) has no entry in the
-  destination table, so the decision taken when the payment is recorded fails
-  with `cross_border_rate_missing` and a staff-facing message naming the
-  country and product, and no invoice is issued. The workspace must handle that sale outside the automatic path
-  until a reduced-rate entry is maintained. A buyer country without a
-  destination entry is rejected the same way.
+  destination table, so the order is stored as `manual`
+  (`destination_rate_missing`); an issue attempt fails with
+  `cross_border_manual_handling` and a staff-facing message naming the country
+  and product, and no invoice is issued. The workspace handles that sale outside
+  the automatic path. A country without a destination entry is handled the same
+  way. The rate table is not date-aware: a rate change needs a code change.
 - **Export evidence.** Row N2 applies 0% at invoice time. Art. 41 ust. 6 makes
   the 0% rate conditional on receiving the customs confirmation of export
   (art. 41 ust. 6a: the electronic export confirmation from the customs system)
@@ -104,10 +137,10 @@ Further rules that every row shares:
   return; Together does not reissue the invoice automatically. Export by a
   foreign buyer who collects the goods (art. 2 pkt 8 lit. b) also qualifies but
   needs different evidence; it is **needs accountant confirmation**.
-- **WDT evidence.** Row B2 flags the order `wdt_transport_evidence_required`:
-  art. 42 ust. 1 pkt 1 and ust. 3 require documents proving that the goods left
-  Poland and reached the buyer in another member state, and art. 42 ust. 1a
-  requires a correct VAT-UE summary return (art. 100 ust. 1 pkt 1).
+- **WDT evidence.** Row B2 is not issued automatically. Staff handling it
+  outside Together need the documents of art. 42 ust. 1 pkt 2 and ust. 3 proving
+  that the goods left Poland and reached the buyer in another member state, and
+  a correct VAT-UE summary return (art. 42 ust. 1a, art. 100 ust. 1 pkt 1).
 - **Reverse charge reporting.** Row B1 sales belong in the VAT-UE summary under
   art. 100 ust. 1 pkt 4; Together marks them in FA(3) `P_13_9` only.
 - **KSeF scope.** VAT Act art. 106ga ust. 2 pkt 3 excludes invoices issued under
@@ -160,19 +193,40 @@ not in the table because sales to Polish buyers are domestic.
   office by the 10th of the following month and binds for two years
   (art. 28k ust. 5). Together records only the switch; the notification stays
   with the workspace.
-- **Counter.** The counter is derived from the decision snapshots stored on each
-  order, grouped by Warsaw calendar year of the payment. Refunds do not reduce
-  it (**needs accountant confirmation**), which is the conservative direction:
-  the switch to destination VAT can only happen earlier.
-- **Concurrency.** Two sales recorded in the same instant read the same counter
-  before either is stored; the second can be taxed in Poland although the first
-  already crossed the amount. The window is one webhook transaction long.
+- **Opting in versus registration.** The setting keeps the choice of
+  destination taxation separate from the OSS registration. Destination
+  taxation, whether chosen or caused by the threshold, needs the registration
+  recorded; without it the order goes to manual handling
+  (`oss_registration_missing`).
+- **Binding period.** The first live sale covered by the choice is recorded.
+  Withdrawing the choice is refused until two years after the date of that sale;
+  before any covered sale it can be withdrawn.
+- **Counter.** The counter is derived from the decision rows stored on each
+  live order, grouped by Warsaw calendar year of the payment. Test-mode orders
+  have their own bucket and never reach the live counter. Each sale counts its
+  net amount at the Polish product rate, computed in the order currency and
+  converted at the order's exchange rate. Manual orders count whenever their
+  amount is known. A sale whose exchange rate is not yet published is stored as
+  `pending`; while one is pending, a new counting sale of the same year is not
+  decided until the threshold outcome is certain, and the counter shows how many
+  orders are pending and manual. Refunds do not reduce the counter (**needs
+  accountant confirmation**), which is the conservative direction.
+- **Crossing.** The crossing is stored on the sale that crosses it, and every
+  later decision of that year and the next treats the threshold as exceeded,
+  even when later totals are lower.
+- **Concurrency.** Decisions of one workspace and mode are serialized: each
+  decision locks the order row and a per-workspace lock, reads the totals
+  without the order being decided, and stores its row in the same transaction.
+  Exchange-rate, VIES and card-country lookups happen before the transaction.
+  A stored `decided` or `manual` row is never replaced; a `pending` row is
+  replaced once its rate is available.
 
 ## Buyer location evidence
 
-For electronic services to consumers in other member states, Regulation
-art. 24b(d) with art. 24f requires two non-contradictory items of evidence of
-the buyer's location. Together stores, on the order decision snapshot:
+For services to consumers outside Poland (EU and non-EU), Together requires
+two non-contradictory items of evidence of the buyer's location (Regulation
+art. 24b(d) with art. 24f). They are collected when the decision is taken, and
+Together stores, on the order decision:
 
 1. the billing country the buyer declared at checkout (art. 24f(a));
 2. the country of the payment card or payment account reported by Stripe
@@ -180,12 +234,12 @@ the buyer's location. Together stores, on the order decision snapshot:
    IP address (art. 24f(b)) and prefers it, but checkout does not collect it
    yet, so today the second item is always the card country.
 
-When the two disagree, the billing country still decides the treatment and the
-order is flagged `location_evidence_conflict` for staff (Regulation art. 24d
-allows the supplier to rebut a presumption with three items of evidence). When
-only one item exists, the order is flagged `location_evidence_incomplete`. The
-simplification in the second paragraph of art. 24b (one item suffices below
-EUR 100 000) is not applied.
+When the two disagree, the order goes to manual handling
+(`location_evidence_conflict`). When only one item exists, it goes to manual
+handling (`location_evidence_incomplete`). A Polish billing address is evidence
+like any other. Goods do not need this evidence because the shipping country
+decides. The simplification in the second paragraph of art. 24b (one item
+suffices below EUR 100 000) is not applied.
 
 ## Exchange rate
 
@@ -194,32 +248,32 @@ EUR 100 000) is not applied.
   tax point (VAT Act art. 31a ust. 1; art. 106e ust. 11; Directive art. 91(2)).
   The rate is looked up in the NBP API by date range, so weekends and Polish
   public holidays fall back to the previous published table.
-- **Tax point.** Every Together order is paid before it is invoiced.
-  - For services and for goods other than WDT, payment creates the tax point
-    (VAT Act art. 19a ust. 8 for prepayment and art. 19a ust. 1 for immediate
-    supply), so the rate is the last table published before the Warsaw date of
-    the recorded payment time.
-  - For WDT (row B2) the tax point is the invoice issue date, no later than the
-    15th day of the month after the supply (VAT Act art. 20 ust. 1); a prepayment
-    does not create it. The rate is the last table before the earlier of those
-    two dates.
-  - **Needs accountant confirmation** for both, and for the export prepayment
-    case (art. 41 ust. 9a–9b).
+- **Tax point.** Every Together order is paid before it is invoiced, and
+  payment creates the tax point (VAT Act art. 19a ust. 8 for prepayment and
+  art. 19a ust. 1 for immediate supply), so the rate is the last table published
+  before the Warsaw date of the recorded payment time. Where order data cannot
+  establish the tax point (no recorded payment time, or goods shipped before
+  payment), and for WDT, whose tax point does not follow payment (VAT Act
+  art. 20 ust. 1), the order goes to manual handling. **Needs accountant
+  confirmation**, also for the export prepayment case (art. 41 ust. 9a–9b).
 - **Not implemented.** The ECB alternative (art. 31a ust. 1 second sentence) and
   the income-tax method (art. 31a ust. 2a) are not offered.
 - **Rounding.** The PLN VAT of each rate bucket is
   `round_half_up(VAT in minor units × rate)`, computed in integers (rate stored
   as an integer in ten-thousandths), which is the half-up grosz rounding of
   art. 106e ust. 11 and the same `Math.round` rule the domestic invoice code uses.
-- **Snapshot.** The table number, effective date and rate are stored on the
-  invoice when it is issued, written into FA(3) row `KursWaluty`, shown in a
-  `DodatkowyOpis` entry and never recomputed. A correction invoice copies the
-  rate and the treatment of the invoice it corrects (**needs accountant
-  confirmation**).
+- **Snapshot.** The table number, effective date and rate are stored with the
+  order decision, written into FA(3) row `KursWaluty`, shown in a
+  `DodatkowyOpis` entry and in the PDF, and never recomputed. The FA(3) builder
+  can render a correction that keeps the rate and treatment of the corrected
+  invoice, but no route or job issues a correction invoice for a cross-border
+  order today; changing the billing details of an order with a stored decision
+  is refused.
 - **Unavailable rate.** When NBP returns no table for the window or cannot be
-  reached, the issue attempt fails with `exchange_rate_unavailable` before an
-  invoice number is allocated; the invoice can be retried. Together never
-  guesses a rate.
+  reached, the order is stored as `pending` (when it counts toward the
+  threshold) and the issue attempt fails with `exchange_rate_unavailable`
+  before an invoice number is allocated. The automatic job retries and records
+  a failed invoice event each time. Together never guesses a rate.
 
 ## FA(3) fields per document shape
 
@@ -233,7 +287,7 @@ EUR 100 000) is not applied.
 | WDT (B2) | any | `P_13_6_2` | `P_12` = `0 WDT` | unchanged | `KodUE` + `NrVatUE` | `Podmiot1/PrefiksPodatnika` = `PL` |
 | Outside Poland, non-EU (N1) | any | `P_13_8` | `P_12` = `np I` | unchanged | `KodKraju` + `NrID` or `BrakID` | |
 | Export (N2) | any | `P_13_6_3` | `P_12` = `0 EX` | unchanged | `KodKraju` + `NrID` or `BrakID` | |
-| Correction (KOR) | as original | negative differences of the original buckets | negative rows with the original rate codes | as original | as original | `RodzajFaktury` = `KOR`, `PrzyczynaKorekty`, `TypKorekty` = 2, `DaneFaKorygowanej`, original `KursWaluty` |
+| Correction (KOR), builder only | as original | negative differences of the original buckets | negative rows with the original rate codes | as original | as original | `RodzajFaktury` = `KOR`, `PrzyczynaKorekty`, `TypKorekty` = 2, `DaneFaKorygowanej`, original `KursWaluty` |
 
 Each shape has a fixture validated by the packaged FA(3) validator in
 `adapters/invoicing/fa3-cross-border.test.ts`.
@@ -246,11 +300,20 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   off. The setting also holds the OSS opt-in, the VAT-UE registration and the
   course classification. A workspace without the setting keeps the domestic
   path and its invoices are unchanged.
-- **When the decision is taken.** The decision is computed once, when the
-  automatic invoice job handles the recorded payment, and stored on the order.
-  It is not taken at checkout, so a blocked combination stops the invoice
-  after the buyer paid; staff see the failed invoice event and handle the sale
-  manually. An unavailable exchange rate leaves the job to retry.
+- **When the decision is taken.** Only for a paid order, and stored once. The
+  automatic invoice job takes it when it handles the recorded payment, whether
+  or not automatic issuing is on. Requesting, sending or re-issuing an invoice
+  by hand takes it first when none is stored yet, and every one of these routes
+  uses the stored decision. The KSeF preview computes a decision in memory and
+  stores nothing. It is not taken at checkout, so a manual-handling order is
+  found after the buyer paid; staff see the decision status and reasons on the
+  order page and a failed or skipped invoice event. Under the business-only
+  automatic scope, a reverse-charge order whose VAT number VIES tied to the
+  buyer is issued although it has no Polish NIP.
+- **Consumer sales summary.** The monthly summary of uninvoiced consumer sales
+  leaves out every order with a stored decision that is not entirely domestic
+  (including `manual` and `pending` orders) and lists those order numbers in a
+  separate section, so they are not reported as domestic consumer sales.
 - **Reading it.** `GET /api/orders/:orderId/vat-decision` (`order:read`,
   CLI `orders vat-decision <orderId>`) returns the stored decision; the order
   page in Studio shows its rows, VIES result, evidence and flags.
@@ -258,13 +321,31 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   `orders oss-threshold`) returns the current and previous year totals against
   the threshold, also shown under the setting.
 - **Card country.** The second item of location evidence is read from the
-  order's Stripe payment. A restricted Stripe key needs read access to
-  PaymentIntents and Charges for it; without that access the order is flagged
-  `location_evidence_incomplete`.
+  order's Stripe payment when the decision is taken. A restricted Stripe key
+  needs read access to PaymentIntents and Charges for it; without that access
+  a consumer service goes to manual handling (`location_evidence_incomplete`).
 - **Tax authority adapters.** The NBP and VIES adapters call the live services
   only in deployed environments with a real payment provider. Local
   development, tests and the fake payment provider use in-process fakes; the
   fake VIES treats `DE123456789` as the only valid number.
+
+## Before enabling
+
+Check each point with the accountant before turning the switch on:
+
+1. The workspace is an active VAT taxpayer, and not under the art. 113
+   exemption (Together refuses to enable the switch for a VAT-exempt workspace).
+2. It is registered for VAT-UE when it sells goods or services to EU
+   businesses, and the setting records that registration.
+3. The chosen scheme: destination taxation chosen early or not, and the OSS
+   registration, each recorded in the setting.
+4. Turnover of the whole year across all channels counts toward the threshold.
+   Together sees only its own sales and has no opening balance setting: sales
+   made elsewhere earlier in the year, or in the previous year, must be added
+   manually, and the workspace must choose destination taxation in the setting
+   when they already exceed the threshold.
+5. The workspace's Stripe key can read PaymentIntents and Charges, so the card
+   country is available as location evidence.
 
 ## Needs accountant confirmation
 
@@ -272,10 +353,24 @@ Each shape has a fixture validated by the packaged FA(3) validator in
    and the optional virtual-education classification (row E5).
 2. Row B3: domestic Polish VAT for goods to an EU business when the workspace
    is not registered for VAT-UE.
-3. Row B4: an EU business without a valid VAT id is treated as a consumer.
-4. Row B5: when VIES cannot be reached, the buyer is treated as a consumer.
+3. Row B4: an EU business whose VAT id VIES reports as invalid is treated as
+   a consumer.
+4. A valid VAT id counts as a business only when the VIES name matches the
+   company name on the order; otherwise the order goes to manual handling.
 5. Export by a foreign buyer who collects the goods (art. 2 pkt 8 lit. b).
-6. Tax point for the exchange rate: payment date for paid orders; invoice date
-   capped at the 15th of the next month for WDT; the export prepayment case.
+6. Tax point for the exchange rate: the payment date for paid orders; goods
+   shipped before payment and WDT go to manual handling; the export prepayment
+   case.
 7. Refunds do not reduce the OSS threshold counter.
-8. A correction invoice keeps the exchange rate of the corrected invoice.
+8. The threshold base is the net amount at the Polish product rate, computed in
+   the order currency and converted at the order's exchange rate; manual orders
+   count whenever their amount is known.
+9. Location evidence: two matching items for every consumer service outside
+   Poland, a Polish billing address included.
+10. The two-year binding period runs from the date of the first live sale
+    covered by the choice.
+11. Goods for an EU business shipped to another country go to manual handling.
+12. Orders with a non-domestic or pending decision are left out of the consumer
+    sales summary.
+13. A correction invoice keeps the exchange rate of the corrected invoice
+    (builder only).

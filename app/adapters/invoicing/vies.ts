@@ -11,6 +11,7 @@ const answerSchema = z.object({
   valid: z.boolean(),
   requestDate: z.string().nullish(),
   requestIdentifier: z.string().max(64).nullish(),
+  name: z.string().nullish(),
 });
 
 const failureSchema = z.object({
@@ -18,7 +19,15 @@ const failureSchema = z.object({
   errorWrappers: z.array(z.object({ error: z.string() })).min(1),
 });
 
-const REJECTED_INPUT = new Set(['INVALID_INPUT', 'INVALID_REQUESTER_INFO']);
+const failureStatus = (errors: readonly string[]): ViesConsultation['status'] => {
+  if (errors.includes('INVALID_REQUESTER_INFO')) return 'requester_error';
+  return errors.every((error) => error === 'INVALID_INPUT') ? 'invalid' : 'unavailable';
+};
+
+const registeredName = (name: string | null | undefined): string | null => {
+  const trimmed = name?.trim() ?? '';
+  return trimmed === '' || trimmed === '---' ? null : trimmed.slice(0, 300);
+};
 
 const readJson = async (response: Response): Promise<unknown> => {
   const text = await response.text();
@@ -27,8 +36,8 @@ const readJson = async (response: Response): Promise<unknown> => {
 
 export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = () => new Date()): ViesPort => ({
   async checkVatNumber({ prefix, number, requesterNip }) {
-    const consultation = (status: ViesConsultation['status'], requestIdentifier: string | null = null): ViesConsultation => ({
-      status, countryCode: prefix, vatNumber: number, requestIdentifier, checkedAt: clock().toISOString(),
+    const consultation = (status: ViesConsultation['status'], requestIdentifier: string | null = null, name: string | null = null): ViesConsultation => ({
+      status, countryCode: prefix, vatNumber: number, name, requestIdentifier, checkedAt: clock().toISOString(),
     });
     if (!/^[A-Z]{2}$/u.test(prefix) || !/^[0-9A-Z+*]{2,12}$/u.test(number)) return consultation('invalid');
     try {
@@ -47,27 +56,30 @@ export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = 
       const body = await readJson(response);
       const failure = failureSchema.safeParse(body);
       if (failure.success) {
-        return consultation(failure.data.errorWrappers.every(({ error }) => REJECTED_INPUT.has(error)) ? 'invalid' : 'unavailable');
+        return consultation(failureStatus(failure.data.errorWrappers.map(({ error }) => error)));
       }
       const answer = answerSchema.safeParse(body);
       if (!answer.success) return consultation('unavailable');
-      return consultation(answer.data.valid ? 'valid' : 'invalid', answer.data.requestIdentifier ?? null);
+      return answer.data.valid
+        ? consultation('valid', answer.data.requestIdentifier ?? null, registeredName(answer.data.name))
+        : consultation('invalid', answer.data.requestIdentifier ?? null);
     } catch {
       return consultation('unavailable');
     }
   },
 });
 
-export const createFakeVies = (options: { valid: ReadonlySet<string>; down?: boolean }, clock: () => Date = () => new Date()): ViesPort => ({
+export const createFakeVies = (options: { valid: ReadonlyMap<string, string>; down?: boolean }, clock: () => Date = () => new Date()): ViesPort => ({
   checkVatNumber: async ({ prefix, number }) => {
     const checkedAt = clock().toISOString();
-    if (options.down === true) return { status: 'unavailable', countryCode: prefix, vatNumber: number, requestIdentifier: null, checkedAt };
-    const valid = options.valid.has(`${prefix}${number}`);
+    if (options.down === true) return { status: 'unavailable', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, checkedAt };
+    const name = options.valid.get(`${prefix}${number}`) ?? null;
     return {
-      status: valid ? 'valid' : 'invalid',
+      status: name === null ? 'invalid' : 'valid',
       countryCode: prefix,
       vatNumber: number,
-      requestIdentifier: valid ? `FAKE${prefix}${number}` : null,
+      name,
+      requestIdentifier: name === null ? null : `FAKE${prefix}${number}`,
       checkedAt,
     };
   },

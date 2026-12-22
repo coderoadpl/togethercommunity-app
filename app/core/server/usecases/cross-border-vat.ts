@@ -2,24 +2,29 @@ import {
   CROSS_BORDER_VAT_DISABLED,
   OSS_THRESHOLD_PLN_CENTS,
   allocatePaidOrderLineGross,
+  appError,
   buyerRegion,
   countryForVatPrefix,
-  crossBorderRateMissing,
+  crossBorderManualHandling,
   decideOrderVat,
+  destinationChoiceBindingEnds,
   effectiveInvoiceBilling,
   err,
-  evaluateLocationEvidence,
+  exchangeRateUnavailable,
   invoiceCurrencySchema,
+  notFound,
   ok,
   orderLineVatTreatment,
+  orderThresholdBaseCents,
+  ossThresholdExceeded,
   supplyKindOf,
-  toPlnCents,
   validation,
   warsawCalendarDate,
   type AppError,
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
   type InvoiceVatTreatment,
+  type ManualHandlingReason,
   type OrderDecisionLineInput,
   type OrderListItem,
   type OrderVatDecision,
@@ -32,7 +37,9 @@ import {
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
+  DecisionLockedOrder,
   InvoiceExchangeRatePort,
+  OssThresholdTotals,
   OrderVatDecisionRepository,
   PaymentCountryReader,
   ViesPort,
@@ -41,7 +48,7 @@ import type { Clock, TenantRepository } from '../ports.js';
 
 export type CrossBorderOrder = Pick<
   OrderListItem,
-  'id' | 'currency' | 'amountCents' | 'paidAt' | 'createdAt' | 'mode' | 'lines' | 'billing' | 'billingCorrection' | 'providerObjectIds'
+  'id' | 'status' | 'currency' | 'amountCents' | 'paidAt' | 'createdAt' | 'mode' | 'lines' | 'billing' | 'billingCorrection' | 'shipping' | 'shipment' | 'providerObjectIds'
 >;
 
 export interface CrossBorderVatDeps {
@@ -52,19 +59,35 @@ export interface CrossBorderVatDeps {
   clock: Clock;
 }
 
+const DECIDABLE_ORDER_STATUSES: ReadonlySet<string> = new Set(['paid', 'partially_refunded', 'refunded']);
+
 export const crossBorderSettingsOf = (settings: Pick<TenantSettings, 'crossBorderVat'> | null): CrossBorderVatSettings =>
   settings?.crossBorderVat ?? CROSS_BORDER_VAT_DISABLED;
 
-const orderBuyerCountry = (order: Pick<CrossBorderOrder, 'billing' | 'billingCorrection'>): string =>
-  effectiveInvoiceBilling(order)?.country.toUpperCase() ?? 'PL';
+const orderBuyerCountry = (order: Pick<CrossBorderOrder, 'billing' | 'billingCorrection'>): string | null => {
+  const country = effectiveInvoiceBilling(order)?.country.trim().toUpperCase() ?? '';
+  return /^[A-Z]{2}$/u.test(country) ? country : null;
+};
 
-export const isCrossBorderOrder = (order: Pick<CrossBorderOrder, 'currency' | 'billing' | 'billingCorrection'>): boolean =>
-  order.currency !== 'PLN' || orderBuyerCountry(order) !== 'PL';
+const orderDeliveryCountry = (order: Pick<CrossBorderOrder, 'shipping'>): string | null =>
+  order.shipping?.address.country.toUpperCase() ?? null;
 
-export const orderTaxPointDate = (order: Pick<CrossBorderOrder, 'paidAt' | 'createdAt'>): string =>
+export const isCrossBorderOrder = (order: Pick<CrossBorderOrder, 'currency' | 'billing' | 'billingCorrection' | 'shipping'>): boolean => {
+  const buyer = orderBuyerCountry(order);
+  const delivery = orderDeliveryCountry(order);
+  return order.currency !== 'PLN' || (buyer !== null && buyer !== 'PL') || (delivery !== null && delivery !== 'PL');
+};
+
+const orderTaxPointDate = (order: Pick<CrossBorderOrder, 'paidAt' | 'createdAt'>): string =>
   warsawCalendarDate(order.paidAt ?? order.createdAt);
 
-export const invoiceRateAt = async (
+const taxPointClear = (order: Pick<CrossBorderOrder, 'paidAt' | 'shipment'>): boolean => {
+  if (order.paidAt == null) return false;
+  const shippedAt = order.shipment?.shippedAt;
+  return shippedAt === undefined || Date.parse(shippedAt) >= Date.parse(order.paidAt);
+};
+
+const invoiceRateAt = async (
   currency: string,
   taxPointDate: string,
   rates: InvoiceExchangeRatePort,
@@ -75,20 +98,20 @@ export const invoiceRateAt = async (
   return rates.midRateBefore(parsed.data, taxPointDate);
 };
 
-const NOT_GIVEN: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, requestIdentifier: null, checkedAt: null };
+const NOT_GIVEN: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null };
 
 const consultVies = async (
   order: CrossBorderOrder,
-  buyerCountry: string,
+  buyerCountry: string | null,
   requesterNip: string | null,
   deps: Pick<CrossBorderVatDeps, 'vies' | 'clock'>,
 ): Promise<ViesConsultation> => {
   const euVatId = order.billingCorrection == null ? order.billing?.euVatId : undefined;
-  if (euVatId === undefined || buyerRegion(buyerCountry) !== 'EU') return NOT_GIVEN;
+  if (euVatId === undefined || buyerCountry === null || buyerRegion(buyerCountry) !== 'EU') return NOT_GIVEN;
   const prefix = euVatId.slice(0, 2);
   const number = euVatId.slice(2);
   if (countryForVatPrefix(prefix) !== buyerCountry) {
-    return { status: 'invalid', countryCode: prefix, vatNumber: number, requestIdentifier: null, checkedAt: deps.clock.nowIso() };
+    return { status: 'country_mismatch', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, checkedAt: deps.clock.nowIso() };
   }
   return deps.vies.checkVatNumber({ prefix, number, requesterNip });
 };
@@ -111,87 +134,231 @@ const decisionLines = (
 const cardCountry = async (order: CrossBorderOrder, tenantId: string, reader: PaymentCountryReader | undefined): Promise<string | null> => {
   const paymentIntentId = order.providerObjectIds['paymentIntent'];
   if (reader === undefined || paymentIntentId === undefined) return null;
-  const country = await reader.cardCountry(tenantId, order.mode, paymentIntentId);
+  const country = await reader.cardCountry(tenantId, order.mode ?? 'live', paymentIntentId);
   return country === null ? null : country.toUpperCase();
 };
+
+const sameBilling = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+const orderUnchanged = (locked: DecisionLockedOrder, order: CrossBorderOrder): boolean =>
+  locked.mode === (order.mode ?? 'live')
+  && (locked.paidAt === null ? order.paidAt == null : order.paidAt != null && Date.parse(locked.paidAt) === Date.parse(order.paidAt))
+  && sameBilling(effectiveInvoiceBilling(locked), effectiveInvoiceBilling(order))
+  && locked.shippingCountry === orderDeliveryCountry(order);
 
 export interface DecideOrderVatInput {
   tenantId: string;
   order: CrossBorderOrder;
   settings: CrossBorderVatSettings;
   fallbackVat: InvoiceVatTreatment;
+  sellerVatExempt: boolean;
   requesterNip: string | null;
 }
+
+const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string>> = {
+  order_lines_missing: 'the order has no lines',
+  billing_country_missing: 'the billing address has no country',
+  delivery_country_missing: 'the goods have no delivery country',
+  delivery_country_mismatch: 'the goods for a VAT-registered business are delivered to another country',
+  destination_rate_missing: 'no destination VAT rate is maintained for this product',
+  oss_registration_missing: 'destination taxation applies but the workspace is not registered for OSS',
+  seller_vat_exempt: 'the seller is VAT-exempt',
+  location_evidence_incomplete: 'the buyer location is not confirmed by the payment card',
+  location_evidence_conflict: 'the payment card country contradicts the billing country',
+  vies_unavailable: 'the EU VAT number could not be checked',
+  vies_requester_error: 'the EU VAT number check rejected the seller details',
+  vat_number_country_mismatch: 'the EU VAT number belongs to another country than the billing address',
+  vat_number_not_tied_to_buyer: 'the EU VAT number is not registered to the buyer name',
+  tax_point_unclear: 'the tax point cannot be established from the order',
+  intra_community_supply: 'an intra-Community supply of goods needs its own tax point and transport evidence',
+};
+
+export const manualHandlingMessage = (decision: Pick<OrderVatDecision, 'manualReasons'>, order: Pick<CrossBorderOrder, 'lines'>): string => {
+  const reasons = decision.manualReasons.map((item) => {
+    const product = item.lineIndex === null ? undefined : order.lines?.[item.lineIndex]?.name;
+    const subject = [product === undefined ? null : `"${product}"`, item.country].filter((part) => part !== null).join(', ');
+    return subject === '' ? MANUAL_REASON_TEXT[item.reason] : `${MANUAL_REASON_TEXT[item.reason]} (${subject})`;
+  });
+  return `This order needs manual VAT handling: ${reasons.join('; ')}.`;
+};
+
+export const storedDecisionGate = (
+  decision: OrderVatDecision,
+  order: Pick<CrossBorderOrder, 'lines'>,
+): Result<OrderVatDecision, AppError> => {
+  if (decision.status === 'manual') return err(crossBorderManualHandling(manualHandlingMessage(decision, order)));
+  if (decision.status === 'pending') return err(exchangeRateUnavailable('The exchange rate for this sale is not available yet; retry later.'));
+  return ok(decision);
+};
+
+interface DecisionFacts {
+  buyerCountry: string | null;
+  deliveryCountry: string | null;
+  taxPointDate: string;
+  taxYear: number;
+  mode: 'live' | 'test';
+  lines: OrderDecisionLineInput[];
+  rate: Result<ExchangeRateSnapshot | null, AppError>;
+  vies: ViesConsultation;
+  card: string | null;
+}
+
+const gatherDecisionFacts = async (
+  input: DecideOrderVatInput,
+  deps: CrossBorderVatDeps,
+): Promise<Result<DecisionFacts, AppError>> => {
+  const { tenantId, order, settings } = input;
+  const buyerCountry = orderBuyerCountry(order);
+  const taxPointDate = orderTaxPointDate(order);
+  const rate = await invoiceRateAt(order.currency, taxPointDate, deps.exchangeRates);
+  if (!rate.ok && rate.error.code !== 'exchange_rate_unavailable') return rate;
+  return ok({
+    buyerCountry,
+    deliveryCountry: orderDeliveryCountry(order),
+    taxPointDate,
+    taxYear: Number(taxPointDate.slice(0, 4)),
+    mode: order.mode ?? 'live',
+    lines: decisionLines(order, settings, input.fallbackVat),
+    rate,
+    vies: rate.ok ? await consultVies(order, buyerCountry, input.requesterNip, deps) : NOT_GIVEN,
+    card: rate.ok ? await cardCountry(order, tenantId, deps.paymentCountry) : null,
+  });
+};
+
+const baseDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string) => ({
+  orderId: input.order.id,
+  mode: facts.mode,
+  decidedAt: now,
+  taxYear: facts.taxYear,
+  taxPointDate: facts.taxPointDate,
+  buyerCountry: facts.buyerCountry,
+  deliveryCountry: facts.deliveryCountry,
+  currency: input.order.currency,
+  destinationTaxationChosen: input.settings.destinationTaxationChosen,
+});
+
+const computeDecision = (
+  input: DecideOrderVatInput,
+  facts: DecisionFacts,
+  totals: OssThresholdTotals,
+  now: string,
+): Result<OrderVatDecision, AppError> => {
+  const { order, settings } = input;
+  if (!facts.rate.ok) {
+    const base = orderThresholdBaseCents({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, lines: facts.lines, business: false });
+    if (base <= 0) return facts.rate;
+    return ok({
+      ...baseDecision(input, facts, now),
+      status: 'pending',
+      exchangeRate: null,
+      lines: [],
+      thresholdNetPlnCents: null,
+      thresholdExceeded: false,
+      destinationTaxation: false,
+      vies: NOT_GIVEN,
+      evidence: [],
+      flags: [],
+      manualReasons: [],
+      legalBasis: [],
+    });
+  }
+  const result = decideOrderVat({
+    buyerCountry: facts.buyerCountry,
+    deliveryCountry: facts.deliveryCountry,
+    buyerName: effectiveInvoiceBilling(order)?.companyName.trim() || null,
+    vies: facts.vies,
+    cardCountry: facts.card,
+    linesKnown: (order.lines ?? []).length > 0,
+    taxPointClear: taxPointClear(order),
+    sellerVatExempt: input.sellerVatExempt,
+    settings,
+    lines: facts.lines,
+    threshold: totals,
+    plnRateScaled: facts.rate.value?.rateScaled ?? null,
+  });
+  if (result.status === 'blocked') {
+    return err(exchangeRateUnavailable('An earlier sale in this tax year is waiting for its exchange rate; retry later.'));
+  }
+  return ok({
+    ...baseDecision(input, facts, now),
+    status: result.status,
+    exchangeRate: facts.rate.value,
+    lines: (result.lines ?? []).map((line, index) => ({ index, ...line })),
+    thresholdNetPlnCents: result.thresholdNetPlnCents,
+    thresholdExceeded: result.thresholdExceeded,
+    destinationTaxation: result.destinationTaxation,
+    vies: facts.vies,
+    evidence: result.evidence,
+    flags: result.flags,
+    manualReasons: result.manualReasons,
+    legalBasis: result.legalBasis,
+  });
+};
+
+const notPaid = () => appError('conflict', 'A VAT decision is taken only for a paid order');
 
 export const decideStoredOrderVat = async (
   input: DecideOrderVatInput,
   deps: CrossBorderVatDeps,
 ): Promise<Result<OrderVatDecision, AppError>> => {
-  const { tenantId, order, settings } = input;
+  const { tenantId, order } = input;
   const stored = await deps.decisions.findByOrder(tenantId, order.id);
-  if (stored !== null) return ok(stored);
-  const buyerCountry = orderBuyerCountry(order);
-  const taxPointDate = orderTaxPointDate(order);
-  const rate = await invoiceRateAt(order.currency, taxPointDate, deps.exchangeRates);
-  if (!rate.ok) return rate;
-  const taxYear = Number(taxPointDate.slice(0, 4));
-  const totals = await deps.decisions.thresholdTotals(tenantId, taxYear);
-  const vies = await consultVies(order, buyerCountry, input.requesterNip, deps);
-  const rateScaled = rate.value?.rateScaled;
-  const decided = decideOrderVat({
-    buyerCountry,
-    viesStatus: vies.status,
-    settings,
-    lines: decisionLines(order, settings, input.fallbackVat),
-    previousYearNetPlnCents: totals.previousYearNetPlnCents,
-    currentYearNetPlnCents: totals.currentYearNetPlnCents,
-    toPlnCents: rateScaled === undefined ? (cents) => cents : (cents) => toPlnCents(cents, rateScaled),
+  if (stored !== null && stored.status !== 'pending') return ok(stored);
+  if (!DECIDABLE_ORDER_STATUSES.has(order.status)) return err(notPaid());
+  const facts = await gatherDecisionFacts(input, deps);
+  if (!facts.ok) return facts;
+  const decided = await deps.decisions.decide(tenantId, { orderId: order.id, mode: facts.value.mode, taxYear: facts.value.taxYear }, (locked) => {
+    if (locked.order === null) return err(notFound('Order not found'));
+    if (locked.stored !== null && locked.stored.status !== 'pending') return ok(locked.stored);
+    if (!DECIDABLE_ORDER_STATUSES.has(locked.order.status)) return err(notPaid());
+    if (!orderUnchanged(locked.order, order)) return err(appError('conflict', 'The order changed while its VAT decision was taken; retry.', { reason: 'order_changed' }));
+    return computeDecision(input, facts.value, locked.totals, deps.clock.nowIso());
   });
-  if (!decided.ok) {
-    return err(crossBorderRateMissing(
-      `No destination VAT rate is maintained for ${decided.country} and this product's VAT rate. Invoice this order manually and ask for the rate table to be extended.`,
-    ));
-  }
-  const digitalConsumerSale = decided.lines.some((line) => line.countsTowardThreshold || line.supplyKind === 'virtual_education')
-    && buyerRegion(buyerCountry) === 'EU' && vies.status !== 'valid';
-  const location = digitalConsumerSale
-    ? evaluateLocationEvidence({ billingCountry: buyerCountry, ipCountry: null, paymentCountry: await cardCountry(order, tenantId, deps.paymentCountry) })
-    : { evidence: [], flags: [] };
-  const decision: OrderVatDecision = {
-    orderId: order.id,
-    decidedAt: deps.clock.nowIso(),
-    taxYear,
-    buyerCountry,
-    currency: order.currency,
-    lines: decided.lines.map((line, index) => ({ index, ...line })),
-    thresholdNetPlnCents: decided.thresholdNetPlnCents,
-    destinationTaxation: decided.destinationTaxation,
-    vies,
-    evidence: location.evidence,
-    flags: [...decided.flags, ...location.flags],
-    legalBasis: decided.legalBasis,
-  };
-  return ok(await deps.decisions.record(tenantId, decision));
+  if (decided.ok && decided.value.status === 'pending' && !facts.value.rate.ok) return facts.value.rate;
+  return decided;
+};
+
+export const previewOrderVat = async (
+  input: DecideOrderVatInput,
+  deps: CrossBorderVatDeps,
+): Promise<Result<OrderVatDecision, AppError>> => {
+  const { tenantId, order } = input;
+  const stored = await deps.decisions.findByOrder(tenantId, order.id);
+  if (stored !== null && stored.status !== 'pending') return ok(stored);
+  if (!DECIDABLE_ORDER_STATUSES.has(order.status)) return err(notPaid());
+  const facts = await gatherDecisionFacts(input, deps);
+  if (!facts.ok) return facts;
+  if (!facts.value.rate.ok) return facts.value.rate;
+  const totals = await deps.decisions.thresholdTotals(tenantId, facts.value.mode, facts.value.taxYear, order.id);
+  return computeDecision(input, facts.value, totals, deps.clock.nowIso());
 };
 
 export const getOssThresholdCounter = async (
   ctx: Ctx,
-  deps: { decisions: Pick<OrderVatDecisionRepository, 'thresholdTotals'>; tenants: Pick<TenantRepository, 'findSettings'>; clock: Clock },
+  deps: {
+    decisions: Pick<OrderVatDecisionRepository, 'thresholdTotals' | 'firstDestinationChoiceSaleDate'>;
+    tenants: Pick<TenantRepository, 'findSettings'>;
+    clock: Clock;
+  },
 ): Promise<Result<OssThresholdCounter, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:settings:read');
   if (!tenant.ok) return tenant;
   const settings = crossBorderSettingsOf(await deps.tenants.findSettings(tenant.value));
   const taxYear = Number(warsawCalendarDate(deps.clock.nowIso()).slice(0, 4));
-  const totals = await deps.decisions.thresholdTotals(tenant.value, taxYear);
+  const totals = await deps.decisions.thresholdTotals(tenant.value, 'live', taxYear, null);
+  const firstSale = await deps.decisions.firstDestinationChoiceSaleDate(tenant.value);
   return ok({
     enabled: settings.enabled,
-    ossOptIn: settings.ossOptIn,
+    destinationTaxationChosen: settings.destinationTaxationChosen,
+    ossRegistered: settings.ossRegistered,
     taxYear,
     currentYearNetPlnCents: totals.currentYearNetPlnCents,
     previousYearNetPlnCents: totals.previousYearNetPlnCents,
     thresholdPlnCents: OSS_THRESHOLD_PLN_CENTS,
-    exceeded: totals.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS || totals.currentYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS,
-    unconvertedOrders: totals.unconvertedOrders,
+    exceeded: ossThresholdExceeded(totals),
+    pendingOrders: totals.pendingOrders,
+    manualOrders: totals.manualOrders,
+    destinationChoiceBindingEnds: firstSale === null ? null : destinationChoiceBindingEnds(firstSale),
   });
 };
 

@@ -763,19 +763,31 @@ export const ksefInvoiceSeries = pgTable(
 export const orderVatDecisions = pgTable(
   'order_vat_decisions',
   {
-    orderId: text('order_id').primaryKey().references(() => orders.id),
+    orderId: text('order_id').primaryKey(),
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
+    mode: text('mode', { enum: ['live', 'test'] }).notNull(),
+    status: text('status', { enum: ['decided', 'manual', 'pending'] }).notNull(),
     taxYear: integer('tax_year').notNull(),
     decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }).notNull(),
     thresholdNetPlnCents: bigint('threshold_net_pln_cents', { mode: 'number' }),
+    thresholdExceeded: boolean('threshold_exceeded').notNull().default(false),
+    domestic: boolean('domestic').notNull(),
     decision: jsonb('decision').notNull(),
   },
   (table) => [
-    index('order_vat_decisions_tenant_year_idx').on(table.tenantId, table.taxYear),
+    foreignKey({
+      name: 'order_vat_decisions_tenant_order_fk',
+      columns: [table.tenantId, table.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+    }),
+    index('order_vat_decisions_tenant_mode_year_idx').on(table.tenantId, table.mode, table.taxYear),
+    check('order_vat_decisions_mode_check', sql`${table.mode} IN ('live', 'test')`),
+    check('order_vat_decisions_status_check', sql`${table.status} IN ('decided', 'manual', 'pending')`),
     check('order_vat_decisions_decision_object_check', sql`jsonb_typeof(${table.decision}) = 'object'`),
     check('order_vat_decisions_threshold_check', sql`${table.thresholdNetPlnCents} IS NULL OR ${table.thresholdNetPlnCents} >= 0`),
+    check('order_vat_decisions_pending_check', sql`(${table.status} = 'pending') = (${table.thresholdNetPlnCents} IS NULL)`),
   ],
 );
 

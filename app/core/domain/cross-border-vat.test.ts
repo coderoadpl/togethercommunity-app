@@ -3,56 +3,61 @@ import { describe, expect, it } from 'vitest';
 import {
   decideLineVat,
   decideOrderVat,
+  EU_MEMBER_STATES,
   evaluateLocationEvidence,
+  LEGAL_BASIS_BY_ROW,
   OSS_THRESHOLD_PLN_CENTS,
   ossThresholdExceeded,
+  orderVatDecisionIsDomestic,
   splitGrossByTreatment,
   supplyKindOf,
   vatPrefixForCountry,
+  viesNameMatchesBuyer,
   type LineDecisionInput,
+  type OrderDecisionInput,
+  type ViesConsultation,
 } from './cross-border-vat.js';
+import { destinationChoiceBindingEnds } from './cross-border-settings.js';
 import { basisPointsPercent, destinationStandardRate, DESTINATION_STANDARD_RATES } from './destination-vat-rates.js';
 
 const standard = { kind: 'rate', percent: 23 } as const;
 const reduced = { kind: 'rate', percent: 8 } as const;
 
 const base: LineDecisionInput = {
-  buyerCountry: 'DE',
-  viesStatus: 'not_given',
+  placeCountry: 'DE',
+  business: false,
+  invalidVatNumber: false,
   supplyKind: 'electronic_service',
   productVat: standard,
   destinationTaxation: false,
   vatUeRegistered: true,
+  ossRegistered: true,
 };
 
 describe('cross-border VAT decision table', () => {
   it.each([
-    ['D1', { buyerCountry: 'PL', viesStatus: 'valid', supplyKind: 'goods' }, { kind: 'domestic', vat: standard, procedure: null }, []],
+    ['D1', { placeCountry: 'PL', business: true, supplyKind: 'goods' }, { kind: 'domestic', vat: standard, procedure: null }, []],
     ['E1', {}, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, []],
     ['E2', { destinationTaxation: true }, { kind: 'oss', country: 'DE', basisPoints: 1900 }, []],
-    ['E3', { supplyKind: 'goods', buyerCountry: 'FR' }, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, []],
-    ['E4', { supplyKind: 'goods', buyerCountry: 'FR', destinationTaxation: true }, { kind: 'oss', country: 'FR', basisPoints: 2000 }, []],
-    ['E5', { supplyKind: 'virtual_education', buyerCountry: 'FI' }, { kind: 'oss', country: 'FI', basisPoints: 2550 }, []],
-    ['B1', { viesStatus: 'valid' }, { kind: 'reverse_charge' }, []],
-    ['B2', { viesStatus: 'valid', supplyKind: 'goods' }, { kind: 'wdt' }, ['wdt_transport_evidence_required']],
-    ['B3', { viesStatus: 'valid', supplyKind: 'goods', vatUeRegistered: false }, { kind: 'domestic', vat: standard, procedure: null }, []],
-    ['B4', { viesStatus: 'invalid' }, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, []],
-    ['B5', { viesStatus: 'unavailable', supplyKind: 'goods' }, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, ['vies_unavailable']],
-    ['N1', { buyerCountry: 'US', viesStatus: 'valid' }, { kind: 'outside_scope' }, []],
-    ['N2', { buyerCountry: 'GB', supplyKind: 'goods' }, { kind: 'export' }, ['export_evidence_required']],
+    ['E3', { supplyKind: 'goods', placeCountry: 'FR' }, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, []],
+    ['E4', { supplyKind: 'goods', placeCountry: 'FR', destinationTaxation: true }, { kind: 'oss', country: 'FR', basisPoints: 2000 }, []],
+    ['E5', { supplyKind: 'virtual_education', placeCountry: 'FI' }, { kind: 'oss', country: 'FI', basisPoints: 2550 }, []],
+    ['B1', { business: true }, { kind: 'reverse_charge' }, []],
+    ['B3', { business: true, supplyKind: 'goods', vatUeRegistered: false }, { kind: 'domestic', vat: standard, procedure: null }, []],
+    ['B4', { invalidVatNumber: true }, { kind: 'domestic', vat: standard, procedure: 'WSTO_EE' }, []],
+    ['N1', { placeCountry: 'US', business: true }, { kind: 'outside_scope' }, []],
+    ['N2', { placeCountry: 'GB', supplyKind: 'goods' }, { kind: 'export' }, ['export_evidence_required']],
   ] as const)('row %s', (row, overrides, treatment, flags) => {
-    const decision = decideLineVat({ ...base, ...overrides });
-    expect(decision).toEqual({
-      ok: true,
-      row,
-      treatment,
-      flags,
-      countsTowardThreshold: row === 'E1' || row === 'E2' || row === 'E3' || row === 'E4' || row === 'B4' || row === 'B5',
-    });
+    expect(decideLineVat({ ...base, ...overrides })).toEqual({ ok: true, row, treatment, flags });
+  });
+
+  it('sends an intra-Community supply of goods to manual handling', () => {
+    expect(decideLineVat({ ...base, business: true, supplyKind: 'goods' }))
+      .toEqual({ ok: false, reason: 'intra_community_supply', country: 'DE' });
   });
 
   it('treats a business with an invalid VAT id above the threshold as a destination-taxed consumer', () => {
-    expect(decideLineVat({ ...base, viesStatus: 'invalid', destinationTaxation: true })).toMatchObject({
+    expect(decideLineVat({ ...base, invalidVatNumber: true, destinationTaxation: true })).toMatchObject({
       ok: true, row: 'B4', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 },
     });
   });
@@ -70,6 +75,11 @@ describe('cross-border VAT decision table', () => {
     })).toEqual({ ok: false, reason: 'destination_rate_missing', country: 'DE' });
   });
 
+  it('blocks destination taxation without an OSS registration', () => {
+    expect(decideLineVat({ ...base, destinationTaxation: true, ossRegistered: false }))
+      .toEqual({ ok: false, reason: 'oss_registration_missing', country: 'DE' });
+  });
+
   it('maps product types to supply kinds', () => {
     expect(supplyKindOf('course', 'electronic_service')).toBe('electronic_service');
     expect(supplyKindOf('course', 'virtual_education')).toBe('virtual_education');
@@ -83,11 +93,16 @@ describe('cross-border VAT decision table', () => {
     expect(vatPrefixForCountry('GR')).toBe('EL');
     expect(vatPrefixForCountry('DE')).toBe('DE');
   });
+
+  it('cites point 3 of art. 42 ust. 1 for a domestic supply to a business', () => {
+    expect(LEGAL_BASIS_BY_ROW.B3).toContain('art. 42 ust. 1 pkt 3');
+  });
 });
 
 describe('destination rates', () => {
-  it('covers every member state except Poland', () => {
-    expect(DESTINATION_STANDARD_RATES).toHaveLength(26);
+  it('covers exactly the member states other than Poland', () => {
+    expect(DESTINATION_STANDARD_RATES.map((rate) => rate.country).toSorted())
+      .toEqual(EU_MEMBER_STATES.filter((country) => country !== 'PL').toSorted());
     expect(destinationStandardRate('PL')).toBeNull();
     expect(destinationStandardRate('XX')).toBeNull();
   });
@@ -99,99 +114,200 @@ describe('destination rates', () => {
   });
 });
 
+const noVies: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null };
+const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
+  ...noVies, countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAA', checkedAt: '2026-03-01T10:00:00.000Z', ...over,
+});
+
+const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
+  buyerCountry: 'DE',
+  deliveryCountry: null,
+  buyerName: 'Example GmbH',
+  vies: noVies,
+  cardCountry: 'DE',
+  linesKnown: true,
+  taxPointClear: true,
+  sellerVatExempt: false,
+  settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
+  lines: [{ supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 }],
+  threshold: { currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0 },
+  plnRateScaled: null,
+  ...over,
+});
+
+const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, ...over,
+});
+
 describe('OSS threshold', () => {
   it('is exceeded only above 42 000 PLN', () => {
     expect(OSS_THRESHOLD_PLN_CENTS).toBe(4_200_000);
-    expect(ossThresholdExceeded({ previousYearNetPlnCents: 0, currentYearNetPlnCents: 4_100_000, saleNetPlnCents: 100_000 })).toBe(false);
-    expect(ossThresholdExceeded({ previousYearNetPlnCents: 0, currentYearNetPlnCents: 4_100_000, saleNetPlnCents: 100_001 })).toBe(true);
-    expect(ossThresholdExceeded({ previousYearNetPlnCents: 4_200_001, currentYearNetPlnCents: 0, saleNetPlnCents: 1 })).toBe(true);
-    expect(ossThresholdExceeded({ previousYearNetPlnCents: 4_200_000, currentYearNetPlnCents: 0, saleNetPlnCents: 1 })).toBe(false);
-  });
-
-  const order = (over: Partial<Parameters<typeof decideOrderVat>[0]> = {}) => decideOrderVat({
-    buyerCountry: 'DE',
-    viesStatus: 'not_given',
-    settings: { enabled: true, ossOptIn: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
-    lines: [{ supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 }],
-    previousYearNetPlnCents: 0,
-    currentYearNetPlnCents: 0,
-    toPlnCents: (cents) => cents,
-    ...over,
+    const state = { previousYearExceeded: false, currentYearExceeded: false, previousYearNetPlnCents: 0 };
+    expect(ossThresholdExceeded({ ...state, currentYearNetPlnCents: 4_200_000 })).toBe(false);
+    expect(ossThresholdExceeded({ ...state, currentYearNetPlnCents: 4_200_001 })).toBe(true);
+    expect(ossThresholdExceeded({ ...state, currentYearNetPlnCents: 0, previousYearExceeded: true })).toBe(true);
   });
 
   it('keeps Polish VAT for the sale that reaches the threshold exactly', () => {
-    expect(order({ currentYearNetPlnCents: 4_190_000 })).toMatchObject({
-      ok: true,
+    expect(order({ threshold: threshold({ currentYearNetPlnCents: 4_190_000 }) })).toMatchObject({
+      status: 'decided',
       destinationTaxation: false,
+      thresholdExceeded: false,
       thresholdNetPlnCents: 10_000,
       lines: [{ row: 'E1', netCents: 10_000, vatCents: 2_300 }],
     });
   });
 
-  it('taxes the crossing sale itself at destination', () => {
-    expect(order({ currentYearNetPlnCents: 4_190_001 })).toMatchObject({
-      ok: true,
+  it('taxes the crossing sale itself at destination and counts it at the Polish rate', () => {
+    expect(order({ threshold: threshold({ currentYearNetPlnCents: 4_190_001 }) })).toMatchObject({
+      status: 'decided',
       destinationTaxation: true,
-      thresholdNetPlnCents: 10_336,
+      thresholdExceeded: true,
+      thresholdNetPlnCents: 10_000,
       lines: [{ row: 'E2', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 }, netCents: 10_336, vatCents: 1_964 }],
     });
   });
 
+  it('keeps destination taxation for the rest of the year after the crossing', () => {
+    expect(order({ threshold: threshold({ currentYearExceeded: true }) })).toMatchObject({ destinationTaxation: true, thresholdExceeded: true });
+  });
+
   it('keeps destination taxation through the whole year after a year above the threshold', () => {
-    expect(order({ previousYearNetPlnCents: 4_200_001, currentYearNetPlnCents: 0 })).toMatchObject({ ok: true, destinationTaxation: true });
+    expect(order({ threshold: threshold({ previousYearExceeded: true }) })).toMatchObject({ destinationTaxation: true, thresholdExceeded: false });
+    expect(order({ threshold: threshold({ previousYearNetPlnCents: 4_200_001 }) })).toMatchObject({ destinationTaxation: true });
   });
 
   it('returns to Polish VAT after two years at or below the threshold', () => {
-    expect(order({ previousYearNetPlnCents: 4_200_000, currentYearNetPlnCents: 0 })).toMatchObject({ ok: true, destinationTaxation: false });
+    expect(order({ threshold: threshold({ previousYearNetPlnCents: 4_200_000 }) })).toMatchObject({ destinationTaxation: false });
   });
 
-  it('applies destination taxation from the first sale after opting in', () => {
+  it('applies destination taxation from the first sale after choosing it', () => {
     expect(order({
-      settings: { enabled: true, ossOptIn: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
-    })).toMatchObject({ ok: true, destinationTaxation: true, lines: [{ row: 'E2' }] });
+      settings: { enabled: true, destinationTaxationChosen: true, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
+    })).toMatchObject({ status: 'decided', destinationTaxation: true, lines: [{ row: 'E2' }] });
   });
 
   it('converts the counted net value to PLN', () => {
-    expect(order({ toPlnCents: (cents) => Math.round(cents * 42_512 / 10_000) })).toMatchObject({
-      ok: true, thresholdNetPlnCents: 42_512,
-    });
+    expect(order({ plnRateScaled: 42_512 })).toMatchObject({ thresholdNetPlnCents: 42_512 });
   });
 
-  it('flags a foreign-currency sale whose PLN value could not be computed', () => {
-    expect(order({ toPlnCents: null })).toMatchObject({ ok: true, thresholdNetPlnCents: null, flags: ['threshold_value_unconverted'] });
+  it('waits for pending sales before deciding a sale that counts toward an open threshold', () => {
+    expect(order({ threshold: threshold({ pendingOrders: 1 }) })).toEqual({ status: 'blocked' });
+    expect(order({ threshold: threshold({ pendingOrders: 1, previousYearExceeded: true }) })).toMatchObject({ status: 'decided' });
+    expect(order({ buyerCountry: 'US', cardCountry: 'US', threshold: threshold({ pendingOrders: 1 }) })).toMatchObject({ status: 'decided' });
   });
 
   it('does not count business, domestic, non-EU or virtual-education sales', () => {
-    expect(order({ viesStatus: 'valid' })).toMatchObject({ ok: true, thresholdNetPlnCents: 0 });
-    expect(order({ buyerCountry: 'PL' })).toMatchObject({ ok: true, thresholdNetPlnCents: 0 });
-    expect(order({ buyerCountry: 'US' })).toMatchObject({ ok: true, thresholdNetPlnCents: 0 });
+    expect(order({ vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) })).toMatchObject({ status: 'decided', thresholdNetPlnCents: 0 });
+    expect(order({ buyerCountry: 'PL', cardCountry: 'PL' })).toMatchObject({ status: 'decided', thresholdNetPlnCents: 0 });
+    expect(order({ buyerCountry: 'US', cardCountry: 'US' })).toMatchObject({ status: 'decided', thresholdNetPlnCents: 0 });
     expect(order({ lines: [{ supplyKind: 'virtual_education', productVat: standard, grossCents: 12_300 }] }))
-      .toMatchObject({ ok: true, thresholdNetPlnCents: 0, lines: [{ row: 'E5' }] });
+      .toMatchObject({ status: 'decided', thresholdNetPlnCents: 0, lines: [{ row: 'E5' }] });
   });
 
-  it('splits a mixed order to an EU business per line', () => {
-    const result = order({
-      viesStatus: 'valid',
-      lines: [
-        { supplyKind: 'electronic_service', productVat: standard, grossCents: 10_000 },
-        { supplyKind: 'goods', productVat: standard, grossCents: 5_000 },
-      ],
-    });
-    expect(result).toMatchObject({
-      ok: true,
-      flags: ['wdt_transport_evidence_required'],
-      lines: [
-        { row: 'B1', netCents: 10_000, vatCents: 0 },
-        { row: 'B2', netCents: 5_000, vatCents: 0 },
-      ],
-    });
-  });
-
-  it('rejects an order with a line that has no destination rate', () => {
+  it('keeps a manual sale in the threshold base', () => {
     expect(order({
-      currentYearNetPlnCents: 4_200_000,
+      threshold: threshold({ currentYearNetPlnCents: 4_200_000 }),
       lines: [{ supplyKind: 'electronic_service', productVat: reduced, grossCents: 10_800 }],
-    })).toEqual({ ok: false, reason: 'destination_rate_missing', country: 'DE' });
+    })).toEqual(expect.objectContaining({
+      status: 'manual',
+      lines: null,
+      thresholdNetPlnCents: 10_000,
+      thresholdExceeded: true,
+      manualReasons: [{ reason: 'destination_rate_missing', lineIndex: 0, country: 'DE' }],
+    }));
+  });
+});
+
+describe('place of supply', () => {
+  const goods = [{ supplyKind: 'goods', productVat: standard, grossCents: 12_300 }] as const;
+
+  it('decides goods by the delivery country, not the billing country', () => {
+    expect(order({ buyerCountry: 'PL', deliveryCountry: 'FR', lines: goods })).toMatchObject({
+      status: 'decided', thresholdNetPlnCents: 10_000, lines: [{ row: 'E3' }],
+    });
+    expect(order({ buyerCountry: 'DE', deliveryCountry: 'PL', lines: goods })).toMatchObject({ status: 'decided', lines: [{ row: 'D1' }] });
+  });
+
+  it('exports goods only to a delivery address outside the EU', () => {
+    expect(order({ buyerCountry: 'US', deliveryCountry: 'DE', lines: goods })).toMatchObject({ lines: [{ row: 'E3' }] });
+    expect(order({ buyerCountry: 'DE', deliveryCountry: 'US', lines: goods })).toMatchObject({
+      lines: [{ row: 'N2' }], flags: ['export_evidence_required'],
+    });
+  });
+
+  it('sends goods without a delivery country to manual handling', () => {
+    expect(order({ lines: goods })).toMatchObject({
+      status: 'manual', manualReasons: [{ reason: 'delivery_country_missing', lineIndex: 0, country: null }],
+    });
+  });
+
+  it('sends goods for a business delivered to another country to manual handling', () => {
+    expect(order({
+      deliveryCountry: 'FR',
+      vies: vies({ status: 'valid', name: 'Example GmbH' }),
+      settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: false },
+      lines: goods,
+    })).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'delivery_country_mismatch', lineIndex: 0, country: 'FR' }] });
+  });
+});
+
+describe('manual handling', () => {
+  it.each([
+    ['order_lines_missing', { linesKnown: false }],
+    ['billing_country_missing', { buyerCountry: null }],
+    ['seller_vat_exempt', { sellerVatExempt: true }],
+    ['tax_point_unclear', { taxPointClear: false }],
+    ['location_evidence_incomplete', { cardCountry: null }],
+    ['location_evidence_conflict', { cardCountry: 'AT' }],
+    ['vies_unavailable', { vies: vies({ status: 'unavailable' }) }],
+    ['vies_requester_error', { vies: vies({ status: 'requester_error' }) }],
+    ['vat_number_country_mismatch', { vies: vies({ status: 'country_mismatch', countryCode: 'FR' }) }],
+    ['vat_number_not_tied_to_buyer', { vies: vies({ status: 'valid', name: 'Other Company GmbH' }) }],
+  ] as const)('%s stops the automatic treatment', (reason, over) => {
+    const result = order(over);
+    expect(result).toMatchObject({ status: 'manual', lines: null, legalBasis: [] });
+    expect(result.status !== 'blocked' && result.manualReasons.map((item) => item.reason)).toContain(reason);
+  });
+
+  it('requires location evidence for a non-EU consumer service', () => {
+    expect(order({ buyerCountry: 'US', cardCountry: null })).toMatchObject({
+      status: 'manual', manualReasons: [{ reason: 'location_evidence_incomplete' }],
+    });
+  });
+
+  it('requires location evidence for a Polish consumer service', () => {
+    expect(order({ buyerCountry: 'PL', cardCountry: 'DE' })).toMatchObject({
+      status: 'manual', manualReasons: [{ reason: 'location_evidence_conflict' }],
+    });
+  });
+
+  it('treats an invalid VAT number as a consumer sale', () => {
+    expect(order({ vies: vies({ status: 'invalid' }) })).toMatchObject({ status: 'decided', lines: [{ row: 'B4' }] });
+  });
+
+  it('gives reverse charge only for a valid VAT number registered to the buyer', () => {
+    expect(order({ vies: vies({ status: 'valid', name: 'EXAMPLE  GMBH' }), cardCountry: null })).toMatchObject({
+      status: 'decided', lines: [{ row: 'B1', treatment: { kind: 'reverse_charge' } }],
+    });
+  });
+
+  it('matches VAT registry names regardless of case, accents and punctuation', () => {
+    expect(viesNameMatchesBuyer('Société Exemple S.A.', 'SOCIETE EXEMPLE SA')).toBe(true);
+    expect(viesNameMatchesBuyer('---', 'Example')).toBe(false);
+    expect(viesNameMatchesBuyer(null, 'Example')).toBe(false);
+  });
+
+  it('separates domestic decisions from cross-border ones', () => {
+    const domestic = order({ buyerCountry: 'PL', cardCountry: 'PL' });
+    const foreign = order();
+    expect(domestic.status !== 'blocked' && orderVatDecisionIsDomestic({ status: domestic.status, lines: (domestic.lines ?? []).map((line, index) => ({ ...line, index })) })).toBe(true);
+    expect(foreign.status !== 'blocked' && orderVatDecisionIsDomestic({ status: 'decided', lines: (foreign.lines ?? []).map((line, index) => ({ ...line, index })) })).toBe(true);
+    expect(orderVatDecisionIsDomestic({ status: 'manual', lines: [] })).toBe(false);
+    expect(orderVatDecisionIsDomestic({
+      status: 'decided',
+      lines: [{ index: 0, row: 'E2', supplyKind: 'electronic_service', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 }, netCents: 1, vatCents: 0, grossCents: 1, countsTowardThreshold: true }],
+    })).toBe(false);
   });
 });
 
@@ -204,19 +320,21 @@ describe('VAT split per treatment', () => {
 });
 
 describe('location evidence', () => {
-  it('accepts two matching items', () => {
-    expect(evaluateLocationEvidence({ billingCountry: 'DE', ipCountry: 'DE', paymentCountry: 'AT' })).toEqual({
-      evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'ip_address', country: 'DE' }],
-      flags: [],
+  it('accepts a billing address and a payment card from the same country', () => {
+    expect(evaluateLocationEvidence({ billingCountry: 'DE', paymentCountry: 'DE' })).toEqual({
+      evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'payment_card', country: 'DE' }],
+      manual: null,
     });
   });
 
-  it('falls back to the payment card country', () => {
-    expect(evaluateLocationEvidence({ billingCountry: 'DE', ipCountry: null, paymentCountry: 'DE' }).flags).toEqual([]);
+  it('rejects conflicting and incomplete evidence', () => {
+    expect(evaluateLocationEvidence({ billingCountry: 'DE', paymentCountry: 'FR' }).manual).toBe('location_evidence_conflict');
+    expect(evaluateLocationEvidence({ billingCountry: 'DE', paymentCountry: null }).manual).toBe('location_evidence_incomplete');
   });
+});
 
-  it('flags conflicting and incomplete evidence', () => {
-    expect(evaluateLocationEvidence({ billingCountry: 'DE', ipCountry: 'FR', paymentCountry: null }).flags).toEqual(['location_evidence_conflict']);
-    expect(evaluateLocationEvidence({ billingCountry: 'DE', ipCountry: null, paymentCountry: null }).flags).toEqual(['location_evidence_incomplete']);
+describe('destination taxation choice', () => {
+  it('binds for two years from the first covered sale', () => {
+    expect(destinationChoiceBindingEnds('2026-03-15')).toBe('2028-03-15');
   });
 });

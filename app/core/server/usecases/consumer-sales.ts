@@ -41,6 +41,7 @@ export const summarizeUninvoicedConsumerSales = async (
   const parsed = consumerSalesQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid consumer sales date range', parsed.error.flatten()));
   const selected = await deps.consumerSales.listUninvoicedConsumers(tenant.value, parsed.data);
+  const crossBorderOrderIds = await deps.consumerSales.listCrossBorderOrderIds(tenant.value, parsed.data);
   const incomplete = selected.filter((order) => !order.lines?.length || order.lines.some((line) => line.vatRate === null));
   if (incomplete.length > 0) return err(validation('Orders have missing stored VAT rates or lines', { orderIds: incomplete.map((order) => order.id) }));
   const unallocatable = selected.filter((order) => order.amountCents > 0 && order.lines?.every((line) => line.grossCents === 0));
@@ -70,7 +71,7 @@ export const summarizeUninvoicedConsumerSales = async (
     vatCents: sum.vatCents + row.vatCents,
     grossCents: sum.grossCents + row.grossCents,
   }), { orderCount: orders.length, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 });
-  return ok({ ...parsed.data, timezone: SALES_LINK_TIME_ZONE, currency, rates, totals, orderIds: orders.map((order) => order.id), orders });
+  return ok({ ...parsed.data, timezone: SALES_LINK_TIME_ZONE, currency, rates, totals, orderIds: orders.map((order) => order.id), crossBorderOrderIds, orders });
 };
 
 export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
@@ -82,5 +83,6 @@ export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
     '',
     row(['order_number', 'date', 'gross_cents', 'currency', 'rate_breakdown']),
     ...summary.orders.map((order) => row([order.id, order.date, order.grossCents, summary.currency, JSON.stringify(order.rates.filter((rate) => rate.lineCount > 0))])),
+    ...(summary.crossBorderOrderIds.length === 0 ? [] : ['', row(['excluded_cross_border_order_number']), ...summary.crossBorderOrderIds.map((id) => row([id]))]),
   ].join('\n');
 };

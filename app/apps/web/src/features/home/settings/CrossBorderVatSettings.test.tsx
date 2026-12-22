@@ -12,14 +12,15 @@ import { CrossBorderVatSettingsSection } from './CrossBorderVatSettings.js';
 
 const copy = en.crossBorder;
 const counter = {
-  enabled: true, ossOptIn: true, taxYear: 2027, currentYearNetPlnCents: 4_200_100, previousYearNetPlnCents: 1_000_000,
-  thresholdPlnCents: 4_200_000, exceeded: true, unconvertedOrders: 2,
+  enabled: true, destinationTaxationChosen: false, ossRegistered: false, taxYear: 2027, currentYearNetPlnCents: 4_200_100,
+  previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true, pendingOrders: 2, manualOrders: 3,
+  destinationChoiceBindingEnds: null,
 };
 
-const recordUpdates = () => {
+const recordUpdates = (overrides: { destinationChoiceBindingEnds?: string } = {}) => {
   const updates = vi.fn();
   server.use(
-    http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: counter })),
+    http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: { ...counter, ...overrides } })),
     http.post('/api/tenant/settings', async ({ request }) => {
       updates(await request.json());
       return HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } });
@@ -32,30 +33,53 @@ describe('cross-border VAT settings', () => {
   it('turns cross-border VAT on without showing the OSS controls while it is off', async () => {
     const updates = recordUpdates();
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={null} />);
-    expect(screen.queryByLabelText(copy.ossOptIn)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(copy.destinationTaxationChosen)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(copy.ossRegistered)).not.toBeInTheDocument();
     expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument();
     await userEvent.click(screen.getByLabelText(copy.enabled));
     await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...CROSS_BORDER_VAT_DISABLED, enabled: true } }));
   });
 
-  it('saves the OSS opt-in and shows the exceeded threshold counter with unconverted orders', async () => {
+  it('saves the destination choice and OSS registration separately and shows pending and manual orders', async () => {
     const updates = recordUpdates();
     const stored = { ...CROSS_BORDER_VAT_DISABLED, enabled: true };
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={stored} />);
     const view = within(await screen.findByTestId('oss-threshold-counter'));
     expect(view.getByText(copy.exceeded)).toBeVisible();
-    expect(view.getByText(copy.unconverted(2))).toBeVisible();
+    expect(view.getByText(copy.pending(2))).toBeVisible();
+    expect(view.getByText(copy.manual(3))).toBeVisible();
     expect(view.getByText(copy.currentYear(2027), { exact: false })).toBeVisible();
     expect(view.getByText(copy.previousYear(2026), { exact: false })).toBeVisible();
-    await userEvent.click(screen.getByLabelText(copy.ossOptIn));
-    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...stored, ossOptIn: true } }));
+    await userEvent.click(screen.getByLabelText(copy.destinationTaxationChosen));
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...stored, destinationTaxationChosen: true } }));
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(updates).toHaveBeenCalledWith({ crossBorderVat: { ...stored, ossRegistered: true } }));
+  });
+
+  it('locks the destination choice while it binds and shows until when', async () => {
+    recordUpdates({ destinationChoiceBindingEnds: '2999-03-02' });
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true }} />);
+    expect(await screen.findByText(copy.destinationChoiceBinding('2999-03-02'))).toBeVisible();
+    expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
+  });
+
+  it('shows a visible error when the settings change is refused', async () => {
+    server.use(
+      http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: counter })),
+      http.post('/api/tenant/settings', () => HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } }, { status: 400 })),
+    );
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={null} />);
+    await userEvent.click(screen.getByLabelText(copy.enabled));
+    expect(await screen.findByText(en.errors.messageValidation)).toBeVisible();
   });
 
   it('keeps every control read-only for staff who cannot edit settings', async () => {
     recordUpdates();
     renderWithProviders(<CrossBorderVatSettingsSection canEdit={false} stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
     expect(screen.getByLabelText(copy.enabled)).toBeDisabled();
-    expect(screen.getByLabelText(copy.ossOptIn)).toBeDisabled();
+    expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeDisabled();
     expect(screen.getByLabelText(copy.vatUeRegistered)).toBeDisabled();
   });
 

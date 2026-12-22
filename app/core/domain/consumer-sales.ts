@@ -36,6 +36,7 @@ export const consumerSalesSummarySchema = z.object({
   rates: z.array(consumerSalesRateSchema),
   totals: consumerSalesAmountsSchema,
   orderIds: z.array(z.string()),
+  crossBorderOrderIds: z.array(z.string()),
   orders: z.array(z.object({
     id: z.string(),
     date: calendarDaySchema,

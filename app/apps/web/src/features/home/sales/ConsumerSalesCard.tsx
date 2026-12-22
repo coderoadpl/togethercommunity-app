@@ -72,6 +72,7 @@ export const ConsumerSalesCard = () => {
           <TableCell>{row.label}</TableCell><TableCell>{row.orderCount}</TableCell><TableCell>{row.lineCount}</TableCell><TableCell>{formatPrice(row.netCents, data.currency, language)}</TableCell><TableCell>{formatPrice(row.vatCents, data.currency, language)}</TableCell><TableCell>{formatPrice(row.grossCents, data.currency, language)}</TableCell>
         </TableRow>)}</TableBody>
       </Table></ResponsiveTable> : null}
+      {range !== null && data !== undefined && data.crossBorderOrderIds.length > 0 ? <Alert severity="warning" data-testid="consumer-sales-cross-border">{t.sales.consumerSalesCrossBorderExcluded({ orderIds: data.crossBorderOrderIds.join(', ') })}</Alert> : null}
       {exportError === null ? null : <Alert severity="error">{exportError}</Alert>}
     </Stack>
   </SectionCard>;

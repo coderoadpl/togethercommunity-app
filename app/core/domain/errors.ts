@@ -43,7 +43,7 @@ export const ERROR_CODES = [
   'organization_managed',
   'erasure_key_mismatch',
   'exchange_rate_unavailable',
-  'cross_border_rate_missing',
+  'cross_border_manual_handling',
   'internal',
 ] as const;
 
@@ -98,7 +98,7 @@ const DESCRIBES_THE_REQUEST: Record<ErrorCode, boolean> = {
   organization_managed: true,
   erasure_key_mismatch: false,
   exchange_rate_unavailable: false,
-  cross_border_rate_missing: true,
+  cross_border_manual_handling: true,
   internal: false,
 };
 
@@ -171,4 +171,4 @@ export const errorChainEntrySchema = z.object({
 
 export const exchangeRateUnavailable = (message: string): AppError => appError('exchange_rate_unavailable', message);
 
-export const crossBorderRateMissing = (message: string): AppError => appError('cross_border_rate_missing', message);
+export const crossBorderManualHandling = (message: string): AppError => appError('cross_border_manual_handling', message);

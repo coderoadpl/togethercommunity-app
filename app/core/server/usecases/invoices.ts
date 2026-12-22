@@ -25,7 +25,6 @@ import {
   validation,
   invoiceCurrencySchema,
   warsawCalendarDate,
-  wdtTaxPointDate,
   type AppError,
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
@@ -48,9 +47,9 @@ import type { Ctx } from '../context.js';
 import {
   crossBorderSettingsOf,
   decideStoredOrderVat,
-  invoiceRateAt,
   isCrossBorderOrder,
-  orderTaxPointDate,
+  previewOrderVat,
+  storedDecisionGate,
   type CrossBorderVatDeps,
 } from './cross-border-vat.js';
 import { authorizeTenant, organizationSuspendedError } from '../authorize.js';
@@ -103,7 +102,7 @@ export interface InvoiceDeps {
   configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'>;
   ids: IdGenerator;
   clock: Clock;
-  crossBorder?: InvoiceCrossBorderDeps;
+  crossBorder: InvoiceCrossBorderDeps | null;
   ksef?: {
     environment: KsefEnvironment;
     credentials: KsefCredentialResolver;
@@ -167,8 +166,8 @@ const crossBorderPositions = (order: OrderListItem, decision: OrderVatDecision, 
     };
   });
 
-const viesBuyerVatId = ({ vies }: OrderVatDecision) =>
-  vies.status === 'valid' && vies.countryCode !== null && vies.vatNumber !== null
+const viesBuyerVatId = ({ status, vies }: OrderVatDecision) =>
+  status === 'decided' && vies.status === 'valid' && vies.countryCode !== null && vies.vatNumber !== null
     ? { prefix: vies.countryCode, number: vies.vatNumber }
     : null;
 
@@ -196,7 +195,7 @@ const assembleFa3Invoice = (
 ): Fa3InvoiceInput => ({
   invoiceNumber,
   issueDate: warsawCalendarDate(generatedAt),
-  saleDate: warsawCalendarDate(order.paidAt ?? order.createdAt),
+  saleDate: crossBorder?.decision.taxPointDate ?? warsawCalendarDate(order.paidAt ?? order.createdAt),
   generatedAt,
   seller,
   buyer: billing === null
@@ -431,33 +430,31 @@ interface CrossBorderContext {
 const crossBorderContext = async (
   tenantId: string,
   order: OrderListItem,
-  crossBorder: InvoiceCrossBorderDeps | undefined,
+  crossBorder: InvoiceCrossBorderDeps | null,
 ): Promise<CrossBorderContext | null> => {
-  if (crossBorder === undefined || !isCrossBorderOrder(order)) return null;
+  if (crossBorder === null || !isCrossBorderOrder(order)) return null;
   const settings = crossBorderSettingsOf(await crossBorder.settings.findSettings(tenantId));
-  return settings.enabled ? { settings, deps: crossBorder } : null;
+  if (settings.enabled) return { settings, deps: crossBorder };
+  return await crossBorder.decisions.findByOrder(tenantId, order.id) === null ? null : { settings, deps: crossBorder };
 };
 
-const prepareCrossBorderInvoice = async (
-  tenantId: string,
+const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });
+
+const crossBorderInvoice = (
   order: OrderListItem,
-  context: CrossBorderContext | null,
-  { vat, seller, issueDate }: { vat: InvoiceVatTreatment; seller: Fa3InvoiceInput['seller']; issueDate: string },
-  clock: InvoiceDeps['clock'],
-): Promise<Result<CrossBorderInvoice | null, AppError>> => {
-  if (context === null) return ok(null);
+  billing: BillingData | null,
+  decision: OrderVatDecision | null,
+  vat: InvoiceVatTreatment,
+): Result<CrossBorderInvoice, AppError> => {
+  if (decision === null) return err(vatDecisionChanged('The VAT decision for this order is missing; retry.'));
+  const gated = storedDecisionGate(decision, order);
+  if (!gated.ok) return gated;
+  if ((billing?.country.trim().toUpperCase() || null) !== decision.buyerCountry) {
+    return err(vatDecisionChanged('The billing country differs from the one the VAT decision was taken for'));
+  }
   const currency = invoiceCurrencySchema.safeParse(order.currency);
   if (!currency.success) return err(validation(`Invoices in ${order.currency} are not supported`));
-  const decision = await decideStoredOrderVat(
-    { tenantId, order, settings: context.settings, fallbackVat: vat, requesterNip: seller.nip },
-    { ...context.deps, clock },
-  );
-  if (!decision.ok) return decision;
-  const supplyDate = orderTaxPointDate(order);
-  const taxPointDate = decision.value.lines.some((line) => line.treatment.kind === 'wdt') ? wdtTaxPointDate(supplyDate, issueDate) : supplyDate;
-  const rate = await invoiceRateAt(order.currency, taxPointDate, context.deps.exchangeRates);
-  if (!rate.ok) return rate;
-  return ok({ decision: decision.value, exchangeRate: rate.value, currency: currency.data, positions: crossBorderPositions(order, decision.value, vat) });
+  return ok({ decision, exchangeRate: decision.exchangeRate, currency: currency.data, positions: crossBorderPositions(order, decision, vat) });
 };
 
 const prepareKsefInvoice = (
@@ -522,8 +519,13 @@ const issueKsef = async (
     return winner === null ? err(validation('KSeF invoice request could not be claimed')) : ok(winner);
   }
   const issueDate = warsawCalendarDate(createdAt);
-  const crossBorder = await prepareCrossBorderInvoice(tenantId, order, crossBorderOrder, { vat, seller, issueDate }, deps.clock);
-  if (!crossBorder.ok) return crossBorder;
+  const crossBorder = crossBorderOrder === null
+    ? ok(null)
+    : crossBorderInvoice(order, billing, await crossBorderOrder.deps.decisions.findByOrder(tenantId, order.id), vat);
+  if (!crossBorder.ok) {
+    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, existing?.id ?? null, 'failed', crossBorder.error.code, { message: crossBorder.error.message }));
+    return crossBorder;
+  }
   const allocation = await deps.ksef.numbers.allocate(tenantId, {
     orderId: order.id,
     environment,
@@ -634,6 +636,26 @@ const issueKsef = async (
   return winner === null ? err(validation('KSeF invoice request could not be claimed')) : ok(winner);
 };
 
+const crossBorderDecisionInput = (
+  tenantId: string,
+  order: OrderListItem,
+  context: CrossBorderContext,
+  deps: Pick<InvoiceDeps, 'secretCrypto'>,
+  effective: EffectiveInvoicing,
+) => {
+  const vat = resolveOrderVat(order, effective.settings);
+  if (!vat.ok) return null;
+  const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
+  return {
+    tenantId,
+    order,
+    settings: context.settings,
+    fallbackVat: vat.treatment,
+    sellerVatExempt: effective.settings?.invoiceVatMode === 'exempt',
+    requesterNip: credentials.ok ? credentials.value.contextNip : null,
+  };
+};
+
 export const recordCrossBorderDecision = async (
   tenantId: string,
   order: OrderListItem,
@@ -642,14 +664,23 @@ export const recordCrossBorderDecision = async (
 ): Promise<Result<OrderVatDecision | null, AppError>> => {
   const context = await crossBorderContext(tenantId, order, deps.crossBorder);
   if (context === null) return ok(null);
-  const effective = prefetched ?? await readEffectiveInvoicing(deps, tenantId);
-  const vat = resolveOrderVat(order, effective.settings);
-  if (!vat.ok) return ok(null);
-  const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
-  return decideStoredOrderVat(
-    { tenantId, order, settings: context.settings, fallbackVat: vat.treatment, requesterNip: credentials.ok ? credentials.value.contextNip : null },
-    { ...context.deps, clock: deps.clock },
-  );
+  const input = crossBorderDecisionInput(tenantId, order, context, deps, prefetched ?? await readEffectiveInvoicing(deps, tenantId));
+  if (input === null) return ok(null);
+  return decideStoredOrderVat(input, { ...context.deps, clock: deps.clock });
+};
+
+const decidedForIssue = async (
+  tenantId: string,
+  order: OrderListItem,
+  deps: InvoiceDeps,
+  effective: EffectiveInvoicing,
+): Promise<Result<OrderVatDecision | null, AppError>> => {
+  const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
+  const gated = !decided.ok || decided.value === null ? decided : storedDecisionGate(decided.value, order);
+  if (!gated.ok) {
+    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', gated.error.code, { message: gated.error.message }));
+  }
+  return gated;
 };
 
 const issue = async (
@@ -672,11 +703,8 @@ const issue = async (
     return issueIfirma(tenantId, order, deps, effective);
   }
   const configuration = prepareKsefInvoice(tenantId, order, deps, effective);
-  const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
-  if (!decided.ok) {
-    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', decided.error.code, { message: decided.error.message }));
-    return decided;
-  }
+  const decided = await decidedForIssue(tenantId, order, deps, effective);
+  if (!decided.ok) return decided;
   if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
     return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
@@ -835,11 +863,16 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   const issueInstant = deps.clock.nowIso();
   const issueDate = warsawCalendarDate(issueInstant);
   const { seller, vat } = checked.value;
-  const crossBorder = await prepareCrossBorderInvoice(tenantId, order, crossBorderOrder, { vat, seller, issueDate }, deps.clock);
+  const input = crossBorderOrder === null ? null : crossBorderDecisionInput(tenantId, order, crossBorderOrder, deps, effective);
+  const decision = crossBorderOrder === null || input === null
+    ? ok(null)
+    : await previewOrderVat(input, { ...crossBorderOrder.deps, clock: deps.clock });
+  if (!decision.ok) return decision;
+  const crossBorder = decision.value === null ? ok(null) : crossBorderInvoice(order, billing, decision.value, vat);
   if (!crossBorder.ok) return crossBorder;
   const placeholder = `PREVIEW/${issueDate.slice(0, 4)}/000000`;
-  const input = assembleFa3Invoice(order, billing, seller, vat, placeholder, issueInstant, crossBorder.value);
-  return ok({ input, xml: renderFa3Invoice(input) });
+  const assembled = assembleFa3Invoice(order, billing, seller, vat, placeholder, issueInstant, crossBorder.value);
+  return ok({ input: assembled, xml: renderFa3Invoice(assembled) });
 };
 
 const previewXsdDiagnosticLines = (diagnostics: string) => diagnostics.split(/\r?\n/u)
@@ -922,7 +955,7 @@ export const correctInvoiceBilling = async (
   ctx: Ctx,
   orderId: string,
   input: BillingData,
-  deps: Pick<InvoiceDeps, 'invoices' | 'ids' | 'clock'>,
+  deps: Pick<InvoiceDeps, 'invoices' | 'ids' | 'clock' | 'crossBorder'>,
 ): Promise<Result<null, AppError>> => {
   const tenant = authorizeTenant(ctx, 'invoice:write');
   if (!tenant.ok) return tenant;
@@ -938,6 +971,9 @@ export const correctInvoiceBilling = async (
     const records = await locked.listInvoiceRecords(tenant.value);
     const allowed = checkInvoiceBillingCorrectionRecords(records);
     if (!allowed.ok) return allowed;
+    if (deps.crossBorder !== null && await deps.crossBorder.decisions.findByOrder(tenant.value, orderId) !== null) {
+      return err(appError('conflict', 'Billing details cannot be changed after the VAT decision for this order was taken'));
+    }
     const invoice = records[0];
     const before = effectiveInvoiceBilling(order);
     await locked.writeBillingCorrection(tenant.value, billing);
@@ -968,6 +1004,8 @@ export const sendInvoice = async (
   const effective = await readEffectiveInvoicing(deps, tenant.value);
   if (effective.organizationSuspended) return err(organizationSuspendedError());
   const configuration = prepareKsefInvoice(tenant.value, order, deps, effective);
+  const decided = await decidedForIssue(tenant.value, order, deps, effective);
+  if (!decided.ok) return decided;
   return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
     if (locked.order === null) return err(notFound('Order was not found'));
     const invoice = await locked.invoices.findCurrentByOrder(tenant.value, orderId);
@@ -981,6 +1019,13 @@ export const sendInvoice = async (
 
 type AutoInvoiceOutcome = { status: 'done' } | { status: 'retry'; reason: string };
 
+const retryableAutoInvoiceError = (error: AppError): boolean => {
+  if (error.code === 'exchange_rate_unavailable') return true;
+  if (error.code !== 'conflict' || typeof error.details !== 'object' || error.details === null) return false;
+  const reason = Reflect.get(error.details, 'reason');
+  return reason === 'configuration_changed' || reason === 'vat_decision_changed' || reason === 'order_changed';
+};
+
 export const issueAutoInvoiceOnPayment = async (
   tenantId: string,
   order: OrderListItem,
@@ -991,7 +1036,7 @@ export const issueAutoInvoiceOnPayment = async (
   const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
   if (!decided.ok) {
     await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', decided.error.code, { message: decided.error.message }));
-    return decided.error.code === 'exchange_rate_unavailable' ? { status: 'retry', reason: decided.error.message } : { status: 'done' };
+    return retryableAutoInvoiceError(decided.error) ? { status: 'retry', reason: decided.error.message } : { status: 'done' };
   }
   if (settings?.autoIssueInvoices !== true) return { status: 'done' };
   const skip = async (reason: string) => {
@@ -1002,7 +1047,12 @@ export const issueAutoInvoiceOnPayment = async (
     await skip('organization_suspended');
     return { status: 'done' };
   }
-  if ((settings.autoIssueInvoiceScope ?? 'b2b_only') === 'b2b_only' && effectiveInvoiceBilling(order)?.nip == null) {
+  if (decided.value !== null && decided.value.status === 'manual') {
+    await skip('cross_border_manual_handling');
+    return { status: 'done' };
+  }
+  const business = effectiveInvoiceBilling(order)?.nip != null || (decided.value !== null && viesBuyerVatId(decided.value) !== null);
+  if ((settings.autoIssueInvoiceScope ?? 'b2b_only') === 'b2b_only' && !business) {
     await skip('b2b_only');
     return { status: 'done' };
   }
@@ -1013,15 +1063,7 @@ export const issueAutoInvoiceOnPayment = async (
   const detail = await deps.orderDetails.findById(tenantId, order.id);
   if (detail === null) return { status: 'done' };
   const issued = await issue(tenantId, detail, deps, effective);
-  if (
-    !issued.ok
-    && issued.error.code === 'conflict'
-    && typeof issued.error.details === 'object'
-    && issued.error.details !== null
-    && Reflect.get(issued.error.details, 'reason') === 'configuration_changed'
-  ) {
-    return { status: 'retry', reason: issued.error.message };
-  }
+  if (!issued.ok && retryableAutoInvoiceError(issued.error)) return { status: 'retry', reason: issued.error.message };
   return { status: 'done' };
 };
 

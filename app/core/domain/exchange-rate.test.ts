@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseScaledRate, rateLookupWindow, toPlnCents, wdtTaxPointDate } from './exchange-rate.js';
+import { parseScaledRate, rateLookupWindow, toPlnCents } from './exchange-rate.js';
 
 describe('exchange rate', () => {
   it('parses NBP mid rates into ten-thousandths', () => {
@@ -20,11 +20,5 @@ describe('exchange rate', () => {
   it('looks up the days before the tax point', () => {
     expect(rateLookupWindow('2026-12-21')).toEqual({ from: '2026-12-11', to: '2026-12-20' });
     expect(rateLookupWindow('2027-01-01')).toEqual({ from: '2026-12-22', to: '2026-12-31' });
-  });
-
-  it('caps the WDT tax point at the 15th of the following month', () => {
-    expect(wdtTaxPointDate('2026-12-20', '2026-12-28')).toBe('2026-12-28');
-    expect(wdtTaxPointDate('2026-12-20', '2027-01-20')).toBe('2027-01-15');
-    expect(wdtTaxPointDate('2026-11-03', '2026-12-15')).toBe('2026-12-15');
   });
 });

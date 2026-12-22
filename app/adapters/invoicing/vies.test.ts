@@ -11,12 +11,12 @@ const answering = (status: number, body: unknown, requests: RequestInit[] = []):
 };
 
 describe('VIES consultation', () => {
-  it('records the consultation number of a valid VAT id', async () => {
+  it('records the consultation number and the registered name of a valid VAT id', async () => {
     const requests: RequestInit[] = [];
-    const vies = createVies(answering(200, { valid: true, requestDate: '2026-12-21T10:00:00Z', requestIdentifier: 'WAPIAAAAZ1x2y3' }, requests), clock);
+    const vies = createVies(answering(200, { valid: true, requestDate: '2026-12-21T10:00:00Z', requestIdentifier: 'WAPIAAAAZ1x2y3', name: ' Example GmbH ' }, requests), clock);
 
     expect(await vies.checkVatNumber(query)).toStrictEqual({
-      status: 'valid', countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAAZ1x2y3', checkedAt: '2026-12-21T10:00:00.000Z',
+      status: 'valid', countryCode: 'DE', vatNumber: '123456789', name: 'Example GmbH', requestIdentifier: 'WAPIAAAAZ1x2y3', checkedAt: '2026-12-21T10:00:00.000Z',
     });
     expect(requests[0]?.body).toBe('{"countryCode":"DE","vatNumber":"123456789","requesterMemberStateCode":"PL","requesterNumber":"5555555555"}');
   });
@@ -26,6 +26,15 @@ describe('VIES consultation', () => {
     await createVies(answering(200, { valid: true }, requests), clock).checkVatNumber({ ...query, requesterNip: null });
 
     expect(requests[0]?.body).toBe('{"countryCode":"DE","vatNumber":"123456789"}');
+  });
+
+  it('keeps no name when the member state withholds it', async () => {
+    expect((await createVies(answering(200, { valid: true, name: '---' }), clock).checkVatNumber(query)).name).toBeNull();
+  });
+
+  it('tells a rejected requester apart from an invalid VAT id', async () => {
+    const answer = await createVies(answering(400, { actionSucceed: false, errorWrappers: [{ error: 'INVALID_REQUESTER_INFO' }] }), clock).checkVatNumber(query);
+    expect(answer).toMatchObject({ status: 'requester_error', name: null, requestIdentifier: null });
   });
 
   it('reports an unregistered VAT id as invalid', async () => {
@@ -41,7 +50,7 @@ describe('VIES consultation', () => {
     ['no connection', async () => { throw new TypeError('fetch failed'); }],
   ] as const)('reports VIES as unavailable after %s', async (_name, fetchImpl) => {
     expect(await createVies(fetchImpl, clock).checkVatNumber(query)).toStrictEqual({
-      status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', requestIdentifier: null, checkedAt: '2026-12-21T10:00:00.000Z',
+      status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, checkedAt: '2026-12-21T10:00:00.000Z',
     });
   });
 
@@ -55,9 +64,9 @@ describe('VIES consultation', () => {
   });
 
   it('serves fixed answers from the fake, including an outage', async () => {
-    const valid = new Set(['DE123456789']);
+    const valid = new Map([['DE123456789', 'Example GmbH']]);
 
-    expect((await createFakeVies({ valid }, clock).checkVatNumber(query)).requestIdentifier).toBe('FAKEDE123456789');
+    expect(await createFakeVies({ valid }, clock).checkVatNumber(query)).toMatchObject({ name: 'Example GmbH', requestIdentifier: 'FAKEDE123456789' });
     expect((await createFakeVies({ valid }, clock).checkVatNumber({ ...query, number: '999999999' })).status).toBe('invalid');
     expect((await createFakeVies({ valid, down: true }, clock).checkVatNumber(query)).status).toBe('unavailable');
   });

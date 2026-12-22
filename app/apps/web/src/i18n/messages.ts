@@ -597,7 +597,7 @@ export interface Messages {
     messageShipxUnavailable: string;
     messageShipxRejected: string;
     messageExchangeRateUnavailable: string;
-    messageCrossBorderRateMissing: string;
+    messageCrossBorderManualHandling: string;
     messageSlugReserved: (params: { slug: string }) => string;
     messageInternal: string;
     messageUnknown: string;
@@ -1779,6 +1779,7 @@ export interface Messages {
     consumerSalesLoad: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
+    consumerSalesCrossBorderExcluded: (values: { orderIds: string }) => string;
     orderNumber: string;
     copyOrderNumber: string;
     inspector: string;

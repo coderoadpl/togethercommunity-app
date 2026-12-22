@@ -1,6 +1,6 @@
 {
-  "hash": "cdb0093cce7ff7bc452d51c641533d60bcef2b76322795119d57362c29f677b3",
-  "shortId": "cdb0093cce7f",
+  "hash": "ba5c3557d649d82ff1b02c8a292982bb91381370706264e697270281598a9233",
+  "shortId": "ba5c3557d649",
   "schema": {
     "constraints": [
       {
@@ -302,6 +302,11 @@
         "definition": "CHECK (((status = 'applied'::text) OR (applied_resource_id IS NULL)))",
         "name": "change_proposals_applied_shape_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK (((status = 'pending'::text) = (threshold_net_pln_cents IS NULL)))",
+        "name": "order_vat_decisions_pending_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
@@ -690,6 +695,11 @@
       },
       {
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
+        "name": "order_vat_decisions_mode_check",
+        "table": "order_vat_decisions"
+      },
+      {
+        "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
         "name": "orders_mode_check",
         "table": "orders"
       },
@@ -907,6 +917,11 @@
         "definition": "CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text])))",
         "name": "tenants_status_check",
         "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((status = ANY (ARRAY['decided'::text, 'manual'::text, 'pending'::text])))",
+        "name": "order_vat_decisions_status_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'applied'::text, 'rejected'::text, 'stale'::text, 'withdrawn'::text, 'failed'::text])))",
@@ -1182,11 +1197,6 @@
         "definition": "FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE RESTRICT",
         "name": "ksef_number_allocations_order_id_orders_id_fk",
         "table": "ksef_number_allocations"
-      },
-      {
-        "definition": "FOREIGN KEY (order_id) REFERENCES orders(id)",
-        "name": "order_vat_decisions_order_id_fkey",
-        "table": "order_vat_decisions"
       },
       {
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
@@ -2207,6 +2217,11 @@
         "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
         "name": "order_refund_jobs_tenant_order_fk",
         "table": "order_refund_jobs"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
+        "name": "order_vat_decisions_tenant_order_fk",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id) ON DELETE CASCADE",
@@ -3998,8 +4013,8 @@
         "table": "order_staff_refunds"
       },
       {
-        "definition": "CREATE INDEX order_vat_decisions_tenant_year_idx ON order_vat_decisions USING btree (tenant_id, tax_year)",
-        "name": "order_vat_decisions_tenant_year_idx",
+        "definition": "CREATE INDEX order_vat_decisions_tenant_mode_year_idx ON order_vat_decisions USING btree (tenant_id, mode, tax_year)",
+        "name": "order_vat_decisions_tenant_mode_year_idx",
         "table": "order_vat_decisions"
       },
       {
@@ -11298,6 +11313,91 @@
           }
         ],
         "name": "scheduler_runs"
+      },
+      {
+        "columns": [
+          {
+            "default": "false",
+            "generated": "",
+            "identity": "",
+            "name": "threshold_exceeded",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decided_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decision",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "domestic",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tax_year",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "threshold_net_pln_cents",
+            "notNull": false,
+            "type": "bigint"
+          }
+        ],
+        "name": "order_vat_decisions"
       },
       {
         "columns": [
@@ -19480,59 +19580,6 @@
           }
         ],
         "name": "application_keys"
-      },
-      {
-        "columns": [
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "decided_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "decision",
-            "notNull": true,
-            "type": "jsonb"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "order_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tax_year",
-            "notNull": true,
-            "type": "integer"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tenant_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "threshold_net_pln_cents",
-            "notNull": false,
-            "type": "bigint"
-          }
-        ],
-        "name": "order_vat_decisions"
       },
       {
         "columns": [

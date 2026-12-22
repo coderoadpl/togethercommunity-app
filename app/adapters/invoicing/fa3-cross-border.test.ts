@@ -29,7 +29,7 @@ const position = (name: string, grossCents: number, treatment: LineVatTreatment)
   name,
   grossCents,
   ...splitGrossByTreatment(grossCents, treatment),
-  vat: { kind: 'rate', percent: 23 },
+  vat: treatment.kind === 'domestic' ? treatment.vat : { kind: 'rate', percent: 23 },
   treatment,
 });
 
@@ -99,6 +99,15 @@ const SHAPES: ReadonlyArray<readonly [string, Fa3InvoiceInput, readonly string[]
   ], eu), [
     '<P_13_1>39.84</P_13_1><P_14_1>9.16</P_14_1><P_14_1W>38.94</P_14_1W><P_13_5>8.40</P_13_5><P_14_5>1.60</P_14_5><P_15>59.00</P_15>',
   ]],
+  ['mixed exempt and OSS lines', invoice([
+    position('Workshop', 4900, { kind: 'domestic', vat: { kind: 'exempt', basisKind: 'art_43_1', basis: 'art. 43 ust. 1 pkt 29' }, procedure: null }),
+    position('Ebook', 1000, { kind: 'oss', country: 'DE', basisPoints: 1900 }),
+  ], { ...eu, buyer: null }), [
+    '<P_13_5>8.40</P_13_5><P_14_5>1.60</P_14_5><P_13_7>49.00</P_13_7><P_15>59.00</P_15>',
+    '<P_19>1</P_19><P_19A>art. 43 ust. 1 pkt 29</P_19A>',
+    '<P_12>zw</P_12>',
+    '<P_12_XII>19</P_12_XII>',
+  ]],
   ['correction of an OSS invoice', correctionOf(ossInvoice, {
     invoiceNumber: 'FK/2026/000001',
     issueDate: '2026-12-28',
@@ -133,7 +142,7 @@ describe('cross-border FA(3) shapes', () => {
     expect(await createFa3XsdValidator().validate(xml)).toEqual({ ok: true, value: undefined });
   });
 
-  it('keeps the original rate, treatment and buyer identifier on a correction', () => {
+  it('keeps the original rate and treatment on a correction', () => {
     const original = summarizeFa3Invoice(ossInvoice);
     const corrected = summarizeFa3Invoice(correctionOf(ossInvoice, {
       invoiceNumber: 'FK/2026/000001', issueDate: '2027-02-03', generatedAt: '2027-02-03T10:00:00.000Z',
@@ -143,6 +152,18 @@ describe('cross-border FA(3) shapes', () => {
     expect(corrected.exchangeRate).toStrictEqual(original.exchangeRate);
     expect(corrected.positions.map(({ vatRate, ossPercent }) => ({ vatRate, ossPercent }))).toStrictEqual([{ vatRate: 'oss', ossPercent: '19' }]);
     expect(corrected.totals).toStrictEqual({ netCents: -10_374, vatCents: -1971, grossCents: -12_345 });
+  });
+
+  it('keeps the EU buyer VAT identifier on a correction of a reverse-charge invoice', () => {
+    const reverseCharge = invoice([position('Course', 4900, { kind: 'reverse_charge' })], { ...eu, buyer: vatId });
+    const corrected = correctionOf(reverseCharge, {
+      invoiceNumber: 'FK/2026/000003', issueDate: '2027-02-03', generatedAt: '2027-02-03T10:00:00.000Z',
+      reason: 'Zwrot', corrected: { issueDate: '2026-12-21', invoiceNumber: 'FV/2026/000012', ksefNumber: null },
+    });
+
+    expect(summarizeFa3Invoice(reverseCharge).buyerVatId).toBe('DE123456789');
+    expect(summarizeFa3Invoice(corrected).buyerVatId).toBe('DE123456789');
+    expect(renderFa3Invoice(corrected)).toContain('<KodUE>DE</KodUE><NrVatUE>123456789</NrVatUE>');
   });
 
   it('converts each domestic VAT total to PLN at the snapshot rate', () => {

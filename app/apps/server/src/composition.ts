@@ -1242,7 +1242,7 @@ export const createDeps = (
     settings: tenants,
     decisions: createOrderVatDecisionRepository(db),
     exchangeRates: liveTaxAuthorities ? createNbpInvoiceRates() : createFakeNbpInvoiceRates(),
-    vies: liveTaxAuthorities ? createVies() : createFakeVies({ valid: new Set(['DE123456789']) }),
+    vies: liveTaxAuthorities ? createVies() : createFakeVies({ valid: new Map([['DE123456789', 'Example GmbH']]) }),
     paymentCountry: createStripePaymentCountryReader({ resolver: paymentSecretResolvers.effective }),
   };
   const contentHash = createContentHash();

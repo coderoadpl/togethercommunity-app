@@ -1345,7 +1345,7 @@ metaCapi.command('events').description('List the latest 100 conversion outcomes 
 const crossBorderVatLine = (settings: TenantSettings): string => {
   const value = settings.crossBorderVat;
   if (value == null || !value.enabled) return 'cross-border VAT: off';
-  return `cross-border VAT: on (OSS opt-in ${String(value.ossOptIn)}, courses ${value.courseSupplyClassification}, VAT-UE registered ${String(value.vatUeRegistered)})`;
+  return `cross-border VAT: on (taxation at destination chosen ${String(value.destinationTaxationChosen)}, OSS registered ${String(value.ossRegistered)}, courses ${value.courseSupplyClassification}, VAT-UE registered ${String(value.vatUeRegistered)})`;
 };
 const shippingSettingsLines = (settings: TenantSettings): string[] => [
   `shipping rates: ${(settings.shippingRates ?? []).length === 0 ? '(none)' : (settings.shippingRates ?? [])
@@ -1467,7 +1467,7 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
-  .option('--cross-border-vat <json>', 'inline JSON, e.g. {"enabled":true,"ossOptIn":false,"courseSupplyClassification":"electronic_service","vatUeRegistered":true}; empty string turns cross-border VAT off')
+  .option('--cross-border-vat <json>', 'inline JSON, e.g. {"enabled":true,"destinationTaxationChosen":false,"ossRegistered":true,"courseSupplyClassification":"electronic_service","vatUeRegistered":true}; empty string turns cross-border VAT off')
   .action(
     withInput(z.tuple([tenantSettingsOptionsSchema]), async (ctx, [options]) => {
       let shippingRates: ShippingRate[] | undefined;

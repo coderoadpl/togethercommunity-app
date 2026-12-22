@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
-import { renderFa3Invoice, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
+import { renderFa3Invoice, splitGrossByTreatment, type Invoice, type InvoicePosition, type KsefInvoiceData, type LineVatTreatment } from '#core/domain/index.js';
 
 import { createKsefInvoicePdf, helveticaWidths, ksefVerificationUrl, wrapText } from './ksef-pdf.js';
 
@@ -88,6 +88,30 @@ const exemptXml = renderFa3Invoice({
   grossAmountCents: 12345,
   discountCents: 0,
   vat: { kind: 'exempt', basisKind: 'art_113_1', basis: 'art. 113 ust. 1 ustawy' },
+});
+
+const eurRate = {
+  source: 'NBP_A', currency: 'EUR', tableNumber: '245/A/NBP/2026', effectiveDate: '2026-12-18', rate: '4.2512', rateScaled: 42_512,
+  taxPointDate: '2026-12-21', fetchedAt: '2026-12-21T09:00:00.000Z',
+} as const;
+
+const position = (name: string, grossCents: number, treatment: LineVatTreatment): InvoicePosition => ({
+  name, grossCents, ...splitGrossByTreatment(grossCents, treatment), vat: { kind: 'rate', percent: 23 }, treatment,
+});
+
+const crossBorderXml = (positions: InvoicePosition[], buyer: Parameters<typeof renderFa3Invoice>[0]['buyer']) => renderFa3Invoice({
+  invoiceNumber: 'FV/2026/000010',
+  issueDate: '2026-12-21',
+  generatedAt: '2026-12-21T10:00:00.000Z',
+  seller: { nip: '5555555555', name: 'Yellow Boat Ltd.', addressLine: '1 Simple St, 00-001 Warsaw' },
+  buyer,
+  productName: positions[0]?.name ?? 'Item',
+  grossAmountCents: positions.reduce((sum, line) => sum + line.grossCents, 0),
+  discountCents: 0,
+  vat: { kind: 'rate', percent: 23 },
+  positions,
+  currency: 'EUR',
+  exchangeRate: eurRate,
 });
 
 const polishLetters = '\u0104\u0106\u0118\u0141\u0143\u00D3\u015A\u0179\u017B\u0105\u0107\u0119\u0142\u0144\u00F3\u015B\u017A\u017C';
@@ -404,6 +428,44 @@ describe('KSeF invoice PDF', () => {
     expect(source).toContain('Razem: 123.45 PLN');
     expect(source).toContain('Zwolnienie z VAT: art. 113 ust. 1 ustawy');
     expect(source).not.toContain('VAT zw%');
+  });
+
+  it('prints the invoice currency, its exchange rate and the destination-rate summaries in the preview and the issued PDF', () => {
+    const ossXml = crossBorderXml([
+      position('Course', 4900, { kind: 'domestic', vat: { kind: 'rate', percent: 23 }, procedure: 'WSTO_EE' }),
+      position('Ebook', 1000, { kind: 'oss', country: 'DE', basisPoints: 1900 }),
+      position('Workbook', 2000, { kind: 'oss', country: 'FI', basisPoints: 2550 }),
+    ], { country: 'DE', nip: null, name: 'Jane Doe', addressLine: 'Beispielstrasse 1, 10115 Berlin' });
+    for (const preview of [true, false]) {
+      const lines = streamsOf(render(ossXml, preview)).flatMap((stream) => pageText(stream)).map(({ text }) => text);
+      expect(lines).toEqual(expect.arrayContaining([
+        'Waluta: EUR; kurs: NBP tabela 245/A/NBP/2026 z dnia 2026-12-18: 1 EUR =',
+        '4.2512 PLN',
+        'Netto: 39.84 EUR',
+        'VAT 23%: 9.16 EUR (38.94 PLN)',
+        'Procedura szczeg\u00F3lna OSS: 24.34 EUR',
+        'VAT: 5.66 EUR',
+        'OSS 19%: netto 8.40 EUR',
+        'OSS 25.5%: netto 15.94 EUR',
+        '19% OSS',
+        '25.5% OSS',
+        'Razem brutto: 79.00 EUR',
+      ]));
+      expect(lines.filter((text) => /^(Netto|VAT|Procedura|OSS|Razem).* PLN$/u.test(text))).toEqual([]);
+    }
+  });
+
+  it('prints the EU VAT identifier of a business buyer without a Polish NIP and the treatment code of each row', () => {
+    const reverseChargeXml = crossBorderXml(
+      [position('Course', 4900, { kind: 'reverse_charge' })],
+      { country: 'DE', nip: null, vatId: { prefix: 'DE', number: '123456789' }, name: 'Example GmbH', addressLine: 'Beispielstrasse 1, 10115 Berlin' },
+    );
+    for (const preview of [true, false]) {
+      const lines = streamsOf(render(reverseChargeXml, preview)).flatMap((stream) => pageText(stream)).map(({ text }) => text);
+      expect(lines).toEqual(expect.arrayContaining(['VAT UE: DE123456789', 'np II', 'Us\u0142ugi z art. 100 ust. 1 pkt 4 ustawy: 49.00 EUR']));
+      expect(lines).not.toContain('bez NIP');
+      expect(lines).not.toContain('np II%');
+    }
   });
 
   it('prints every FA(3) summary field present in the XML', () => {

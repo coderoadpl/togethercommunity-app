@@ -561,7 +561,7 @@ export const en: Messages = {
     messageShipxUnavailable: 'InPost is not answering right now. Try again in a moment.',
     messageShipxRejected: 'InPost rejected the request.',
     messageExchangeRateUnavailable: 'The NBP exchange rate for this invoice is not available yet. Try again later.',
-    messageCrossBorderRateMissing: 'This product cannot be sold to the buyer\'s country yet: no destination VAT rate is configured for it.',
+    messageCrossBorderManualHandling: 'This order needs manual VAT handling. Its VAT decision lists the reasons.',
     messageSlugReserved: ({ slug }) =>
       format('The `{slug}` address is reserved by the platform. Pick another one — adding your brand name usually works.', { slug }),
     messageInternal: 'Something went wrong on our end. Please try again in a moment.',
@@ -2158,6 +2158,7 @@ export const en: Messages = {
     consumerSalesLoad: 'Load month',
     consumerSalesChooseMonth: 'Choose a month and load it to preview the export. Nothing is loaded before you submit.',
     consumerSalesRange: ({ from, to }) => format('Range: {from} – {to}', { from, to }),
+    consumerSalesCrossBorderExcluded: ({ orderIds }) => format('Not included: these orders have a cross-border VAT decision or need manual VAT handling and must be recorded separately: {orderIds}', { orderIds }),
     orderNumber: 'Order number',
     copyOrderNumber: 'Copy order number',
     inspector: 'Order inspector',

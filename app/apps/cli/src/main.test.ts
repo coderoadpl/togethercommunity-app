@@ -3001,6 +3001,15 @@ describe('shipping CLI', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('checkout return origins: (none)'));
   });
 
+  it('reports the refusal to enable cross-border VAT for a VAT-exempt seller with the taxonomy exit code', async () => {
+    const crossBorderVat = { enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
+    h.updateTenantSettings.mockResolvedValue(err(appError('validation', 'Cross-border VAT cannot be enabled for a VAT-exempt seller')));
+    await run('--json', 'tenant', 'settings-set', '--cross-border-vat', JSON.stringify(crossBorderVat));
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ crossBorderVat });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
   it('rejects more than five shipping rates before calling the server', async () => {
     const rates = Array.from({ length: 6 }, (_, index) => ({ id: `rate-${index}`, label: 'Rate', amountCents: 100, carrier: 'other', pickupPoint: 'none', active: true }));
     await run('--json', 'tenant', 'settings-set', '--shipping-rates', JSON.stringify(rates));

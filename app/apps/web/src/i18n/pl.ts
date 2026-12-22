@@ -568,7 +568,7 @@ export const pl: Messages = {
     messageShipxUnavailable: 'InPost nie odpowiada. Spróbuj ponownie za chwilę.',
     messageShipxRejected: 'InPost odrzucił żądanie.',
     messageExchangeRateUnavailable: 'Kurs NBP dla tej faktury nie jest jeszcze dostępny. Spróbuj ponownie później.',
-    messageCrossBorderRateMissing: 'Tego produktu nie można jeszcze sprzedać do kraju nabywcy: brak stawki VAT kraju przeznaczenia.',
+    messageCrossBorderManualHandling: 'To zamówienie wymaga ręcznego rozliczenia VAT. Powody są w decyzji VAT zamówienia.',
     messageSlugReserved: ({ slug }) =>
       format('Adres „{slug}” jest zarezerwowany przez Together. Wybierz inny — np. dodaj nazwę marki.', { slug }),
     messageInternal: 'Coś poszło nie tak po naszej stronie. Spróbuj ponownie za chwilę.',
@@ -2200,6 +2200,7 @@ export const pl: Messages = {
     consumerSalesLoad: 'Wczytaj miesiąc',
     consumerSalesChooseMonth: 'Wybierz miesiąc i wczytaj podgląd eksportu. Przed zatwierdzeniem nic nie jest pobierane.',
     consumerSalesRange: ({ from, to }) => format('Zakres: {from} – {to}', { from, to }),
+    consumerSalesCrossBorderExcluded: ({ orderIds }) => format('Pominięte: te zamówienia mają transgraniczną decyzję VAT albo wymagają ręcznej obsługi VAT i trzeba je ująć osobno: {orderIds}', { orderIds }),
     orderNumber: 'Numer zamówienia',
     copyOrderNumber: 'Kopiuj numer zamówienia',
     inspector: 'Inspektor zamówienia',

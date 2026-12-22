@@ -45,12 +45,5 @@ export const rateLookupWindow = (taxPointDate: string): { from: string; to: stri
   to: addDays(taxPointDate, -1),
 });
 
-export const wdtTaxPointDate = (supplyDate: string, issueDate: string): string => {
-  const [year = 0, month = 1] = supplyDate.split('-').map(Number);
-  const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
-  const cap = `${String(next.year)}-${String(next.month).padStart(2, '0')}-15`;
-  return issueDate < cap ? issueDate : cap;
-};
-
 export const warsawCalendarDate = (iso: string): string =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));

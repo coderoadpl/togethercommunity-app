@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { type CourseSupplyClassification, type CrossBorderVatSettings } from './cross-border-settings.js';
 import { destinationStandardRate } from './destination-vat-rates.js';
+import { exchangeRateSnapshotSchema, toPlnCents } from './exchange-rate.js';
 import { invoiceVatTreatmentSchema, type InvoiceVatTreatment } from './tenant.js';
 
 export const EU_MEMBER_STATES = [
@@ -35,7 +36,7 @@ export const supplyKindOf = (
   return 'electronic_service';
 };
 
-export const VIES_STATUSES = ['not_given', 'valid', 'invalid', 'unavailable'] as const;
+export const VIES_STATUSES = ['not_given', 'valid', 'invalid', 'unavailable', 'requester_error', 'country_mismatch'] as const;
 export const viesStatusSchema = z.enum(VIES_STATUSES);
 export type ViesStatus = z.infer<typeof viesStatusSchema>;
 
@@ -49,90 +50,93 @@ export const lineVatTreatmentSchema = z.discriminatedUnion('kind', [
 ]);
 export type LineVatTreatment = z.infer<typeof lineVatTreatmentSchema>;
 
-export const DECISION_ROWS = ['D1', 'E1', 'E2', 'E3', 'E4', 'E5', 'B1', 'B2', 'B3', 'B4', 'B5', 'N1', 'N2'] as const;
+export const DECISION_ROWS = ['D1', 'E1', 'E2', 'E3', 'E4', 'E5', 'B1', 'B2', 'B3', 'B4', 'N1', 'N2'] as const;
 export type DecisionRow = (typeof DECISION_ROWS)[number];
 
-export const CROSS_BORDER_FLAGS = [
-  'vies_unavailable',
-  'export_evidence_required',
-  'wdt_transport_evidence_required',
-  'location_evidence_conflict',
-  'location_evidence_incomplete',
-  'threshold_value_unconverted',
-  'destination_rate_missing',
-] as const;
+export const CROSS_BORDER_FLAGS = ['export_evidence_required'] as const;
 export const crossBorderFlagSchema = z.enum(CROSS_BORDER_FLAGS);
 export type CrossBorderFlag = z.infer<typeof crossBorderFlagSchema>;
 
+export const MANUAL_HANDLING_REASONS = [
+  'order_lines_missing',
+  'billing_country_missing',
+  'delivery_country_missing',
+  'delivery_country_mismatch',
+  'destination_rate_missing',
+  'oss_registration_missing',
+  'seller_vat_exempt',
+  'location_evidence_incomplete',
+  'location_evidence_conflict',
+  'vies_unavailable',
+  'vies_requester_error',
+  'vat_number_country_mismatch',
+  'vat_number_not_tied_to_buyer',
+  'tax_point_unclear',
+  'intra_community_supply',
+] as const;
+export const manualHandlingReasonSchema = z.object({
+  reason: z.enum(MANUAL_HANDLING_REASONS),
+  lineIndex: z.number().int().min(0).nullable(),
+  country: z.string().regex(/^[A-Z]{2}$/u).nullable(),
+});
+export type ManualHandlingReason = z.infer<typeof manualHandlingReasonSchema>;
+export type ManualHandlingReasonCode = ManualHandlingReason['reason'];
+
+export const ORDER_VAT_DECISION_STATUSES = ['decided', 'manual', 'pending'] as const;
+export type OrderVatDecisionStatus = (typeof ORDER_VAT_DECISION_STATUSES)[number];
+
 export interface LineDecisionInput {
-  buyerCountry: string;
-  viesStatus: ViesStatus;
+  placeCountry: string;
+  business: boolean;
+  invalidVatNumber: boolean;
   supplyKind: SupplyKind;
   productVat: InvoiceVatTreatment;
   destinationTaxation: boolean;
   vatUeRegistered: boolean;
+  ossRegistered: boolean;
 }
 
 export type LineDecision =
-  | { ok: true; row: DecisionRow; treatment: LineVatTreatment; flags: CrossBorderFlag[]; countsTowardThreshold: boolean }
-  | { ok: false; reason: 'destination_rate_missing'; country: string };
+  | { ok: true; row: DecisionRow; treatment: LineVatTreatment; flags: CrossBorderFlag[] }
+  | { ok: false; reason: ManualHandlingReasonCode; country: string };
 
 const domestic = (vat: InvoiceVatTreatment, procedure: 'WSTO_EE' | null = null): LineVatTreatment =>
   ({ kind: 'domestic', vat, procedure });
 
-const consumerInEu = (input: LineDecisionInput): Omit<Extract<LineDecision, { ok: true }>, 'flags'> | Extract<LineDecision, { ok: false }> => {
+const consumerInEu = (input: LineDecisionInput): LineDecision => {
   const destination = input.supplyKind === 'virtual_education' || input.destinationTaxation;
-  const countsTowardThreshold = input.supplyKind !== 'virtual_education';
-  const belowRow: DecisionRow = input.supplyKind === 'goods' ? 'E3' : 'E1';
-  if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), countsTowardThreshold };
-  const rate = destinationStandardRate(input.buyerCountry);
+  const belowRow: DecisionRow = input.invalidVatNumber ? 'B4' : input.supplyKind === 'goods' ? 'E3' : 'E1';
+  if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), flags: [] };
+  if (!input.ossRegistered) return { ok: false, reason: 'oss_registration_missing', country: input.placeCountry };
+  const rate = destinationStandardRate(input.placeCountry);
   if (rate === null || input.productVat.kind !== 'rate' || input.productVat.percent !== 23) {
-    return { ok: false, reason: 'destination_rate_missing', country: input.buyerCountry };
+    return { ok: false, reason: 'destination_rate_missing', country: input.placeCountry };
   }
-  const row: DecisionRow = input.supplyKind === 'virtual_education' ? 'E5' : input.supplyKind === 'goods' ? 'E4' : 'E2';
-  return { ok: true, row, treatment: { kind: 'oss', country: rate.country, basisPoints: rate.basisPoints }, countsTowardThreshold };
+  const destinationRow: DecisionRow = input.supplyKind === 'virtual_education' ? 'E5' : input.supplyKind === 'goods' ? 'E4' : 'E2';
+  return {
+    ok: true,
+    row: input.invalidVatNumber ? 'B4' : destinationRow,
+    treatment: { kind: 'oss', country: rate.country, basisPoints: rate.basisPoints },
+    flags: [],
+  };
 };
 
 export const decideLineVat = (input: LineDecisionInput): LineDecision => {
-  const region = buyerRegion(input.buyerCountry);
-  if (region === 'PL') return { ok: true, row: 'D1', treatment: domestic(input.productVat), flags: [], countsTowardThreshold: false };
+  const region = buyerRegion(input.placeCountry);
+  if (region === 'PL') return { ok: true, row: 'D1', treatment: domestic(input.productVat), flags: [] };
   if (region === 'NON_EU') {
     return input.supplyKind === 'goods'
-      ? { ok: true, row: 'N2', treatment: { kind: 'export' }, flags: ['export_evidence_required'], countsTowardThreshold: false }
-      : { ok: true, row: 'N1', treatment: { kind: 'outside_scope' }, flags: [], countsTowardThreshold: false };
+      ? { ok: true, row: 'N2', treatment: { kind: 'export' }, flags: ['export_evidence_required'] }
+      : { ok: true, row: 'N1', treatment: { kind: 'outside_scope' }, flags: [] };
   }
-  if (input.viesStatus === 'valid') {
-    if (input.supplyKind !== 'goods') return { ok: true, row: 'B1', treatment: { kind: 'reverse_charge' }, flags: [], countsTowardThreshold: false };
+  if (input.business) {
+    if (input.supplyKind !== 'goods') return { ok: true, row: 'B1', treatment: { kind: 'reverse_charge' }, flags: [] };
     return input.vatUeRegistered
-      ? { ok: true, row: 'B2', treatment: { kind: 'wdt' }, flags: ['wdt_transport_evidence_required'], countsTowardThreshold: false }
-      : { ok: true, row: 'B3', treatment: domestic(input.productVat), flags: [], countsTowardThreshold: false };
+      ? { ok: false, reason: 'intra_community_supply', country: input.placeCountry }
+      : { ok: true, row: 'B3', treatment: domestic(input.productVat), flags: [] };
   }
-  const consumer = consumerInEu(input);
-  if (!consumer.ok) return consumer;
-  if (input.viesStatus === 'invalid') return { ...consumer, row: 'B4', flags: [] };
-  if (input.viesStatus === 'unavailable') return { ...consumer, row: 'B5', flags: ['vies_unavailable'] };
-  return { ...consumer, flags: [] };
+  return consumerInEu(input);
 };
-
-export const ossThresholdExceeded = (input: {
-  previousYearNetPlnCents: number;
-  currentYearNetPlnCents: number;
-  saleNetPlnCents: number;
-}): boolean =>
-  input.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS ||
-  input.currentYearNetPlnCents + input.saleNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
-
-export const ossThresholdCounterSchema = z.object({
-  enabled: z.boolean(),
-  ossOptIn: z.boolean(),
-  taxYear: z.number().int(),
-  currentYearNetPlnCents: z.number().int(),
-  previousYearNetPlnCents: z.number().int(),
-  thresholdPlnCents: z.number().int(),
-  exceeded: z.boolean(),
-  unconvertedOrders: z.number().int().nonnegative(),
-});
-export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
 
 export const splitGrossByTreatment = (grossCents: number, treatment: LineVatTreatment): { netCents: number; vatCents: number } => {
   if (treatment.kind === 'oss') {
@@ -146,7 +150,7 @@ export const splitGrossByTreatment = (grossCents: number, treatment: LineVatTrea
   return { netCents: grossCents, vatCents: 0 };
 };
 
-export const LOCATION_EVIDENCE_KINDS = ['billing_address', 'ip_address', 'payment_card'] as const;
+export const LOCATION_EVIDENCE_KINDS = ['billing_address', 'payment_card'] as const;
 export const locationEvidenceSchema = z.object({
   kind: z.enum(LOCATION_EVIDENCE_KINDS),
   country: z.string().regex(/^[A-Z]{2}$/u),
@@ -155,25 +159,50 @@ export type LocationEvidence = z.infer<typeof locationEvidenceSchema>;
 
 export const evaluateLocationEvidence = (input: {
   billingCountry: string;
-  ipCountry: string | null;
   paymentCountry: string | null;
-}): { evidence: LocationEvidence[]; flags: CrossBorderFlag[] } => {
-  const second: LocationEvidence | null = input.ipCountry !== null
-    ? { kind: 'ip_address', country: input.ipCountry }
-    : input.paymentCountry !== null ? { kind: 'payment_card', country: input.paymentCountry } : null;
-  const evidence: LocationEvidence[] = [{ kind: 'billing_address', country: input.billingCountry }, ...(second === null ? [] : [second])];
-  if (second === null) return { evidence, flags: ['location_evidence_incomplete'] };
-  return { evidence, flags: second.country === input.billingCountry ? [] : ['location_evidence_conflict'] };
+}): { evidence: LocationEvidence[]; manual: 'location_evidence_incomplete' | 'location_evidence_conflict' | null } => {
+  const evidence: LocationEvidence[] = [
+    { kind: 'billing_address', country: input.billingCountry },
+    ...(input.paymentCountry === null ? [] : [{ kind: 'payment_card' as const, country: input.paymentCountry }]),
+  ];
+  if (input.paymentCountry === null) return { evidence, manual: 'location_evidence_incomplete' };
+  return { evidence, manual: input.paymentCountry === input.billingCountry ? null : 'location_evidence_conflict' };
 };
 
 export const viesConsultationSchema = z.object({
   status: viesStatusSchema,
   countryCode: z.string().length(2).nullable(),
   vatNumber: z.string().max(14).nullable(),
+  name: z.string().max(300).nullable(),
   requestIdentifier: z.string().max(64).nullable(),
   checkedAt: z.string().nullable(),
 });
 export type ViesConsultation = z.infer<typeof viesConsultationSchema>;
+
+const comparableName = (name: string): string =>
+  name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+export const viesNameMatchesBuyer = (viesName: string | null, buyerName: string | null): boolean => {
+  if (viesName === null || buyerName === null) return false;
+  const registered = comparableName(viesName);
+  return registered.length > 0 && registered === comparableName(buyerName);
+};
+
+type ViesOutcome = { business: boolean; invalidVatNumber: boolean; manual: ManualHandlingReasonCode | null };
+
+export const viesOutcome = (vies: ViesConsultation, buyerName: string | null): ViesOutcome => {
+  const consumer = { business: false, invalidVatNumber: false, manual: null };
+  switch (vies.status) {
+    case 'not_given': return consumer;
+    case 'invalid': return { ...consumer, invalidVatNumber: true };
+    case 'valid': return viesNameMatchesBuyer(vies.name, buyerName)
+      ? { ...consumer, business: true }
+      : { ...consumer, manual: 'vat_number_not_tied_to_buyer' };
+    case 'unavailable': return { ...consumer, manual: 'vies_unavailable' };
+    case 'requester_error': return { ...consumer, manual: 'vies_requester_error' };
+    case 'country_mismatch': return { ...consumer, manual: 'vat_number_country_mismatch' };
+  }
+};
 
 export const orderVatDecisionLineSchema = z.object({
   index: z.number().int().min(0),
@@ -189,19 +218,30 @@ export type OrderVatDecisionLine = z.infer<typeof orderVatDecisionLineSchema>;
 
 export const orderVatDecisionSchema = z.object({
   orderId: z.string().min(1),
+  mode: z.enum(['live', 'test']),
+  status: z.enum(ORDER_VAT_DECISION_STATUSES),
   decidedAt: z.string().min(1),
   taxYear: z.number().int(),
-  buyerCountry: z.string().regex(/^[A-Z]{2}$/u),
+  taxPointDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  buyerCountry: z.string().regex(/^[A-Z]{2}$/u).nullable(),
+  deliveryCountry: z.string().regex(/^[A-Z]{2}$/u).nullable(),
   currency: z.string().length(3),
+  exchangeRate: exchangeRateSnapshotSchema.nullable(),
   lines: z.array(orderVatDecisionLineSchema),
-  thresholdNetPlnCents: z.number().int().nullable(),
+  thresholdNetPlnCents: z.number().int().nonnegative().nullable(),
+  thresholdExceeded: z.boolean(),
   destinationTaxation: z.boolean(),
+  destinationTaxationChosen: z.boolean(),
   vies: viesConsultationSchema,
   evidence: z.array(locationEvidenceSchema),
   flags: z.array(crossBorderFlagSchema),
+  manualReasons: z.array(manualHandlingReasonSchema),
   legalBasis: z.array(z.string()),
 });
 export type OrderVatDecision = z.infer<typeof orderVatDecisionSchema>;
+
+export const orderVatDecisionIsDomestic = (decision: Pick<OrderVatDecision, 'status' | 'lines'>): boolean =>
+  decision.status === 'decided' && decision.lines.every((line) => line.treatment.kind === 'domestic');
 
 export const LEGAL_BASIS_BY_ROW: Readonly<Record<DecisionRow, string>> = {
   D1: 'VAT Act art. 5 ust. 1 pkt 1, art. 28b ust. 1, art. 28c ust. 1, art. 22 ust. 1 pkt 3',
@@ -212,9 +252,8 @@ export const LEGAL_BASIS_BY_ROW: Readonly<Record<DecisionRow, string>> = {
   E5: 'VAT Act art. 28g ust. 3; Directive 2006/112/EC art. 54(1)',
   B1: 'VAT Act art. 28b ust. 1, art. 106e ust. 1 pkt 18; Directive 2006/112/EC art. 44, art. 196',
   B2: 'VAT Act art. 13 ust. 1-2, art. 41 ust. 3, art. 42 ust. 1; Directive 2006/112/EC art. 138(1)',
-  B3: 'VAT Act art. 42 ust. 1 pkt 2, art. 97 ust. 1',
+  B3: 'VAT Act art. 42 ust. 1 pkt 3, art. 97 ust. 1',
   B4: 'Regulation (EU) 282/2011 art. 18(2)',
-  B5: 'Regulation (EU) 282/2011 art. 18(1)(a) and 18(2)',
   N1: 'VAT Act art. 28k ust. 1, art. 28g ust. 3, art. 28b ust. 1; Directive 2006/112/EC art. 44, art. 54(1), art. 58',
   N2: 'VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive 2006/112/EC art. 146(1)(a)',
 };
@@ -225,75 +264,154 @@ export interface OrderDecisionLineInput {
   grossCents: number;
 }
 
+export interface OssThresholdState {
+  currentYearNetPlnCents: number;
+  previousYearNetPlnCents: number;
+  currentYearExceeded: boolean;
+  previousYearExceeded: boolean;
+  pendingOrders: number;
+}
+
 export interface OrderDecisionInput {
-  buyerCountry: string;
-  viesStatus: ViesStatus;
+  buyerCountry: string | null;
+  deliveryCountry: string | null;
+  buyerName: string | null;
+  vies: ViesConsultation;
+  cardCountry: string | null;
+  linesKnown: boolean;
+  taxPointClear: boolean;
+  sellerVatExempt: boolean;
   settings: CrossBorderVatSettings;
   lines: readonly OrderDecisionLineInput[];
-  previousYearNetPlnCents: number;
-  currentYearNetPlnCents: number;
-  toPlnCents: ((cents: number) => number) | null;
+  threshold: OssThresholdState;
+  plnRateScaled: number | null;
 }
 
 export type OrderDecisionResult =
+  | { status: 'blocked' }
   | {
-    ok: true;
+    status: 'decided' | 'manual';
+    lines: Omit<OrderVatDecisionLine, 'index'>[] | null;
+    thresholdNetPlnCents: number;
+    thresholdExceeded: boolean;
     destinationTaxation: boolean;
-    lines: Omit<OrderVatDecisionLine, 'index'>[];
-    thresholdNetPlnCents: number | null;
+    evidence: LocationEvidence[];
     flags: CrossBorderFlag[];
+    manualReasons: ManualHandlingReason[];
     legalBasis: string[];
-  }
-  | { ok: false; reason: 'destination_rate_missing'; country: string };
+  };
 
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
+type ThresholdFacts = Pick<OrderDecisionInput, 'buyerCountry' | 'deliveryCountry' | 'lines'> & { business: boolean };
+
+const placeOfSupply = (line: OrderDecisionLineInput, facts: Pick<ThresholdFacts, 'buyerCountry' | 'deliveryCountry'>): string | null =>
+  line.supplyKind === 'goods' ? facts.deliveryCountry ?? facts.buyerCountry : facts.buyerCountry;
+
+const countsTowardThreshold = (line: OrderDecisionLineInput, facts: ThresholdFacts): boolean => {
+  const place = placeOfSupply(line, facts);
+  return !facts.business && line.supplyKind !== 'virtual_education' && place !== null && buyerRegion(place) === 'EU';
+};
+
+export const orderThresholdBaseCents = (facts: ThresholdFacts): number =>
+  facts.lines
+    .filter((line) => countsTowardThreshold(line, facts))
+    .reduce((sum, line) => sum + splitGrossByTreatment(line.grossCents, domestic(line.productVat)).netCents, 0);
+
+const thresholdSettled = (settings: CrossBorderVatSettings, threshold: OssThresholdState): boolean =>
+  settings.destinationTaxationChosen
+  || threshold.previousYearExceeded
+  || threshold.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS
+  || threshold.currentYearExceeded
+  || threshold.currentYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
+
 export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult => {
-  const decide = (line: OrderDecisionLineInput, destinationTaxation: boolean): LineDecision => decideLineVat({
-    buyerCountry: input.buyerCountry,
-    viesStatus: input.viesStatus,
-    supplyKind: line.supplyKind,
-    productVat: line.productVat,
-    destinationTaxation,
-    vatUeRegistered: input.settings.vatUeRegistered,
-  });
-  const provisional = input.lines.map((line) => ({ line, decision: decide(line, input.settings.ossOptIn) }));
-  const counted = provisional.flatMap(({ line, decision }) =>
-    decision.ok && decision.countsTowardThreshold ? [splitGrossByTreatment(line.grossCents, decision.treatment).netCents] : []);
-  const saleNet = counted.reduce((sum, cents) => sum + cents, 0);
-  const saleNetPln = input.toPlnCents === null ? null : input.toPlnCents(saleNet);
-  const destinationTaxation = input.settings.ossOptIn || (counted.length > 0 && ossThresholdExceeded({
-    previousYearNetPlnCents: input.previousYearNetPlnCents,
-    currentYearNetPlnCents: input.currentYearNetPlnCents,
-    saleNetPlnCents: saleNetPln ?? 0,
-  }));
+  const vies = viesOutcome(input.vies, input.buyerName);
+  const facts: ThresholdFacts = { ...input, business: vies.business };
+  const baseCents = orderThresholdBaseCents(facts);
+  if (baseCents > 0 && input.threshold.pendingOrders > 0 && !thresholdSettled(input.settings, input.threshold)) {
+    return { status: 'blocked' };
+  }
+  const thresholdNetPlnCents = input.plnRateScaled === null ? baseCents : toPlnCents(baseCents, input.plnRateScaled);
+  const thresholdExceeded = input.threshold.currentYearExceeded
+    || input.threshold.currentYearNetPlnCents + thresholdNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
+  const destinationTaxation = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
+  const manualReasons: ManualHandlingReason[] = [];
+  const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
+    manualReasons.push({ reason, lineIndex, country });
+  };
+  if (!input.linesKnown) manual('order_lines_missing');
+  if (input.buyerCountry === null) manual('billing_country_missing');
+  if (input.sellerVatExempt) manual('seller_vat_exempt');
+  if (!input.taxPointClear) manual('tax_point_unclear');
+  if (vies.manual !== null) manual(vies.manual, null, input.vies.countryCode === null ? null : countryForVatPrefix(input.vies.countryCode));
+  const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
+  const location = consumerServices && input.buyerCountry !== null
+    ? evaluateLocationEvidence({ billingCountry: input.buyerCountry, paymentCountry: input.cardCountry })
+    : { evidence: [], manual: null };
+  if (location.manual !== null) manual(location.manual, null, input.buyerCountry);
   const lines: Omit<OrderVatDecisionLine, 'index'>[] = [];
   const flags: CrossBorderFlag[] = [];
-  const rows: DecisionRow[] = [];
-  for (const line of input.lines) {
-    const decision = decide(line, destinationTaxation);
-    if (!decision.ok) return decision;
-    lines.push({
-      row: decision.row,
+  input.lines.forEach((line, index) => {
+    if (line.supplyKind === 'goods') {
+      if (input.deliveryCountry === null) return manual('delivery_country_missing', index);
+      if (vies.business && input.deliveryCountry !== input.buyerCountry) return manual('delivery_country_mismatch', index, input.deliveryCountry);
+    }
+    const place = placeOfSupply(line, input);
+    if (place === null) return undefined;
+    const decided = decideLineVat({
+      placeCountry: place,
+      business: vies.business,
+      invalidVatNumber: vies.invalidVatNumber,
       supplyKind: line.supplyKind,
-      treatment: decision.treatment,
-      grossCents: line.grossCents,
-      ...splitGrossByTreatment(line.grossCents, decision.treatment),
-      countsTowardThreshold: decision.countsTowardThreshold,
+      productVat: line.productVat,
+      destinationTaxation,
+      vatUeRegistered: input.settings.vatUeRegistered,
+      ossRegistered: input.settings.ossRegistered,
     });
-    flags.push(...decision.flags);
-    rows.push(decision.row);
-  }
-  const countedNet = lines.filter((line) => line.countsTowardThreshold).reduce((sum, line) => sum + line.netCents, 0);
-  const anyCounted = lines.some((line) => line.countsTowardThreshold);
-  const thresholdNetPlnCents = !anyCounted ? 0 : input.toPlnCents === null ? null : input.toPlnCents(countedNet);
-  if (thresholdNetPlnCents === null) flags.push('threshold_value_unconverted');
+    if (!decided.ok) return manual(decided.reason, index, decided.country);
+    flags.push(...decided.flags);
+    lines.push({
+      row: decided.row,
+      supplyKind: line.supplyKind,
+      treatment: decided.treatment,
+      grossCents: line.grossCents,
+      ...splitGrossByTreatment(line.grossCents, decided.treatment),
+      countsTowardThreshold: countsTowardThreshold(line, facts),
+    });
+    return undefined;
+  });
+  const status = manualReasons.length === 0 ? 'decided' : 'manual';
   return {
-    ok: true,
-    destinationTaxation,
-    lines,
+    status,
+    lines: status === 'decided' ? lines : null,
     thresholdNetPlnCents,
-    flags: unique(flags),
-    legalBasis: unique(rows).map((row) => `${row}: ${LEGAL_BASIS_BY_ROW[row]}`),
+    thresholdExceeded,
+    destinationTaxation,
+    evidence: location.evidence,
+    flags: status === 'decided' ? unique(flags) : [],
+    manualReasons,
+    legalBasis: status === 'decided' ? unique(lines.map((line) => line.row)).map((row) => `${row}: ${LEGAL_BASIS_BY_ROW[row]}`) : [],
   };
 };
+
+export const ossThresholdCounterSchema = z.object({
+  enabled: z.boolean(),
+  destinationTaxationChosen: z.boolean(),
+  ossRegistered: z.boolean(),
+  taxYear: z.number().int(),
+  currentYearNetPlnCents: z.number().int(),
+  previousYearNetPlnCents: z.number().int(),
+  thresholdPlnCents: z.number().int(),
+  exceeded: z.boolean(),
+  pendingOrders: z.number().int().nonnegative(),
+  manualOrders: z.number().int().nonnegative(),
+  destinationChoiceBindingEnds: z.string().nullable(),
+});
+export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
+
+export const ossThresholdExceeded = (threshold: Omit<OssThresholdState, 'pendingOrders'>): boolean =>
+  threshold.previousYearExceeded
+  || threshold.currentYearExceeded
+  || threshold.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS
+  || threshold.currentYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS;

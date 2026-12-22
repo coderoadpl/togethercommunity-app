@@ -9,24 +9,44 @@ import { server } from '../../../test/server.js';
 import { OrderVatDecisionSummary } from './OrderVatDecision.js';
 
 const copy = en.crossBorder;
-const decision = {
-  orderId: 'order-1', decidedAt: '2027-03-01T10:00:00.000Z', taxYear: 2027, buyerCountry: 'DE', currency: 'EUR',
-  lines: [{ index: 0, row: 'B3', supplyKind: 'goods', treatment: { kind: 'domestic', vat: { kind: 'rate', percent: 23 }, procedure: null }, netCents: 8130, vatCents: 1870, grossCents: 10_000, countsTowardThreshold: false }],
-  thresholdNetPlnCents: null, destinationTaxation: false,
-  vies: { status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', requestIdentifier: null, checkedAt: '2027-03-01T10:00:00.000Z' },
+const decided = {
+  orderId: 'order-1', mode: 'live', status: 'decided', decidedAt: '2027-03-01T10:00:00.000Z', taxYear: 2027, taxPointDate: '2027-03-01',
+  buyerCountry: 'DE', deliveryCountry: 'CH', currency: 'EUR', exchangeRate: null,
+  lines: [{ index: 0, row: 'N2', supplyKind: 'goods', treatment: { kind: 'export', vat: { kind: 'rate', percent: 0 }, procedure: null }, netCents: 10_000, vatCents: 0, grossCents: 10_000, countsTowardThreshold: false }],
+  thresholdNetPlnCents: null, thresholdExceeded: false, destinationTaxation: false, destinationTaxationChosen: false,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
+  evidence: [{ kind: 'billing_address', country: 'DE' }],
+  flags: ['export_evidence_required'], manualReasons: [], legalBasis: [],
+};
+const manual = {
+  ...decided, status: 'manual', lines: [], flags: [],
+  vies: { status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, checkedAt: '2027-03-01T10:00:00.000Z' },
   evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'payment_card', country: 'AT' }],
-  flags: ['vies_unavailable', 'location_evidence_conflict'], legalBasis: [],
+  manualReasons: [
+    { reason: 'vies_unavailable', lineIndex: null, country: 'DE' },
+    { reason: 'location_evidence_conflict', lineIndex: null, country: null },
+    { reason: 'destination_rate_missing', lineIndex: 1, country: 'FR' },
+  ],
 };
 
 describe('order VAT decision summary', () => {
-  it('shows the decision row, VIES status, evidence and staff-visible flags', async () => {
-    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: decision })));
+  it('shows the decision row, VIES status and staff-visible flags of an automatic decision', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: decided })));
     renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
-    expect(await screen.findByText(`B3 · ${copy.rows.B3}`)).toBeVisible();
-    expect(screen.getByText(`${copy.vies}: ${copy.viesStatuses.unavailable}`, { exact: false })).toBeVisible();
+    expect(await screen.findByText(`N2 · ${copy.rows.N2}`)).toBeVisible();
+    expect(screen.getByTestId('vat-decision-status')).toHaveTextContent(copy.statuses.decided);
+    expect(screen.getByText(`${copy.vies}: ${copy.viesStatuses.not_given}`, { exact: false })).toBeVisible();
+    expect(screen.getByTestId('vat-flag-export_evidence_required')).toHaveTextContent(copy.flags.export_evidence_required);
+  });
+
+  it('shows the manual-handling state with every reason and the evidence it saw', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: manual })));
+    renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
+    expect(await screen.findByTestId('vat-decision-status')).toHaveTextContent(copy.statuses.manual);
+    expect(screen.getByTestId('vat-manual-vies_unavailable')).toHaveTextContent(copy.manualReasons.vies_unavailable);
+    expect(screen.getByTestId('vat-manual-location_evidence_conflict')).toHaveTextContent(copy.manualReasons.location_evidence_conflict);
+    expect(screen.getByTestId('vat-manual-destination_rate_missing')).toHaveTextContent(`${copy.manualReasons.destination_rate_missing} · ${copy.manualLine(2)} · FR`);
     expect(screen.getByText(`${copy.evidenceKinds.payment_card} AT`, { exact: false })).toBeVisible();
-    expect(screen.getByTestId('vat-flag-vies_unavailable')).toHaveTextContent(copy.flags.vies_unavailable);
-    expect(screen.getByTestId('vat-flag-location_evidence_conflict')).toHaveTextContent(copy.flags.location_evidence_conflict);
   });
 
   it('renders nothing for an order without a cross-border decision', async () => {

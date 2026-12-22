@@ -12,7 +12,7 @@ const harness = (actor = identity) => {
   const app = new Hono<AppVars>();
   const listUninvoicedConsumers = vi.fn(async () => []);
   app.use('*', async (c, next) => { c.set('identity', actor); await next(); });
-  registerConsumerSalesRoutes(app, { consumerSales: { listUninvoicedConsumers } });
+  registerConsumerSalesRoutes(app, { consumerSales: { listCrossBorderOrderIds: async () => [], listUninvoicedConsumers } });
   return { app, listUninvoicedConsumers };
 };
 

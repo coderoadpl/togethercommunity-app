@@ -18,10 +18,18 @@ export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
   return (
     <Stack useFlexGap spacing="0.35rem" data-testid="order-vat-decision">
       <Typography variant="subtitle1" component="h3">{copy.decisionHeading}</Typography>
+      <Alert severity={value.status === 'decided' ? 'info' : 'warning'} data-testid="vat-decision-status">{copy.statuses[value.status]}</Alert>
+      {value.manualReasons.map((item) => (
+        <Alert key={`${item.reason}-${String(item.lineIndex)}`} severity="warning" data-testid={`vat-manual-${item.reason}`}>
+          {copy.manualReasons[item.reason]}
+          {item.lineIndex === null ? '' : ` · ${copy.manualLine(item.lineIndex + 1)}`}
+          {item.country === null ? '' : ` · ${item.country}`}
+        </Alert>
+      ))}
       <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
         {[...new Set(value.lines.map((line) => line.row))].map((row) => <Chip key={row} size="small" label={`${row} · ${copy.rows[row]}`} />)}
       </Stack>
-      <Typography variant="body2">{copy.buyerCountry}: {value.buyerCountry} · {copy.taxYear}: {String(value.taxYear)}</Typography>
+      <Typography variant="body2">{copy.buyerCountry}: {value.buyerCountry ?? '—'} · {copy.taxYear}: {String(value.taxYear)}</Typography>
       {thresholdValue === null ? null : <Typography variant="body2">{copy.thresholdValue}: {thresholdValue}</Typography>}
       <Typography variant="body2">
         {copy.vies}: {copy.viesStatuses[value.vies.status]}

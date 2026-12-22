@@ -103,13 +103,25 @@ describe('dispatch-ci workflow binding', () => {
     expect(Object.keys(ci.jobs)[0]).toBe(manifest.planJob);
   });
 
-  it('triggers on pull requests and pushes for main and staging without filters', () => {
+  it('adds staging-next only to pull requests, retaining the main and staging push triggers', () => {
     expect(ci.on).toEqual({
-      pull_request: { branches: ['main', 'staging'] },
+      pull_request: { branches: ['main', 'staging', 'staging-next'] },
       push: { branches: ['main', 'staging'] },
     });
     expect(ciText).not.toContain('pull_request_target');
     expect(ciText).not.toMatch(/paths(-ignore)?:|branches-ignore:/);
+  });
+
+  it('adds staging-next only to CodeQL pull requests, retaining push and schedule triggers', () => {
+    const codeql = workflowSchema.parse(parse(readFileSync(join(workflowsDir, 'codeql.yml'), 'utf8')));
+
+    expect(codeql.on).toEqual({
+      pull_request: { branches: ['main', 'staging', 'staging-next'] },
+      push: { branches: ['main', 'staging'] },
+      schedule: [{ cron: '17 3 * * 1' }],
+    });
+    expect(codeql.jobs['codeql-advisory']?.if).toBe("github.repository == 'coderoadpl/togethercommunity-app'");
+    expect(codeql.jobs['codeql-advisory']?.['continue-on-error']).toBe(true);
   });
 
   it('plans with plain node, without credentials or a dependency install', () => {

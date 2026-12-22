@@ -82,7 +82,7 @@ fi
 jq -ce '
   select(.state == "open")
   | select(.base.repo.full_name == "coderoadpl/togethercommunity-app")
-  | select(.base.ref == "staging" or .base.ref == "main")
+  | select(.base.ref == "staging" or .base.ref == "staging-next" or .base.ref == "main")
   | select(.base.sha | test("^[0-9a-f]{40}$"))
   | select(.head.sha | test("^[0-9a-f]{40}$"))
   | {
@@ -104,6 +104,9 @@ head_ref="$(jq -r .head_ref "$sanitized_metadata")"
 head_sha="$(jq -r .head_sha "$sanitized_metadata")"
 draft="$(jq -r .draft "$sanitized_metadata")"
 review_mode="$base_ref"
+if [ "$review_mode" = staging-next ]; then
+  review_mode=staging
+fi
 
 if [ "$review_mode" = main ]; then
   if [ "$(jq -r .head_repo "$sanitized_metadata")" != "$repository" ] || [ "$head_ref" != staging ]; then
@@ -426,15 +429,22 @@ base_delta = parse_name_status(git("diff", "--name-status", "-z", "--find-rename
     "summary": summary.splitlines(), "dirstat": dirstat.splitlines(), "base_to_head": base_delta,
 }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-merge_log = git("log", "--first-parent", "--merges", "--format=%H %s", f"{base}..{head}", text=True)
+MAX_PR_METADATA_READS = 250
+budget_value = os.environ.get("AI_REVIEW_PR_METADATA_BUDGET", str(MAX_PR_METADATA_READS))
+if not re.fullmatch(r"[1-9][0-9]*", budget_value) or int(budget_value) > MAX_PR_METADATA_READS:
+    raise ValueError(f"AI_REVIEW_PR_METADATA_BUDGET must be an integer from 1 to {MAX_PR_METADATA_READS}")
+metadata_read_budget = int(budget_value)
+
+merge_log = git("log", "--merges", "--format=%H %s", f"{base}..{head}", text=True)
 commit_log = git("log", "--first-parent", "--format=%H %P %s", f"{base}..{head}", text=True)
-candidates = []
+first_parent_shas = {line.split(" ", 1)[0] for line in commit_log.splitlines()}
+candidates = {}
 unmatched = []
 direct_commits = []
-for line in merge_log.splitlines():
+for line in sorted(merge_log.splitlines(), key=lambda entry: entry.split(" ", 1)[0] not in first_parent_shas):
     match = re.search(r"#([1-9][0-9]*)", line)
     if match:
-        candidates.append((line.split(" ", 1)[0], int(match.group(1))))
+        candidates.setdefault(int(match.group(1)), line.split(" ", 1)[0])
     else:
         unmatched.append(line)
 for line in commit_log.splitlines():
@@ -442,20 +452,21 @@ for line in commit_log.splitlines():
     if len(fields) >= 3 and not re.fullmatch(r"[0-9a-f]{40}", fields[2]):
         direct_commits.append(line)
 
-cache = {}
+ordered_candidates = sorted(candidates.items(), key=lambda entry: (entry[1] not in first_parent_shas, entry[0]))
 merged = []
 incomplete = []
-for merge_sha, number in candidates:
+for index, (number, merge_sha) in enumerate(ordered_candidates):
+    if index >= metadata_read_budget:
+        incomplete.append({"number": number, "merge_sha": merge_sha, "error": "MetadataBudgetExceeded"})
+        continue
     try:
-        if number not in cache:
-            response = subprocess.run(
-                ["gh", "api", "--method", "GET", f"repos/{repo}/pulls/{number}"], check=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "GH_HOST": "github.com"},
-            )
-            cache[number] = json.loads(response.stdout)
-        item = cache[number]
+        response = subprocess.run(
+            ["gh", "api", "--method", "GET", f"repos/{repo}/pulls/{number}"], check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "GH_HOST": "github.com"},
+        )
+        item = json.loads(response.stdout)
         candidate_sha = item.get("merge_commit_sha")
-        if item.get("merged_at") and item.get("base", {}).get("ref") == "staging" and candidate_sha:
+        if item.get("merged_at") and item.get("base", {}).get("ref") in {"staging", "staging-next"} and candidate_sha:
             in_head = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, head], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
             if in_head == 0:
                 before_base = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, base], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0

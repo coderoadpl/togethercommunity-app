@@ -624,7 +624,7 @@ export const pl: Messages = {
     methodPasskeyBody: 'Face ID, Touch ID albo Windows Hello.',
     passkeyLink: 'Zaloguj się kluczem dostępu',
     passkeyPending: 'Logowanie…',
-    passkeyCancelled: 'Logowanie kluczem dostępu zostało przerwane albo na tym urządzeniu nie ma klucza dostępu dla tego adresu. Klucz dostępu działa tylko pod adresem, pod którym został dodany. Spróbuj ponownie lub wybierz inny sposób logowania.',
+    passkeyCancelled: 'Logowanie kluczem dostępu zostało przerwane albo na tym urządzeniu nie ma klucza dostępu dla tego adresu. Klucz dostępu dodany na własnej domenie przestrzeni działa tylko na tej domenie, a klucze dodane pod innymi adresami tam nie działają. Spróbuj ponownie lub wybierz inny sposób logowania.',
     twoFactorTitle: 'Weryfikacja dwuetapowa',
     twoFactorIntro: 'Wpisz kod z aplikacji uwierzytelniającej, aby dokończyć logowanie.',
     twoFactorCodeLabel: 'Kod z aplikacji uwierzytelniającej',

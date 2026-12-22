@@ -17,14 +17,20 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
-The relying party of a passkey request comes from the host of the request after
-it has been resolved through the workspace domain lookup, never from a client
-value. The platform host and hosts one label under the base domain get the
-shared base-domain relying party. A verified custom domain of an active
-workspace is its own relying party. Any other host — a pending or failing
-domain, a domain of an inactive workspace, a deeper subdomain or an unrelated
-host — gets no relying party, and its passkey routes answer `403` with
-`PASSKEY_UNAVAILABLE_ON_HOST`.
+The relying party of a passkey request comes from the host of the request
+being served, never from a client value. The platform host and hosts one label
+under the base domain get the shared base-domain relying party by the
+base-domain rule. Any other host gets a relying party only when the workspace
+domain lookup resolves it to a verified custom domain of an active workspace;
+that domain is then its own relying party. The server caches the lookup result
+per host for up to five seconds, so verifying or removing a domain, or
+suspending its workspace, reaches passkey requests within that window. Any
+other host — a pending or failing domain, a domain of an inactive workspace, a
+deeper subdomain or an unrelated host — gets no relying party: the passkey
+registration and sign-in ceremonies and the passkey list answer `403` with
+`PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
+a relying party; they act on one of the signed-in member's own passkeys by its
+ID on any host.
 
 Passkey registration and sign-in check the origin together with the relying
 party. On the shared relying party they accept the configured platform origin
@@ -35,7 +41,9 @@ wildcard already covers it. A wildcard does not make other workspace origins
 eligible for that ceremony. The added entry comes from the host of the request
 being served, not the `Origin` header or the origin the credential reports. On
 a custom domain only that domain's own trusted origin is accepted; the platform
-origin and other workspace origins are not.
+origin and other workspace origins are not. This narrowing applies only to the
+origins a passkey ceremony expects in the credential; the general origin check
+of auth requests uses the unchanged trusted-origin list on every route.
 
 Each passkey records the relying party it was registered under (`rp_id`).
 Registration excludes, and sign-in and the passkey list offer, only passkeys
@@ -44,7 +52,18 @@ relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
 Passkeys registered before the column existed have no recorded relying party;
 WebAuthn still binds each of them to the relying party it was created for, and
 its first successful sign-in records that relying party. No existing passkey
-is invalidated.
+is invalidated. A new passkey is stored with its relying party in the same
+insert that creates it; a registration whose request has no relying party
+stores nothing.
+
+When a custom domain is removed, stops being verified or its workspace becomes
+inactive, the passkeys registered under it keep that relying party. They no
+longer appear in any Security panel, because the list shows only passkeys of
+the relying party being served, so a member cannot delete them in the
+interface. They cannot sign anyone in while no host has that relying party, and
+they work again if the same domain becomes a verified account host again.
+Deleting them from another address is tracked in
+[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link

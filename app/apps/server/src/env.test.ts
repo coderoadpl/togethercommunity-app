@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
-import { isProductionEnvironment } from '#core/domain/index.js';
+import { isProductionEnvironment, type Tenant } from '#core/domain/index.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
 import {
   createMultipleTenantsReporter,
+  customAccountHostCheck,
   memoizeHostCheck,
   selectAuthTrustedProxyHeader,
   selectDatabasePoolOptions,
@@ -432,6 +434,33 @@ describe('tenant routing mode', () => {
     clock += 100;
     expect(await memoized('course.acme.example')).toBe(true);
     expect(check).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('custom account host check', () => {
+  it('serves a verified custom domain of an active workspace and notices a suspension after the cache window', async () => {
+    const workspace: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
+    let status: Tenant['status'] = 'active';
+    let clock = 1_000;
+    const findById = vi.fn(async (tenantId: string) => tenantId === workspace.id ? { ...workspace, status } : null);
+    const check = customAccountHostCheck({
+      tenantDomains: createInMemoryTenantDomainRepository([
+        tenantDomainFixture({ id: 'domain-acme', tenantId: workspace.id, domain: 'learn.acme.example', verified: true }),
+      ]),
+      tenants: { findById, findBySlug: async () => null, findSole: async () => null },
+      baseDomain: 'together.example',
+      platformHost: null,
+      singleTenantMode: false,
+    }, { ttlMs: 5_000, now: () => clock });
+
+    expect(await check('learn.acme.example')).toBe(true);
+    expect(await check('pending.acme.example')).toBe(false);
+    status = 'suspended';
+    clock += 4_999;
+    expect(await check('learn.acme.example')).toBe(true);
+    clock += 1;
+    expect(await check('learn.acme.example')).toBe(false);
+    expect(findById).toHaveBeenCalledTimes(2);
   });
 });
 

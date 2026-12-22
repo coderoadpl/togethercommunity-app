@@ -134,7 +134,7 @@ A custom domain is a separate credential world:
   add a separate passkey there. Each passkey is offered, accepted and listed
   in the Security panel only on the addresses of its own relying party; on the
   other address the browser finds no passkey and the sign-in page says that a
-  passkey works only on the address where it was added. Passkeys added before
+  passkey added on a workspace's own domain works only there. Passkeys added before
   this rule recorded their relying party stay usable and are bound at their
   next sign-in. A domain that is pending, failing or belongs to an inactive
   workspace offers no passkey ceremony at all;

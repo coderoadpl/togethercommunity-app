@@ -27,7 +27,7 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
 | 4. Built-in storefront | T-19 – T-26 | Catalogue, product page, cart, stock, branding, mode switch |
 | 5. Cross-surface links in the web app | T-27 – T-28 | Home page and Studio link to the right address |
 | 6. Migration | T-29 – T-32 | Comparison script, runbook, rehearsed switch, runbook follow-up |
-| 7. Later | T-33 – T-34 | Sign-in handoff, storefront analytics proposal |
+| 7. Later | T-33 – T-35 | Sign-in handoff, storefront analytics proposal, passkeys of removed domains |
 
 ## Phase 0: groundwork
 
@@ -117,6 +117,7 @@ T-29–T-32 and need the installation owner's explicit go-ahead for each shop.
 | --- | --- | --- | --- | --- |
 | T-33 | One-time sign-in handoff between the account hosts of a workspace (D3) | Specified in a PRD addition first: single-use, short-lived, top-level navigation only, never to a public host; the addition names the playwright-core end-to-end coverage of the handoff and of a replayed token | T-18 | Security review; owner approval of the addition |
 | T-34 | Proposal: analytics on storefront product pages (D9) | A dated decision proposal in the style of the checkout analytics decision | T-26 | Owner decision |
+| T-35 | Passkeys bound to a custom domain that was removed, is no longer verified or belongs to an inactive workspace: today they are hidden from every Security panel and cannot be deleted in the interface, and they work again if the domain returns | Either the Security panel lists them for deletion only (no sign-in, no rename) on the workspace's other account hosts, or passkeys are bound to the domain record and removed with it; the security doc's paragraph on such passkeys is rewritten to match; a test covers a removed domain's passkey | — | Independent security review before merge |
 
 ## Checks every task repeats
 

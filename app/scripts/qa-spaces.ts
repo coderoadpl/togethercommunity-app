@@ -334,22 +334,24 @@ try {
   await panelPage.getByRole('heading', { name: 'QA space (edited)' }).waitFor({ state: 'visible' });
   record('panel CRUD: edit renames the space', true);
 
+  await panelPage.getByTestId(`space-actions-${qaSpaceId}`).click();
   await panelPage.getByTestId(`space-archive-${qaSpaceId}`).click();
   await panelPage.getByTestId(`space-archive-confirm-${qaSpaceId}`).click();
   await panelPage
-    .getByTestId(`space-archive-${qaSpaceId}`)
+    .getByTestId(`space-actions-${qaSpaceId}`)
     .waitFor({ state: 'detached', timeout: 15000 });
   record('panel CRUD: archiving removes the space from the default active filter', true);
   await panelPage.getByRole('group', { name: en.spacesPanel.filterAria }).getByText(en.spacesPanel.filterArchived).click();
-  await panelPage.getByTestId(`space-restore-${qaSpaceId}`).waitFor({ state: 'visible', timeout: 15000 });
+  await panelPage.getByTestId(`space-actions-${qaSpaceId}`).waitFor({ state: 'visible', timeout: 15000 });
   record('panel CRUD: the archived filter shows the row with a restore action', true);
   await shoot(panelPage, 'panel-spaces-archived-desktop');
+  await panelPage.getByTestId(`space-actions-${qaSpaceId}`).click();
   await panelPage.getByTestId(`space-restore-${qaSpaceId}`).click();
   await panelPage
-    .getByTestId(`space-restore-${qaSpaceId}`)
+    .getByTestId(`space-actions-${qaSpaceId}`)
     .waitFor({ state: 'detached', timeout: 15000 });
   await panelPage.getByRole('group', { name: en.spacesPanel.filterAria }).getByText(en.spacesPanel.filterActive).click();
-  await panelPage.getByTestId(`space-archive-${qaSpaceId}`).waitFor({ state: 'visible', timeout: 15000 });
+  await panelPage.getByTestId(`space-actions-${qaSpaceId}`).waitFor({ state: 'visible', timeout: 15000 });
   record('panel CRUD: restore brings the space back to active', true);
 
   const panelMobile = await browser.newContext({ viewport: { width: 390, height: 844 } });

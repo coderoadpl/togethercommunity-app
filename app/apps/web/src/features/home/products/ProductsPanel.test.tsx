@@ -489,11 +489,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` }));
     expect(screen.getByTestId('product-bulk-actions')).toHaveTextContent(en.studioEditor.selected({ count: 1 }));
     if (change === 'search') await userEvent.type(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }), 'Other');
-    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: en.products.filterPublished }));
+    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: (name) => name.startsWith(en.products.filterPublished) }));
     else if (change === 'page') await userEvent.click(screen.getByRole('button', { name: en.pagination.nextPage }));
     else if (change === 'delete') {
       await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
-      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: en.products.deleteDraft }));
       await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
       await waitFor(() => expect(screen.queryByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeInTheDocument());
     } else act(() => { queryClient.setQueryData(actions.products.queryKey, { products: products.slice(1), stock: [] }); });
@@ -503,14 +503,24 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       expect(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeChecked();
     }
   });
+  const openDeleteDraft = async (entry: string) => {
+    if (entry === '/panel/products') {
+      await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: en.products.deleteDraft }));
+    } else {
+      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    }
+    await screen.findByRole('dialog');
+  };
+
   it.each(['/panel/products', '/panel/products/draft-1'])('deletes a draft after confirmation from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
-    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
-    await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    await openDeleteDraft(entry);
     expect(screen.getByText(en.products.deleteDraftBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await userEvent.click(screen.getByRole('button', { name: en.products.deleteDraft }));
+    if (entry === '/panel/products') expect(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` })).toHaveFocus();
+    await openDeleteDraft(entry);
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
     expect(await screen.findByText(en.products.empty)).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/panel/products');
@@ -519,13 +529,12 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
 
   it.each(['/panel/products', '/panel/products/draft-1'])('shows an order-reference refusal from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
-    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     server.use(http.post('/api/products/delete', () => HttpResponse.json({
       ok: false,
       error: { code: 'validation', message: 'This product has orders and cannot be deleted', details: { productDraftRefusal: 'orders' } },
     }, { status: 400 })));
 
-    await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    await openDeleteDraft(entry);
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
 
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
@@ -536,6 +545,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
   it.each(['/panel/products', '/panel/products/draft-1'])('does not offer draft deletion for a published product from %s', async (entry) => {
     await renderProductsPanel([], entry, initialProducts.map((product) => ({ ...product, published: true })));
     expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
+    if (entry === '/panel/products') {
+      await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      expect(await screen.findByRole('menuitem', { name: en.products.unpublish })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: en.products.deleteDraft })).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole('button', { name: en.products.deleteDraft })).not.toBeInTheDocument();
   });
 

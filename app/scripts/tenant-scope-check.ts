@@ -28,6 +28,10 @@ export interface TenantScopeSource {
 }
 
 export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
+  'AccountEmailChangeAuthPort.verifyPassword': 'A password belongs to the platform account, not to a tenant membership; the caller is the signed-in account itself.',
+  'AccountEmailChangeRepository.discardPending': 'Pending address changes belong to the platform account; the caller is the signed-in account itself, so every pending change of that account is discarded.',
+  'AccountEmailChangeRepository.purgeExpiredBefore': 'A platform worker removes address change requests that expired a day earlier across all tenants.',
+  'AccountEmailChangeRepository.findPending': 'Looked up by the SHA-256 digest of a 256-bit link token; the confirm use case then rejects a row whose tenant differs from the workspace resolved from the request host.',
   'AccountSecurityReader.read': 'Authentication security state belongs to the platform user identity, not to a tenant membership.',
   'EntitlementSubjectReader.readInSnapshot': 'Opens one read-only database snapshot without selecting data; membership, evidence, grant and subscription reads remain explicitly tenant-scoped inside the snapshot.',
   'EntitlementSubjectReads.findAccountByEmail': 'An e-mail address names one platform account; the entitlement check then reads only that account\'s member row in the workspace resolved for the application key (findMemberByUser takes tenantId), and the account itself is never returned.',
@@ -196,6 +200,8 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   SeedUsers: 'Platform identity fixtures: seeded users exist before any tenant grant.',
   SmokeTenantSeedOptions: 'Seed fixture configuration bound to one hard-coded tenant.',
   ImpersonationTokenCodec: 'Cryptographic primitive with no persistence access.',
+  EmailChangeTokenCodec: 'Cryptographic primitive with no persistence access.',
+  ConfirmEmailChangeDeps: 'Use-case email dispatch callback.',
   ImportAuthGateway: 'Authentication import boundary.',
   ImportRunOptions: 'Import clock callback configuration.',
   InvoicingPort: 'External invoicing-provider boundary.',

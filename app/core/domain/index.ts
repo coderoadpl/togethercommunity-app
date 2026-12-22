@@ -5,6 +5,7 @@ export * from './identity.js';
 export * from './authorization.js';
 export * from './impersonation.js';
 export * from './email.js';
+export * from './account-email-change.js';
 export * from './integration.js';
 export * from './storage.js';
 export * from './language.js';

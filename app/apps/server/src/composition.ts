@@ -272,7 +272,9 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
+import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
@@ -326,8 +328,11 @@ import type {
   LessonEditionTransaction,
   CourseWriteTransaction,
   ActivityReportRepository,
+  AccountEmailChangeAuthPort,
+  AccountEmailChangeRepository,
   AccountIdentityReader,
   AccountSecurityReader,
+  EmailChangeTokenCodec,
   AppErrorTelemetry,
   ApiKeyCrypto,
   AuthPort,
@@ -579,6 +584,12 @@ interface SweepTick {
   deadlineAt?: number;
 }
 
+interface AccountEmailChangeAppDeps {
+  auth: AccountEmailChangeAuthPort;
+  requests: AccountEmailChangeRepository;
+  tokens: EmailChangeTokenCodec;
+}
+
 export interface AppDeps extends SignInClientDeps {
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
@@ -795,6 +806,7 @@ export interface AppDeps extends SignInClientDeps {
   signInTelemetrySecret: string;
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
+  accountEmailChange: AccountEmailChangeAppDeps;
   health: HealthPort;
   ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
@@ -2103,6 +2115,11 @@ export const createDeps = (
     signInTelemetrySecret: env.BETTER_AUTH_SECRET,
     accountSecurity,
     accountIdentities: createAccountIdentityReader(db),
+    accountEmailChange: {
+      auth: createAccountEmailChangeAuthPort(auth),
+      requests: createAccountEmailChangeRepository(db),
+      tokens: createEmailChangeTokenCodec(),
+    },
     health: createHealthPort(db),
     ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,

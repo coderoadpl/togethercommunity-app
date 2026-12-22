@@ -1152,6 +1152,11 @@ const deps = (input: {
       read: async () => input.accountSecurity ?? { hasPassword: false, twoFactorEnabled: false },
     },
     accountIdentities: { findById: async () => null },
+    accountEmailChange: {
+      auth: { verifyPassword: async () => 'invalid', sendEmailChangeLink: async () => undefined },
+      requests: { replacePending: async () => undefined, discardPending: async () => undefined, findPending: async () => null, apply: async () => ({ status: 'invalid' }), purgeExpiredBefore: async () => 0 },
+      tokens: { issue: () => ({ token: 'token', tokenHash: 'hash' }), digest: (value) => `digest:${value}` },
+    },
     ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
@@ -6946,6 +6951,80 @@ describe('new route authorization', () => {
     ).toBe(403);
   });
 
+  it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {
+    const sendEmailChangeLink = vi.fn<AppDeps['accountEmailChange']['auth']['sendEmailChangeLink']>(async () => undefined);
+    const replacePending = vi.fn<AppDeps['accountEmailChange']['requests']['replacePending']>(async () => undefined);
+    const base = deps();
+    const accountEmailChange: AppDeps['accountEmailChange'] = {
+      ...base.accountEmailChange,
+      auth: { verifyPassword: async () => 'verified', sendEmailChangeLink },
+      requests: { ...base.accountEmailChange.requests, replacePending },
+      tokens: { issue: () => ({ token: 'opaque-token', tokenHash: 'a'.repeat(64) }), digest: (value) => `digest:${value}` },
+    };
+    const app = scopedApp('member', { overrides: { accountEmailChange } });
+    const hostileHeaders = { ...headers, origin: 'https://attacker.example', 'x-forwarded-host': 'attacker.example', referer: 'https://attacker.example/' };
+
+    const redirected = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: hostileHeaders,
+      body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret', redirect: 'https://attacker.example' }),
+    });
+    expect(redirected.status).toBe(400);
+    expect(sendEmailChangeLink).not.toHaveBeenCalled();
+
+    const response = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: { ...headers, 'x-forwarded-host': 'attacker.example' },
+      body: JSON.stringify({ newEmail: 'Next@Example.test', password: 'secret' }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { requested: true } });
+    expect(replacePending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test' }));
+    const link = sendEmailChangeLink.mock.calls[0]?.[0];
+    expect(link?.to).toBe('next@example.test');
+    expect(link?.message.html).toContain('http://acme.localhost:48730/confirm-email-change#token=opaque-token');
+    expect(JSON.stringify(link)).not.toContain('attacker.example');
+
+    expect((await scopedApp('none', { overrides: { accountEmailChange } }).request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers, body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret' }),
+    })).status).toBe(403);
+  });
+
+  it('confirms an address change only for the workspace that issued it and never redirects', async () => {
+    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async () => ({
+      status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
+    }));
+    const enqueue = vi.fn<AppDeps['emailOutbox']['enqueue']>(async (message) => ok({ id: message.id }));
+    const base = deps();
+    const overrides: Partial<AppDeps> = {
+      accountEmailChange: {
+        ...base.accountEmailChange,
+        requests: {
+          ...base.accountEmailChange.requests,
+          findPending: async () => ({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test', expiresAt: '2999-01-01T00:00:00.000Z' }),
+          apply,
+        },
+      },
+      emailOutbox: { ...base.emailOutbox, enqueue },
+    };
+    const token = 'A'.repeat(43);
+    const confirm = (host: string, extra: Record<string, string> = {}) => buildApp({ ...base, ...overrides }).request(API_PATHS.accountEmailChangeConfirm, {
+      method: 'POST', headers: { host, 'content-type': 'application/json', ...extra }, body: JSON.stringify({ token }),
+    });
+
+    const elsewhere = await confirm('globex.localhost:48730');
+    expect(elsewhere.status).toBe(404);
+    expect(apply).not.toHaveBeenCalled();
+
+    const response = await confirm('acme.localhost:48730', { origin: 'http://acme.localhost:48730' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { changed: true, signInRequired: true } });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tokenHash: `digest:${token}`, tenantId: acme.id }));
+    const notice = enqueue.mock.calls[0]?.[0];
+    expect(notice?.to).toBe('user@acme.test');
+    expect(JSON.stringify(notice?.payload)).not.toContain('next@example.test');
+  });
+
   it('allows members and staff to export their own data', async () => {
     expect(
       (await scopedApp('member').request(API_PATHS.memberDataExport, { headers })).status,
@@ -7343,6 +7422,7 @@ describe('public route manifest', () => {
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
       'Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only',
+      'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
     ]));
   });
 });

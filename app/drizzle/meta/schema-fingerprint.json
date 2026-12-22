@@ -1,6 +1,6 @@
 {
-  "hash": "791fd24d3aab73eec551d226f99dab2ab2c5f8b8b47d1dff69449e4bb6bf255e",
-  "shortId": "791fd24d3aab",
+  "hash": "6a6918301d86d57eb656ba0f2a965cdf006088d335acc74647573228bd75205b",
+  "shortId": "6a6918301d86",
   "schema": {
     "constraints": [
       {
@@ -639,6 +639,11 @@
         "table": "organizations"
       },
       {
+        "definition": "CHECK ((language = ANY (ARRAY['pl'::text, 'en'::text])))",
+        "name": "account_email_change_requests_language_check",
+        "table": "account_email_change_requests"
+      },
+      {
         "definition": "CHECK ((length(comment) <= 2000))",
         "name": "survey_responses_comment_check",
         "table": "survey_responses"
@@ -932,6 +937,11 @@
         "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "name": "account_email_change_requests_token_hash_check",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CHECK ((type = 'shipped'::text))",
@@ -1297,6 +1307,11 @@
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_subscriptions_space_id_spaces_id_fk",
         "table": "space_subscriptions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_tenant_id_fkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2300,6 +2315,11 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_user_id_fkey",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "account_user_id_user_id_fk",
         "table": "account"
       },
@@ -2367,6 +2387,11 @@
         "definition": "PRIMARY KEY (hostname)",
         "name": "sign_in_client_host_reservations_pkey",
         "table": "sign_in_client_host_reservations"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "account_email_change_requests_pkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3408,6 +3433,16 @@
         "table": "two_factor"
       },
       {
+        "definition": "CREATE INDEX account_email_change_requests_tenant_idx ON account_email_change_requests USING btree (tenant_id)",
+        "name": "account_email_change_requests_tenant_idx",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "CREATE INDEX account_email_change_requests_user_idx ON account_email_change_requests USING btree (user_id)",
+        "name": "account_email_change_requests_user_idx",
+        "table": "account_email_change_requests"
+      },
+      {
         "definition": "CREATE INDEX application_keys_tenant_created_id_idx ON application_keys USING btree (tenant_id, created_at, id)",
         "name": "application_keys_tenant_created_id_idx",
         "table": "application_keys"
@@ -4231,6 +4266,11 @@
         "definition": "CREATE INDEX verification_identifier_idx ON verification USING btree (identifier)",
         "name": "verification_identifier_idx",
         "table": "verification"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX account_email_change_requests_token_hash_uidx ON account_email_change_requests USING btree (token_hash)",
+        "name": "account_email_change_requests_token_hash_uidx",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CREATE UNIQUE INDEX application_keys_key_hash_uidx ON application_keys USING btree (key_hash)",
@@ -19134,6 +19174,75 @@
           }
         ],
         "name": "suppressions"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "language",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "new_email",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "account_email_change_requests"
       },
       {
         "columns": [

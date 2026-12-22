@@ -1,4 +1,7 @@
 {
+  "0204_account_email_change_requests.sql": {
+    "class": "alone"
+  },
   "0203_product_variant_position.sql": {
     "class": "unknown-needs-review"
   },

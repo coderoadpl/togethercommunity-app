@@ -460,6 +460,79 @@ session cookie is valid on every workspace subdomain. Every other document
 keeps the same-origin script policy, except the checkout form documents, which
 also list the InPost parcel locker map origin as described above.
 
+## Self-service e-mail change
+
+A signed-in account changes its own sign-in address in two steps. The request
+(`POST /api/me/email-change`, capability `account:email:self-change`) is open
+only to the account's own real session: impersonation and machine actors are
+refused, and so is an account without a password, because the only proof of
+the current credential the platform can check again is the password, which the
+request checks against the stored credential with the same verifier as
+password sign-in. Passwordless
+accounts set a password first. A second factor is not asked for, so a stolen
+password alone is enough to start a change; the confirmation link still has to
+be opened from the new inbox.
+
+The request answers the same way whether or not the new address already
+belongs to another account. For a taken address nothing is stored and no mail
+is sent, so no usable link exists; the remaining signal is the difference in
+work done, which is small but not padded. The current address and malformed
+addresses fail validation. A new request deletes every earlier pending request
+of the account.
+
+The link carries 32 bytes from the platform's cryptographically secure random
+source, encoded in the URL fragment (`/confirm-email-change#token=…`), so the
+token is not sent to the server on the page load, is not written to access
+logs and does not leak through the `Referer` header. Only its SHA-256 digest is
+stored, in `account_email_change_requests`, together with the account, the
+workspace the request came from, the normalized new address and an expiry 30
+minutes after the request. An expired request is kept for one more day, so its link
+still reads as expired rather than unknown, and is then deleted by the run that
+purges expired rate-limit windows. The lookup is an equality match on the digest
+through a unique index, never a comparison of the token itself. The link origin
+is computed from the workspace's canonical origin like the other
+authentication links (see [Account and delivery boundaries](#account-and-delivery-boundaries));
+nothing in the request chooses it, and the flow never redirects.
+
+Opening the link shows a confirmation page that only reads the fragment and
+removes it from the address bar and history; the change happens when the page
+sends `POST /api/public/account/email-change/confirm`. That route needs no
+session, because the link may be opened in another browser, and is bound
+instead to the workspace resolved from the request host: a token issued in one
+workspace is refused on another. It is classified `auth:use`, uses the
+`optional-session` origin policy and the public write limits per client
+address and per workspace. `confirm-email-change` is a reserved redirect root, so a
+workspace redirect row cannot shadow the page.
+
+The confirmation deletes the request row first, so a token works at most once,
+and refuses an expired one. In one transaction it then locks the account row,
+checks again that no other account holds the new address (the unique index on
+the address is the final guard), writes the new address marked as verified,
+rotates the account's sign-in incarnation, copies the address into the
+account's live memberships, deletes its member sign-in proofs, its pending
+password-reset, verification and magic-link tokens for the old and the new
+address and its other pending change requests, and deletes every session of
+the account, including the one that confirmed. The confirming browser
+therefore has to sign in again with the new address; keeping one session
+alive would leave a session that was created on the old credential. After the
+commit the old address receives a notice in the request's language that shows
+the new address only masked (the first character of the local part and of the
+domain name, and the top-level domain), through the transactional outbox.
+
+Rate limits: requests are limited to five per account and three per new
+address an hour; confirmations to ten per account and ten per new address an
+hour, in addition to the public write limits of the confirmation route.
+The address buckets are keyed by the address digest.
+
+Staff grants and organization roles, linked Google accounts, passkeys and
+two-factor settings stay attached to the account id and are not changed. A pending admin
+invitation addressed to the old address can no longer be accepted, because
+acceptance matches the signed-in address. A Google sign-in with the old
+address that is not linked to the account does not reach it any more and is
+treated like any other unknown Google account. Marketing contacts and
+suppressions keyed by the old address are not rewritten.
+
+
 ## Staff refunds
 
 Refunding money is the `order:refund` capability, held by the workspace

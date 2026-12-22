@@ -63,6 +63,7 @@ describe('htmlBlockProblem', () => {
     ['an href with a tab', hrefIn('https://acme.example/\ta'), `${linkOne} must not hold spaces, tabs or line breaks`],
     ['an href with a control character', hrefIn('https://acme.example/\u0001'), 'remove U+0001 from the HTML; the review cannot show it as written'],
     ['an href the reader page would drop', hrefIn('https://acme.example/]>'), `${linkOne} must not hold < or >`],
+    ['an href the reader page would drop, written escaped', hrefIn('https://acme.example/]&gt;'), `${linkOne} must not hold < or >`],
     ['an href one character over the bound', hrefIn(`https://acme.example/${'x'.repeat(2_028)}`), `${linkOne} must be at most 2,048 characters`],
     ['the second href', `<p><a href="https://acme.example/">a</a> <a href="http://acme.example/">b</a></p>`, 'the address of link 2 in the HTML must be a full address starting with https://'],
   ])('refuses %s', (_label, html, problem) => {

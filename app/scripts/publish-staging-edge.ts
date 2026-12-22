@@ -29,6 +29,8 @@ export const TRAEFIK_NOT_FOUND = '404 page not found\n';
 const PLAIN_WRITE_OUT = '\n%{http_code} %{redirect_url}';
 const PAGE_SIZE = 100;
 const PAGE_LIMIT = 6400;
+const SNAPSHOT_ATTEMPTS = 3;
+const PAST_LAST_PAGE = /^Error from server \(BadRequest\):/u;
 const REMOVAL_CHECKS = 30;
 const REMOVAL_PAUSE_MS = 2000;
 const SOLVER_NAME = /^cm-acme-http-solver-[a-z0-9]+$/u;
@@ -107,9 +109,16 @@ export const traefikService = (service: unknown): TraefikService => {
   return { addresses, ports: parsed.spec.ports.map((port) => ({ port: port.port, targetPort: port.targetPort ?? port.port })) };
 };
 
-const nodesSchema = z.object({ items: z.array(z.object({ status: z.object({ addresses: z.array(z.object({ address: z.string() })).default([]) }).default({}) })) });
+const nodeSchema = z.object({ metadata: z.object({ name: z.string().min(1) }), status: z.unknown() });
+const nodeStatusSchema = z.object({ addresses: z.array(z.object({ address: z.string() })).min(1) });
 export const nodeAddresses = (nodes: unknown): string[] =>
-  nodesSchema.parse(nodes).items.flatMap((node) => node.status.addresses.map((entry) => entry.address)).filter((address) => isIP(address) !== 0).map(canonicalAddress);
+  z.object({ items: z.array(nodeSchema) }).parse(nodes).items.flatMap((node) => {
+    const status = nodeStatusSchema.safeParse(node.status);
+    if (!status.success) {
+      refuse(`node ${node.metadata.name} reports no addresses, so a client address equal to one of its addresses could not be recognised`);
+    }
+    return status.data.addresses.map((entry) => entry.address);
+  }).filter((address) => isIP(address) !== 0).map(canonicalAddress);
 
 export const checkClientAddresses = (options: PublishOptions, clusterAddresses: readonly string[]): void => {
   for (const client of [options.clientIpv4, options.clientIpv6]) {
@@ -160,6 +169,8 @@ const tcpRouterSchema = z.object({
   entryPoints: z.array(z.string()).optional(),
   using: z.array(z.string()).optional(),
 }).passthrough();
+const routerCountSchema = z.object({ routers: z.object({ total: z.number().int().nonnegative() }) });
+const overviewSchema = z.object({ http: routerCountSchema, tcp: routerCountSchema });
 export type EntryPoint = z.infer<typeof entryPointSchema>;
 export type Router = z.infer<typeof routerSchema>;
 export type TraefikView = { pod: string; entryPoints: EntryPoint[]; routers: Router[]; tcpRouters: z.infer<typeof tcpRouterSchema>[] };
@@ -690,7 +701,7 @@ const retry = async (tools: Tools, attempts: number, attempt: () => boolean | Pr
 type Cleanup = { name: string; run: () => string | null };
 
 const zodProblems = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join('.') || '(root)'} ${issue.message}`).join('; ');
-const podPhase = (pod: unknown) => z.object({ status: z.object({ phase: z.string().optional() }).default({}) }).safeParse(pod).data?.status.phase ?? '';
+const createdPodSchema = z.object({ metadata: z.object({ uid: z.string().min(1) }), status: z.object({ phase: z.string().optional() }).optional() });
 
 export const publish = async (options: PublishOptions, tools: Tools, overlay: string): Promise<void> => {
   const kubectl = (args: readonly string[], input?: string) =>
@@ -746,17 +757,40 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     const result = kubectl(['apply', '-f', '-'], yaml);
     if (result.status !== 0) refuse(`could not apply ${what}: ${result.stderr.trim()}`);
   };
-  const traefikList = <S extends z.ZodTypeAny>(pod: string, port: number, path: string, item: S): z.infer<S>[] => {
-    for (let perPage = PAGE_SIZE; perPage <= PAGE_LIMIT; perPage *= 2) {
-      const result = kubectl(['get', '--raw', `/api/v1/namespaces/kube-system/pods/${pod}:${String(port)}/proxy${path}?page=1&per_page=${String(perPage)}`]);
+  const traefikApi = (pod: string, port: number, path: string) =>
+    kubectl(['get', '--raw', `/api/v1/namespaces/kube-system/pods/${pod}:${String(port)}/proxy${path}`]);
+  const unservedApi = (pod: string, path: string, result: CommandResult): never =>
+    refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
+  const traefikList = <S extends z.ZodType<{ name: string }, z.ZodTypeDef, unknown>>(pod: string, port: number, path: string, item: S): z.infer<S>[] => {
+    const entries: z.infer<S>[] = [];
+    const names = new Set<string>();
+    for (let page = 1; ; page += 1) {
+      const result = traefikApi(pod, port, `${path}?page=${String(page)}&per_page=${String(PAGE_SIZE)}`);
       if (result.status !== 0) {
-        refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
+        if (page > 1 && PAST_LAST_PAGE.test(result.stderr.trim())) return entries;
+        unservedApi(pod, path, result);
       }
       const parsed = z.array(item).safeParse(JSON.parse(result.stdout));
       if (!parsed.success) refuse(`traefik pod ${pod} answered ${path} in an unknown shape: ${zodProblems(parsed.error)}`);
-      if (parsed.data.length < perPage) return parsed.data;
+      if (page > 1 && parsed.data.length === 0) {
+        refuse(`traefik pod ${pod} answered page ${String(page)} of ${path} with an empty page instead of refusing a page past the end, so the list cannot be proven complete`);
+      }
+      for (const entry of parsed.data) {
+        if (names.has(entry.name)) {
+          refuse(`traefik pod ${pod} listed ${entry.name} again on page ${String(page)} of ${path}, so its pages do not advance and the list cannot be proven complete`);
+        }
+        names.add(entry.name);
+        entries.push(entry);
+      }
+      if (entries.length > PAGE_LIMIT) refuse(`traefik pod ${pod} lists more than ${String(PAGE_LIMIT)} entries at ${path}, so the list cannot be proven complete`);
     }
-    refuse(`traefik pod ${pod} lists more than ${String(PAGE_LIMIT)} entries at ${path}, so the list cannot be proven complete`);
+  };
+  const routerTotals = (pod: string, port: number) => {
+    const result = traefikApi(pod, port, '/api/overview');
+    if (result.status !== 0) unservedApi(pod, '/api/overview', result);
+    const parsed = overviewSchema.safeParse(JSON.parse(result.stdout));
+    if (!parsed.success) refuse(`traefik pod ${pod} answered /api/overview in an unknown shape: ${zodProblems(parsed.error)}`);
+    return { http: parsed.data.http.routers.total, tcp: parsed.data.tcp.routers.total };
   };
 
   let failure: unknown = null;
@@ -805,12 +839,22 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     if (traefikPods.length === 0) refuse('no running traefik pod carries app.kubernetes.io/name=traefik');
     const readTraefik = (): TraefikView[] => traefikPods.map(({ name, port }) => {
       if (port === undefined) refuse(`traefik pod ${name} has no port named traefik for its internal entry point`);
-      return {
-        pod: name,
-        entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
-        routers: traefikList(name, port, '/api/http/routers', routerSchema),
-        tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
-      };
+      let mismatch = '';
+      for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt += 1) {
+        if (attempt > 0) tools.pause(REMOVAL_PAUSE_MS);
+        const before = routerTotals(name, port);
+        const view = {
+          pod: name,
+          entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
+          routers: traefikList(name, port, '/api/http/routers', routerSchema),
+          tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
+        };
+        const after = routerTotals(name, port);
+        const listed = { http: view.routers.length, tcp: view.tcpRouters.length };
+        if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(listed) === JSON.stringify(before)) return view;
+        mismatch = `${JSON.stringify(before)} before the lists and ${JSON.stringify(after)} after, but listed ${JSON.stringify(listed)}`;
+      }
+      refuse(`traefik pod ${name} counts routers in /api/overview as ${mismatch} in ${String(SNAPSHOT_ATTEMPTS)} reads, so the lists cannot be proven complete`);
     });
     const solverRoutes = () => acmeSolverRoutes(
       json(['-n', NAMESPACE, 'get', 'ingress', '-l', 'acme.cert-manager.io/http01-solver=true'], 'the HTTP-01 solver Ingresses'),
@@ -899,15 +943,25 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     ]);
     const removeReachProbe = removing('reachability probe', 'default', reach.objects);
     cleanups.push(removeReachProbe);
-    apply(reach.yaml, 'the reachability probe');
+    const created = kubectl(['create', '-f', '-', '-o', 'json'], reach.yaml);
+    if (created.status !== 0) refuse(`could not create the reachability probe: ${created.stderr.trim()}`);
+    const reachUid = createdPodSchema.parse(JSON.parse(created.stdout)).metadata.uid;
+    const reachPhase = () => {
+      const pod = createdPodSchema.parse(json(['-n', 'default', 'get', 'pod', reach.name], `the reachability probe pod ${reach.name} this run created`));
+      if (pod.metadata.uid !== reachUid) {
+        refuse(`pod ${reach.name} is now ${pod.metadata.uid}, not the pod ${reachUid} this run created, so its answer is not this run's`);
+      }
+      return pod.status?.phase ?? '';
+    };
     let phase = '';
     await retry(tools, 60, () => {
-      phase = podPhase(json(['-n', 'default', 'get', 'pod', reach.name], `pod ${reach.name}`));
+      phase = reachPhase();
       return phase === 'Succeeded' || phase === 'Failed';
     });
     if (phase !== 'Succeeded') refuse(`the reachability probe did not complete (phase ${phase || 'unknown'})`);
     const reachLog = kubectl(['-n', 'default', 'logs', `pod/${reach.name}`, '-c', 'probe']);
     if (reachLog.status !== 0) refuse(`could not read the reachability probe's answer: ${reachLog.stderr.trim()}`);
+    if (reachPhase() !== 'Succeeded') refuse(`the reachability probe pod ${reach.name} changed while its answer was read`);
     tools.log(`App port from outside the namespace: ${checkReachability(reachLog.stdout).join(', ')}`);
     cleanups.splice(cleanups.indexOf(removeReachProbe), 1);
     const reachLeft = removeReachProbe.run();

@@ -30,6 +30,7 @@ const CLUSTER_UID = 'cluster-uid-1';
 const DOMAIN = 'staging.example.test';
 const HOSTS = [DOMAIN, `acme.${DOMAIN}`, `start.${DOMAIN}`];
 const CLIENT = '203.0.113.50';
+const BAD_REQUEST = 'Error from server (BadRequest): the server rejected our request for an unknown reason';
 const CLIENT_V6 = '2001:db8:1::50';
 const EDGE = '192.0.2.10';
 const EDGE_V6 = '2001:db8::10';
@@ -97,9 +98,13 @@ type Stored = z.infer<typeof storedSchema>;
 type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null> };
 type Json = Record<string, unknown>;
 type Removal = 'works' | 'errors' | 'is ignored';
+type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page';
+type RouterTotals = { http: number; tcp: number };
+type ReachPod = 'created' | 'replaced' | 'missing';
 type Cluster = {
   service: Json;
   nodes: string[];
+  nodeItems: Json[] | null;
   records: Record<string, { A: string[]; AAAA: string[] }>;
   issuerReady: boolean;
   certificate: Json;
@@ -107,6 +112,8 @@ type Cluster = {
   appPods: Record<string, AppPod>;
   traefikPods: Json[];
   api: boolean;
+  paging: Paging;
+  overview: (totals: RouterTotals, read: number) => unknown;
   entryPoints: Json[];
   quote: '"' | '`';
   entryPointMiddlewares: string[];
@@ -120,6 +127,7 @@ type Cluster = {
   echoReady: boolean;
   reach: string;
   reachPhase: string;
+  reachPod: (read: number) => ReachPod;
   appliedPolicies: string[];
   diff: number;
   health: string;
@@ -169,6 +177,7 @@ const SOLVER_ROUTER = {
 const healthy = (): Cluster => ({
   service: traefikServiceSpec('Local', [{ port: 80, targetPort: 'web' }, { port: 443, targetPort: 'websecure' }]),
   nodes: [NODE, '10.0.0.21'],
+  nodeItems: null,
   records: Object.fromEntries(HOSTS.map((host) => [host, { A: [EDGE], AAAA: [] }])),
   issuerReady: true,
   certificate: ready,
@@ -180,6 +189,8 @@ const healthy = (): Cluster => ({
     status: { phase: 'Running' },
   }],
   api: true,
+  paging: 'honours per_page',
+  overview: (totals) => ({ http: { routers: { total: totals.http } }, tcp: { routers: { total: totals.tcp } } }),
   entryPoints: [
     { name: 'traefik', address: ':9000/tcp', forwardedHeaders: {} },
     { name: 'web', address: ':8000/tcp', forwardedHeaders: {} },
@@ -203,6 +214,7 @@ const healthy = (): Cluster => ({
     { target: '10.42.0.7:48730', outcome: 'refused' },
   ] }),
   reachPhase: 'Succeeded',
+  reachPod: () => 'created',
   appliedPolicies: POLICIES,
   diff: 0,
   health: '200',
@@ -259,8 +271,11 @@ const isIngressRemoval = (call: Call) => call.args.join(' ').endsWith('-n togeth
 const isDelete = (call: Call) => call.program === 'kubectl' && call.args.includes('delete');
 const isProbeApply = (call: Call) => call.args.includes('apply') && call.input?.includes('together-edge-probe-') === true;
 const isProbeRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-edge-probe-'));
-const isReachApply = (call: Call) => call.args.includes('apply') && call.input?.includes('together-reach-probe-') === true;
+const writesManifests = (call: Call) => call.args.includes('apply') || call.args.includes('create');
+const isReachApply = (call: Call) => writesManifests(call) && call.input?.includes('together-reach-probe-') === true;
 const isReachRemoval = (call: Call) => isDelete(call) && call.args.some((arg) => arg.startsWith('pod/together-reach-probe-'));
+const isReachRead = (call: Call) => /^-n default get pod together-reach-probe-[0-9a-f]{12} -o json$/u.test(call.args.slice(3).join(' '));
+const isReachLog = (call: Call) => call.args.includes('logs');
 const isPublicApply = (call: Call) => call.args.includes('apply') && call.input?.includes('edge-verified-at') === true;
 const rawPaths = (calls: readonly Call[]) => calls.flatMap((call) => {
   const raw = call.args[call.args.indexOf('--raw') + 1];
@@ -279,19 +294,35 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   const failed = (stderr: string, status = 1): CommandResult => ({ status, stdout: '', stderr });
   const json = (value: unknown) => ok(JSON.stringify(value));
 
+  let overviewReads = 0;
+  const pageSize = (requested: number) => {
+    if (cluster.paging === 'caps per_page') return Math.min(requested, 40);
+    if (cluster.paging === 'ignores per_page') return 25;
+    return requested;
+  };
   const page = (list: readonly unknown[], query: URLSearchParams): CommandResult => {
     const number = Number(query.get('page') ?? '1');
-    const size = Number(query.get('per_page') ?? '100');
-    if (!(size > 0)) return failed('invalid request: per_page must be positive');
-    const start = (number - 1) * size;
-    if (start !== 0 && start >= list.length) return failed('invalid request: page out of range', 1);
-    return json(list.slice(start, start + size));
+    const requested = Number(query.get('per_page') ?? '100');
+    if (!(requested > 0) || !(number > 0) || cluster.paging === 'rejects every page') return failed(BAD_REQUEST);
+    const size = pageSize(requested);
+    const start = cluster.paging === 'ignores page' ? 0 : (number - 1) * size;
+    if (start !== 0 && start >= list.length) {
+      if (cluster.paging === 'answers an empty page past the end') return json([]);
+      if (cluster.paging === 'fails past the end') return failed('Error from server (ServiceUnavailable): the server is currently unable to handle the request');
+      return failed(BAD_REQUEST);
+    }
+    return json(list.slice(start, start + (cluster.paging === 'truncates pages' ? Math.min(size, 40) : size)));
   };
+  const httpRouters = () => [...cluster.otherRouters, ...routersOf(cluster)];
   const traefikApi = (path: string): CommandResult => {
     if (!cluster.api) return failed('the server could not find the requested resource');
     const url = new URL(path, 'http://traefik.test');
+    if (url.pathname === '/api/overview' && url.search === '') {
+      overviewReads += 1;
+      return json(cluster.overview({ http: httpRouters().length, tcp: cluster.tcpRouters.length }, overviewReads));
+    }
     if (url.pathname === '/api/entrypoints') return page(cluster.entryPoints, url.searchParams);
-    if (url.pathname === '/api/http/routers') return page([...cluster.otherRouters, ...routersOf(cluster)], url.searchParams);
+    if (url.pathname === '/api/http/routers') return page(httpRouters(), url.searchParams);
     if (url.pathname === '/api/tcp/routers') return page(cluster.tcpRouters, url.searchParams);
     return failed(`unexpected traefik path ${path}`);
   };
@@ -317,15 +348,36 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   const labelled = (namespace: string, kinds: string) => json({ items: kinds.split(',')
     .flatMap((kind) => storedIn(cluster, namespace, kind))
     .filter((object) => 'togethercommunity.app/edge-probe' in object.metadata.labels) });
+  const uids = new Map<string, string>();
+  let reachReads = 0;
+  const reachStatus = (name: string) => {
+    reachReads += 1;
+    const pod = cluster.reachPod(reachReads);
+    if (pod === 'missing') return failed(`Error from server (NotFound): pods "${name}" not found`);
+    if (pod === 'replaced') return json({ metadata: { name, uid: 'uid-of-a-later-pod' }, status: { phase: 'Succeeded' } });
+    return json({ metadata: { name, uid: uids.get(objectKey('default', 'Pod', name)) }, status: { phase: cluster.reachPhase } });
+  };
   const podStatus = (namespace: string, name: string) => {
     const pod = cluster.objects.get(objectKey(namespace, 'Pod', name));
     if (pod === undefined) return failed(`pods "${name}" not found`);
-    if (namespace === 'default') return json({ status: { phase: cluster.reachPhase } });
+    if (namespace === 'default') return reachStatus(name);
     return json({ status: { phase: 'Running', conditions: [{ type: 'Ready', status: cluster.echoReady ? 'True' : 'False' }] } });
   };
   const applyManifests = (input: string) => {
     for (const manifest of parseManifests(input)) store(cluster, manifest);
     return ok('configured');
+  };
+  const createManifest = (input: string) => {
+    const manifests = parseManifests(input);
+    const [manifest] = manifests;
+    if (manifest === undefined || manifests.length !== 1) throw new Error('kubectl create expects exactly one object');
+    const stored = storedSchema.parse(manifest);
+    const key = objectKey(stored.metadata.namespace ?? 'together', stored.kind, stored.metadata.name);
+    if (cluster.objects.has(key)) return failed(`Error from server (AlreadyExists): pods "${stored.metadata.name}" already exists`);
+    store(cluster, manifest);
+    const uid = `uid-${String(uids.size + 1)}`;
+    uids.set(key, uid);
+    return json({ ...manifest, metadata: { ...manifest.metadata, uid } });
   };
 
   const kubectl = (args: readonly string[], input?: string): CommandResult => {
@@ -351,7 +403,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (/^-n default logs pod\/together-reach-probe-[0-9a-f]{12} -c probe$/u.test(command)) return ok(`${cluster.reach}\n`);
     switch (command) {
       case 'get namespace kube-system -o json': return json({ metadata: { uid: CLUSTER_UID } });
-      case 'get nodes -o json': return json({ items: [{ status: { addresses: cluster.nodes.map((address) => ({ type: 'InternalIP', address })) } }] });
+      case 'get nodes -o json': return json({ items: cluster.nodeItems ?? [{ metadata: { name: 'node-1' }, status: { addresses: cluster.nodes.map((address) => ({ type: 'InternalIP', address })) } }] });
       case '-n kube-system get service traefik -o json': return json(cluster.service);
       case '-n kube-system get pods -l app.kubernetes.io/name=traefik -o json': return json({ items: cluster.traefikPods });
       case '-n together get ingress -l acme.cert-manager.io/http01-solver=true -o json': return json({ items: cluster.solverIngresses });
@@ -370,6 +422,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
       case '-n together delete ingress together-app --ignore-not-found': return removeIngress();
       case '-n together get ingress together-app --ignore-not-found -o name': return ok(isPublished(cluster) ? 'ingress.networking.k8s.io/together-app' : '');
       case 'apply -f -': return applyManifests(input ?? '');
+      case 'create -f - -o json': return createManifest(input ?? '');
       default: throw new Error(`unexpected kubectl ${command}`);
     }
   };
@@ -444,7 +497,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     expect(failure).toBeInstanceOf(EdgeRefusal);
     return failure instanceof Error ? failure.message : '';
   };
-  const applied = () => calls.filter((call) => call.args.includes('apply'))
+  const applied = () => calls.filter(writesManifests)
     .flatMap((call) => parseManifests(call.input ?? '').map((manifest) => `${manifest.kind}/${manifest.metadata.name.replace(/[0-9a-f]{12}$/u, '*')}`));
   const indexOf = (predicate: (call: Call) => boolean) => calls.findIndex(predicate);
   return {
@@ -484,6 +537,9 @@ const leftoverEchoProbe = (cluster: Cluster) => {
 const forgedHeaderNames = (call: Call) => headerArguments(call).map((line) => line.slice(0, line.indexOf(':')));
 
 const without = (object: Json, field: string): Json => Object.fromEntries(Object.entries(object).filter(([key]) => key !== field));
+const shadowAfter = (cluster: Cluster, count: number) => {
+  cluster.otherRouters.push(...unrelatedRouters(count), { name: 'shadow@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'shadow@file', entryPoints: ['websecure'], status: 'enabled' });
+};
 const unrelatedRouters = (count: number) => Array.from({ length: count }, (_, index) => ({
   name: `unrelated-${String(index)}@file`, provider: 'file', rule: `Host(\`site-${String(index)}.example.org\`)`,
   service: 'unrelated@file', entryPoints: ['websecure'], status: 'enabled',
@@ -718,7 +774,7 @@ describe('publish-staging-edge', () => {
   it.each<[string, (cluster: Cluster) => void, string, { clientIpv4?: string }?]>([
     ['the traefik API cannot be read', (cluster) => {
       cluster.api = false;
-    }, 'does not serve its API at /api/entrypoints'],
+    }, 'does not serve its API at /api/overview'],
     ['no running traefik pod exists', (cluster) => {
       cluster.traefikPods = [];
     }, 'no running traefik pod'],
@@ -749,6 +805,46 @@ describe('publish-staging-edge', () => {
     ['the API lists more routers than can be read completely', (cluster) => {
       cluster.otherRouters.push(...unrelatedRouters(6400));
     }, 'lists more than 6400 entries at /api/http/routers, so the list cannot be proven complete'],
+    ['the API caps per_page and a router for a public host sits on a later page', (cluster) => {
+      cluster.paging = 'caps per_page';
+      shadowAfter(cluster, 100);
+    }, 'router shadow@file'],
+    ['the API ignores per_page and a router for a public host sits on a later page', (cluster) => {
+      cluster.paging = 'ignores per_page';
+      shadowAfter(cluster, 100);
+    }, 'router shadow@file'],
+    ['the API ignores page and a router for a public host sits beyond the first page', (cluster) => {
+      cluster.paging = 'ignores page';
+      shadowAfter(cluster, 100);
+    }, 'listed traefik again on page 2 of /api/entrypoints, so its pages do not advance and the list cannot be proven complete'],
+    ['the API answers pages shorter than per_page and so skips a router for a public host', (cluster) => {
+      cluster.paging = 'truncates pages';
+      shadowAfter(cluster, 48);
+    }, 'counts routers in /api/overview as {"http":51,"tcp":0} before the lists and {"http":51,"tcp":0} after, but listed {"http":40,"tcp":0} in 3 reads'],
+    ['the API answers an empty page past the end of a list', (cluster) => {
+      cluster.paging = 'answers an empty page past the end';
+    }, 'answered page 2 of /api/entrypoints with an empty page instead of refusing a page past the end, so the list cannot be proven complete'],
+    ['the API rejects the first page of a list', (cluster) => {
+      cluster.paging = 'rejects every page';
+    }, 'does not serve its API at /api/entrypoints on its internal entry point, so its effective configuration cannot be checked: Error from server (BadRequest)'],
+    ['the API fails in another way past the end of a list', (cluster) => {
+      cluster.paging = 'fails past the end';
+    }, 'does not serve its API at /api/entrypoints on its internal entry point, so its effective configuration cannot be checked: Error from server (ServiceUnavailable)'],
+    ['the overview counts more routers than the lists hold in every read', (cluster) => {
+      cluster.overview = (totals) => ({ http: { routers: { total: totals.http + 1 } }, tcp: { routers: { total: totals.tcp } } });
+    }, 'but listed {"http":2,"tcp":0} in 3 reads, so the lists cannot be proven complete'],
+    ['the overview reports no router total', (cluster) => {
+      cluster.overview = (totals) => ({ http: { routers: {} }, tcp: { routers: { total: totals.tcp } } });
+    }, 'answered /api/overview in an unknown shape: http.routers.total Required'],
+    ['a node reports no status', (cluster) => {
+      cluster.nodeItems = [{ metadata: { name: 'node-1' } }];
+    }, 'node node-1 reports no addresses'],
+    ['a node reports no addresses', (cluster) => {
+      cluster.nodeItems = [{ metadata: { name: 'node-1' }, status: {} }];
+    }, 'node node-1 reports no addresses'],
+    ['a node reports an empty address list', (cluster) => {
+      cluster.nodeItems = [{ metadata: { name: 'node-1' }, status: { addresses: [{ type: 'InternalIP', address: NODE }] } }, { metadata: { name: 'node-2' }, status: { addresses: [] } }];
+    }, 'node node-2 reports no addresses'],
     ['a router for a public host reports no entry point', (cluster) => {
       cluster.otherRouters.push({ name: 'stray@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'stray@file', status: 'enabled' });
     }, 'traefik reports no entry point for router stray@file'],
@@ -943,17 +1039,63 @@ describe('publish-staging-edge', () => {
     const { calls, run } = harness(cluster);
     await run();
     expect(isPublished(cluster)).toBe(true);
-    expect(rawPaths(calls).every((path) => path.includes('?page=1&per_page='))).toBe(true);
+    expect(rawPaths(calls).filter((path) => path !== '/api/overview').every((path) => path.endsWith('&per_page=100'))).toBe(true);
   });
 
-  it('reads further pages of the edge API until a page comes back short', async () => {
+  it('walks each list page by page until Traefik refuses the page past its end, between two overview reads', async () => {
     const cluster = withCluster((value) => {
       value.otherRouters.push(...unrelatedRouters(250));
     });
     const { calls, run } = harness(cluster);
     await run();
-    const routerReads = rawPaths(calls).filter((path) => path.startsWith('/api/http/routers'));
-    expect(routerReads.slice(0, 3)).toEqual(['/api/http/routers?page=1&per_page=100', '/api/http/routers?page=1&per_page=200', '/api/http/routers?page=1&per_page=400']);
+    expect(rawPaths(calls).slice(0, 10)).toEqual([
+      '/api/overview',
+      '/api/entrypoints?page=1&per_page=100',
+      '/api/entrypoints?page=2&per_page=100',
+      '/api/http/routers?page=1&per_page=100',
+      '/api/http/routers?page=2&per_page=100',
+      '/api/http/routers?page=3&per_page=100',
+      '/api/http/routers?page=4&per_page=100',
+      '/api/tcp/routers?page=1&per_page=100',
+      '/api/tcp/routers?page=2&per_page=100',
+      '/api/overview',
+    ]);
+  });
+
+  it('reads the lists again when the overview changed while they were read', async () => {
+    const cluster = withCluster((value) => {
+      value.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read === 2 ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
+    });
+    const { calls, run } = harness(cluster);
+    await run();
+    expect(isPublished(cluster)).toBe(true);
+    const walk = ['/api/overview', ...['entrypoints', 'http/routers', 'tcp/routers'].flatMap((list) => [1, 2].map((page) => `/api/${list}?page=${String(page)}&per_page=100`)), '/api/overview'];
+    expect(rawPaths(calls).slice(0, 16)).toEqual([...walk, ...walk]);
+  });
+
+  it.each<[string, string, (read: number) => ReachPod]>([
+    ['while it runs', 'Running', (read) => read === 1 ? 'created' : 'replaced'],
+    ['before its answer is read', 'Succeeded', (read) => read === 1 ? 'replaced' : 'created'],
+    ['after its answer is read', 'Succeeded', (read) => read === 2 ? 'replaced' : 'created'],
+  ])('refuses the reachability answer of a pod that replaced the probe under its name %s', async (_case, reachPhase, reachPod) => {
+    const cluster = withCluster((value) => {
+      value.reachPhase = reachPhase;
+      value.reachPod = reachPod;
+    });
+    const { calls, refusal } = harness(cluster);
+    expect(await refusal()).toMatch(/pod together-reach-probe-[0-9a-f]{12} is now uid-of-a-later-pod, not the pod uid-\d+ this run created, so its answer is not this run's/u);
+    expect(calls.filter(isPublicApply)).toEqual([]);
+    expect(isPublished(cluster)).toBe(false);
+  });
+
+  it('refuses the reachability answer when the probe pod is gone after its answer is read', async () => {
+    const cluster = withCluster((value) => {
+      value.reachPod = (read) => read === 2 ? 'missing' : 'created';
+    });
+    const { calls, refusal } = harness(cluster);
+    expect(await refusal()).toContain('could not read the reachability probe pod together-reach-probe-');
+    expect(calls.findLastIndex(isReachRead)).toBeGreaterThan(calls.findIndex(isReachLog));
+    expect(isPublished(cluster)).toBe(false);
   });
 
   it.each<[string, (call: Call) => boolean, string]>([

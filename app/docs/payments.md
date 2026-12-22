@@ -673,9 +673,10 @@ the same Stripe subscription. The choice does not control invoice issuance.
 Order lists, details and JSON exports, including the shop-key API, carry
 `invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with
 `invoiceRequested=yes|no|unknown` or the CLI flag `--invoice-requested`.
-Studio shows an **Invoice requested** column (a caption under the invoice
-state below the widest screens), an **Invoice requested** quick filter, and
-the choice beside the invoice status on the order page.
+Studio offers an optional **Invoice requested** column (hidden by default and
+shown as a caption under the invoice state while hidden), an **Invoice
+requested** order view, and the choice beside the invoice status on the order
+page.
 
 On rollback, older session-authenticated routes ignore the filter and older
 shop-key routes reject it; omit the flag when using a shop key against an

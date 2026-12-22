@@ -219,7 +219,7 @@ describe('Creator panel routing', () => {
     const { router } = await renderPanelAt('/panel');
     await waitFor(() => expect(document.title).toBe(`${en.dashboard.heading} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/products' }));
-    await waitFor(() => expect(document.title).toBe(`${en.products.heading} · Studio · Acme`));
+    await waitFor(() => expect(document.title).toBe(`${en.navigationGroups.offer} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/marketing/campaigns' }));
     await waitFor(() => expect(document.title).toBe('Acme'));
   });

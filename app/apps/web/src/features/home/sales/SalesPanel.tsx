@@ -65,17 +65,17 @@ const canSendHeldInvoice = (order: OrderListItem): boolean => order.invoice?.kse
 
 const ORDER_COLUMNS = ['member', 'product', 'date', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'invoiceRequested', 'billing', 'orderNumber'] as const;
 type OrderColumn = (typeof ORDER_COLUMNS)[number];
-const NARROW_HIDDEN: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'invoiceRequested', 'billing'];
+const OPTIONAL_COLUMNS: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'invoiceRequested', 'billing', 'orderNumber'];
 const SORT_FIELDS = { date: 'createdAt', amount: 'amountCents' } as const;
 const ORDER_VIEWS = ['all', 'to_pack', 'invoice_requested', 'refunded', 'held'] as const satisfies readonly OrderView[];
 const STATUS_TONES: Record<OrderListItem['status'], StatusTone> = { paid: 'positive', pending: 'warning', failed: 'negative', refunded: 'neutral', partially_refunded: 'warning' };
 const FULFILMENT_TONES: Record<NonNullable<ReturnType<typeof orderFulfilmentDisplay>>, StatusTone> = { to_pack: 'warning', label_ready: 'info', shipped: 'positive' };
 
-const ordersLayoutSchema = (narrow: boolean): GridLayoutSchema => ({
-  columns: ORDER_COLUMNS.map((field) => ({ field, visible: !(narrow && NARROW_HIDDEN.includes(field)) })),
+const ORDERS_LAYOUT_SCHEMA: GridLayoutSchema = {
+  columns: ORDER_COLUMNS.map((field) => ({ field, visible: !OPTIONAL_COLUMNS.includes(field) })),
   sortFields: Object.keys(SORT_FIELDS),
   filters: ORDER_FILTER_VALIDATORS,
-});
+};
 
 const orderSort = (layout: ListLayout): OrderSort | null => {
   const sort = layout.sort;
@@ -142,7 +142,6 @@ export const SalesPanel = () => {
   const { tenant, userId, impersonating = false } = usePanelContext();
   const theme = useTheme();
   const phone = useMediaQuery(theme.breakpoints.down('sm'), { noSsr: true });
-  const narrow = useMediaQuery(theme.breakpoints.down('xl'), { noSsr: true });
   const docked = useMediaQuery('(min-width:1208px)', { noSsr: true });
   const [inspectorId, setInspectorId] = useState<string | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
@@ -156,8 +155,7 @@ export const SalesPanel = () => {
   const [batchReturn, setBatchReturn] = useState<{ page: number; pageSize: number; ids: string[]; query: string } | null>(null);
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const urlSearch = validateOrdersSearch(useSearch({ strict: false }));
-  const schema = ordersLayoutSchema(narrow);
-  const saved = useSavedGridLayout({ tenantId: tenant.id, userId, listId: 'orders', schema, readOnly: impersonating });
+  const saved = useSavedGridLayout({ tenantId: tenant.id, userId, listId: 'orders', schema: ORDERS_LAYOUT_SCHEMA, readOnly: impersonating });
   const layout = saved.layout;
   const [selected, setSelected] = useState<string[]>([]);
   const [sendingSelected, setSendingSelected] = useState(false);
@@ -191,7 +189,7 @@ export const SalesPanel = () => {
   const heldView = urlSearch.view === 'held';
   const storedFilters: OrderFilters = hasOrderFilters(urlSearch)
     ? Object.fromEntries(ORDER_FILTER_KEYS.flatMap((key) => (urlSearch[key] === undefined ? [] : [[key, urlSearch[key]]])))
-    : validGridFilters(layout.filters, schema);
+    : validGridFilters(layout.filters, ORDERS_LAYOUT_SCHEMA);
   const filters: OrderFilters = heldView ? Object.fromEntries(Object.entries(storedFilters).filter(([key]) => key !== 'invoice')) : storedFilters;
   useEffect(() => {
     if (heldView && urlSearch.invoice === 'without') void navigate({ to: '/panel/sales', search: { ...urlSearch, invoice: 'with' }, replace: true });
@@ -235,7 +233,7 @@ export const SalesPanel = () => {
     saved.change({ ...next, filters });
   };
   const setFilters = (next: OrderFilters) => {
-    const clean = validGridFilters(next, schema);
+    const clean = validGridFilters(next, ORDERS_LAYOUT_SCHEMA);
     writeUrl(clean, search, urlSearch.view);
     saved.change({ ...layout, filters: clean });
     resetPage();

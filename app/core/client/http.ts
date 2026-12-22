@@ -209,6 +209,8 @@ import {
   marketingAudiencePreviewOutputSchema,
   marketingCampaignOutputSchema,
   marketingCampaignDetailOutputSchema,
+  marketingCampaignUncertainOutputSchema,
+  marketingCampaignUncertainResolveOutputSchema,
   marketingCampaignsOutputSchema,
   marketingCampaignTestOutputSchema,
   marketingDocumentDetailOutputSchema,
@@ -388,6 +390,7 @@ import {
   type MarketingAudiencePreviewInput,
   type MarketingCampaignCreateInput,
   type MarketingCampaignActionInput,
+  type MarketingCampaignUncertainInput,
   type MarketingCampaignScheduleInput,
   type MarketingCampaignUpdateInput,
   type MarketingDocumentCreateInput,
@@ -1300,6 +1303,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.marketingCampaignUpdate.method, API_ROUTES.marketingCampaignUpdate.path, marketingCampaignOutputSchema, input, signal),
   actOnMarketingCampaign: (input: MarketingCampaignActionInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.marketingCampaignAction.method, API_ROUTES.marketingCampaignAction.path, marketingCampaignOutputSchema, input, signal),
+  getMarketingCampaignUncertain: (id: string, signal?: AbortSignal) =>
+    request(options, API_ROUTES.marketingCampaignUncertain.method, API_ROUTES.marketingCampaignUncertain.path.replace(':id', encodeURIComponent(id)), marketingCampaignUncertainOutputSchema, undefined, signal),
+  resolveMarketingCampaignUncertain: (input: MarketingCampaignUncertainInput, signal?: AbortSignal) => {
+    const route = input.action === 'retry' ? API_ROUTES.marketingCampaignUncertainRetry : API_ROUTES.marketingCampaignUncertainResolve;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(input.campaignId)), marketingCampaignUncertainResolveOutputSchema, input, signal);
+  },
   testMarketingCampaign: (input: { campaignId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.marketingCampaignTest.method, API_ROUTES.marketingCampaignTest.path, marketingCampaignTestOutputSchema, input, signal),
   setMarketingCampaignAudience: (input: MarketingCampaignAudienceInput, signal?: AbortSignal) =>

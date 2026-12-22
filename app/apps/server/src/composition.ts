@@ -135,7 +135,7 @@ import type { MarketingContactAudienceDeps } from '#core/server/index.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from '#adapters/db/marketing-delivery-transactions.js';
 import { createMarketingWaiter } from '#adapters/scheduler/marketing-waiter.js';
 import { createMarketingTickFailures, processMarketingSnsInbox, type MarketingTenantError } from '#core/server/index.js';
-import { dispatchMarketingOutbox } from '#core/server/index.js';
+import { dispatchMarketingOutbox, uncertainCutoff, type MarketingDispatchPolicy } from '#core/server/index.js';
 import type { MarketingDeliveryTransaction, MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingWaiter } from '#core/server/index.js';
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
 import type { HtmlToText } from '#core/server/index.js';
@@ -461,6 +461,7 @@ import type {
   SchedulerPort,
   SchedulerRunRepository,
   SesMarketingSender,
+  MarketingUncertainPolicy,
   SesMarketingQuotaReader,
   SesOnboardingControlPlane,
   SnsVerifier,
@@ -860,6 +861,7 @@ export interface MarketingAppDeps {
   marketingSes: SesMarketingSender;
   marketingCredentials: MarketingSesCredentialResolver;
   quotaReader: SesMarketingQuotaReader | undefined;
+  uncertainPolicy?: MarketingUncertainPolicy;
   sesOnboarding?: {
     controlPlane: SesOnboardingControlPlane;
     credentials: MarketingSesCredentialResolver;
@@ -1445,6 +1447,11 @@ export const createDeps = (
   const marketingSes = production
     ? createSesMarketingSender()
     : createDevMarketingSender(devEmail);
+  const marketingDispatchPolicy: MarketingDispatchPolicy = {
+    sesTimeoutMs: env.MARKETING_SES_SEND_TIMEOUT_MS,
+    uncertainExpiryMinutes: env.MARKETING_UNCERTAIN_EXPIRY_MINUTES,
+    maxTransientFailures: env.MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES,
+  };
   const snsTestCert = env.SNS_TEST_CERT_PEM_BASE64 === undefined
     ? null
     : Buffer.from(env.SNS_TEST_CERT_PEM_BASE64, 'base64').toString('utf8');
@@ -1525,7 +1532,7 @@ export const createDeps = (
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,
       htmlToText: createHtmlToText(), batchCap: env.MARKETING_BATCH_CAP,
       quotaReader, throttle: marketingThrottle, hmac: emailHmac, tenants, ids, tokens, clock,
-      unsubscribeBaseUrl, outbox: emailOutbox, scheduler, runs: schedulerRuns,
+      unsubscribeBaseUrl, outbox: emailOutbox, scheduler, runs: schedulerRuns, marketingDispatch: marketingDispatchPolicy,
       ...(production ? { silenceSmokeTenant: true } : {}),
     });
   };
@@ -1603,11 +1610,11 @@ export const createDeps = (
       maintenanceBackoff,
     });
     if (!marketing.ok) failures.platform(marketing.error);
-    for (const tenantId of await deliveryRepos.marketingOutbox.listTenantIds()) {
+    for (const tenantId of await deliveryRepos.marketingOutbox.listTenantIds({ uncertainBefore: uncertainCutoff(clock.nowIso(), marketingDispatchPolicy) })) {
       if (Date.parse(clock.nowIso()) + 1000 >= Date.parse(deadlineAt)) break;
       await refreshMarketingQuota(tenantId);
       const dispatched = await dispatchMarketingOutbox(schedulerContext(tenantId),
-        { workerId: randomUUID(), deadlineAt, maxSends: env.MARKETING_BATCH_CAP }, {
+        { workerId: randomUUID(), deadlineAt, maxSends: env.MARKETING_BATCH_CAP, policy: marketingDispatchPolicy }, {
           ...deliveryRepos, contacts: marketingContacts.contacts, delivery, clock, ids, waiter, definitions, consents: marketingConsents, hmac: emailHmac, credentials: marketingCredentials, throttle: marketingThrottle, ses: marketingSes,
         });
       failures.outbox(tenantId, dispatched);
@@ -2151,6 +2158,10 @@ export const createDeps = (
       marketingSes,
       marketingCredentials,
       quotaReader,
+      uncertainPolicy: {
+        expiryMinutes: env.MARKETING_UNCERTAIN_EXPIRY_MINUTES,
+        quarantineMinutes: env.MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES,
+      },
       sesOnboarding: {
         controlPlane: sesOnboardingControlPlane,
         credentials: tenantMarketingCredentials,

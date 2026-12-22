@@ -193,8 +193,33 @@ by [member erasure](member-erasure.md).
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an
 ambiguous transport failure becomes `uncertain`; it is never automatically resent. Signed provider
-feedback can reconcile that state through the stable `together-send-id` SES tag. Unresolved acceptance
-keeps a broadcast unfinished. API campaign keys remain reusable across separate automation steps.
+feedback, including the SES `Send` event, can reconcile that state through the stable
+`together-send-id` SES tag, also after the message was closed as failed. API campaign keys remain
+reusable across separate automation steps.
+
+SES send errors are classified before the worker decides what to do:
+
+| Class | Examples | Outcome |
+|---|---|---|
+| throttled | `Throttling`, daily quota exceeded | Retried later; the tick stops |
+| transient | SES 5xx with a known error name, connection refused before sending | Retried with backoff; after `MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES` the message fails as `retry_exhausted` |
+| rejected | `MessageRejected`, other client errors, invalid message | Failed |
+| blocked | invalid credentials, account or configuration set paused, unverified MAIL FROM domain, missing configuration set | The message waits; the campaign pauses as `ses_blocked:<cause>` |
+| ambiguous | timeout, lost connection, gateway 5xx, missing message id | `uncertain`; counts toward the consecutive-error pause, which then reads `ses_acceptance_uncertain` |
+
+A broadcast stays unfinished while it has an `uncertain` message younger than
+`MARKETING_UNCERTAIN_EXPIRY_MINUTES`. After that window the worker closes the message as failed
+with `acceptance_unconfirmed` and the campaign can finish. Studio shows open and closed unconfirmed
+messages on the campaign (`GET /api/marketing/campaigns/:id/uncertain`) and offers two actions:
+mark as not sent (`POST /api/marketing/campaigns/:id/uncertain`) and retry
+(`POST /api/marketing/campaigns/:id/uncertain/retry`). Each operator action processes at most
+10,000 rows per request and requires the exact count shown in Studio. Mark as not sent closes the
+selected open messages. Retry safely queues each unconfirmed message for one more attempt, at most
+once per message, only when the message has no SES message id or delivery feedback, has waited
+`MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES`, the SNS subscription is confirmed, the SNS inbox
+has no unprocessed receipts and no dead letter since the oldest such message, and the campaign is
+running, paused or finished. A retry can deliver a second copy of a message SES did accept; the
+operator confirms that risk and the exact count.
 
 The SNS webhook verifies the signature and topic binding, stores only the canonical signed fields
 (`Type`, `MessageId`, `TopicArn`, `Timestamp`, `Message`, and `SubscribeURL` when present for subscription
@@ -265,6 +290,10 @@ authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 | `MARKETING_SEND_SECONDS` | 50 | Campaign enumeration and sending window, maximum 50 seconds |
 | `MARKETING_BATCH_CAP` | 1000 | Maximum recipients allocated to a batch |
 | `MARKETING_WORKER_INTERVAL_MS` | 60000 | Standalone worker interval; hosted cadence is set in Kubernetes `CronJob` `together-marketing-tick` or legacy `vercel.json` |
+| `MARKETING_SES_SEND_TIMEOUT_MS` | 10000 | Timeout of one SES send call, 3000 to 30000; the dispatcher claims a message only while this much time plus one second remains |
+| `MARKETING_UNCERTAIN_EXPIRY_MINUTES` | 60 | Minutes after which a message whose SES acceptance was never confirmed is closed as failed (`acceptance_unconfirmed`), 5 to 1440 |
+| `MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES` | 30 | Minutes a message must stay unconfirmed before an operator may retry it, 15 to 1440 |
+| `MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES` | 8 | Transient SES failures of one message before it fails as `retry_exhausted`, 1 to 20 |
 | `MARKETING_RETENTION_RAW_SNS_INBOX_DAYS` | 7 | Raw SNS payload retention after processing or ignoring |
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
@@ -291,9 +320,12 @@ marketing allocation when pending. Cached provider daily usage and local reserva
 further. Database work and provider latency consume the window, so these are capacity estimates.
 
 At 5 recipients/second, a 50-second window budgets 225 recipients: 3,000 recipients require 14 ticks
-(about 14 minutes). At 14/second, the budget is 630 and requires five ticks. The fake-clock dispatcher
-regression sends all 3,000 at 5/second, including a full minute of initial cron delay, five seconds
-of overhead per tick, 100 ms provider latency per send and the 90% safety margin, within one hour.
+(about 14 minutes). At 14/second, the budget is 630 and requires five ticks. The dispatcher stops
+claiming when less than the SES send timeout plus one second remains, so with the default 10-second
+timeout a tick sends for about 39 of its 50 seconds and the remainder waits for the next tick. The
+fake-clock dispatcher regression sends all 3,000 at 5/second in 18 ticks, including a full minute of
+initial cron delay, five seconds of overhead per tick, 100 ms provider latency per send and the 90%
+safety margin, within one hour.
 
 At 1/second, minute cron budgets only 45 recipients per tick (67 ticks), so it does not meet the
 one-hour target. Use a continuously polling standalone worker for that rate (the

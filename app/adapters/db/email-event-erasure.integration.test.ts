@@ -312,7 +312,7 @@ const inboxDeps = () => ({
 const receipt = (
   tenantId: string,
   mailKind: 'marketing' | 'transactional',
-  kind: VerifiedSesEvent['kind'],
+  kind: Exclude<VerifiedSesEvent['kind'], 'send'>,
   { permanentBounce = false, includeComplaintRecipient = true }: { permanentBounce?: boolean; includeComplaintRecipient?: boolean } = {},
 ) => {
   const eventType = { delivery: 'Delivery', bounce: 'Bounce', complaint: 'Complaint', open: 'Open', click: 'Click' }[kind];
@@ -891,21 +891,26 @@ const sendReceipt = (tenantId: string, linkage: 'message' | 'tag' | 'address') =
 const assertSendReceiptScrubbed = async (tenantId: string) => {
   await assertInboxScrubbed(tenantId);
   const [row] = await inboxRows(tenantId);
-  expect(row?.status).toBe('ignored');
   expect(row?.rawBody).not.toContain('@');
   expect(row?.rawBody).not.toContain('headers');
   const envelope = storedSnsEnvelopeSchema.parse(marketingSnsJsonValue(row?.rawBody?.slice('together-scrubbed:v1:'.length) ?? ''));
   expect(marketingSnsJsonValue(envelope.Message)).toMatchObject({ eventType: 'Send', mail: { timestamp: now } });
-  expect(readStoredMarketingSesEvents(row?.rawBody ?? null, 'topic')).toEqual([]);
+  const events = readStoredMarketingSesEvents(row?.rawBody ?? null, 'topic');
+  expect(events.map((event) => [event.kind, event.occurredAt])).toEqual([['send', now]]);
+  expect(JSON.stringify(events)).not.toContain('@');
 };
 
 it.each(['message', 'tag', 'address'] as const)('scrubs ignored Send receipts arriving after erasure through %s correlation', async (linkage) => {
   const tenantId = `send-late-${linkage}`;
   await seed(tenantId);
   await erase(tenantId);
-  const result = await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), sendReceipt(tenantId, linkage), inboxDeps());
-  expect(result).toMatchObject({ ok: true, value: { status: 'ignored', ignoreReason: 'Unsupported verified payload' } });
+  const deps = inboxDeps();
+  const result = await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), sendReceipt(tenantId, linkage), deps);
+  expect(result).toMatchObject({ ok: true, value: { status: 'pending', ignoreReason: null } });
   await assertSendReceiptScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  await assertSendReceiptScrubbed(tenantId);
+  expect((await inboxRows(tenantId))[0]?.status).not.toBe('pending');
 });
 
 it.each(['message', 'tag', 'address'] as const)('scrubs historical ignored Send receipts during erasure and repair through %s correlation', async (linkage) => {

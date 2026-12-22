@@ -206,7 +206,7 @@ describe('checkout terms when Stripe cannot collect them', () => {
 
   const discountShown = () => {
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(5899) })));
-    expect(screen.getByTestId('checkout-coupon-reveal')).toHaveTextContent(en.checkout.couponAppliedRow({ code: 'SAVE' }));
+    expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(en.checkout.couponAppliedLine({ code: 'SAVE' }));
   };
 
   const revalidatedFor = async (couponRequests: { email?: unknown }[], address: string) => {

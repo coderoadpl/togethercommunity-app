@@ -103,6 +103,8 @@ const REASON_PATTERN = /"reason"\s*:\s*"([A-Za-z]+)"/;
 
 const reasonOf = (body: string): string | undefined => REASON_PATTERN.exec(body)?.[1];
 
+const MAX_RESPONSE_BODY_CHARS = 4096;
+
 const postNotification = (
   session: ClientHttp2Session,
   headers: Record<string, string>,
@@ -112,19 +114,25 @@ const postNotification = (
   const stream = session.request({ ':method': 'POST', ...headers });
   let status = 0;
   let responseBody = '';
-  stream.setEncoding('utf8');
-  stream.setTimeout(timeoutMs, () => {
+  const settle = (outcome: () => void): void => {
+    clearTimeout(deadline);
+    outcome();
+  };
+  const abort = (message: string): void => settle(() => {
     stream.close(constants.NGHTTP2_CANCEL);
-    reject(new Error(`APNs request timed out after ${timeoutMs} ms`));
+    reject(new Error(message));
   });
+  const deadline = setTimeout(() => abort(`APNs request timed out after ${timeoutMs} ms`), timeoutMs);
+  stream.setEncoding('utf8');
   stream.on('response', (responseHeaders) => {
     status = responseHeaders[':status'] ?? 0;
   });
   stream.on('data', (chunk: string) => {
     responseBody += chunk;
+    if (responseBody.length > MAX_RESPONSE_BODY_CHARS) abort(`APNs response body exceeded ${MAX_RESPONSE_BODY_CHARS} characters`);
   });
-  stream.on('end', () => resolve({ status, reason: reasonOf(responseBody) }));
-  stream.on('error', reject);
+  stream.on('end', () => settle(() => resolve({ status, reason: reasonOf(responseBody) })));
+  stream.on('error', (error) => settle(() => reject(error)));
   stream.end(body);
 });
 

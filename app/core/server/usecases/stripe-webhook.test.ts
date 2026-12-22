@@ -1639,6 +1639,24 @@ describe('fulfillStripeWebhook', () => {
     expect(notified).toEqual([{ tenantId: tenantA.id, orderId: h.orders[0]?.id, ordersAtCall: 1 }]);
   });
 
+  it('does not notify staff again when another event reports an already recorded checkout order', async () => {
+    const h = harness();
+    const createOrder = h.deps.orders.create;
+    h.deps.orders.create = async (tenantId, order) => {
+      const recorded = h.orders.some((existing) => existing.tenantId === tenantId && existing.provider === order.provider
+        && existing.providerObjectIds['checkoutSession'] === order.providerObjectIds['checkoutSession']);
+      if (!recorded) await createOrder(tenantId, order);
+    };
+    const notify = vi.fn();
+    h.deps.notifyOrderPaid = notify;
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: true }));
+    await fulfillStripeWebhook(tenantA, completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded' }), h.deps);
+
+    expect(h.orders).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
   it('queues the digital download welcome action for digital download purchases', async () => {
     const h = harness({ productType: 'digital_download' });
 

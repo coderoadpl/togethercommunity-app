@@ -180,6 +180,31 @@ describe('createApnsSender', () => {
     expect(logs.join('\n')).toMatch(/timed out/);
   });
 
+  it('gives up on a response that keeps trickling past the deadline', async () => {
+    const trickle: Responder = (stream) => {
+      stream.respond({ ':status': 200, 'content-type': 'application/json' });
+      const timer = setInterval(() => stream.write(' '), 10);
+      stream.on('close', () => clearInterval(timer));
+    };
+    const mock = await startMockApns([trickle]);
+    const logs: string[] = [];
+    const sender = createApnsSender({ credentials, origins: mock.origins, requestTimeoutMs: 100, log: (message) => logs.push(message) });
+    await expect(sender.send(device, payload)).resolves.toBe('failed');
+    expect(logs.join('\n')).toMatch(/timed out/);
+  });
+
+  it('refuses an oversized response body', async () => {
+    const oversized: Responder = (stream) => {
+      stream.respond({ ':status': 400, 'content-type': 'application/json' });
+      stream.end(JSON.stringify({ reason: 'BadDeviceToken', padding: 'x'.repeat(10_000) }));
+    };
+    const mock = await startMockApns([oversized]);
+    const logs: string[] = [];
+    const sender = createApnsSender({ credentials, origins: mock.origins, log: (message) => logs.push(message) });
+    await expect(sender.send(device, payload)).resolves.toBe('failed');
+    expect(logs.join('\n')).toMatch(/exceeded/);
+  });
+
   it('reports an unreachable host as a failed delivery', async () => {
     const sender = createApnsSender({
       credentials,

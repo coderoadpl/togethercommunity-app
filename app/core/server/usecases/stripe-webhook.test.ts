@@ -5145,6 +5145,53 @@ it.each(['workspace', 'organization'] as const)('keeps the %s refusal marker sin
   }
 });
 
+it('records invoice enrichment failure for retry and fulfills after the permission is corrected', async () => {
+  const h = createLegacyCheckoutHarness();
+  const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  let permissionCorrected = false;
+  const enrichWebhookInvoice = vi.fn<NonNullable<PaymentProvider['enrichWebhookInvoice']>>(async (event) => {
+    if (!permissionCorrected) return err(internal('Stripe invoice enrichment failed'));
+    if (event.checkoutSession === null) return err(internal('Stripe invoice enrichment failed'));
+    return ok({ ...event, checkoutSession: { ...event.checkoutSession, paymentIntentId: 'pi_first', chargeId: 'ch_first' } });
+  });
+  const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, input) => ({
+    tenantId, ...input, firstSeenAt: input.seenAt, lastSeenAt: input.seenAt, attempts: 1, resolvedAt: null,
+  }));
+  const resolve = vi.fn<PaymentEventRejectionRepository['resolve']>(async () => undefined);
+  const deps = { ...h.webhookDeps, tenantSecrets,
+    payment: { ...h.webhookDeps.payment, enrichWebhookInvoice },
+    paymentEventRejections: {
+      recordSourceRefusal: async () => undefined, record, resolve, listUnresolved: async () => [],
+    },
+  };
+  const state: StripeWebhookSourceState = {
+    organizationId: null, source: 'workspace', latestSwitch: null, credentialDigest: '', observedAt: now,
+  };
+  const admission: StripeWebhookAdmission = {
+    endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+    stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
+  };
+  const event = { ...completedEvent({
+    id: 'evt_enrichment_retry', tenantId: legacyTenant.id, productId: 'course-1', paymentIntentId: null, invoiceId: 'in_first',
+  }), mode: 'live' as const, livemode: true };
+  const claim = vi.spyOn(h.webhookDeps.processedPaymentEvents, 'claim');
+
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps))
+    .toEqual(err(internal('Stripe invoice enrichment failed')));
+  expect(record).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({
+    eventId: event.id, eventType: event.type, checkoutSessionId: event.objectId,
+    reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly',
+  }));
+  expect(claim).not.toHaveBeenCalled();
+
+  permissionCorrected = true;
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps))
+    .toEqual(ok({ received: true, processed: true }));
+  expect(h.orders).toHaveLength(1);
+  expect(resolve).toHaveBeenCalledWith(legacyTenant.id, event.id, expect.any(String));
+});
+
 it('refuses an expired grace delivery before contacting the provider or claiming the event', async () => {
   const h = await subscribedHarness();
   const claim = vi.spyOn(h.deps.processedPaymentEvents, 'claim');

@@ -343,6 +343,16 @@ const mostRecentInvoicePayment = (payments: StripeInvoice['payments']) =>
   payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
+const invoicePeriodEnd = (invoice: StripeInvoice): number | null => {
+  const lines = invoice.lines?.data ?? [];
+  const subscriptionLines = lines.filter((line) => line.type === 'subscription' && line.proration !== true);
+  const legacyLines = lines.filter((line) => line.type === undefined && line.proration !== true);
+  const candidates = subscriptionLines.length > 0 ? subscriptionLines : legacyLines;
+  return candidates.map((line) => line.period?.end).filter((end): end is number => end !== undefined).toSorted((left, right) => right - left)[0]
+    ?? invoice.period_end
+    ?? null;
+};
+
 const toInvoiceEvent = (eventId: string, type: string, object: unknown): PaymentWebhookEvent | null => {
   const invoice = stripeInvoiceObjectSchema.safeParse(object);
   if (!invoice.success) return null;
@@ -350,7 +360,6 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
     idOrNull(invoice.data.subscription) ??
     idOrNull(invoice.data.parent?.subscription_details?.subscription);
   const amount = type === 'invoice.paid' ? invoice.data.amount_paid : invoice.data.amount_due;
-  const linePeriodEnd = invoice.data.lines?.data[0]?.period?.end;
   const payment = mostRecentInvoicePayment(invoice.data.payments);
   return {
     id: eventId,
@@ -363,7 +372,7 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
       paymentIntentId: idOrNull(payment?.payment_intent) ?? idOrNull(invoice.data.payment_intent),
       amountCents: amount ?? null,
       currency: invoice.data.currency?.toUpperCase() ?? null,
-      periodEnd: epochToIso(linePeriodEnd ?? invoice.data.period_end),
+      periodEnd: epochToIso(invoicePeriodEnd(invoice.data)),
     },
   };
 };
@@ -632,6 +641,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       };
       await probe('Webhook Endpoints', 'write', async () => { await client.webhookEndpoints.list({ limit: 1 }); });
       await probe('Subscriptions', 'read', async () => { await client.subscriptions.list({ limit: 1 }); });
+      await probe('Invoices', 'read', async () => { await client.invoices.list({ limit: 1 }); });
       let couponId: string | undefined;
       try {
         await probe('Coupons', 'write', async () => {
@@ -714,8 +724,15 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     session: NonNullable<PaymentWebhookEvent['checkoutSession']>,
     input: InvoiceEnrichmentInput,
   ): Promise<Result<PaymentWebhookEvent, AppError>> => {
-    if (session.invoiceId == null || event.foreignTenant === true || session.metadata.tenantId !== input.tenantId ||
+    if (session.invoiceId == null || event.foreignTenant === true ||
+      (session.metadata.tenantId !== null && session.metadata.tenantId !== input.tenantId) ||
       event.livemode !== (input.mode === 'live')) return ok(event);
+    if (input.validateCheckoutTenant !== undefined) {
+      const ownership = await input.validateCheckoutTenant(event);
+      if (!ownership.ok) return ownership;
+      if (ownership.value === 'foreign') return ok({ ...event, foreignTenant: true });
+      if (ownership.value === 'conflict') return ok(event);
+    }
     const retrieved = await retrieveInvoicePayments(session.invoiceId, input);
     if (!retrieved.ok) return retrieved;
     const invoiceSubscription = idOrNull(retrieved.value.subscription) ?? idOrNull(retrieved.value.parent?.subscription_details?.subscription);
@@ -745,15 +762,6 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const checks = result.value.map(({ resource, permission, status, reason }) => ({
         resource, permission, status, ...(reason === undefined ? {} : { reason }),
       }));
-      try {
-        await client.invoices.list({ limit: 1 });
-      } catch (cause) {
-        const failure = stripeCancelErrorSchema.safeParse(cause);
-        if (failure.success && (failure.data.code === 'more_permissions_required' || stripePermissionMissing(failure.data))) {
-          return ok([...checks, { resource: 'Invoices', permission: 'read', status: 'missing' }]);
-        }
-        return err(validation('Stripe invoice read permission probe failed'));
-      }
       return ok(checks);
     },
     configureOrganizationWebhook: async (input) => {

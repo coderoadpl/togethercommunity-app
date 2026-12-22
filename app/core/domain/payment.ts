@@ -283,7 +283,11 @@ export const stripeInvoiceObjectSchema = z.object({
   period_end: z.number().nullable().optional(),
   lines: z
     .object({
-      data: z.array(z.object({ period: z.object({ end: z.number() }).optional() })),
+      data: z.array(z.object({
+        type: z.string().optional(),
+        proration: z.boolean().optional(),
+        period: z.object({ end: z.number() }).optional(),
+      })),
     })
     .optional(),
 });

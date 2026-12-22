@@ -1,6 +1,7 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { NativeValidationMessages } from '../../../components/ui/NativeValidationMessages.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { en } from '../../../i18n/en.js';
 import { pl } from '../../../i18n/pl.js';
@@ -15,7 +16,7 @@ describe('Survey editor native validation', () => {
       const user = userEvent.setup();
       const onSave = vi.fn();
       languagePreference.save(language);
-      renderWithProviders(<LanguageProvider><SurveyEditor survey={sampleSurvey} onSave={onSave} onCancel={vi.fn()} /></LanguageProvider>);
+      renderWithProviders(<LanguageProvider><NativeValidationMessages /><SurveyEditor survey={sampleSurvey} onSave={onSave} onCancel={vi.fn()} /></LanguageProvider>);
       const input = screen.getByRole('textbox', { name: t.surveys[field] });
       if (!(input instanceof HTMLInputElement)) throw new Error('Expected a survey input');
 

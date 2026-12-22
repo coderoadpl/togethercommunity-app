@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, emailChangedNotice, maskEmailAddress, memberTombstone, prerenderedTransactionalPayload } from '#core/domain/index.js';
@@ -64,6 +64,15 @@ const waitingForAdvisoryLock = async () => {
   if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing lock state');
   const [row]: unknown[] = result.rows;
   return typeof row === 'object' && row !== null && 'waiting' in row && row.waiting === true;
+};
+
+const rowLockWaiters = async () => {
+  const result: unknown = await database.db.execute(sql`select count(*)::int as waiting from pg_stat_activity
+    where datname = current_database() and wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple')`);
+  if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing lock state');
+  const [row]: unknown[] = result.rows;
+  if (typeof row !== 'object' || row === null || !('waiting' in row) || typeof row.waiting !== 'number') throw new Error('Missing lock state');
+  return row.waiting;
 };
 
 const latch = () => {
@@ -231,6 +240,45 @@ describe('account email change repository', () => {
 
     expect(await confirm).toMatchObject({ status: 'changed', newEmail });
     expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
+  });
+
+  it('confirms while another workspace erases the same account, both finishing without a deadlock', async () => {
+    const { userId, newEmail, memberId } = await seedAccount('hal', true);
+    const neighbourMemberId = `${memberId}-n`;
+    const repository = createAccountEmailChangeRepository(database.db);
+    await requestChange(userId, newEmail, hashOf('6'));
+    const locked = latch();
+    const release = latch();
+    const holder = database.db.transaction(async (tx) => {
+      await tx.select({ id: dbSchema.members.id }).from(dbSchema.members).where(eq(dbSchema.members.id, neighbourMemberId)).for('update');
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const erasure = createMemberErasureRepository(database.db, { compute: (tenantId, email) => `${tenantId}:${email}` }).pseudonymize(NEIGHBOUR, {
+      memberId: neighbourMemberId, deletedAt: LATER, tombstoneEmail: memberTombstone(neighbourMemberId).email,
+      severedUserId: memberTombstone(neighbourMemberId).userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    });
+    let confirm: ReturnType<typeof repository.apply> | undefined;
+    try {
+      await vi.waitFor(async () => expect(await rowLockWaiters()).toBe(1));
+      confirm = repository.apply({ tokenHash: hashOf('6'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-hal') });
+      await vi.waitFor(async () => expect(await rowLockWaiters()).toBe(2));
+    } finally {
+      release.resolve();
+      await holder;
+    }
+
+    expect(await Promise.allSettled([erasure, confirm])).toMatchObject([
+      { status: 'fulfilled', value: { alreadyDeleted: false } },
+      { status: 'fulfilled', value: { status: 'changed', newEmail } },
+    ]);
+    expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
+    expect(await database.db.select({ id: dbSchema.members.id, email: dbSchema.members.email }).from(dbSchema.members)
+      .where(inArray(dbSchema.members.id, [memberId, neighbourMemberId])).orderBy(dbSchema.members.id)).toEqual([
+      { id: memberId, email: newEmail },
+      { id: neighbourMemberId, email: memberTombstone(neighbourMemberId).email },
+    ]);
   });
 
   it('removes pending requests in the workspace that erases the member', async () => {

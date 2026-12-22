@@ -35,7 +35,7 @@ const applyInTransaction = async (
   tx: Tx,
   input: { tokenHash: string; tenantId: string; now: string; notice: EmailChangeNotice },
 ): Promise<EmailChangeApplyOutcome> => {
-  // Member erasure takes this lock before the member and account rows; the same order here keeps the two from deadlocking.
+  // Member erasure in this workspace takes this lock before its member and account rows, so the two run one after the other.
   await lockEmailEventErasure(tx, input.tenantId);
   const [request] = await tx.delete(accountEmailChangeRequests)
     .where(eq(accountEmailChangeRequests.tokenHash, input.tokenHash))
@@ -43,6 +43,10 @@ const applyInTransaction = async (
   if (request === undefined || request.tenantId !== input.tenantId) return { status: 'invalid' };
   if (request.expiresAt.getTime() <= Date.parse(input.now)) return { status: 'expired' };
 
+  // Erasure in another workspace holds a different lock, so only locking the member rows before the account row, as erasure does, keeps the two from deadlocking.
+  await tx.select({ id: members.id }).from(members)
+    .where(eq(members.userId, request.userId))
+    .orderBy(members.tenantId, members.id).for('update');
   const [account] = await tx.select({ email: user.email }).from(user)
     .where(eq(user.id, request.userId)).for('update');
   if (account === undefined) return { status: 'invalid' };

@@ -213,7 +213,8 @@ at all.
   reservations, and events consistent.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
-  request, writes the new address, rotates the sign-in incarnation, updates
+  request, locks the account's member rows in every workspace in
+  `tenant_id, id` order and then the account row, writes the new address, rotates the sign-in incarnation, updates
   live memberships, deletes sessions, sign-in tokens and other pending
   requests, and queues the notice to the old address in one transaction. A
   failed enqueue rolls everything back, including the consumed request, so the
@@ -380,7 +381,13 @@ These transactions take it:
 - Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
   and the erased-address backfill pages and suppression-key scrubs.
 - Account e-mail change: `AccountEmailChangeRepository.apply`, before it
-  deletes the request row or locks the account and member rows.
+  deletes the request row. It then locks the account's member rows in every
+  workspace in `tenant_id, id` order and only then the account row. The
+  workspace lock serializes it with erasure in that workspace. Member rows of
+  other workspaces are written under their row locks, not under those
+  workspaces' erasure locks; erasure there locks its member row before the
+  account row, and this matching member-then-account order is what prevents a
+  deadlock between the two.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
@@ -398,16 +405,28 @@ Each of these transactions takes the lock before any other lock. `markSent` and
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks
-such as `SELECT ... FOR UPDATE` on the member row. Because every holder starts
-with the same tenant key, two of these transactions cannot wait on each other
-in opposite orders.
+such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
+holder starts with the same tenant key, so two of these transactions of that
+tenant run one after the other and cannot wait on each other in opposite
+orders.
+
+The key is per tenant, so it does not order transactions of different tenants.
+They can still wait on the same row lock: the account e-mail change
+confirmation writes the account's member rows in every workspace and the
+account row, and member erasure in another workspace locks its member row and
+then the account row. The confirmation locks all of those member rows in
+`tenant_id, id` order before the account row, the same member-row-then-account-row
+order erasure uses, so the two can wait on a row lock but never in opposite
+orders.
 
 The trade-off is serialization: within one tenant, these transactions run one
 at a time, so a long campaign batch, payment or erasure delays the others for
-that tenant. Different tenants hash to different keys and do not wait on each
-other, apart from hash collisions. In exchange, a send, a payment notice or a
-feedback event that starts before an erasure either commits first and is then
-scrubbed, or starts after the erasure commits and observes the erased state.
+that tenant. Different tenants hash to different keys, so the tenant lock never
+makes one tenant wait for another, apart from hash collisions; row locks on
+shared rows, such as an account's member rows and account row, still can. In
+exchange, a send, a payment notice or a feedback event that starts before an
+erasure either commits first and is then scrubbed, or starts after the erasure
+commits and observes the erased state.
 
 ## Stock reservations
 

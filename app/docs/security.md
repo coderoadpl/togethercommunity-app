@@ -486,9 +486,11 @@ token is not sent to the server on the page load, is not written to access
 logs and does not leak through the `Referer` header. Only its SHA-256 digest is
 stored, in `account_email_change_requests`, together with the account, the
 workspace the request came from, the normalized new address and an expiry 30
-minutes after the request. An expired request is kept for one more day, so its link
-still reads as expired rather than unknown, and is then deleted by the run that
-purges expired rate-limit windows. The lookup is an equality match on the digest
+minutes after the request. An expired request that nobody used is kept for one
+more day, so the first use of its link in that day reads as expired rather than
+invalid. That first use deletes the request, so any later use reads as invalid.
+The run that purges expired rate-limit windows deletes the unused ones after
+that day. The lookup is an equality match on the digest
 through a unique index, never a comparison of the token itself. The link origin
 is computed from the workspace's canonical origin like the other
 authentication links (see [Account and delivery boundaries](#account-and-delivery-boundaries));
@@ -506,12 +508,18 @@ address and per workspace. `confirm-email-change` is a reserved redirect root, s
 workspace redirect row cannot shadow the page.
 
 The confirmation runs in one transaction. It first takes the tenant erasure
-lock of the confirming workspace, which member removal also takes before it
-locks the member and account rows, so the two cannot wait on each other in
-opposite orders. It then deletes the request row, so a token works at most
-once, and refuses an expired one. It then locks the account row,
-checks again that no other account holds the new address (the unique index on
-the address is the final guard), writes the new address marked as verified,
+lock of the confirming workspace, which member removal in that workspace also
+takes first, so the two run one after the other there. It then deletes the
+request row, so a token works at most once, and refuses an expired one. It then
+locks every member row of the account in all workspaces, in `tenant_id, id`
+order, and only then the account row. Member removal in another workspace holds
+that workspace's erasure lock, not this one, and locks its member row before
+the account row. The matching member-then-account order means the two can wait
+on a row lock but never in opposite orders, so they cannot deadlock. Member
+rows of other workspaces are therefore written under their row locks, not under
+those workspaces' erasure locks. With the rows locked, the confirmation checks
+again that no other account holds the new address (the unique index on the
+address is the final guard), writes the new address marked as verified,
 rotates the account's sign-in incarnation, copies the address into the
 account's live memberships, deletes its member sign-in proofs, its pending
 password-reset, verification and magic-link tokens for the old and the new

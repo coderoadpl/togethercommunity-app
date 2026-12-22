@@ -1,14 +1,14 @@
 # AI review gate
 
-The `ai-review` workflow is a fail-closed doctrine and code-review check for pull requests targeting `staging` or `main`. It reviews the pinned pull-request diff from inert snapshots; it never checks out or executes files from the pull-request head.
+The `ai-review` workflow is a fail-closed doctrine and code-review check for pull requests targeting `staging`, `staging-next`, or `main`. It reviews the pinned pull-request diff from inert snapshots; it never checks out or executes files from the pull-request head.
 
-For `staging`, the review checks tenant isolation and authorization, layer boundaries, English/Polish i18n parity, public-repository and tenant-neutrality rules, secrets and deployment separation, additive migration safety, WHY-only comments, meaningful tests, and truthful documentation. For `main`, it applies the same rules to the cumulative `staging` promotion and also reports blast radius, hard-to-reverse changes, coverage, rollback, and confidence. A main review with low confidence cannot pass.
+For `staging` and `staging-next`, the review checks tenant isolation and authorization, layer boundaries, English/Polish i18n parity, public-repository and tenant-neutrality rules, secrets and deployment separation, additive migration safety, WHY-only comments, meaningful tests, and truthful documentation. For `main`, it applies the same rules to the cumulative `staging` promotion and also reports blast radius, hard-to-reverse changes, coverage, rollback, and confidence. A main review with low confidence cannot pass.
 
 ## Blocking behavior
 
 Only the first valid `PASS` makes the check green. A model `FAIL`, invalid or empty structured output, authentication rejection, usage limit, unavailable model, timeout, provider failure, missing credentials, draft PR, stale target, cancellation, or preparation failure leaves the check red. A valid `FAIL` ends the run; later models and tokens are infrastructure fallbacks, not second opinions.
 
-The primary model depends on the PR base. Staging uses `AI_REVIEW_MODEL`, while main uses `AI_REVIEW_MODEL_MAIN`; both use `AI_REVIEW_MODEL_FALLBACK`. Attempts run in this order:
+The primary model depends on the PR base. Both `staging` and `staging-next` use `AI_REVIEW_MODEL`, while `main` uses `AI_REVIEW_MODEL_MAIN`; all use `AI_REVIEW_MODEL_FALLBACK`. A `staging-next` pull request uses the `staging` review mode and `PROMPT-staging.md`, but fetching, SHA pinning, and revalidation retain its actual `staging-next` base. Main promotions still require the same-repository `staging` source branch. Attempts run in this order:
 
 1. Slot 1 primary (`try1p`, `try1pr`).
 2. Slot 2 primary (`try2p`, `try2pr`).
@@ -48,7 +48,7 @@ The single `ai-review` job's `github.token` holds `contents: read` and `pull-req
 
 ## Owner setup
 
-Land the workflow, scripts, prompts, tests, and this document on `staging`, then promote them to `main` under the existing controls before making `ai-review` required. The introducing pull request is expected to be red because its trusted base does not contain the gate yet.
+Land the workflow, scripts, prompts, tests, and this document on `staging`, then promote them to `main` under the existing controls before making `ai-review` required. The introducing pull request is expected to be red because its trusted base does not contain the gate yet. The same trusted-base constraint applies when adding support for a new PR base such as `staging-next`: the workflow validates the target, but preparation still runs the script from the pinned base SHA. A base script that does not yet accept the new branch fails closed; neither a head-side script nor a diagnostic dispatch can substitute for a normal green PR review.
 
 In repository **Settings → Secrets and variables → Actions → Variables**, preserve these values:
 

@@ -74,7 +74,23 @@ const trackedFiles = (root: string): string[] =>
     .filter((file) => !IGNORED_FILES.includes(file))
     .filter((file) => !BINARY_EXTENSIONS.some((extension) => file.endsWith(extension)));
 
-export const lintTenantNeutrality = (root: string): string[] => {
+type ReadFile = (path: string) => string;
+
+const readUtf8: ReadFile = (path) => readFileSync(path, 'utf8');
+
+const isMissingFile = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && error.code === 'ENOENT';
+
+const readUnlessRemovedSinceListing = (readFile: ReadFile, path: string): string | null => {
+  try {
+    return readFile(path);
+  } catch (error) {
+    if (isMissingFile(error)) return null;
+    throw error;
+  }
+};
+
+export const lintTenantNeutrality = (root: string, readFile: ReadFile = readUtf8): string[] => {
   const allowlistPath = join(root, '.tenant-neutral-allow');
   const allowlist = existsSync(allowlistPath)
     ? parseAllowlist(readFileSync(allowlistPath, 'utf8'))
@@ -91,7 +107,10 @@ export const lintTenantNeutrality = (root: string): string[] => {
   }
   const findings = files
     .filter((file) => !allowed.has(file))
-    .flatMap((file) => scanFile(file, readFileSync(join(root, file), 'utf8')));
+    .flatMap((file) => {
+      const content = readUnlessRemovedSinceListing(readFile, join(root, file));
+      return content === null ? [] : scanFile(file, content);
+    });
   return [
     ...problems,
     ...findings.map((finding) =>

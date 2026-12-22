@@ -4,6 +4,8 @@ import { ksefInvoiceDataSchema, orderLineSchema, orderSchema, type Identity } fr
 import { summarizeUninvoicedConsumerSales } from '#core/server/index.js';
 
 import { createConsumerSalesRepository } from './consumer-sales.js';
+import { orderRefundJobs } from './order-refund-job-schema.js';
+import { orderStaffRefunds } from './order-staff-refund-schema.js';
 import { coupons, invoiceEvents, invoices, members, orders, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -50,6 +52,12 @@ beforeAll(async () => {
     order('historical', { productId: 'inherited-product', lines: [], createdAt: '2026-10-02T12:00:00.000Z' }),
     order('rated-subscription', { kind: 'recurring', lines: [], createdAt: '2026-10-04T12:00:00.000Z' }),
   ]);
+  await database.db.insert(orderStaffRefunds).values({
+    id: 'refund-refunded', tenantId: 'workspace', orderId: 'refunded', paymentIntentId: 'payment-refunded', amountCents: 105, currency: 'PLN', kind: 'amount', requestKey: 'refund-refunded', idempotencyKey: 'refund-refunded', status: 'succeeded', providerRefundId: 'provider-refunded', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: now, updatedAt: now,
+  });
+  await database.db.insert(orderRefundJobs).values({
+    id: 'refund-partial', tenantId: 'workspace', orderId: 'partial', paymentIntentId: 'payment-partial', amountCents: 50, currency: 'PLN', reason: 'out_of_stock', idempotencyKey: 'refund-partial', status: 'succeeded', providerRefundId: 'provider-partial', createdAt: now, updatedAt: now,
+  });
   await database.db.insert(invoices).values([
     { id: 'issued-invoice', tenantId: 'workspace', orderId: 'issued', status: 'issued' as const },
     { id: 'delivered-invoice', tenantId: 'workspace', orderId: 'delivered', status: 'delivered' as const },
@@ -76,12 +84,12 @@ describe('consumer sales selection through the use case and local database', () 
     const stored = await createConsumerSalesRepository(database.db).listUninvoicedConsumers('workspace', { from: '2026-09-01', to: '2026-09-30' });
     expect(stored).toContainEqual(expect.objectContaining({ id: 'skipped', paidAt: '2026-09-10T12:01:00.000Z' }));
     expect(stored).toContainEqual(expect.objectContaining({ id: 'absent', paidAt: null }));
-    expect(await summarize()).toMatchObject({ ok: true, value: { totals: { orderCount: 7, grossCents: 735 } } });
+    expect(await summarize()).toMatchObject({ ok: true, value: { totals: { orderCount: 9, grossCents: 790 } } });
   });
-  it('includes absent, skipped and failed invoices and billing without a NIP', async () => {
-    expect(await summarize()).toMatchObject({ ok: true, value: { orderIds: ['start', 'absent', 'consumer-billing', 'failed-invoice', 'foreign-invoice', 'skipped', 'end'], totals: { orderCount: 7, lineCount: 7, netCents: 700, vatCents: 35, grossCents: 735 } } });
+  it('includes absent, skipped, failed invoices, refunds and billing without a NIP', async () => {
+    expect(await summarize()).toMatchObject({ ok: true, value: { orderIds: expect.arrayContaining(['start', 'absent', 'consumer-billing', 'failed-invoice', 'foreign-invoice', 'skipped', 'end', 'refunded', 'partial']), totals: { orderCount: 9, lineCount: 11, netCents: 752, vatCents: 38, grossCents: 790 } } });
   });
-  it.each(['refunded', 'partial', 'issued', 'delivered', 'nip', 'other', 'before', 'after', 'pending', 'failed', 'test-mode'])('excludes %s', async (id) => {
+  it.each(['issued', 'delivered', 'nip', 'other', 'before', 'after', 'pending', 'failed', 'test-mode', 'free'])('excludes %s', async (id) => {
     const result = await summarize();
     if (!result.ok) throw new Error('Summary failed');
     expect(result.value.orderIds).not.toContain(id);
@@ -91,8 +99,8 @@ describe('consumer sales selection through the use case and local database', () 
     if (!result.ok) throw new Error('Summary failed');
     for (const id of [...excludedInvoiceStates.map((status) => `${status}-invoice`), 'accepted-ksef', 'uncertain-ifirma', 'created-ifirma', 'failed-accepted-ksef']) expect(result.value.orderIds).not.toContain(id);
   });
-  it('reconciles discounted and fully discounted orders with their paid amounts', async () => {
-    expect(await summarize('2026-10-03', '2026-10-03')).toMatchObject({ ok: true, value: { orderIds: ['discounted', 'free'], totals: { orderCount: 2, lineCount: 2, netCents: 50, vatCents: 3, grossCents: 53 } } });
+  it('reconciles discounted orders and excludes fully discounted orders', async () => {
+    expect(await summarize('2026-10-03', '2026-10-03')).toMatchObject({ ok: true, value: { orderIds: ['discounted'], totals: { orderCount: 1, lineCount: 1, netCents: 50, vatCents: 3, grossCents: 53 } } });
   });
   it('reports unresolved inherited VAT in checkout, subscription and backfill-shaped lines', async () => {
     const stored = await createConsumerSalesRepository(database.db).listUninvoicedConsumers('workspace', { from: '2026-10-02', to: '2026-10-02' });
@@ -115,6 +123,20 @@ describe('consumer sales selection through the use case and local database', () 
     expect(result.value.orders).toContainEqual(expect.objectContaining({ id: 'end', date: '2026-09-30' }));
     expect(await summarize('2026-12-01', '2026-12-01')).toMatchObject({ ok: true, value: { orderIds: ['winter-start'] } });
   });
+  it('selects by paidAt and finds earlier sales through observed refund dates', async () => {
+    await database.db.insert(orders).values([
+      order('payment-period', { createdAt: '2026-10-15T12:00:00.000Z', paidAt: '2026-11-15T23:00:00.000Z', invoiceRequested: false }),
+      order('invoice-request-period', { createdAt: '2026-11-16T12:00:00.000Z', invoiceRequested: true }),
+      order('created-not-paid-period', { createdAt: '2026-11-16T12:00:00.000Z', paidAt: '2026-10-15T12:00:00.000Z' }),
+    ]);
+    expect(await summarize('2026-11-16', '2026-11-16')).toMatchObject({ ok: true, value: { orderIds: ['payment-period'], details: [expect.objectContaining({ paidDate: '2026-11-16', paidDateSource: 'paidAt' })] } });
+    await database.db.insert(orderStaffRefunds).values([
+      { id: 'later-observed', tenantId: 'workspace', orderId: 'payment-period', paymentIntentId: 'payment', amountCents: 50, currency: 'PLN', kind: 'amount', requestKey: 'later-observed', idempotencyKey: 'later-observed', status: 'submitted', providerRefundId: 'provider-later', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: '2026-11-16T23:00:00.000Z', updatedAt: '2026-11-16T23:00:00.000Z' },
+      { id: 'later-failed', tenantId: 'workspace', orderId: 'payment-period', paymentIntentId: 'payment', amountCents: 55, currency: 'PLN', kind: 'amount', requestKey: 'later-failed', idempotencyKey: 'later-failed', status: 'failed', providerRefundId: 'provider-failed', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: '2026-11-17T12:00:00.000Z', updatedAt: '2026-11-17T12:00:00.000Z' },
+    ]);
+    expect(await summarize('2026-11-17', '2026-11-17')).toMatchObject({ ok: true, value: { orderIds: ['payment-period'], details: [expect.objectContaining({ kind: 'refund', refundDate: '2026-11-17', grossCents: -50 })], totals: { grossCents: -50 } } });
+  });
+
   it('changes the past-period summary when an invoice is issued later', async () => {
     await database.db.insert(invoices).values({ id: 'later-invoice', tenantId: 'workspace', orderId: 'absent', status: 'issued', provider: 'ifirma', createdAt: '2026-10-09T12:00:00.000Z' });
     const result = await summarize();

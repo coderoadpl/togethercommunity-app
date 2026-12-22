@@ -1772,6 +1772,10 @@ export interface Messages {
     exportFilterScope: string;
     consumerSalesMenu: string;
     consumerSalesMonth: string;
+    consumerSalesPreset: string;
+    consumerSalesPreviousMonth: string;
+    consumerSalesCurrentMonth: string;
+    consumerSalesCustomRange: string;
     consumerSalesLoad: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
@@ -1834,6 +1838,14 @@ export interface Messages {
     consumerSalesTotal: string;
     consumerSalesExempt: string;
     consumerSalesDownload: string;
+    consumerSalesGeneratedAt: string;
+    consumerSalesOrderNumbers: string;
+    consumerSalesManualRefunds: string;
+    consumerSalesManualRefundsHint: (values: { count: number; gross: string }) => string;
+    consumerSalesForeignTitle: string;
+    consumerSalesForeignHint: string;
+    consumerSalesForeignReason: string;
+    consumerSalesNoRows: string;
     mode: string;
     testChip: string;
     loading: string;

@@ -228,6 +228,11 @@ export interface AuthSettings {
   logger?: { warn(message: string): void };
   /** Resolves whether a request host is a tenant's verified custom domain. */
   isVerifiedCustomHost?(host: string): Promise<boolean>;
+  /**
+   * Resolves whether a verified custom host belongs to an active workspace and
+   * serves its account surfaces; only such a host is its own passkey relying party.
+   */
+  isCustomAccountHost?(host: string): Promise<boolean>;
   validateSignUpConsent?(input: {
     request: Request;
     accepted: boolean | undefined;
@@ -482,13 +487,136 @@ const verifiedCustomHost = async (settings: AuthSettings, host: string | null): 
   return (await settings.isVerifiedCustomHost(host)) ? host : null;
 };
 
+const customAccountHost = async (settings: AuthSettings, host: string | null): Promise<string | null> => {
+  const customHost = await verifiedCustomHost(settings, host);
+  if (customHost === null || settings.isCustomAccountHost === undefined) return customHost;
+  return (await settings.isCustomAccountHost(customHost)) ? customHost : null;
+};
+
+const exactOrigin = (entry: string): URL | null => {
+  if (entry.includes('*')) return null;
+  try {
+    const url = new URL(entry);
+    return url.origin === entry ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+const withinRelyingParty = (hostname: string, rpId: string): boolean =>
+  hostname === rpId || hostname.endsWith(`.${rpId}`);
+
+const servingSubdomainOrigin = (routing: HostRouting, host: string, trustedOrigins: readonly string[]): string | null => {
+  if (host.length <= routing.baseDomain.length + 1 || !hostServedByBaseDomain(host, routing.baseDomain)) return null;
+  const url = new URL(routing.baseUrl);
+  url.hostname = host;
+  const wildcard = `${url.protocol}//*.${routing.baseDomain}${url.port ? `:${url.port}` : ''}`;
+  if (url.hostname !== host || !trustedOrigins.includes(wildcard) || trustedOrigins.includes(url.origin)) return null;
+  return url.origin;
+};
+
+export interface PasskeyRelyingParty {
+  rpId: string;
+  trustedOrigins: string[];
+  /** Replaces the deployment origin as the server-side expected origin; absent on the shared relying party. */
+  serverOrigin?: string;
+}
+
+export const passkeyRelyingPartyId = (routing: HostRouting, host: string | null, customAccountHost: string | null): string | null => {
+  if (customAccountHost !== null) return customAccountHost;
+  const sharedHost = host === null
+    || hostServedByBaseDomain(host, routing.baseDomain)
+    || host === new URL(routing.baseUrl).hostname;
+  return sharedHost ? baseRelyingPartyId(routing) : null;
+};
+
+export const passkeyRelyingParty = (input: {
+  routing: HostRouting;
+  host: string | null;
+  customAccountHost: string | null;
+  trustedOrigins: readonly string[];
+}): PasskeyRelyingParty | null => {
+  const { routing, host, customAccountHost: customHost, trustedOrigins } = input;
+  const rpId = passkeyRelyingPartyId(routing, host, customHost);
+  if (rpId === null) return null;
+  if (customHost !== null) {
+    const origins = trustedOrigins.filter((entry) => exactOrigin(entry)?.hostname === customHost);
+    const serverOrigin = origins.find((origin) => origin === `https://${customHost}`) ?? origins[0];
+    return serverOrigin === undefined ? null : { rpId, trustedOrigins: origins, serverOrigin };
+  }
+  const origins = trustedOrigins.filter((entry) => {
+    const url = exactOrigin(entry);
+    return url === null || withinRelyingParty(url.hostname, rpId);
+  });
+  const serving = host === null ? null : servingSubdomainOrigin(routing, host, trustedOrigins);
+  return { rpId, trustedOrigins: serving === null ? origins : [...origins, serving] };
+};
+
+const passkeyListPath = '/passkey/list-user-passkeys';
+
+const relyingPartyScopedPaths = new Set([...passkeyCeremonyPaths, passkeyListPath]);
+
+const passkeyScopeSchema = z.object({ id: z.string(), rpId: z.string().nullish() });
+
+const recordedRelyingParty = (row: unknown): { id: string; rpId: string | null } | null => {
+  const parsed = passkeyScopeSchema.safeParse(row);
+  return parsed.success ? { id: parsed.data.id, rpId: parsed.data.rpId ?? null } : null;
+};
+
+const usableUnder = (row: unknown, rpId: string): boolean => {
+  const recorded = recordedRelyingParty(row)?.rpId ?? null;
+  return recorded === null || recorded === rpId;
+};
+
+const passkeyIdOf = (where: readonly { field: string; value: unknown }[]): string | null => {
+  const [condition] = where;
+  return where.length === 1 && condition?.field === 'id' && typeof condition.value === 'string' ? condition.value : null;
+};
+
+/**
+ * Credentials registered before relying parties were recorded carry none, so they
+ * stay usable everywhere until their first successful sign-in records the relying
+ * party the assertion proved.
+ */
+const scopePasskeysToRelyingParty = (context: Pick<AuthContext, 'adapter'>, rpId: string): void => {
+  const adapter = context.adapter;
+  const unrecorded = new Set<string>();
+  context.adapter = {
+    ...adapter,
+    findMany: async <T>(input: Parameters<typeof adapter.findMany>[0]): Promise<T[]> => {
+      const rows = await adapter.findMany<T>(input);
+      return input.model === 'passkey' ? rows.filter((row) => usableUnder(row, rpId)) : rows;
+    },
+    findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]): Promise<T | null> => {
+      const row = await adapter.findOne<T>(input);
+      if (input.model !== 'passkey' || row === null) return row;
+      if (!usableUnder(row, rpId)) return null;
+      const recorded = recordedRelyingParty(row);
+      if (recorded !== null && recorded.rpId === null) unrecorded.add(recorded.id);
+      return row;
+    },
+    update: async <T>(input: Parameters<typeof adapter.update>[0]): Promise<T | null> => {
+      const id = input.model === 'passkey' ? passkeyIdOf(input.where) : null;
+      const recording = id !== null && unrecorded.has(id);
+      return adapter.update<T>(recording ? { ...input, update: { ...input.update, rpId } } : input);
+    },
+  };
+};
+
+const passkeyHostRefused = () => APIError.from('FORBIDDEN', {
+  code: 'PASSKEY_UNAVAILABLE_ON_HOST',
+  message: 'Passkeys are not available on this address',
+});
+
+const registeredPasskeySchema = z.object({ id: z.string() });
+
 /**
  * Better Auth freezes the cookie domain and the passkey relying party into the
  * instance it is constructed with, so both are re-derived here from the host that
- * is actually being served: a verified custom domain is its own cookie world and
- * relying party, every other host keeps the base-domain scope. Better Auth hands
- * each dispatch its own copy of the auth context, so replacing these fields in a
- * before hook stays confined to the request being served.
+ * is actually being served: a verified custom domain is its own cookie world, and
+ * `passkeyRelyingParty` decides the relying party and the origins a ceremony may
+ * report. Better Auth hands each dispatch its own copy of the auth context, so
+ * replacing these fields in a before hook stays confined to the request being served.
  */
 const hostScopedCredentials = (settings: AuthSettings) => {
   const routing = {
@@ -496,36 +624,53 @@ const hostScopedCredentials = (settings: AuthSettings) => {
     baseDomain: settings.baseDomain,
     singleTenantMode: settings.singleTenantMode,
   };
-  const fallbackRelyingParty = baseRelyingPartyId(routing);
   return {
     id: 'host-scoped-credentials',
+    schema: {
+      passkey: { fields: { rpId: { type: 'string' as const, required: false, input: false } } },
+    },
     hooks: {
       before: [{
         matcher: () => true,
         handler: createAuthMiddleware(async (ctx) => {
           const host = authRequestHost(ctx);
           const customHost = await verifiedCustomHost(settings, host);
-          const ceremony = isPasskeyCeremonyPath(ctx.path);
-          if (customHost === null && !ceremony) return;
-          if (ceremony && ctx.request && customHost === null && host !== null
-            && host.length > routing.baseDomain.length + 1 && hostServedByBaseDomain(host, routing.baseDomain)) {
-            const url = new URL(routing.baseUrl);
-            url.hostname = host;
-            const wildcard = `${url.protocol}//*.${routing.baseDomain}${url.port ? `:${url.port}` : ''}`;
-            const origins = ctx.context.trustedOrigins;
-            if (url.hostname === host && origins.includes(wildcard) && !origins.includes(url.origin)) {
-              ctx.context.trustedOrigins = [...origins, url.origin];
+          if (customHost !== null) ctx.context.options = withoutSharedCookieDomain(ctx.context.options);
+          if (relyingPartyScopedPaths.has(ctx.path ?? '')) {
+            const relyingParty = passkeyRelyingParty({
+              routing,
+              host,
+              customAccountHost: await customAccountHost(settings, host),
+              trustedOrigins: ctx.context.trustedOrigins,
+            });
+            if (relyingParty === null) throw passkeyHostRefused();
+            scopePasskeysToRelyingParty(ctx.context, relyingParty.rpId);
+            if (isPasskeyCeremonyPath(ctx.path)) {
+              ctx.context.trustedOrigins = relyingParty.trustedOrigins;
+              ctx.context.options = { ...ctx.context.options, baseURL: `https://${relyingParty.rpId}` };
+              if (relyingParty.serverOrigin !== undefined) {
+                ctx.context.baseURL = `${relyingParty.serverOrigin}${new URL(ctx.context.baseURL).pathname}`;
+              }
             }
           }
-          const scoped = customHost === null
-            ? ctx.context.options
-            : withoutSharedCookieDomain(ctx.context.options);
-          ctx.context.options = ceremony
-            ? { ...scoped, baseURL: `https://${customHost ?? fallbackRelyingParty}` }
-            : scoped;
           if (customHost === null) return;
           ctx.context.authCookies = getCookies(ctx.context.options);
           ctx.context.createAuthCookie = createCookieGetter(ctx.context.options);
+        }),
+      }],
+      after: [{
+        matcher: (context: { path?: string }) => context.path === '/passkey/verify-registration',
+        handler: createAuthMiddleware(async (ctx) => {
+          const registered = registeredPasskeySchema.safeParse(ctx.context.returned);
+          if (!registered.success) return;
+          const host = authRequestHost(ctx);
+          const rpId = passkeyRelyingPartyId(routing, host, await customAccountHost(settings, host));
+          if (rpId === null) return;
+          await ctx.context.adapter.update({
+            model: 'passkey',
+            where: [{ field: 'id', value: registered.data.id }],
+            update: { rpId },
+          });
         }),
       }],
     },

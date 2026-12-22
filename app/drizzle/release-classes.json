@@ -1,4 +1,7 @@
 {
+  "0206_passkey_rp_id.sql": {
+    "class": "additive-safe"
+  },
   "0203_product_variant_position.sql": {
     "class": "unknown-needs-review"
   },

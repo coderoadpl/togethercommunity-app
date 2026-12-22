@@ -1,6 +1,6 @@
 {
-  "hash": "791fd24d3aab73eec551d226f99dab2ab2c5f8b8b47d1dff69449e4bb6bf255e",
-  "shortId": "791fd24d3aab",
+  "hash": "8f642f55b913fcb13c3f41cb569aab644e00aab98cee361b12a23926920aa6a7",
+  "shortId": "8f642f55b913",
   "schema": {
     "constraints": [
       {
@@ -12126,6 +12126,14 @@
             "identity": "",
             "name": "public_key",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "rp_id",
+            "notNull": false,
             "type": "text"
           },
           {

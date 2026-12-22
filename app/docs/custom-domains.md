@@ -131,7 +131,13 @@ A custom domain is a separate credential world:
 - members are signed out once and sign in again on the new address;
 - passkeys are bound to a relying party: the platform host and workspace
   subdomains share one, but the verified custom domain has its own. Members
-  register a separate passkey there;
+  add a separate passkey there. Each passkey is offered, accepted and listed
+  in the Security panel only on the addresses of its own relying party; on the
+  other address the browser finds no passkey and the sign-in page says that a
+  passkey works only on the address where it was added. Passkeys added before
+  this rule recorded their relying party stay usable and are bound at their
+  next sign-in. A domain that is pending, failing or belongs to an inactive
+  workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.

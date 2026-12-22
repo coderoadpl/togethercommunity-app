@@ -17,17 +17,34 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
-Passkey registration and sign-in accept the configured platform origin and
-origins trusted explicitly for the request. On a host one label under the base
-domain, they also accept that host's own origin at the configured scheme and
-port when an existing workspace wildcard already covers it. A wildcard does
-not make other workspace origins eligible for that ceremony. The added entry
-comes from the host of the request being served, not the `Origin` header or the
-origin the credential reports. A verified custom domain's own origin is trusted
-explicitly; no workspace origin is synthesized for that request. WebAuthn
-verifies the relying-party ID as well as the origin, so a credential for the
-shared base-domain relying party cannot be used for a custom domain's relying
-party, or the other way around.
+The relying party of a passkey request comes from the host of the request after
+it has been resolved through the workspace domain lookup, never from a client
+value. The platform host and hosts one label under the base domain get the
+shared base-domain relying party. A verified custom domain of an active
+workspace is its own relying party. Any other host — a pending or failing
+domain, a domain of an inactive workspace, a deeper subdomain or an unrelated
+host — gets no relying party, and its passkey routes answer `403` with
+`PASSKEY_UNAVAILABLE_ON_HOST`.
+
+Passkey registration and sign-in check the origin together with the relying
+party. On the shared relying party they accept the configured platform origin
+and origins trusted explicitly for the request that fall inside the base
+domain. On a host one label under the base domain, they also accept that host's
+own origin at the configured scheme and port when an existing workspace
+wildcard already covers it. A wildcard does not make other workspace origins
+eligible for that ceremony. The added entry comes from the host of the request
+being served, not the `Origin` header or the origin the credential reports. On
+a custom domain only that domain's own trusted origin is accepted; the platform
+origin and other workspace origins are not.
+
+Each passkey records the relying party it was registered under (`rp_id`).
+Registration excludes, and sign-in and the passkey list offer, only passkeys
+of the current relying party, and a sign-in that presents a passkey of another
+relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
+Passkeys registered before the column existed have no recorded relying party;
+WebAuthn still binds each of them to the relying party it was created for, and
+its first successful sign-in records that relying party. No existing passkey
+is invalidated.
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link

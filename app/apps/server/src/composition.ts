@@ -1760,6 +1760,10 @@ export const createDeps = (
     },
     isVerifiedCustomHost: memoizeHostCheck(async (host) =>
       (await tenantDomains.findByDomain(host))?.kind === 'custom'),
+    isCustomAccountHost: memoizeHostCheck(async (host) => {
+      const resolved = await resolveTenant(host, null, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode });
+      return resolved.ok && resolved.value?.source === 'custom-domain';
+    }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,

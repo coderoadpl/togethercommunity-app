@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { Alert, Box, Button, Menu, MenuItem, Typography } from '@mui/material';
+import { Box, Button, Menu, MenuItem, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -12,11 +12,11 @@ import { FilterChips } from '../../../components/ui/FilterChips.js';
 import { SearchField } from '../../../components/ui/SearchField.js';
 import { useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
-import { ContactIdentity, ListNameChip, StatusPill, StudioTableFrame, VisuallyHidden, type StatusTone } from '../../../theme.js';
+import { ContactIdentity, ImportOrderHint, ListNameChip, StatusPill, StudioTableFrame, VisuallyHidden, type StatusTone } from '../../../theme.js';
 import { RowActionsMenu } from '../RowActionsMenu.js';
 import { ActionIcon } from '../studio-action-icons.js';
 import { usePanelContext } from '../panel-context.js';
-import { DirectoryActions, DirectoryError, DirectoryField, DirectoryListSelect, DirectoryPagination, DirectorySelect, directoryTokens, suppressionLabel } from './DirectoryFields.js';
+import { DirectoryActions, DirectoryError, DirectoryField, DirectoryListSelect, DirectoryPagination, DirectorySelect, directoryTokens } from './DirectoryFields.js';
 
 import { AddContactDialog } from './AddContactDialog.js';
 
@@ -56,11 +56,17 @@ const consentTone = (state: NonNullable<MarketingContactView['consentState']>): 
 const suppressionTone = (reason: string): StatusTone =>
   reason === 'unsubscribe_global' ? 'neutral' : reason === 'hard_bounce' ? 'warning' : 'negative';
 
+const suppressionPillLabel = (reason: string, t: Messages): string =>
+  reason === 'unsubscribe_global' ? t.directory.pillUnsubscribed : reason === 'hard_bounce' ? t.directory.pillBounced : reason === 'complaint' ? t.directory.pillComplaint : t.directory.pillBlocked;
+
+const consentPillLabel = (state: NonNullable<MarketingContactView['consentState']>, t: Messages): string =>
+  state === 'active' ? t.directory.pillSubscribed : state === 'withdrawn' ? t.directory.pillUnsubscribed : consentStateLabel(state, t);
+
 const ContactStatus = ({ contact, consentShown }: { contact: MarketingContactView; consentShown: boolean }) => {
   const t = useTranslations();
-  if (contact.suppressionReason !== null) return <StatusPill tone={suppressionTone(contact.suppressionReason)}>{suppressionLabel(contact.suppressionReason, t)}</StatusPill>;
+  if (contact.suppressionReason !== null) return <StatusPill tone={suppressionTone(contact.suppressionReason)}>{suppressionPillLabel(contact.suppressionReason, t)}</StatusPill>;
   if (!consentShown || contact.consentState === null) return <>—</>;
-  return <StatusPill tone={consentTone(contact.consentState)}>{consentStateLabel(contact.consentState, t)}</StatusPill>;
+  return <StatusPill tone={consentTone(contact.consentState)}>{consentPillLabel(contact.consentState, t)}</StatusPill>;
 };
 
 const LIST_PREVIEW = 2;
@@ -228,7 +234,6 @@ export const ContactsPanel = () => {
       <Button variant="contained" startIcon={<ActionIcon name="personAdd" />} onClick={() => setAdding(true)}>{t.directory.addContact}</Button>
     </DirectoryActions>}
   >
-    <Alert severity="info">{t.directory.importOrderHint}</Alert>
     <Menu anchorEl={importAnchor} open={importAnchor !== null} onClose={() => setImportAnchor(null)}>
       <MenuItem component={Link} to="/panel/marketing/contacts/import?kind=suppressions" onClick={() => setImportAnchor(null)}>1. {t.directory.suppressionImport}</MenuItem>
       <MenuItem component={Link} to="/panel/marketing/contacts/import" onClick={() => setImportAnchor(null)}>2. {t.directory.importTitle}</MenuItem>
@@ -263,5 +268,6 @@ export const ContactsPanel = () => {
       {definition === undefined ? <Typography variant="body2" color="text.secondary" sx={{ px: '12px', py: '8px' }}>{t.directory.selectConsent}</Typography> : null}
       <ContactsTable contacts={contacts.data?.contacts ?? []} listNames={listNames} {...(definition ? { consentDefinition: definition.key } : {})} />
     </PanelListSection>
+    <ImportOrderHint data-testid="contacts-import-hint">{t.directory.importOrderHint}</ImportOrderHint>
   </PanelPage>;
 };

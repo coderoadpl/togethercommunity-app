@@ -6,7 +6,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { actions } from '../../api.js';
 import { PanelPage, StatusView } from '../../components/layout/index.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../i18n/index.js';
-import { formatLongDate, formatPrice, formatRelativeTime } from '../../lib/format.js';
+import { formatLongDate, formatPrice, formatElapsedTime } from '../../lib/format.js';
 import { CountPillLink, DashboardCard, DashboardCardLink, KpiTile, KpiTileIcon, QueueList, QueueRowLink, QuickActionLink, RecentMemberLink, type KpiTone } from '../../theme.js';
 import { MemberAvatar } from './members/MemberIdentity.js';
 import { SALES_ICON_PATH } from './panel-icons.js';
@@ -132,7 +132,7 @@ const OperationalQueue = () => {
   );
 };
 
-export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
+export const DashboardPanel = ({ setup, gettingStarted }: { setup?: ReactNode; gettingStarted?: ReactNode }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const { tenant } = usePanelContext();
@@ -178,6 +178,7 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
       width="wide"
     >
       <Stack useFlexGap spacing="1.25rem" data-testid="dashboard-grid" sx={{ minWidth: 0 }}>
+        {setup === undefined ? null : <Box data-testid="dashboard-setup" sx={{ minWidth: 0 }}>{setup}</Box>}
         <Box data-testid="dashboard-tiles" sx={{ display: 'grid', gap: '1rem', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' } }}>
           <DashboardTile tone="revenue" label={t.dashboard.revenue30Days} to="/panel/sales" testId="dashboard-tile-revenue" caption={t.dashboard.revenueCaption} value={sales.data.summary.revenueLast30Days.length === 0 ? <span>{formatPrice(0, 'PLN', language)}</span> : sales.data.summary.revenueLast30Days.map((entry) => <span key={entry.currency} data-testid="dashboard-revenue-currency">{formatPrice(entry.amountCents, entry.currency, language)}</span>)} />
           <DashboardTile tone="orders" label={t.dashboard.orders30Days} to="/panel/sales" testId="dashboard-tile-orders" value={sales.data.summary.ordersLast30Days} />
@@ -193,7 +194,7 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
             </CountPillLink>
           ))}
         </Stack>
-        <Box sx={{ display: 'grid', gap: '1.25rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(16rem, 23rem)' }, gridTemplateAreas: { xs: '"todo" "quick" "members"', lg: '"todo quick" "members quick"' } }}>
+        <Box sx={{ display: 'grid', gap: '1.25rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(16rem, 23rem)' }, gridTemplateAreas: { xs: '"todo" "quick" "started" "members"', lg: '"todo quick" "members started"' } }}>
           <Box sx={{ gridArea: 'todo', minWidth: 0 }}><OperationalQueue /></Box>
           <DashboardCard component="nav" aria-labelledby="dashboard-quick-heading" sx={{ gridArea: 'quick', alignSelf: 'start' }}>
             <div className="DashboardCard-header"><h2 id="dashboard-quick-heading">{t.dashboard.quickActions}</h2></div>
@@ -206,6 +207,7 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
               ))}
             </div>
           </DashboardCard>
+          {gettingStarted === undefined ? null : <Box data-testid="dashboard-getting-started" sx={{ gridArea: 'started', alignSelf: 'start', minWidth: 0, '&:empty': { display: 'none' } }}>{gettingStarted}</Box>}
           <DashboardCard component="section" aria-labelledby="dashboard-members-heading" data-testid="dashboard-recent-members" sx={{ gridArea: 'members' }}>
             <div className="DashboardCard-header">
               <h2 id="dashboard-members-heading">{t.dashboard.recentMembers}</h2>
@@ -220,13 +222,12 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
                     <span className="RecentMember-name">{member.displayName ?? member.email}</span>
                     <span className="RecentMember-detail">{titles.length > 0 ? titles.join(', ') : member.email}</span>
                   </span>
-                  <time dateTime={member.createdAt} className="RecentMember-time">{formatRelativeTime(member.createdAt, language, nowMs)}</time>
+                  <time dateTime={member.createdAt} className="RecentMember-time">{formatElapsedTime(member.createdAt, language, nowMs)}</time>
                 </RecentMemberLink>
               );
             })}
           </DashboardCard>
         </Box>
-        {aside === undefined ? null : <Box component="aside" data-testid="dashboard-aside" sx={{ minWidth: 0 }}>{aside}</Box>}
       </Stack>
     </PanelPage>
   );

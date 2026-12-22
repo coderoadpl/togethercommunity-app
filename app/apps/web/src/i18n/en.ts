@@ -1637,23 +1637,14 @@ export const en: Messages = {
       firstMember: 'Welcome your first member',
       paymentsConfigured: 'Set up payments',
     },
-  },
-  studioSetup: {
-    panelTitle: 'Panel setup',
-    expand: ({ title }) => format('{title}: open the checklist', { title }),
-    collapse: ({ title }) => format('{title}: collapse the checklist', { title }),
-    close: ({ title }) => format('{title}: close', { title }),
+    count: ({ done, total }) => format('{done} of {total}', { done, total }),
   },
   tenantSetup: {
-    title: 'Platform setup',
-    progress: ({ configured, total }) =>
-      format('{configured} of {total} configured', { configured, total }),
     allConfigured: 'Everything is configured — nothing blocks selling or delivering content.',
     requiredHeading: 'Required',
     optionalHeading: 'Optional',
     itemConfigured: 'Configured',
     itemMissing: 'Not configured',
-    showItems: 'Show list',
     hideItems: 'Hide list',
     items: {
       stripe: {
@@ -1693,6 +1684,10 @@ export const en: Messages = {
         impact: 'Without a provider connection you cannot issue invoices for orders.',
       },
     },
+    bannerTitle: ({ configured, total }) =>
+      format('Platform setup: {configured} of {total} configured', { configured, total }),
+    nextStep: ({ label }) => format('Next step: {label}', { label }),
+    showAll: 'Show all',
   },
   emailLanguageSettings: {
     heading: 'E-mail language',
@@ -5169,6 +5164,11 @@ export const en: Messages = {
     memberLink: 'member',
     noName: 'no name',
     openContact: 'Open contact',
+    pillSubscribed: 'Subscribed',
+    pillUnsubscribed: 'Unsubscribed',
+    pillBounced: 'Bounced',
+    pillComplaint: 'Spam complaint',
+    pillBlocked: 'Blocked',
   },
   marketing: {
     transactionalHeading: 'Transactional e-mails',

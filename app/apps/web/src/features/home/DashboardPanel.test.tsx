@@ -49,7 +49,7 @@ const setup = (manual = false) => {
 };
 const renderDashboard = async (role: 'owner' | 'admin' = 'owner', aside = false, access: { emailVerified?: boolean; impersonating?: boolean } = {}) => {
   const root = createRootRoute();
-  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true, ...access }}><DashboardPanel {...(aside ? { aside: <div data-testid="provided-setup" /> } : {})} /></PanelContextProvider> });
+  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true, ...access }}><DashboardPanel {...(aside ? { setup: <div data-testid="provided-setup" />, gettingStarted: <div data-testid="provided-started" /> } : {})} /></PanelContextProvider> });
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel'] }) });
   await router.load();
   return renderWithProviders(<RouterProvider router={router} />);
@@ -70,15 +70,17 @@ describe('DashboardPanel', () => {
     expect(await screen.findByTestId('dashboard-tile-spaces')).toHaveTextContent(`0 ${en.dashboard.spacesNoun({ count: 0 })}`);
   });
 
-  it('links recent participants and quick actions, keeping configuration full width', async () => {
+  it('links recent participants and quick actions, placing setup above the tiles and first steps beside them', async () => {
     setup();
     await renderDashboard('owner', true);
     const rows = await screen.findAllByTestId('dashboard-member-row');
     expect(rows).toHaveLength(5);
     expect(rows[0]).toHaveAttribute('href', '/panel/members/m6');
     expect(screen.getByRole('link', { name: en.members.grantProduct })).toHaveAttribute('href', '/panel/members?grant=1');
-    expect(screen.getByTestId('dashboard-aside')).toContainElement(screen.getByTestId('provided-setup'));
-    expect(screen.getByTestId('dashboard-grid').lastElementChild).toBe(screen.getByTestId('dashboard-aside'));
+    expect(screen.getByTestId('dashboard-setup')).toContainElement(screen.getByTestId('provided-setup'));
+    expect(screen.getByTestId('dashboard-grid').firstElementChild).toBe(screen.getByTestId('dashboard-setup'));
+    expect(screen.getByTestId('dashboard-getting-started')).toContainElement(screen.getByTestId('provided-started'));
+    expect(screen.getByTestId('dashboard-getting-started').nextElementSibling).toBe(screen.getByTestId('dashboard-recent-members'));
   });
 
   it('does not request owner-only decisions for an admin', async () => {

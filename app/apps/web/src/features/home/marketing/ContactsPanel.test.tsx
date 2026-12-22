@@ -25,6 +25,7 @@ describe('marketing contacts', () => {
     expect(items.map((item) => item.textContent)).toEqual([`1. ${en.directory.suppressionImport}`, `2. ${en.directory.importTitle}`]);
     expect(items[0]).toHaveAttribute('href', '/panel/marketing/contacts/import?kind=suppressions');
     expect(items[1]).toHaveAttribute('href', '/panel/marketing/contacts/import');
+    expect(screen.getByTestId('contacts-import-hint')).toHaveTextContent(en.directory.importOrderHint);
   });
 
   it('creates a contact without inventing consent or list membership', async () => {
@@ -192,13 +193,13 @@ describe('marketing contacts', () => {
     await openFilters();
     expect(screen.getByRole('combobox', { name: en.directory.consentState })).toBeEnabled();
     expect(screen.queryByText(en.directory.selectConsent)).not.toBeInTheDocument();
-    expect(await screen.findByText(en.directory.activeConsent)).toBeInTheDocument();
-    const row = screen.getByRole('row', { name: /Anna Example/ });
+    const row = await screen.findByRole('row', { name: /Anna Example/ });
+    await waitFor(() => expect(within(row).getByTestId('contact-status')).toHaveTextContent(en.directory.pillSubscribed));
     expect(within(row).getByRole('link', { name: 'Anna Example' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('combobox', { name: en.directory.consentDefinition }));
     await userEvent.click(screen.getByRole('option', { name: en.directory.all }));
     await waitFor(() => expect(requests.at(-1)?.searchParams.has('consentDefinitionId')).toBe(false));
-    await waitFor(() => expect(statusCells()).toEqual(page.contacts.map((contact) => contact.suppressionReason === null ? '—' : en.directory.unsubscribe)));
+    await waitFor(() => expect(statusCells()).toEqual(page.contacts.map((contact) => contact.suppressionReason === null ? '—' : en.directory.pillUnsubscribed)));
   });
 
   it('shows unselected consent state once when multiple active definitions exist', async () => {
@@ -213,7 +214,7 @@ describe('marketing contacts', () => {
     await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
     expect(await screen.findByText(en.directory.selectConsent)).toBeInTheDocument();
     expect(screen.getAllByText(en.directory.selectConsent)).toHaveLength(1);
-    expect(statusCells()).toEqual(page.contacts.map((contact) => contact.suppressionReason === null ? '—' : en.directory.unsubscribe));
+    expect(statusCells()).toEqual(page.contacts.map((contact) => contact.suppressionReason === null ? '—' : en.directory.pillUnsubscribed));
   });
 
   it('explains why the consent-state filter is disabled', async () => {
@@ -254,7 +255,7 @@ describe('marketing contacts', () => {
     server.use(http.get('/api/marketing/contacts', ({ request }) => { requests.push(new URL(request.url)); return HttpResponse.json({ ok: true, data: { ...page, nextCursor: 'next-page' } }); }));
     await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
     const row = await screen.findByRole('row', { name: /Blocked Contact/ });
-    expect(within(row).getByTestId('contact-status')).toHaveTextContent(en.directory.unsubscribe);
+    expect(within(row).getByTestId('contact-status')).toHaveTextContent(en.directory.pillUnsubscribed);
     expect(within(row).queryByRole('link', { name: en.directory.memberLink })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.directory.next }));
     await waitFor(() => expect(requests.at(-1)?.searchParams.get('cursor')).toBe('next-page'));

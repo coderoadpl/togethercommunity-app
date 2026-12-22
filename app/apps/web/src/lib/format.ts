@@ -130,3 +130,6 @@ export const formatRelativeTime = (value: string, language: string, nowMs = Date
     step.unit,
   );
 };
+
+export const formatElapsedTime = (value: string, language: string, nowMs = Date.now()): string =>
+  formatRelativeTime(value, language, Math.max(nowMs, new Date(value).getTime()));

@@ -4121,7 +4121,20 @@ export const PanelTabsBar = styled(Box)(({ theme }) => ({
   marginBottom: 20,
   '& > .MuiTabs-root': { flex: '0 1 auto', minWidth: 0 },
   '& .MuiTab-root': { flexDirection: 'row' },
-  '& > .PanelTabs-secondary': { flexBasis: '100%', borderTop: `1px solid ${theme.palette.divider}` },
+  '&:has(> .PanelTabs-secondary)': { borderBottom: 'none' },
+  '&:has(> .PanelTabs-secondary) > .MuiTabs-root:first-of-type': { flexBasis: '100%', borderBottom: `1px solid ${theme.palette.divider}` },
+  '& > .PanelTabs-secondary': {
+    flex: '0 1 auto',
+    minHeight: 0,
+    marginTop: 20,
+    padding: 3,
+    borderRadius: 10,
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.action.hover,
+    '& .MuiTabs-indicator': { display: 'none' },
+    '& .MuiTab-root': { minHeight: 30, padding: '0 12px', borderRadius: 7, fontSize: '0.8125rem' },
+    '& .MuiTab-root.Mui-selected': { backgroundColor: theme.palette.background.paper, boxShadow: `0 1px 2px ${alpha(theme.palette.common.black, 0.08)}` },
+  },
   '& > .PanelTabs-aside': { marginLeft: 'auto' },
 }));
 
@@ -6004,4 +6017,93 @@ export const ListNameChip = styled('span')(({ theme }) => ({
   fontSize: '0.75rem',
   lineHeight: 1,
   '& > span': { ...ellipsis, minWidth: 0 },
+}));
+
+const studioProgressInk = (theme: Theme): string => (theme.palette.mode === 'dark' ? SHADCN_DARK.ember : SHADCN_LIGHT.emberActive);
+
+export const SetupBanner = styled(Box)<AsElement>(({ theme }) => ({
+  minWidth: 0,
+  borderRadius: 12,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  '& > .SetupBanner-row': { display: 'flex', alignItems: 'center', gap: 14, minHeight: 58, padding: '10px 18px' },
+  '& .SetupBanner-text': { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0 },
+  '& .SetupBanner-title': { margin: 0, color: theme.palette.text.primary, fontSize: '0.875rem', fontWeight: 600, lineHeight: '1.25rem' },
+  '& .SetupBanner-next': { margin: 0, color: theme.palette.text.secondary, fontSize: '0.8125rem', lineHeight: '1.125rem' },
+  '& .SetupBanner-toggle': { flex: 'none', color: theme.palette.text.secondary, fontWeight: 500 },
+  '& .SetupBanner-toggle svg': { width: 16, height: 16, fill: 'currentColor' },
+  '& > .SetupBanner-list': { display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 18px 16px', borderTop: `1px solid ${theme.palette.divider}` },
+}));
+
+export const SetupRing = styled('span')(({ theme }) => ({
+  position: 'relative',
+  display: 'inline-grid',
+  placeItems: 'center',
+  flex: 'none',
+  width: 36,
+  height: 36,
+  '& > svg': { position: 'absolute', inset: 0, width: 36, height: 36, transform: 'rotate(-90deg)' },
+  '& .SetupRing-track': { fill: 'none', stroke: theme.palette.divider, strokeWidth: 3 },
+  '& .SetupRing-value': { fill: 'none', stroke: studioProgressInk(theme), strokeWidth: 3, strokeLinecap: 'round' },
+  '& > .SetupRing-label': {
+    position: 'relative',
+    color: theme.palette.text.primary,
+    fontFamily: theme.numericFontFamily,
+    fontSize: '0.625rem',
+    fontWeight: 700,
+    fontVariantNumeric: 'tabular-nums',
+  },
+}));
+
+export const GettingStartedProgress = styled(LinearProgress)(({ theme }) => ({
+  height: 6,
+  borderRadius: 999,
+  backgroundColor: theme.palette.action.selected,
+  '& .MuiLinearProgress-bar': { borderRadius: 999, backgroundColor: studioProgressInk(theme) },
+}));
+
+export const GettingStartedSteps = styled('ul')(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 2,
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  '& .GettingStarted-step': {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    width: '100%',
+    minHeight: 34,
+    padding: '0 6px',
+    border: 0,
+    borderRadius: 8,
+    background: 'none',
+    color: theme.palette.text.primary,
+    font: 'inherit',
+    fontSize: '0.875rem',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  '& .GettingStarted-step:hover': { backgroundColor: theme.palette.action.hover },
+  '& .GettingStarted-step:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 0 },
+  '& .GettingStarted-mark': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 18,
+    height: 18,
+    borderRadius: '50%',
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.default,
+  },
+  '& .GettingStarted-mark > svg': { width: 12, height: 12, fill: theme.palette.success.main },
+  '& .GettingStarted-mark[data-done="true"]': { borderColor: 'transparent', backgroundColor: alpha(theme.palette.success.main, 0.12) },
+}));
+
+export const ImportOrderHint = styled('p')(({ theme }) => ({
+  margin: 0,
+  color: theme.palette.text.secondary,
+  fontSize: '0.8125rem',
+  lineHeight: '1.25rem',
 }));

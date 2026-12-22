@@ -593,12 +593,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      await page.getByTestId('studio-checklist-panel').waitFor(visible);
+      await page.getByTestId('tenant-setup-checklist').waitFor(visible);
       await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
-      await page.getByTestId('dashboard-aside').waitFor(visible);
+      await page.getByTestId('dashboard-getting-started').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
         const tiles = page.getByTestId('dashboard-tiles');
         const firstRowCount = await tiles.evaluate((grid) => {

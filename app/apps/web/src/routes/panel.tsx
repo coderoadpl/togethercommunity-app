@@ -3,7 +3,7 @@ import { useSearch } from '@tanstack/react-router';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
 import { NotificationsPage } from '../features/member/NotificationsPage.js';
-import { StudioChecklistPanel } from '../features/onboarding/index.js';
+import { OnboardingChecklist, TenantSetupChecklist } from '../features/onboarding/index.js';
 
 export { PanelLayout } from '../features/home/PanelLayout.js';
 export {
@@ -48,7 +48,8 @@ export { SurveysPanel } from '../features/home/surveys/SurveysPanel.js';
  */
 export const PanelIndexRoute = () => {
   const { tenant, email } = usePanelContext();
-  return <DashboardPanel aside={<StudioChecklistPanel scope={`${tenant.id}:${email}`} />} />;
+  const scope = `${tenant.id}:${email}`;
+  return <DashboardPanel setup={<TenantSetupChecklist key={scope} />} gettingStarted={<OnboardingChecklist key={scope} />} />;
 };
 
 export const PanelNotificationsRoute = () => {

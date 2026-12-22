@@ -1349,22 +1349,14 @@ export interface Messages {
       firstMember: string;
       paymentsConfigured: string;
     };
-  };
-  studioSetup: {
-    panelTitle: string;
-    expand: (params: { title: string }) => string;
-    collapse: (params: { title: string }) => string;
-    close: (params: { title: string }) => string;
+    count: (params: { done: number; total: number }) => string;
   };
   tenantSetup: {
-    title: string;
-    progress: (params: { configured: number; total: number }) => string;
     allConfigured: string;
     requiredHeading: string;
     optionalHeading: string;
     itemConfigured: string;
     itemMissing: string;
-    showItems: string;
     hideItems: string;
     items: {
       stripe: { label: string; impact: string };
@@ -1377,6 +1369,9 @@ export interface Messages {
       branding: { label: string; impact: string };
       invoicing: { label: string; impact: string };
     };
+    bannerTitle: (params: { configured: number; total: number }) => string;
+    nextStep: (params: { label: string }) => string;
+    showAll: string;
   };
   emailLanguageSettings: {
     heading: string;
@@ -4433,6 +4428,11 @@ export interface Messages {
     memberLink: string;
     noName: string;
     openContact: string;
+    pillSubscribed: string;
+    pillUnsubscribed: string;
+    pillBounced: string;
+    pillComplaint: string;
+    pillBlocked: string;
   };
   marketing: {
     transactionalHeading: string;

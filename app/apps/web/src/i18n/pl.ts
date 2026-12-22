@@ -1679,23 +1679,14 @@ export const pl: Messages = {
       firstMember: 'Powitaj pierwszego uczestnika',
       paymentsConfigured: 'Skonfiguruj płatności',
     },
-  },
-  studioSetup: {
-    panelTitle: 'Konfiguracja panelu',
-    expand: ({ title }) => format('{title}: otwórz listę', { title }),
-    collapse: ({ title }) => format('{title}: zwiń listę', { title }),
-    close: ({ title }) => format('{title}: zamknij', { title }),
+    count: ({ done, total }) => format('{done} z {total}', { done, total }),
   },
   tenantSetup: {
-    title: 'Konfiguracja platformy',
-    progress: ({ configured, total }) =>
-      format('{configured} z {total} skonfigurowane', { configured, total }),
     allConfigured: 'Wszystko skonfigurowane — nic nie blokuje sprzedaży ani dostarczania treści.',
     requiredHeading: 'Wymagane',
     optionalHeading: 'Opcjonalne',
     itemConfigured: 'Skonfigurowane',
     itemMissing: 'Nieskonfigurowane',
-    showItems: 'Pokaż listę',
     hideItems: 'Ukryj listę',
     items: {
       stripe: {
@@ -1735,6 +1726,10 @@ export const pl: Messages = {
         impact: 'Bez połączenia z dostawcą nie wystawisz faktur do zamówień.',
       },
     },
+    bannerTitle: ({ configured, total }) =>
+      format('Konfiguracja platformy: {configured} z {total} skonfigurowane', { configured, total }),
+    nextStep: ({ label }) => format('Następny krok: {label}', { label }),
+    showAll: 'Pokaż wszystko',
   },
   emailLanguageSettings: {
     heading: 'Język wiadomości e-mail',
@@ -5228,6 +5223,11 @@ export const pl: Messages = {
     memberLink: 'uczestnik',
     noName: 'bez imienia',
     openContact: 'Otwórz kontakt',
+    pillSubscribed: 'Zapisany',
+    pillUnsubscribed: 'Wypisany',
+    pillBounced: 'Odbicie',
+    pillComplaint: 'Skarga na spam',
+    pillBlocked: 'Zablokowany',
   },
   marketing: {
     transactionalHeading: 'E-maile transakcyjne',

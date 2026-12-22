@@ -1,0 +1,693 @@
+{
+  "calls": {
+    "getChangeProposalSummary:[]": {
+      "ok": true,
+      "value": {
+        "hasProposals": false,
+        "pending": 0,
+        "pendingGroups": 0
+      }
+    },
+    "getTenantSettings:[]": {
+      "ok": true,
+      "value": {
+        "personalisationMaxBytes": 20971520,
+        "settings": {
+          "accentColor": null,
+          "accentLight": null,
+          "analyticsConsentCookieName": null,
+          "analyticsConsentCookieValue": null,
+          "analyticsLoadWithoutConsent": false,
+          "analyticsMetaCapiConsentAcceptLabel": null,
+          "analyticsMetaCapiConsentBody": null,
+          "analyticsMetaCapiConsentDeclineLabel": null,
+          "analyticsMetaCapiConsentHeading": null,
+          "analyticsMetaCapiEnabled": false,
+          "analyticsMetaCapiTestEventCode": null,
+          "analyticsMetaPixelId": null,
+          "analyticsTagId": null,
+          "autoIssueInvoices": false,
+          "autoIssueInvoiceScope": "b2b_only",
+          "billingPortalUrl": "https://billing.stripe.com/p/login/test_example",
+          "bunnyStreamCdnHostname": null,
+          "bunnyStreamLibraryId": null,
+          "checkoutAppearance": null,
+          "checkoutReturnOrigins": [],
+          "defaultHomeSpaceId": "space-studio-community",
+          "defaultLanguage": "en",
+          "directMessagesEnabled": true,
+          "faviconUrl": null,
+          "inpostGeowidgetToken": null,
+          "invoiceExemptionBasis": null,
+          "invoiceExemptionBasisKind": null,
+          "invoiceSellerAddress": null,
+          "invoiceSellerName": null,
+          "invoiceVatMode": "rate",
+          "invoiceVatRatePercent": null,
+          "invoicingProvider": null,
+          "ksefSubmissionMode": "automatic",
+          "logoDarkUrl": null,
+          "logoUrl": null,
+          "memberVideoAutoplayOverride": false,
+          "name": "Studio Demo",
+          "ogDescription": null,
+          "ogImageUrl": null,
+          "ogTitle": null,
+          "privacyUrl": null,
+          "shippingRates": [],
+          "signInNotice": {
+            "enabled": false,
+            "text": ""
+          },
+          "socialLinks": [],
+          "supportConfigured": false,
+          "supportEmail": null,
+          "supportUrl": null,
+          "termsUrl": null,
+          "videoAutoplayDefault": false
+        }
+      }
+    },
+    "listCourses:[{\"archived\":false}]": {
+      "ok": true,
+      "value": {
+        "courses": [
+          {
+            "archivedAt": null,
+            "createdAt": "2026-07-01T12:00:02.000Z",
+            "description": "A complete JavaScript course, from variables, functions, and the DOM to your first project.",
+            "id": "course-js",
+            "imageUrl": "https://picsum.photos/seed/together-course-js/960/540",
+            "legacyId": null,
+            "moduleOrder": [],
+            "name": "JavaScript from Scratch",
+            "publiclyVisible": true,
+            "salesUrl": null,
+            "tenantId": "tenant-studio"
+          },
+          {
+            "archivedAt": null,
+            "createdAt": "2026-07-01T12:00:03.000Z",
+            "description": "Build interfaces in React with components, state, hooks, and advanced patterns.",
+            "id": "course-react",
+            "imageUrl": "https://picsum.photos/seed/together-course-react/960/540",
+            "legacyId": null,
+            "moduleOrder": [],
+            "name": "React in Practice",
+            "publiclyVisible": false,
+            "salesUrl": null,
+            "tenantId": "tenant-studio"
+          }
+        ]
+      }
+    },
+    "listDmReports:[{\"limit\":1,\"status\":\"open\"}]": {
+      "ok": true,
+      "value": {
+        "nextCursor": null,
+        "openCount": 0,
+        "reports": []
+      }
+    },
+    "listModules:[]": {
+      "ok": true,
+      "value": {
+        "modules": [
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-demo-video",
+                    "lessonId": "lesson-js-demo-video",
+                    "name": "Video demo (Bunny Stream)"
+                  }
+                ],
+                "id": "chapter-js-demo",
+                "name": "Introduction"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-variables-1",
+                    "lessonId": "lesson-js-variables-1",
+                    "name": "Declaring variables"
+                  },
+                  {
+                    "id": "content-lesson-js-variables-2",
+                    "lessonId": "lesson-js-variables-2",
+                    "name": "Primitive and complex types"
+                  }
+                ],
+                "id": "chapter-js-variables",
+                "name": "Variables and types"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-functions-1",
+                    "lessonId": "lesson-js-functions-1",
+                    "name": "Functions and arguments"
+                  },
+                  {
+                    "id": "content-lesson-js-functions-2",
+                    "lessonId": "lesson-js-functions-2",
+                    "name": "Closures and scope"
+                  }
+                ],
+                "id": "chapter-js-functions",
+                "name": "Functions"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:23.000Z",
+            "id": "module-js-basics",
+            "legacyId": null,
+            "name": "Part 1 - Basics",
+            "prefix": "Part 1",
+            "tenantId": "tenant-studio",
+            "title": "Basics"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-dom-1",
+                    "lessonId": "lesson-js-dom-1",
+                    "name": "Selecting DOM elements"
+                  },
+                  {
+                    "id": "content-lesson-js-dom-2",
+                    "lessonId": "lesson-js-dom-2",
+                    "name": "Events and interaction"
+                  }
+                ],
+                "id": "chapter-js-dom",
+                "name": "DOM manipulation"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:24.000Z",
+            "id": "module-js-dom",
+            "legacyId": null,
+            "name": "Part 2 - DOM",
+            "prefix": "Part 2",
+            "tenantId": "tenant-studio",
+            "title": "DOM"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-js-project-1",
+                    "lessonId": "lesson-js-project-1",
+                    "name": "Project: a to-do list"
+                  }
+                ],
+                "id": "chapter-js-projects",
+                "name": "Final project"
+              }
+            ],
+            "courseIds": [
+              "course-js"
+            ],
+            "createdAt": "2026-07-01T12:00:25.000Z",
+            "id": "module-js-projects",
+            "legacyId": null,
+            "name": "Part 3 - Projects",
+            "prefix": "Part 3",
+            "tenantId": "tenant-studio",
+            "title": "Projects"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-jsx-1",
+                    "lessonId": "lesson-react-jsx-1",
+                    "name": "What is JSX?"
+                  },
+                  {
+                    "id": "content-lesson-react-jsx-2",
+                    "lessonId": "lesson-react-jsx-2",
+                    "name": "Components and props"
+                  }
+                ],
+                "id": "chapter-react-jsx",
+                "name": "JSX and components"
+              },
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-state-1",
+                    "lessonId": "lesson-react-state-1",
+                    "name": "Component state with useState"
+                  },
+                  {
+                    "id": "content-lesson-react-state-2",
+                    "lessonId": "lesson-react-state-2",
+                    "name": "Data flow and lifting state up"
+                  }
+                ],
+                "id": "chapter-react-state",
+                "name": "State and props"
+              }
+            ],
+            "courseIds": [
+              "course-react"
+            ],
+            "createdAt": "2026-07-01T12:00:26.000Z",
+            "id": "module-react-fundamentals",
+            "legacyId": null,
+            "name": "Part 1 - Fundamentals",
+            "prefix": "Part 1",
+            "tenantId": "tenant-studio",
+            "title": "Fundamentals"
+          },
+          {
+            "chapters": [
+              {
+                "contents": [
+                  {
+                    "id": "content-lesson-react-hooks-1",
+                    "lessonId": "lesson-react-hooks-1",
+                    "name": "Side effects with useEffect"
+                  },
+                  {
+                    "id": "content-lesson-react-hooks-2",
+                    "lessonId": "lesson-react-hooks-2",
+                    "name": "Creating custom hooks"
+                  }
+                ],
+                "id": "chapter-react-hooks",
+                "name": "Custom hooks"
+              }
+            ],
+            "courseIds": [
+              "course-react"
+            ],
+            "createdAt": "2026-07-01T12:00:27.000Z",
+            "id": "module-react-advanced",
+            "legacyId": null,
+            "name": "Part 2 - Advanced patterns",
+            "prefix": "Part 2",
+            "tenantId": "tenant-studio",
+            "title": "Advanced patterns"
+          }
+        ]
+      }
+    },
+    "listReports:[{\"limit\":1,\"status\":\"open\"}]": {
+      "ok": true,
+      "value": {
+        "items": [
+          {
+            "openReportsForPost": 1,
+            "post": {
+              "authorAvatarUrl": null,
+              "authorDisplay": "Free Account",
+              "authorIsStaff": false,
+              "body": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyFormat": "plain",
+              "bodyHtml": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyPlainText": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "contextId": "space-studio-community",
+              "contextKind": "space",
+              "createdAt": "2026-06-25T12:00:00.000Z",
+              "deletedAt": null,
+              "deletedBy": null,
+              "editedAt": null,
+              "id": "post-community-resources",
+              "isOwn": false,
+              "parentPostId": null,
+              "pinnedAt": null,
+              "rootPostId": "post-community-resources",
+              "tenantId": "tenant-studio"
+            },
+            "report": {
+              "createdAt": "2026-06-26T12:00:00.000Z",
+              "id": "report-studio-resources",
+              "note": "This post looks like an advertisement for an external service.",
+              "postId": "post-community-resources",
+              "reason": "off-topic",
+              "reporterDisplay": "Active Student",
+              "reporterUserId": "user-student-active",
+              "resolvedAt": null,
+              "resolvedByUserId": null,
+              "signals": null,
+              "source": "member",
+              "status": "open",
+              "tenantId": "tenant-studio"
+            },
+            "spaceName": "Community"
+          }
+        ],
+        "nextCursor": null,
+        "openCount": 1
+      }
+    },
+    "me:[]": {
+      "ok": true,
+      "value": {
+        "avatarUrl": null,
+        "email": "creator@together.dev",
+        "emailVerified": true,
+        "hasPassword": true,
+        "impersonation": null,
+        "name": "Studio Creator",
+        "tenant": {
+          "banned": false,
+          "displayName": null,
+          "dmOptOut": false,
+          "id": "tenant-studio",
+          "language": null,
+          "memberId": "fixture-member-9b6fd3a284cc9b9c",
+          "name": "Studio Demo",
+          "slug": "studio",
+          "staffRole": "owner",
+          "videoAutoplay": null
+        },
+        "tenantAccess": "staff",
+        "twoFactorEnabled": false,
+        "userId": "fixture-user-f9e5468247b51d08"
+      }
+    },
+    "publicOffer:[]": {
+      "ok": true,
+      "value": {
+        "contentVersion": 1,
+        "inpostGeowidgetToken": null,
+        "previewLessons": [],
+        "products": [
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "",
+            "id": "product-studio-course-101",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 19900,
+            "prices": [
+              {
+                "amountCents": 19900,
+                "currency": "PLN",
+                "id": "price-product-studio-course-101",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "course-together-101",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "Together 101 Course",
+            "type": "course",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Full access to every module in JavaScript from Scratch.",
+            "id": "product-js-full",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 39900,
+            "prices": [
+              {
+                "amountCents": 39900,
+                "currency": "PLN",
+                "id": "price-product-js-full",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "js-full",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "JavaScript Course - full access",
+            "type": "course",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Full access to React in Practice.",
+            "id": "product-react-full",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 49900,
+            "prices": [
+              {
+                "amountCents": 49900,
+                "currency": "PLN",
+                "id": "price-product-react-full",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "react-full",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "React in Practice - full access",
+            "type": "course",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Access to the DOM module of the JavaScript course.",
+            "id": "product-js-dom-module",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 9900,
+            "prices": [
+              {
+                "amountCents": 9900,
+                "currency": "PLN",
+                "id": "price-product-js-dom-module",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "js-dom-module",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "DOM Module Pack",
+            "type": "course",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Free sample lessons from every module in both courses, plus the video demo.",
+            "id": "product-free-preview",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 0,
+            "prices": [
+              {
+                "amountCents": 0,
+                "currency": "PLN",
+                "id": "price-product-free-preview",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "free-preview",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "Free preview",
+            "type": "course",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
+            "id": "product-club",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 4900,
+            "prices": [
+              {
+                "amountCents": 4900,
+                "currency": "PLN",
+                "id": "price-club-monthly",
+                "interval": "month",
+                "kind": "recurring"
+              },
+              {
+                "amountCents": 49900,
+                "currency": "PLN",
+                "id": "price-club-yearly",
+                "interval": "year",
+                "kind": "recurring"
+              }
+            ],
+            "slug": "club",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "Studio Club - subscription",
+            "type": "membership",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          },
+          {
+            "compliance": null,
+            "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Exercises and checklists for independent practice after purchase.",
+            "id": "product-download-workbook",
+            "images": [],
+            "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
+            "priceCents": 7900,
+            "prices": [
+              {
+                "amountCents": 7900,
+                "currency": "PLN",
+                "id": "price-product-download-workbook",
+                "interval": null,
+                "kind": "one_time"
+              }
+            ],
+            "slug": "download-workbook",
+            "stock": {
+              "available": null,
+              "low": false,
+              "soldOut": false,
+              "tracked": false
+            },
+            "title": "Creator Workbook",
+            "type": "digital_download",
+            "variants": [],
+            "vatExemptionBasis": null,
+            "vatRate": null
+          }
+        ],
+        "salesLinks": [],
+        "shippingRates": [],
+        "tenant": {
+          "branding": {
+            "accentColor": null,
+            "accentLight": null,
+            "faviconUrl": null,
+            "logoDarkUrl": null,
+            "logoUrl": null
+          },
+          "defaultLanguage": "en",
+          "legal": {
+            "privacyUrl": null,
+            "termsUrl": null
+          },
+          "name": "Studio Demo",
+          "signInNotice": {
+            "enabled": false,
+            "text": ""
+          },
+          "slug": "studio",
+          "socialLinks": [],
+          "support": {
+            "url": null
+          }
+        }
+      }
+    },
+    "unreadNotificationCount:[]": {
+      "ok": true,
+      "value": {
+        "unread": 0
+      }
+    }
+  },
+  "principal": "creator@together.dev",
+  "route": "/panel/courses",
+  "scenario": "panel-courses",
+  "tenant": "studio"
+}

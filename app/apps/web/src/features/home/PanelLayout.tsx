@@ -26,7 +26,6 @@ import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { ApiError } from '#core/client/index.js';
 
 import { DocumentTitleProvider } from '../../components/layout/document-title.js';
-import { useTenantBranding } from '../../branding.js';
 import { BuildStamp } from '../../components/ui/BuildStamp.js';
 import { ColorSchemeSwitcher } from '../../components/ui/ColorSchemeSwitcher.js';
 import { ManageAccountIcon } from '../../components/ui/ManageAccountIcon.js';
@@ -43,7 +42,7 @@ import { loginPathWithReturnTo, pathWithSearch } from '../../lib/auth-return.js'
 import { forgetLoginIdentifier } from '../../lib/login-identifier.js';
 import { publicAssetUrl } from '../../theme-public-asset.js';
 import { deterministicHue } from '../../lib/hue.js';
-import { applyBranding } from '../../theme-branding.js';
+import { withAccentTokens } from '../../theme-branding.js';
 import { clearListLayoutCopies, useColorScheme } from '../../theme-mode.js';
 import {
   AppBarTitle,
@@ -509,13 +508,9 @@ export const PanelLayout = () => {
     else if (memberOnly) void navigate({ to: '/my' });
   }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
 
-  const branding = useTenantBranding();
   const theme = useMemo(
-    () => applyBranding(
-      createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio'),
-      branding,
-    ),
-    [tenant, branding, resolvedScheme],
+    () => withAccentTokens(createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio')),
+    [tenant, resolvedScheme],
   );
 
   if (me.isPending || unauthorized || noTenant || memberOnly) {

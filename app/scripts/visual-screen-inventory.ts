@@ -870,6 +870,18 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: (page) => page.getByRole('tab', { name: en.marketing.transactionalHeading }).waitFor(visible),
   },
   {
+    name: 'panel-courses',
+    auth: 'creator',
+    path: '/panel/courses',
+    ready: (page) => page.getByTestId('course-row').first().waitFor(visible),
+  },
+  {
+    name: 'panel-members',
+    auth: 'creator',
+    path: '/panel/members',
+    ready: (page) => page.getByTestId('member-row').first().waitFor(visible),
+  },
+  {
     name: 'panel-course',
     auth: 'creator',
     isolateCapture: true,

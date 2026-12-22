@@ -187,6 +187,7 @@ const moduleRepo = (store: CourseModule[], versions: EntityVersionRecord[] = [])
 const lessonRepo = (store: CourseLesson[], versions: EntityVersionRecord[] = []): CourseLessonRepository & CourseLessonIdLookup => ({
   list: async (tenantId) => store.filter((item) => item.tenantId === tenantId),
   listPreviews: async () => [],
+  listOutlines: async (tenantId) => store.filter((item) => item.tenantId === tenantId),
   findById: async (tenantId, id) =>
     store.find((item) => item.tenantId === tenantId && item.id === id) ?? null,
   findByIds: async (tenantId, ids) =>

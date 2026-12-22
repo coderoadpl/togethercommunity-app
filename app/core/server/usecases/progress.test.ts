@@ -357,7 +357,7 @@ describe('progress on a module that two courses share', () => {
       const store = makeProgressStore();
       const d = threeDeps(store.repo, [c1WithoutM1, { level: 'course', courseId: 'c2' }, { level: 'course', courseId: 'c3' }]);
       expect(await markLessonCompleted(ctx({}), 'l1', d, 'c3')).toMatchObject({ ok: true, value: { courseId: 'c3', completedLessonIds: ['l1'] } });
-      expect(await getProgress(ctx({}), 'c3', { ...d, lessons: { list: async () => [] } })).toMatchObject({ ok: true, value: { completedLessonIds: ['l1'] } });
+      expect(await getProgress(ctx({}), 'c3', { ...d, lessons: { listOutlines: async () => [] } })).toMatchObject({ ok: true, value: { completedLessonIds: ['l1'] } });
       expect(await unmarkLessonCompleted(ctx({}), 'l1', d, 'c3')).toMatchObject({ ok: true, value: { courseId: 'c3', completedLessonIds: [] } });
     });
 
@@ -404,7 +404,7 @@ describe('progress on a module that two courses share', () => {
 
       const closed = threeDeps(store.repo, [c1WithoutM1, { level: 'course', courseId: 'c2' }]);
       expect(await unmarkLessonCompleted(ctx({}), 'l1', closed, 'c1')).toMatchObject({ ok: true, value: { courseId: 'c2', completedLessonIds: [] } });
-      expect(await getProgress(ctx({}), 'c1', { ...closed, lessons: { list: async () => [] } })).toMatchObject({ ok: true, value: { completedLessonIds: [] } });
+      expect(await getProgress(ctx({}), 'c1', { ...closed, lessons: { listOutlines: async () => [] } })).toMatchObject({ ok: true, value: { completedLessonIds: [] } });
     });
 
     it('leaves both rows completed when removing the completion from the opening course fails after the viewed course row', async () => {
@@ -737,14 +737,14 @@ describe('updateLastViewed', () => {
 describe('getProgress', () => {
   it('returns an empty view when no row exists (no accidental create)', async () => {
     const store = makeProgressStore();
-    const result = await getProgress(ctx({}), 'c1', { ...deps(store.repo), lessons: { list: async () => [] } });
+    const result = await getProgress(ctx({}), 'c1', { ...deps(store.repo), lessons: { listOutlines: async () => [] } });
     expect(result).toMatchObject({ ok: true, value: { courseId: 'c1', completedLessonIds: [], resume: { target: { id: 'l1', name: 'C L1' }, isReview: false } } });
     expect(store.rows).toHaveLength(0);
   });
 
   it('derives the resume response from recorded visits and completions', async () => {
     const store = makeProgressStore();
-    const d = { ...deps(store.repo), lessons: { list: async () => [] } };
+    const d = { ...deps(store.repo), lessons: { listOutlines: async () => [] } };
     await updateLastViewed(ctx({}), { courseId: 'c1', lessonId: 'l2' }, d);
     expect(await getProgress(ctx({}), 'c1', d)).toMatchObject({ ok: true, value: {
       resume: { target: { id: 'l2', name: 'C L2' }, firstIncomplete: { id: 'l1' }, isReview: false },
@@ -762,7 +762,7 @@ describe('getProgress', () => {
   it('returns the stored progress', async () => {
     const store = makeProgressStore();
     await markLessonCompleted(ctx({}), 'l1', deps(store.repo));
-    const result = await getProgress(ctx({}), 'c1', { ...deps(store.repo), lessons: { list: async () => [] } });
+    const result = await getProgress(ctx({}), 'c1', { ...deps(store.repo), lessons: { listOutlines: async () => [] } });
     expect(result).toMatchObject({ ok: true, value: { completedLessonIds: ['l1'] } });
   });
 });
@@ -779,8 +779,8 @@ describe('progress isolation', () => {
       deps(store.repo, [activeGrant, otherGrant]),
     );
 
-    const a = await getProgress(ctx({ memberId: 'mem1' }), 'c1', { ...deps(store.repo), lessons: { list: async () => [] } });
-    const b = await getProgress(ctx({ memberId: 'mem2' }), 'c1', { ...deps(store.repo), lessons: { list: async () => [] } });
+    const a = await getProgress(ctx({ memberId: 'mem1' }), 'c1', { ...deps(store.repo), lessons: { listOutlines: async () => [] } });
+    const b = await getProgress(ctx({ memberId: 'mem2' }), 'c1', { ...deps(store.repo), lessons: { listOutlines: async () => [] } });
     expect(a).toMatchObject({ ok: true, value: { completedLessonIds: ['l1'] } });
     expect(b).toMatchObject({ ok: true, value: { completedLessonIds: ['l2'] } });
   });
@@ -789,7 +789,7 @@ describe('progress isolation', () => {
     const store = makeProgressStore();
     await markLessonCompleted(ctx({ tenantId: 't1' }), 'l1', deps(store.repo));
 
-    const t2 = await getProgress(ctx({ tenantId: 't2' }), 'c1', { ...deps(store.repo), lessons: { list: async () => [] } });
+    const t2 = await getProgress(ctx({ tenantId: 't2' }), 'c1', { ...deps(store.repo), lessons: { listOutlines: async () => [] } });
     expect(t2).toMatchObject({ ok: true, value: { courseId: 'c1', completedLessonIds: [], resume: { target: null } } });
   });
 });
@@ -798,7 +798,7 @@ describe('progress isolation', () => {
 describe('staff self progress', () => {
   it.each(['owner', 'admin'] as const)('resumes the last visited lesson for %s without a purchase grant', async (staffRole) => {
     const store = makeProgressStore();
-    const dependencies = { ...deps(store.repo, [], []), lessons: { list: async () => [] } };
+    const dependencies = { ...deps(store.repo, [], []), lessons: { listOutlines: async () => [] } };
     const own = ctx({ staffRole });
     await updateLastViewed(own, { courseId: 'c1', lessonId: 'l2' }, dependencies);
 

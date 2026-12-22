@@ -564,6 +564,7 @@ const fixture = (
     lessons: {
       list: async () => [],
       listPreviews: async () => [],
+      listOutlines: async () => [],
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,

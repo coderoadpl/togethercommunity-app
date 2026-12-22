@@ -26,6 +26,7 @@ import { AccountCard as SectionCard } from './AccountCard.js';
 import { AccountHelp } from '../../components/ui/AccountHelp.js';
 import { ActiveSessions } from '../../components/ui/ActiveSessions.js';
 import { AuthenticationMethods } from '../../components/ui/AuthenticationMethods.js';
+import { ChangeEmailForm } from './ChangeEmailForm.js';
 import { ChangePasswordForm } from '../../components/ui/ChangePasswordForm.js';
 import { ColorSchemeSwitcher } from '../../components/ui/ColorSchemeSwitcher.js';
 import { EmailVerificationStatus } from '../../components/ui/EmailVerificationStatus.js';
@@ -225,6 +226,7 @@ export const MemberAccountPage = () => {
       if (revokeOtherSessions) await queryClient.invalidateQueries(actions.accountSessionsInvalidates());
     },
   });
+  const requestEmailChange = useMutation(actions.requestAccountEmailChange);
   const resendVerification = useMutation({
     ...actions.sendVerificationEmail,
     onSuccess: () => {
@@ -387,6 +389,14 @@ export const MemberAccountPage = () => {
                   callbackURL: new URL('/login?verification=verified', window.location.origin).toString(),
                   language,
                 })}
+              />
+              <Divider />
+              <ChangeEmailForm
+                hasPassword={me.data.hasPassword}
+                pending={requestEmailChange.isPending}
+                sentTo={requestEmailChange.isSuccess ? requestEmailChange.variables.newEmail.trim() : null}
+                error={requestEmailChange.error}
+                onSubmit={(input) => requestEmailChange.mutate(input)}
               />
             </SectionCard></Box>
 

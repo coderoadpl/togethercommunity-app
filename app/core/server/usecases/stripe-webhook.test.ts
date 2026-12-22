@@ -1652,6 +1652,37 @@ describe('fulfillStripeWebhook', () => {
     });
   });
 
+  it('notifies staff of a new paid checkout order once, after the payment is recorded', async () => {
+    const h = harness();
+    const notified: Array<{ tenantId: string; orderId: string; ordersAtCall: number }> = [];
+    h.deps.notifyOrderPaid = (tenantId, order) => {
+      notified.push({ tenantId, orderId: order.id, ordersAtCall: h.orders.length });
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: false }));
+
+    expect(notified).toEqual([{ tenantId: tenantA.id, orderId: h.orders[0]?.id, ordersAtCall: 1 }]);
+  });
+
+  it('does not notify staff again when another event reports an already recorded checkout order', async () => {
+    const h = harness();
+    const createOrder = h.deps.orders.create;
+    h.deps.orders.create = async (tenantId, order) => {
+      const recorded = h.orders.some((existing) => existing.tenantId === tenantId && existing.provider === order.provider
+        && existing.providerObjectIds['checkoutSession'] === order.providerObjectIds['checkoutSession']);
+      if (!recorded) await createOrder(tenantId, order);
+    };
+    const notify = vi.fn();
+    h.deps.notifyOrderPaid = notify;
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: true }));
+    await fulfillStripeWebhook(tenantA, completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded' }), h.deps);
+
+    expect(h.orders).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
   it('queues the digital download welcome action for digital download purchases', async () => {
     const h = harness({ productType: 'digital_download' });
 
@@ -2134,6 +2165,8 @@ describe('fulfillStripeWebhook', () => {
     h.orders[0] = { ...initialOrder, billing, invoiceRequested: true };
     const paidAt = '1998-08-14T10:01:00.000Z';
     h.setNow(paidAt);
+    const notifyOrderPaid = vi.fn();
+    h.deps.notifyOrderPaid = notifyOrderPaid;
 
     const renewal = await fulfillStripeWebhook(
       tenantA,
@@ -2148,6 +2181,7 @@ describe('fulfillStripeWebhook', () => {
     );
 
     expect(renewal).toEqual({ ok: true, value: { processed: true } });
+    expect(notifyOrderPaid).not.toHaveBeenCalled();
     const subscription = h.subscriptions.get(h.subscription.id);
     expect(subscription).toMatchObject({
       status: 'active',
@@ -3611,10 +3645,13 @@ describe('checkout stock commit in the payment webhook', () => {
     h.deps.tenantAccess = { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner', language: 'en' }] };
     const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
 
+    const notifyOrderPaid = vi.fn();
+    h.deps.notifyOrderPaid = notifyOrderPaid;
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
 
     expect(h.orders).toEqual([expect.objectContaining({ status: 'paid', cancelReason: 'out_of_stock', amountCents: 4900 })]);
+    expect(notifyOrderPaid).not.toHaveBeenCalled();
     expect(h.orders[0]).not.toHaveProperty('fulfilmentStatus');
     const orderId = h.orders[0]?.id ?? '';
     expect(h.refundJobs).toEqual([expect.objectContaining({ orderId, paymentIntentId: 'pi-async', amountCents: 4900, idempotencyKey: `oos-refund-${orderId}`, status: 'pending' })]);

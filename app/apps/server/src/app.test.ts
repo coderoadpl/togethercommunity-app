@@ -6579,8 +6579,34 @@ describe('public tenant image asset route', () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://storage.example.test/signed-private-image');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
+  });
+
+  it.each([API_PATHS.health, API_PATHS.publicOffer])('keeps the default resource policy on %s', async (otherPath) => {
+    const response = await scopedApp('none').request(otherPath, {
+      headers: { host: 'acme.localhost:48730', origin: 'https://store.example.test' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+  });
+
+  it.each([
+    ['POST', path],
+    ['OPTIONS', path],
+    ['GET', `${path}/extra`],
+    ['GET', '/api/public/assets'],
+  ])('keeps the default resource policy on unmatched %s %s', async (method, otherPath) => {
+    const response = await scopedApp('none').request(otherPath, {
+      method,
+      headers: { host: 'acme.localhost:48730' },
+    });
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('same-origin');
   });
 
   it('returns only a not-found envelope when storage is unconfigured', async () => {
@@ -6594,6 +6620,7 @@ describe('public tenant image asset route', () => {
 
     expect(response.status).toBe(404);
     expect(JSON.parse(body)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     expect(body).not.toContain('bucket');
     expect(body).not.toContain('configuration');
   });

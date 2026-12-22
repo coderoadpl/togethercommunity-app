@@ -110,6 +110,8 @@ export const buildApp = (deps: AppDeps) => {
         baseUri: ["'self'"],
         frameAncestors: ["'none'"],
       },
+      crossOriginResourcePolicy: c.req.method === API_ROUTES.publicImageAsset.method
+        && routePathMatches(API_ROUTES.publicImageAsset.path, c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
     if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');

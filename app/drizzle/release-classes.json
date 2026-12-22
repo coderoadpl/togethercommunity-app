@@ -1,4 +1,7 @@
 {
+  "0205_account_email_change_requests.sql": {
+    "class": "alone"
+  },
   "0204_push_devices.sql": {
     "class": "alone"
   },

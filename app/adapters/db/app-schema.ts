@@ -282,6 +282,27 @@ export const tenantAdminInvitations = pgTable(
   (table) => [uniqueIndex('tenant_admin_invitations_tenant_user_uidx').on(table.tenantId, table.userId)],
 );
 
+export const accountEmailChangeRequests = pgTable(
+  'account_email_change_requests',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+    tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+    newEmail: text('new_email').notNull(),
+    language: text('language', { enum: ['pl', 'en'] }).notNull(),
+    tokenHash: text('token_hash').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('account_email_change_requests_token_hash_uidx').on(table.tokenHash),
+    index('account_email_change_requests_user_idx').on(table.userId),
+    index('account_email_change_requests_tenant_idx').on(table.tenantId),
+    check('account_email_change_requests_language_check', sql`${table.language} IN ('pl', 'en')`),
+    check('account_email_change_requests_token_hash_check', sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
 export const members = pgTable(
   'members',
   {

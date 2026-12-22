@@ -209,6 +209,7 @@ const isPublicWritePath = (path: string): boolean =>
   || path === API_PATHS.publicMetaCapiConsent
   || path === API_PATHS.checkoutSession
   || path === API_PATHS.couponCheckoutValidation
+  || path === API_PATHS.accountEmailChangeConfirm
   || isPublicFormPath(path)
   || isSurveySubmissionPath(path);
 

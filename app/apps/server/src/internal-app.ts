@@ -10,6 +10,7 @@ import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
+import { registerAccountEmailChangeRequestRoute } from './account-email-change-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
 import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
@@ -442,6 +443,7 @@ import {
   provisionSesInfrastructure,
   publishProduct,
   publishTenantDocument,
+  purgeExpiredEmailChangeRequests,
   purgeExpiredRateLimitWindows,
   reactToPost,
   recordCheckoutMarketingConsents,
@@ -1052,6 +1054,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!purged.ok) {
       deps.logger.error(`[rate-limit-purge] ${purged.error.code}:${purged.error.message}`);
     }
+    const purgedEmailChanges = await purgeExpiredEmailChangeRequests({
+      requests: deps.accountEmailChange.requests,
+      clock: deps.clock,
+    });
+    if (!purgedEmailChanges.ok) {
+      deps.logger.error(`[email-change-purge] ${purgedEmailChanges.error.code}:${purgedEmailChanges.error.message}`);
+    }
   };
 
   app.post(API_PATHS.ksefDispatch, async (c) => {
@@ -1556,6 +1565,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerChangeProposalRoutes(app, deps);
   registerSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerAccountEmailChangeRequestRoute(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerShipxWebhookSettings(app, deps.shipxWebhook);

@@ -2,6 +2,7 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
@@ -393,6 +394,12 @@ export type AccountSessionRevokeInput = z.infer<typeof accountSessionRevokeInput
 export const accountSessionRevokeOutputSchema = z.object({
   revoked: z.number().int().nonnegative(),
 });
+
+export type AccountEmailChangeRequestInput = z.input<typeof emailChangeRequestInputSchema>;
+export const accountEmailChangeRequestOutputSchema = emailChangeRequestedSchema;
+
+export type AccountEmailChangeConfirmInput = z.input<typeof emailChangeConfirmInputSchema>;
+export const accountEmailChangeConfirmOutputSchema = emailChangeConfirmedSchema;
 
 export const memberBillingOrdersQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -2175,6 +2182,8 @@ export const API_ROUTES = {
   accountSessions: { method: 'GET', path: '/api/me/sessions' },
   accountSessionRevoke: { method: 'POST', path: '/api/me/sessions/revoke' },
   accountSessionsRevokeOthers: { method: 'POST', path: '/api/me/sessions/revoke-others' },
+  accountEmailChangeRequest: { method: 'POST', path: '/api/me/email-change' },
+  accountEmailChangeConfirm: { method: 'POST', path: '/api/public/account/email-change/confirm' },
   memberBillingOrders: { method: 'GET', path: '/api/me/billing-orders' },
   memberDataExport: { method: 'GET', path: '/api/me/data-export' },
   memberErasureRequest: { method: 'GET', path: '/api/me/erasure-request' },
@@ -2639,6 +2648,8 @@ export const API_PATHS = {
   accountSessions: API_ROUTES.accountSessions.path,
   accountSessionRevoke: API_ROUTES.accountSessionRevoke.path,
   accountSessionsRevokeOthers: API_ROUTES.accountSessionsRevokeOthers.path,
+  accountEmailChangeRequest: API_ROUTES.accountEmailChangeRequest.path,
+  accountEmailChangeConfirm: API_ROUTES.accountEmailChangeConfirm.path,
   memberBillingOrders: API_ROUTES.memberBillingOrders.path,
   memberDataExport: API_ROUTES.memberDataExport.path,
   memberErasureRequest: API_ROUTES.memberErasureRequest.path,

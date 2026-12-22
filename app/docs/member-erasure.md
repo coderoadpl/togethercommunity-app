@@ -55,6 +55,9 @@ order after erasure.
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the
   tenant, including their plaintext e-mail;
+- deletes the member's auth user's pending `account_email_change_requests`
+  started in the tenant, including the requested new address (requests
+  started elsewhere expire and are purged a day after expiry);
 - end-dates product grants and marks member subscriptions canceled locally;
 - replaces post author labels with `deletedMemberDisplay()`;
 - relabels the erased side of every `dm_reports` row — `reporter_display`,

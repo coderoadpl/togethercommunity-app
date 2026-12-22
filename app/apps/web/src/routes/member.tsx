@@ -16,7 +16,7 @@ import { MemberShell } from '../features/member/shell/MemberShell.js';
 import { SpacesListPage } from '../features/member/SpacesListPage.js';
 import { StartPage } from '../features/member/StartPage.js';
 
-export { LessonPlayerRoute, validateLessonSearch } from '../features/member/LessonPlayerRoute.js';
+export { LessonPlayerRoute } from '../features/member/LessonPlayerRoute.js';
 
 export const MemberShellRoute = () => <MemberShell />;
 
@@ -39,15 +39,6 @@ export const CourseStructureRoute = () => {
   const params = useParams({ strict: false });
   return <CourseStructurePage courseId={params.courseId ?? ''} />;
 };
-
-export const validateAccountSearch = (search: Record<string, unknown>) => ({
-  tab: search['tab'] === 'security'
-    || search['tab'] === 'notifications'
-    || search['tab'] === 'playback'
-    ? search['tab']
-    : 'profile',
-  ...(search['support'] === 'open' ? { support: 'open' as const } : {}),
-});
 
 export const NotificationsRoute = () => {
   const { filter } = useSearch({ strict: false });

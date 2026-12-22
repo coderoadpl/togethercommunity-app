@@ -11,7 +11,8 @@ import { formatDateTime } from '../../../lib/format.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { sendSubjectLabel, sourceKindLabel } from './EmailSendSummary.js';
-import { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSearch } from './SendsPanel.js';
+import { validateSendDetailSearch, validateSendsSearch } from './marketing-search.js';
+import { SendDetailPage, SendsPanel } from './SendsPanel.js';
 
 const baseSend: EmailSendProjection = {
   id: 'send-1',

@@ -3068,6 +3068,9 @@ export interface Messages {
     filterBanned: string;
     headerSummary: (params: { total: number; active: number }) => string;
     moreActions: string;
+    headerJoined: (params: { date: string }) => string;
+    headerLastActivity: (params: { time: string }) => string;
+    progressDetails: string;
     colEmail: string;
     colName: string;
     colProducts: string;

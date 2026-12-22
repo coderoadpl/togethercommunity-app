@@ -40,16 +40,20 @@ weaken Together's target production wall.
 3. **No agent-held hosting identity.** An agent must not receive a production
    hosting login, CLI session, deployment token, database credential, or
    production secret. Project creation, linkage, environment provisioning, and
-   the first deployment remain owner actions. Deployment follows the reviewed
-   Git promotion through the host integration.
+   the first deployment remain owner actions. Production delivery follows the
+   reviewed Git promotion through the [signed release workflow](promotion.md#runbook):
+   owner dispatch and approval of the release, then an owner update of the
+   deployed release digest in their cluster configuration. Publishing or
+   verifying an artifact does not deploy it.
 4. **Manually attested deployment.** The same commit is intended to advance
    through staging and production. After each deployment, the owner must run
    `smoke:remote` with `EXPECTED_SHA` set to the approved Git SHA and retain the
    result. The command permits the variable to be omitted, so this is a manual
-   post-deployment attestation step, not an automated acceptance gate. The
-   `prod-smoke` workflow also invokes `smoke:remote` after successful
-   Production deployment statuses with the deployment SHA, and on manual
-   dispatch with an optional SHA. The `staging-smoke` workflow invokes
+   post-deployment attestation step, not an automated acceptance gate. On
+   Kubernetes, the supported `prod-smoke` trigger is manual `workflow_dispatch`
+   with the full 40-character `expected_sha` (its `deployment_status` trigger
+   runs only if an external delivery step publishes a GitHub `Production`
+   deployment status). The `staging-smoke` workflow invokes
    `smoke:staging` on staging pushes, a daily schedule, and manual dispatch.
    These are post-deployment monitors: they do not block a deployment and do
    not replace the owner's retained attestation or approval; see
@@ -81,10 +85,12 @@ procedural commitment, and no enforced production-promotion wall is claimed,
 until the owner records the live rules, the approving owner, the promotion pull
 request, the `staging` SHA, and the resulting `main` SHA in the launch record.
 
-The live hosting account membership, credential boundary, and Vercel Production
-Branch settings are not established by repository files or this ruleset read.
-Recording the live rules, correcting the ruleset gaps, verifying that hosting
-boundary, and the manual SHA attestation remain explicit owner actions in items 16–18 of the
+The live production signing approvals, cluster digest pin controls and
+credential boundary are not established by repository files or this ruleset read.
+The owner verifies them in their cluster deployment controls rather than Vercel
+Production Branch settings. Recording the live rules, correcting the ruleset
+gaps, verifying the production boundary, and the manual SHA attestation remain
+explicit owner actions in items 16–18 of the
 [go-live checklist](go-live-checklist.md#16-production-branch-and-approval-wall).
 Production promotions derive their version from Git history and receive immutable
 tags and generated release notes through the [versioning workflow](versioning.md).

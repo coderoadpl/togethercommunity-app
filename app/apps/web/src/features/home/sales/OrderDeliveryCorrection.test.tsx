@@ -112,6 +112,27 @@ describe('delivery correction UI', () => {
     await userEvent.click(screen.getByTestId('delivery-correction-save'));
     expect(h.onSave).toHaveBeenCalledExactlyOnceWith({ orderId: 'order', expected: { phone: '+48500000000' }, phone: '+44 7700 900000' });
   });
+  it('accepts Polish national phones only for Polish manual orders and requires + or 00 abroad', async () => {
+    const plManual = dialog({ shipping: { ...shipping, carrier: 'other', pickupPoint: null } });
+    expect(screen.getByLabelText('Delivery phone')).toHaveAccessibleDescription(en.shipping.internationalPhoneHint);
+    fireEvent.change(screen.getByLabelText('Delivery phone'), { target: { value: '500 600 700' } });
+    expect(screen.getByTestId('delivery-correction-save')).toBeEnabled();
+    await userEvent.click(screen.getByTestId('delivery-correction-save'));
+    expect(plManual.onSave).toHaveBeenCalledExactlyOnceWith({ orderId: 'order', expected: { phone: '+48500000000' }, phone: '500 600 700' });
+
+    plManual.onClose();
+  });
+  it('refuses a local phone without + or 00 on a foreign manual order and accepts a 00 prefix', async () => {
+    const gbManual = dialog({
+      shipping: { ...shipping, carrier: 'other', pickupPoint: null, phone: '+442079460000', address: { ...shipping.address, country: 'GB', postalCode: 'SW1A 1AA' } },
+    });
+    fireEvent.change(screen.getByLabelText('Delivery phone'), { target: { value: '500 600 700' } });
+    expect(screen.getByTestId('delivery-correction-save')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Delivery phone'), { target: { value: '0044 20 7946 0958' } });
+    expect(screen.getByTestId('delivery-correction-save')).toBeEnabled();
+    await userEvent.click(screen.getByTestId('delivery-correction-save'));
+    expect(gbManual.onSave).toHaveBeenCalledExactlyOnceWith({ orderId: 'order', expected: { phone: '+442079460000' }, phone: '0044 20 7946 0958' });
+  });
   it('rejects a foreign InPost courier phone without advising courier delivery', () => {
     dialog({ shipping: { ...shipping, pickupPoint: null } });
     expect(screen.getByLabelText('Delivery phone')).toHaveAccessibleDescription(en.shipping.courierPhoneHint);

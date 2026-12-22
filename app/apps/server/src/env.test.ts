@@ -76,6 +76,25 @@ describe('OIDC provider environment', () => {
     expect(env.OIDC_SELF_APPROVAL_CLIENT_IDS.size).toBe(0);
   });
 
+  it('boots without provider configuration and neither generates nor imports signing keys', async () => {
+    for (const [name, setting] of Object.entries(productionEnvironment({ OIDC_PROVIDER: undefined, OIDC_SIGNING_KEYS: undefined }))) {
+      vi.stubEnv(name, setting);
+    }
+    const generate = vi.spyOn(crypto.subtle, 'generateKey');
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const env = await loadEnv();
+      expect(env.OIDC_PROVIDER).toBe('disabled');
+      expect(env.oidcSigning).toBeUndefined();
+      expect(generate).not.toHaveBeenCalled();
+      expect(importKey).not.toHaveBeenCalled();
+    } finally {
+      generate.mockRestore();
+      importKey.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('accepts only exact client IDs in the self-approval waiver list', () => {
     const first = `sc_${'A'.repeat(22)}`;
     const second = `sc_${'b'.repeat(22)}`;

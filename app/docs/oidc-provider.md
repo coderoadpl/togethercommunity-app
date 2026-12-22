@@ -1,9 +1,11 @@
 # OpenID Connect provider
 
 Together can sign users in to registered external applications. The provider
-ships disabled; the existing sign-in client registry does not enable it. A
-separate dated repository-owner decision under [PR #508](https://github.com/coderoadpl/togethercommunity-app/pull/508)
-is required before enabling each environment (staging first, then production).
+ships disabled; the existing sign-in client registry does not enable it. The
+[owner decision for PR #633](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628)
+approves the dormant provider scope, not deployment or enablement. A separate
+dated repository-owner decision is required before enabling each environment
+(staging first, then production), issuing live credentials or activating a client.
 See the [registration and activation lifecycle](sign-in-clients.md).
 
 ## Issuer and protocol
@@ -63,12 +65,16 @@ cannot log in to Together or authorize any other Together API.
 
 ## Enable an environment
 
+The [migration review](oidc-migration-review.md) records the SQL hash, lock and
+compatibility analysis, scheduling conditions and historical evidence. It does
+not authorize executing the reserved migration before its predecessors land.
+
 1. Record the dated decision for the target environment. It must cover the
    exact host pairs and permanent host reservations, proof method, who will
    approve (or explicitly waived client IDs), disclosures, workspace-scoped
    subjects and the 90-day client secret with no-overlap rotation. Provision
    a separate signing key set for each environment.
-2. Apply migration `0197` with the provider disabled. Configure the canonical
+2. Apply migration `0213` with the provider disabled. Configure the canonical
    HTTPS platform origin, secure cookies in production and the exact
    [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
    pairs as `workspace-id=host`, using the immutable ID rather than the slug.
@@ -174,7 +180,7 @@ exchange codes or use UserInfo, respectively. Neither switch changes stored
 client state. To terminate a client permanently, use the current release's
 retirement operation; do not retire a client simply to suspend it.
 
-The frozen `4850db01e` binary can run its reseed against migration `0197`;
+The frozen `4850db01e` binary can run its reseed against migration `0213`;
 OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
 retire pending clients, including those with verified hosts. The old binary
 ignores the new pending-proof columns, which are tolerated on retired rows.

@@ -30,4 +30,7 @@ export const furgonetkaEn = {
   sendingPointsHint: 'One per line: carrier=point code, any_apm or any_parcel_shop. Leave the code blank to omit the point.',
   lengthCm: 'Length (cm)', widthCm: 'Width (cm)', heightCm: 'Height (cm)', weightKg: 'Weight (kg)',
   contents: 'Parcel contents', labelMode: 'Label', printed: 'Printed label', digital: 'Digital label', printFormat: 'Print format', saveDefaults: 'Save defaults',
+  inheritedNotice: 'This workspace inherits its Furgonetka connection and sender defaults from the organization. Manage app credentials, OAuth connection, tracking webhook and defaults on the organization; the checkout map key stays scoped to this workspace.',
+  inheritedSuspendedNotice: 'This workspace inherits Furgonetka from a suspended organization, so Furgonetka shipping is paused until the organization is reactivated.',
+  companyIdLabel: 'Company ID',
 };

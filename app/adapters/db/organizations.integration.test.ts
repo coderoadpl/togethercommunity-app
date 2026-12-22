@@ -461,7 +461,7 @@ describe('organization repositories', () => {
       tenantId: 'sources-ws', configGroup: 'telemetry', source: 'organization', updatedAt: later, updatedByUserId: 'sources-owner',
     });
     expect(await sources.listByTenant('sources-ws')).toEqual([
-      { tenantId: 'sources-ws', group: 'telemetry', source: 'organization', updatedAt: later, updatedByUserId: 'sources-owner' },
+      { tenantId: 'sources-ws', group: 'telemetry', source: 'organization', subfolder: null, updatedAt: later, updatedByUserId: 'sources-owner' },
     ]);
     expect(await sources.listByTenant('acme')).toEqual([]);
 

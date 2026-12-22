@@ -334,7 +334,7 @@ const readerAnswers = async (tenantId: Workspace, readerDeps: AppDeps) => {
   const ctx = ownerContext(tenantId);
   const onboarding = await getCreatorOnboarding(ctx, readerDeps);
   const setup = await getTenantSetupReadiness(ctx, {
-    tenants: readerDeps.tenants, tenantSecrets: readerDeps.tenantSecrets, paymentSource: readerDeps.paymentSource, spaces: readerDeps.spaces, sesSettings: null,
+    tenants: readerDeps.tenants, tenantSecrets: readerDeps.tenantSecrets, paymentSource: readerDeps.paymentSource, spaces: readerDeps.spaces, emailTransport: readerDeps.emailTransport, configSources: readerDeps.configSources,
   });
   const operator = await getOperatorTenantReadiness(operatorContext(), { slug: tenantId }, readerDeps);
   const masked = await getTenantSecretsMasked(ctx, readerDeps);

@@ -156,6 +156,30 @@ const assertPrivate = (response: Response) => {
   expect(response.headers.get('pragma')).toBe('no-cache');
 };
 
+it('pins the full dormant route inventory and returns not-found with all provider configuration absent', () => scenario(async (tx) => {
+  const deps = createDeps(envSchema.parse({
+    NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: origin,
+    APP_BASE_DOMAIN: 'platform.example.test', BETTER_AUTH_SECRET: authSecret, SECURE_COOKIES: 'true',
+  }), { db: tx });
+  expect(deps.oauth2).toBeUndefined();
+  const app = buildApp(deps);
+  const declared = [...Object.values(OAUTH2_ROUTES), ...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
+  const inventory = (routes: ReadonlyArray<{ method: string; path: string }>) => [...new Set(routes.map(({ method, path }) => `${method} ${path}`))].sort();
+  expect(inventory(app.routes.filter(({ method, path }) => method !== 'ALL' && (
+    path.startsWith('/api/oauth2/') || path.startsWith('/api/platform/sign-in-clients/')
+    || /^\/api\/sign-in-clients\/:id\/activation-/u.test(path)
+  )))).toEqual(inventory(declared));
+  const sessionRead = vi.spyOn(deps.authPort, 'getAuthenticatedUser');
+  const claim = vi.spyOn(deps.rateLimitBuckets, 'claim');
+  for (const route of declared) {
+    const response = await app.request(`${origin}${route.path.replace(':id', 'a'.repeat(43))}`, { method: route.method });
+    expect(response.status, `${route.method} ${route.path}`).toBe(404);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  }
+  expect(sessionRead).not.toHaveBeenCalled();
+  expect(claim).not.toHaveBeenCalled();
+}));
+
 it('mounts the complete surface but gates every route before authentication, limits or request writes', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const deps = f.dependencies({ OIDC_PROVIDER: 'disabled' });

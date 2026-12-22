@@ -48,6 +48,25 @@ regardless of the query spelling. `AS` inside a column definition is not a
 query marker. Nested block comments are unsupported and fall back to unknown.
 These conservative limits can over-classify migrations.
 
+## Application-only JSON compatibility
+
+Coupon-unlocked delivery adds `unlockedByCouponIds` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. Its application rollout is a
+**window** change, not additive-safe for mixed-version serving: the preceding
+application strips the unknown key on read and offers the rate to everyone;
+a full shipping-settings write by that application erases the gate. Disable
+gated rates before rollback and retain their configuration separately. The
+shipping rollback test records this limit. SQL class lint does not detect or
+certify application-only compatibility.
+
+International manual delivery adds `shipsTo` inside existing shipping-rate
+JSON, with no SQL migration or registry entry. The preceding release strips
+`shipsTo` on read and treats those options as Poland-only, and a full
+shipping-settings write through that release erases the field permanently.
+Checkout snapshots created before rollback keep their `allowedCountries` array
+so in-flight payments still fulfil against it; record configured destinations
+before rolling back.
+
 ## Add a migration
 
 1. Add the SQL migration and journal entry using the existing migration process.
@@ -63,7 +82,7 @@ These conservative limits can over-classify migrations.
 
    ```json
    {
-     "0197_example.sql": { "class": "window" }
+     "0198_example.sql": { "class": "window" }
    }
    ```
 
@@ -89,3 +108,35 @@ rule without inventing a safety class. The marker is required for those unknowns
 and rejected for new migration numbers or non-unknown declarations. It changes
 neither the detector nor the validation strength. `0177` detects as `window` and
 `0189` as `alone` from SQL alone; there are no filename-specific overrides.
+
+## Older-release rollback for fixed product prices
+
+The fixed product-price rollout is application-only and does not add or alter a
+SQL migration. An older release can therefore start against the same database
+without a migration rollback or journal change. That database compatibility does
+not mean that the older checkout understands the new currency choice.
+Pending price change proposals and shop manifests carrying a currency other than
+PLN, EUR or USD are refused when applied after rollout.
+
+Before serving an older application release, reduce every product used by a
+legacy standalone, cart or sales-link checkout to the price shape that release
+expects: one active, non-imported, one-time price per product, and one shared
+currency across every product in a sales link. Use the supported price
+management command or route to deactivate the extra active prices; do not edit
+SQL or delete price history. If the extra rows remain active, older cart and
+sales-link resolution can report an ambiguity or same-currency failure.
+
+Without an explicit `priceId`, the older standalone checkout ignores the new
+currency request and uses the product's legacy base `priceCents` and `currency`.
+An explicit active, non-imported `priceId` still selects that stored price and
+its currency, including EUR or USD. The older hosted page lists prices using
+its existing plan controls; it has no new currency switch. Verify both the
+legacy base values and any explicitly selectable price before rollback. Do not
+advertise the new `currency` request as a selection mechanism on the older release.
+
+When returning to the fixed-price release, re-check each product's active price
+list, restore only the intended one-per-currency rows, and verify the public
+offer and a hosted checkout in each advertised currency. Existing orders remain
+immutable in their recorded amount and currency; rollback changes only which
+new checkouts can be selected. Follow the normal release-class review and
+runtime smoke gates before switching traffic in either direction.

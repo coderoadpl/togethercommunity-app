@@ -9,7 +9,7 @@ interface Row {
   kind: 'percent' | 'amount';
   value: number;
   currency?: string;
-  scope: { kind: 'all' } | { kind: 'products'; productIds: string[] };
+  scope: ({ kind: 'all' } | { kind: 'products'; productIds: string[] }) & { mode?: 'whole_order' | 'per_unit' };
   appliesTo: 'one_time' | 'recurring' | 'both';
   recurringDuration: 'first_invoice' | 'forever';
   startsAt?: string;
@@ -42,6 +42,17 @@ const kinds = (row: Row, products?: Parameters<typeof couponReviewSentences>[1])
 const warnings = (row: Row): CouponReviewSentence[] => (couponReviewSentences(stored(row)) ?? []).filter(isCouponWarning);
 
 describe('the sentences of a proposed coupon', () => {
+  it('describes capped per-unit discounts and mixed carts without promising a free whole order', () => {
+    const row: Row = { ...PERCENT, kind: 'amount', value: 1000, currency: 'PLN', scope: { kind: 'products', productIds: ['p-1'], mode: 'per_unit' } };
+    const sentences = couponReviewSentences(stored(row), []);
+    expect(sentences).toContainEqual({ kind: 'per-unit-off', amountMinor: 1000, currency: 'PLN' });
+    expect(sentences).toContainEqual({ kind: 'scope-products', perUnit: true, products: [{ id: 'p-1', title: null }] });
+    expect(sentences).toContainEqual({ kind: 'free-per-unit' });
+    expect(sentences?.some((sentence) => sentence.kind === 'free-amount')).toBe(false);
+    expect(couponReviewSentences(stored({ ...PERCENT, scope: row.scope }))).toBeNull();
+    expect(couponReviewSentences(stored({ ...row, appliesTo: 'recurring' }))).toBeNull();
+  });
+
   it('reads a one-time percent coupon for every product with no limits and no window', () => {
     expect(couponReviewSentences(stored(PERCENT))).toEqual([
       { kind: 'coupon-created', code: 'SPRING10' },

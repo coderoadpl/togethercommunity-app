@@ -5,7 +5,7 @@ import {
   type AppError, type Product, type ProductPrice, type ProductStock, type ProvisionTenantInput, type Result, type StripeMode, type TenantSecretKey,
 } from '#core/domain/index.js';
 import {
-  diffManifestProduct, diffShopSettings, effectiveShopIntegrations, effectiveShopSettings, integrationReferenceError, manifestWorkspaceSlug, productVatConvergenceError, shopManifestSchema,
+  diffManifestProduct, diffShopSettings, effectiveShopIntegrations, effectiveShopSettings, integrationReferenceError, manifestProductPrices, manifestWorkspaceSlug, productVatConvergenceError, shopManifestSchema,
   type ShopManifestIntegrations, type ShopManifestProduct, type ShopManifestSettings,
 } from '#core/domain/shop-manifest.js';
 import type { CredentialHolder } from './integrations.js';
@@ -192,6 +192,7 @@ export const manifestPlanReport = (shops: PreparedShop[], options: ManifestRepor
     products: shop.products.map(({ desired, diff }) => ({
       ...diff,
       desiredPrice: desired.price,
+      desiredPrices: manifestProductPrices(desired),
       ...(desired.stock === undefined ? {} : { desiredOnHand: desired.stock.onHand }),
       desiredPublished: desired.published,
     })),

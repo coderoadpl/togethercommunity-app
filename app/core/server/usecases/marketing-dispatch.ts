@@ -1,7 +1,7 @@
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
 import {
-  appError, deriveConsentState, deriveMarketingEligibility, emailEventSchema, err, ok, tenantSesBroadcastsReady,
-  type AppError, type CampaignSend, type Result,
+  appError, classifySesSendError, deriveConsentState, deriveMarketingEligibility, emailEventSchema, err, ok, tenantSesBroadcastsReady,
+  type AppError, type CampaignSend, type Result, type SesSendFailure,
 } from '#core/domain/index.js';
 import type { MarketingOutbox } from '#core/domain/marketing-outbox.js';
 
@@ -32,18 +32,50 @@ interface MarketingOutboxDispatch {
   credentialsError?: AppError;
 }
 
+export interface MarketingDispatchPolicy {
+  sesTimeoutMs: number;
+  uncertainExpiryMinutes: number;
+  maxTransientFailures: number;
+}
+
+export const DEFAULT_MARKETING_DISPATCH_POLICY: MarketingDispatchPolicy = {
+  sesTimeoutMs: 10_000,
+  uncertainExpiryMinutes: 60,
+  maxTransientFailures: 8,
+};
+
+const UNCERTAIN_EXPIRY_BATCH = 500;
+const BLOCKED_RETRY_MS = 300_000;
+const DAILY_QUOTA_RETRY_MS = 3_600_000;
+const MIN_RETRY_MS = 60_000;
+
 export const marketingSendBudget = (input: { ratePerSecond: number; sendSeconds: number; dailyRemaining: number; batchCap: number }): number =>
   Math.max(0, Math.min(Math.floor(0.9 * input.ratePerSecond * input.sendSeconds), Math.floor(input.dailyRemaining), input.batchCap));
 
-const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps: MarketingDispatchDeps, outcome: {
+const backoffMs = (attempts: number): number => Math.min(900_000, 1000 * 2 ** Math.min(attempts, 20));
+
+interface DispatchOutcome {
+  status: 'sent' | 'skipped' | 'failed' | 'retry' | 'uncertain';
+  messageId?: string;
+  error?: string;
+  reason?: CampaignSend['skipReason'];
+  retryInMs?: number;
+  transientFailures?: number;
+  uncertainCause?: string;
+  pausedReason?: string;
+  stopTick?: boolean;
+}
+
+const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps: MarketingDispatchDeps, outcome: DispatchOutcome & {
   errorThreshold?: number | undefined;
-  status: 'sent' | 'skipped' | 'failed' | 'retry' | 'uncertain'; messageId?: string; error?: string; reason?: CampaignSend['skipReason'];
 }) => deps.delivery.run(tenantId, async (repos) => {
   const now = deps.clock.nowIso();
   const status = outcome.status;
   const saved = await repos.marketingOutbox.save(tenantId, {
     ...row, status, lockedBy: null, lockedUntil: null, sesMessageId: outcome.messageId ?? null, lastError: outcome.error ?? null,
-    updatedAt: now, nextAttemptAt: new Date(Date.parse(now) + Math.min(900_000, 1000 * 2 ** Math.min(row.attempts, 20))).toISOString(),
+    updatedAt: now, nextAttemptAt: new Date(Date.parse(now) + (outcome.retryInMs ?? backoffMs(row.attempts))).toISOString(),
+    transientFailures: outcome.transientFailures ?? row.transientFailures,
+    ...(status === 'uncertain' ? { uncertainAt: now, uncertainCause: outcome.uncertainCause ?? 'unknown' } : {}),
   });
   if (!saved) return err(appError('conflict', 'Marketing dispatch lease was replaced'));
   const type = status === 'sent' ? 'accepted' : status === 'skipped' ? 'skipped' : status === 'failed' ? 'failed' : status === 'uncertain' ? 'uncertain' : 'retried';
@@ -53,29 +85,67 @@ const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps
     sentAt: status === 'sent' ? now : send.sentAt,
   }, [emailEventSchema.parse({
     id: deps.ids.nextId(), tenantId, mailKind: 'marketing', refId: send.id, type, occurredAt: now, createdAt: now,
-    meta: status === 'sent' ? { sesMessageId: outcome.messageId, ...(send.runId === null ? {} : { runId: send.runId }) } : status === 'skipped' ? { reason: outcome.reason ?? outcome.error ?? 'cancelled' } : { error: outcome.error, status },
+    meta: status === 'sent' ? { sesMessageId: outcome.messageId, ...(send.runId === null ? {} : { runId: send.runId }) }
+      : status === 'skipped' ? { reason: outcome.reason ?? outcome.error ?? 'cancelled' }
+        : { error: outcome.error, status, ...(outcome.uncertainCause === undefined ? {} : { cause: outcome.uncertainCause }) },
   })]);
-  if (send.campaignId !== null && (status === 'sent' || status === 'failed' || status === 'skipped')) {
-    await repos.campaigns.addDeliveryCounts(tenantId, send.campaignId, { sent: status === 'sent' ? 1 : 0, failed: status === 'failed' ? 1 : 0, skipped: status === 'skipped' ? 1 : 0 });
-    const campaign = await repos.campaigns.findById(tenantId, send.campaignId);
-    if (campaign !== null && campaign.errorCount >= (outcome.errorThreshold ?? 3)) await repos.campaigns.update(tenantId, { ...campaign, status: 'paused', pausedReason: outcome.error ?? 'Consecutive SES failures' });
+  if (send.campaignId === null) return ok(undefined);
+  if (status !== 'retry') {
+    await repos.campaigns.addDeliveryCounts(tenantId, send.campaignId, {
+      sent: status === 'sent' ? 1 : 0, failed: status === 'failed' ? 1 : 0, skipped: status === 'skipped' ? 1 : 0, errors: status === 'uncertain' ? 1 : 0,
+    });
   }
+  if (status === 'retry' && outcome.pausedReason === undefined) return ok(undefined);
+  const campaign = await repos.campaigns.findById(tenantId, send.campaignId);
+  if (campaign === null || campaign.status !== 'running') return ok(undefined);
+  const pausedReason = outcome.pausedReason ?? (campaign.errorCount >= (outcome.errorThreshold ?? 3)
+    ? status === 'uncertain' ? 'ses_acceptance_uncertain' : outcome.error ?? 'Consecutive SES failures'
+    : undefined);
+  if (pausedReason !== undefined) await repos.campaigns.update(tenantId, { ...campaign, status: 'paused', pausedReason });
   return ok(undefined);
 });
 
+const sesOutcome = (failure: SesSendFailure, row: MarketingOutbox, policy: MarketingDispatchPolicy): DispatchOutcome => {
+  if (failure.kind === 'throttled') {
+    return {
+      status: 'retry', error: failure.detail, stopTick: true,
+      retryInMs: failure.scope === 'daily_quota' ? DAILY_QUOTA_RETRY_MS : Math.max(MIN_RETRY_MS, backoffMs(row.attempts)),
+    };
+  }
+  if (failure.kind === 'rejected') return { status: 'failed', error: failure.detail };
+  if (failure.kind === 'blocked') {
+    return { status: 'retry', error: failure.detail, retryInMs: BLOCKED_RETRY_MS, pausedReason: `ses_blocked:${failure.cause}`, stopTick: true };
+  }
+  if (failure.kind === 'transient') {
+    const transientFailures = row.transientFailures + 1;
+    return transientFailures >= policy.maxTransientFailures
+      ? { status: 'failed', error: 'retry_exhausted', transientFailures }
+      : { status: 'retry', error: failure.detail, transientFailures, retryInMs: Math.max(MIN_RETRY_MS, backoffMs(row.attempts)) };
+  }
+  return { status: 'uncertain', error: failure.detail, uncertainCause: failure.cause };
+};
+
+export const uncertainCutoff = (now: string, policy: MarketingDispatchPolicy): string =>
+  new Date(Date.parse(now) - policy.uncertainExpiryMinutes * 60_000).toISOString();
+
 export const dispatchMarketingOutbox = async (
   ctx: Ctx,
-  input: { workerId: string; deadlineAt: string; maxSends: number; errorThreshold?: number },
+  input: { workerId: string; deadlineAt: string; maxSends: number; errorThreshold?: number; policy?: MarketingDispatchPolicy | undefined },
   deps: MarketingDispatchDeps,
 ): Promise<Result<MarketingOutboxDispatch, AppError>> => {
   const tenantId = authorizeRequiredTenant(ctx, 'marketing:campaign:dispatch');
   if (!tenantId.ok) return tenantId;
+  const policy = input.policy ?? DEFAULT_MARKETING_DISPATCH_POLICY;
   const totals = { sent: 0, skipped: 0, failed: 0, uncertain: 0 };
-  await deps.marketingOutbox.recoverExpired(tenantId.value, deps.clock.nowIso());
+  const startedAt = deps.clock.nowIso();
+  await deps.marketingOutbox.recoverExpired(tenantId.value, startedAt);
+  await deps.marketingOutbox.expireUncertain(tenantId.value, {
+    now: startedAt, cutoff: uncertainCutoff(startedAt, policy), limit: UNCERTAIN_EXPIRY_BATCH,
+  });
   let nextStart = Date.parse(deps.clock.nowIso());
   for (let attempted = 0; attempted < input.maxSends; attempted += 1) {
     const delay = Math.max(0, nextStart - Date.parse(deps.clock.nowIso()));
-    if (Date.parse(deps.clock.nowIso()) + delay + 100 >= Date.parse(input.deadlineAt)) break;
+    if (Date.parse(input.deadlineAt) - (Date.parse(deps.clock.nowIso()) + delay) < policy.sesTimeoutMs + 1000) break;
     if (delay > 0) await deps.waiter.wait(delay);
     const now = deps.clock.nowIso();
     const row = await deps.marketingOutbox.claim(tenantId.value, { workerId: input.workerId, now, lockedUntil: new Date(Date.parse(input.deadlineAt) + 5000).toISOString() });
@@ -91,8 +161,8 @@ export const dispatchMarketingOutbox = async (
     }
     const campaign = send.campaignId === null ? null : await deps.campaigns.findById(tenantId.value, send.campaignId);
     if (send.campaignId !== null && campaign?.status !== 'running' && !(send.source === 'api' && campaign?.status === 'finished')) {
-      if (campaign === null || campaign.status === 'cancelled') {
-        const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', error: 'Campaign cancelled' });
+      if (campaign === null || campaign.status === 'cancelled' || campaign.status === 'finished') {
+        const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', error: campaign?.status === 'finished' ? 'campaign_finished' : 'Campaign cancelled' });
         if (!completed.ok) return completed;
         totals.skipped += 1;
       } else {
@@ -107,6 +177,12 @@ export const dispatchMarketingOutbox = async (
       if (!deferred.ok) return deferred;
       if (!credentials.ok) return ok({ ...totals, credentialsError: credentials.error });
       break;
+    }
+    if (payload.from.address.trim().toLowerCase() !== settings.fromAddress.trim().toLowerCase()) {
+      const completed = await finish(tenantId.value, row, send, deps, { status: 'failed', error: 'Sender address changed after enqueue' });
+      if (!completed.ok) return completed;
+      totals.failed += 1;
+      continue;
     }
     if (send.contactId != null) {
       const contact = await deps.contacts?.findById(tenantId.value, send.contactId);
@@ -136,7 +212,7 @@ export const dispatchMarketingOutbox = async (
       if (!deferred.ok) return deferred;
       break;
     }
-    if (Date.parse(deps.clock.nowIso()) + 100 >= Date.parse(input.deadlineAt)) break;
+    if (Date.parse(input.deadlineAt) - Date.parse(deps.clock.nowIso()) < policy.sesTimeoutMs) break;
     const dispatching: MarketingOutbox = { ...row, status: 'dispatching', attempts: row.attempts + 1, updatedAt: deps.clock.nowIso() };
     const prepared = await deps.delivery.run(tenantId.value, async (repos) => {
       if (!await repos.marketingOutbox.save(tenantId.value, dispatching)) return err(appError('conflict', 'Marketing dispatch lease was replaced'));
@@ -148,17 +224,17 @@ export const dispatchMarketingOutbox = async (
     });
     if (!prepared.ok) return prepared;
     nextStart = Date.parse(deps.clock.nowIso()) + Math.ceil(1000 / (0.9 * settings.quotaRatePerSec));
-    let outcome: Parameters<typeof finish>[4];
+    let outcome: DispatchOutcome;
     try {
-      const result = await deps.ses.send({ ...payload, credentials: credentials.value, timeoutMs: Math.max(1, Date.parse(input.deadlineAt) - Date.parse(deps.clock.nowIso())) });
-      outcome = result.ok ? { status: 'sent', messageId: result.value.messageId }
-        : { status: result.error.code === 'rate_limited' ? 'retry' : ['validation', 'integration_auth'].includes(result.error.code) ? 'failed' : 'uncertain', error: result.error.message };
-    } catch {
-      outcome = { status: 'uncertain', error: 'SES acceptance could not be established' };
+      const result = await deps.ses.send({ ...payload, credentials: credentials.value, timeoutMs: policy.sesTimeoutMs });
+      outcome = result.ok ? { status: 'sent', messageId: result.value.messageId } : sesOutcome(result.error, dispatching, policy);
+    } catch (cause) {
+      outcome = sesOutcome({ kind: 'ambiguous', cause: 'unknown', detail: classifySesSendError(cause).detail }, dispatching, policy);
     }
     const completed = await finish(tenantId.value, dispatching, send, deps, { ...outcome, errorThreshold: input.errorThreshold });
     if (!completed.ok) return completed;
     if (outcome.status !== 'retry') totals[outcome.status] += 1;
+    if (outcome.stopTick === true) break;
   }
   return ok(totals);
 };

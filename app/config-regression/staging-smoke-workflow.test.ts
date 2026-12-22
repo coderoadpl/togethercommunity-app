@@ -122,6 +122,17 @@ describe('staging-smoke workflow', () => {
     expect(resolve.run).toContain('echo "base_url=${DISPATCH_BASE_URL:-$STAGING_HOST_URL}"');
   });
 
+  it('hands the smoke member password only to the smoke step', () => {
+    const smoke = step('Smoke the staging deployment');
+    const smokeIndex = job.steps.indexOf(smoke);
+
+    expect(smoke.env?.['SMOKE_MEMBER_PASSWORD']).toBe('${{ secrets.STAGING_SMOKE_MEMBER_PASSWORD }}');
+    expect(job.env).not.toHaveProperty('SMOKE_MEMBER_PASSWORD');
+    for (const earlier of job.steps.slice(0, smokeIndex)) {
+      expect(earlier.env ?? {}).not.toHaveProperty('SMOKE_MEMBER_PASSWORD');
+    }
+  });
+
   it('waits for the staging alias to serve the expected commit before smoking', () => {
     const wait = step('Wait for the staging alias to serve the expected commit');
 

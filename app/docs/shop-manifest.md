@@ -8,6 +8,43 @@ the trusted operator route to provision missing workspaces. Only
 Stripe webhooks. The tool never uploads images, creates payments or purchases
 shipments.
 
+## Delivery destinations
+
+A manual address rate can set `shipsTo` to `"all"` or a distinct list of
+supported ISO alpha-2 codes. No field means Poland only; integrated carriers
+stay Poland only. The strict schema preserves this field through `shop plan`,
+`shop apply` and `shop drift`. A full replacement of `shippingRates` that omits
+it deliberately returns that rate to Poland only. There are at most five rates.
+
+## Coupon-gated delivery options
+
+The strict `settings.shippingRates` objects, both company defaults and workspace
+overrides, accept optional `unlockedByCouponIds`: 1–20 unique nonempty coupon ids.
+The server validates every id against the target workspace during settings
+apply. Reusing company defaults across workspaces therefore requires ids that
+belong to each target; otherwise the write fails. A code is not an id.
+
+Read settings, keep these lists in the manifest and apply again to preserve the
+gates. Rate arrays replace the entire list; a full-list write that deliberately
+omits the field from a rate makes it public. Omitting `shippingRates` entirely
+leaves the list unmanaged. Drift compares the lists, including their coupon ids.
+Archived owned codes remain valid configuration but unlock nothing.
+
+Public lists omit gated rates. Buyers validate a normal, positive-discount code
+and, for a selection with a shipped product and a matching active rate, receive
+public `unlockedShippingRates`, then send that same code with the checkout. Minimum discount: one minor unit for fixed amount; integer 1% for
+percentage, requiring at least 50 minor units of products for a nonzero discount.
+Stripe test mode refuses coupons and gated rates; the development simulated
+route can apply coupons, while coupon-less simulation cannot unlock delivery.
+Existing free-order restrictions apply.
+
+**Known limits:** A preceding release strips the field when reading and exposes
+the rate publicly; a subsequent full shipping-settings write erases the gate.
+This needs a coordinated window, not mixed-version serving. Disable gated rates
+before rollback and keep their configuration. A paid order keeps its delivery
+snapshot even if payment-time coupon attribution fails; redemption is not claimed.
+See [complete rollback and attribution behavior](shop.md#coupon-unlocked-delivery).
+
 ## Sign in first
 
 Run commands from `app/`. Sign in with an account that owns every workspace whose
@@ -243,6 +280,10 @@ format, not a tax recommendation.
             "safetyWarnings": "Keep packaging away from children."
           },
           "price": { "amountCents": 4900, "currency": "PLN" },
+          "prices": [
+            { "amountCents": 1100, "currency": "EUR" },
+            { "amountCents": 1200, "currency": "USD" }
+          ],
           "stock": { "onHand": 20 },
           "published": true
         }
@@ -500,7 +541,7 @@ a stored credential is not detected. A server-side check is a later change.
 | `shipx.sandbox.organizationIdEnv` | Numeric ShipX organization ID of the sandbox connection | Same route |
 | `shipx.production.tokenEnv` | ShipX API token of the production connection (paid orders) | Same route |
 | `shipx.production.organizationIdEnv` | Numeric ShipX organization ID of the production connection | Same route |
-| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the organization data | Same route |
+| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the InPost account's own data | Same route |
 | `parcelLocker.tokenEnv` | Public InPost Geowidget token | `POST /api/tenant/settings` as `inpostGeowidgetToken` |
 
 ShipX fields are optional individually; at least one field must be supplied in
@@ -510,7 +551,10 @@ earlier format (`environment`, and `tokenEnv` or `organizationIdEnv` directly
 under `shipx`) are refused. Sender fields are `name`, nullable `company`,
 `email`, Polish `phone`, `street`, `buildingNumber`, `city`, and `postCode`.
 The existing route's
-validation applies. Omitted fields preserve stored settings. This manifest does
+validation applies (including `409 conflict` with `config_inherited` when the
+workspace inherits `shipping_carrier` from its organization and the apply writes
+credentials or the sender; see
+[Organization connection](shop.md#organization-connection)). Omitted fields preserve stored settings. This manifest does
 not expose credential deletion or shipment creation. The `integrations.shipx`
 block does not declare sending methods yet. Configure both workspace defaults
 separately in Studio or with the [ShipX CLI flags](cli.md#inpost-labels-and-dispatch).
@@ -562,7 +606,13 @@ error; the tool does not convert product types or rename slugs.
 
 The metadata fields follow the existing physical product routes: `description`,
 `vatRate`, `vatExemptionBasis`, `deliveryMethod`, `parcelTemplate`, `salesChannel`,
-`compliance`, `personalization`, `variantGroup`, `variantLabel`, `images`, and `coverUrl`. Only the metadata fields an
+`compliance`, `personalization`, `variantGroup`, `variantLabel`, `variantPosition`,
+`images`, and `coverUrl`. `variantPosition` accepts an integer from `0` to `9999`
+or `null`. Lower positions appear first within the public variant group; unset
+positions follow, and ties retain creation order. Omit it to preserve the stored
+position, or set it to `null` to clear the position without clearing the group or
+label. Plan and drift report a changed position under `fields`, and apply writes
+it as ordinary product metadata. Only the metadata fields an
 entry specifies are managed: an omitted field of an existing product is not
 compared or written and keeps its stored value. When the tool creates a product,
 the product route's defaults fill omitted fields: an empty description, delivery
@@ -592,14 +642,33 @@ basis string explicitly; `"vatRate": "exempt"` with a `null` basis is rejected
 before any request, because the route stores the workspace basis instead of
 `null`.
 
-`price` describes one active, non-imported, one-time sellable price, with an
-integer nonnegative `amountCents` and an uppercase three-letter `currency`.
-Amounts are in minor currency units, not decimal major units. The tool creates a
-new price only when no active usable price has the desired amount and currency;
-it then deactivates other active prices so exactly one remains. The plan lists
-those price IDs under `deactivatePriceIds`. Inactive prices remain in history.
-Product base-price metadata is set on creation, but is not rewritten on existing
-products: the active sellable price is the authoritative managed value.
+`price` describes the required primary active, non-imported, one-time sellable
+price, with an integer nonnegative `amountCents` and an uppercase three-letter
+`currency`. `prices` is optional and contains up to two additional prices, so a
+manifest can publish one fixed price in each of `PLN`, `EUR` and `USD`:
+
+```json
+{
+  "price": { "amountCents": 4900, "currency": "PLN" },
+  "prices": [
+    { "amountCents": 1100, "currency": "EUR" },
+    { "amountCents": 1200, "currency": "USD" }
+  ]
+}
+```
+
+Amounts are in minor currency units, not decimal major units. Every currency may
+appear at most once across `price` and `prices`; duplicate currencies are
+rejected before any request. The tool reconciles each desired amount and
+currency independently: it creates a new active price only when no active usable
+price has that amount and currency, and deactivates active prices that are not
+represented by any desired entry. The plan lists the additions and deactivations
+for all entries, while the legacy single-price `price` status remains available
+for older consumers. Inactive prices remain in history. Product base-price
+metadata is set on creation, but is not rewritten on existing products: the
+active sellable prices are the authoritative managed values. Omitting `prices`
+keeps the legacy one-price manifest behavior and deactivates extra active prices
+not represented by the manifest.
 
 `stock` is optional. When provided, `onHand` is an integer from 0 to 1,000,000.
 The tool enables tracking if needed or applies a delta to reach that on-hand

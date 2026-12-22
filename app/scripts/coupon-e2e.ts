@@ -165,9 +165,9 @@ try {
   console.log('coupon-e2e: building the web SPA...');
   await buildWeb();
   const checkoutBrowser = await chromium.launch(
-    chromeExecutablePath
-      ? { executablePath: chromeExecutablePath, headless: true }
-      : { channel: 'chrome', headless: true },
+    process.env['PLAYWRIGHT_BUNDLED_CHROMIUM'] === 'true' ? { headless: true }
+      : chromeExecutablePath ? { executablePath: chromeExecutablePath, headless: true }
+        : { channel: 'chrome', headless: true },
   );
   browser = checkoutBrowser;
   await withCheckoutServer(false, async (webBaseUrl) => {

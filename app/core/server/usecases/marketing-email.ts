@@ -5,8 +5,9 @@ import { scheduleMarketingContactCampaign } from './marketing-contact-campaigns.
 import { prepareMarketingContactAudience } from './marketing-contact-audience.js';
 import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
-import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
+import { DEFAULT_MARKETING_DISPATCH_POLICY, dispatchMarketingOutbox, marketingSendBudget, uncertainCutoff, type MarketingDispatchPolicy } from './marketing-dispatch.js';
 import { createMarketingTickFailures, type MarketingTenantError } from './marketing-tick-failures.js';
+import { marketingOutboxUnresolved } from '#core/domain/marketing-outbox.js';
 import { sesFeedbackRecipient, type SesEventApplication, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingSnsInboxRepository, MarketingOutboxRepository, MarketingWaiter, HtmlToText } from '../marketing-delivery-ports.js';
 import { renderMarketingPayload } from './marketing-render.js';
@@ -21,6 +22,8 @@ import {
   emailEventSchema,
   err,
   forbidden,
+  integrationAuth,
+  integrationUnavailable,
   internal,
   isSmokeTenant,
   liftSuppression,
@@ -30,6 +33,7 @@ import {
   ok,
   resolveEmailLanguage,
   reputationWindow,
+  sesVerificationContextMatches,
   tenantSesBroadcastsReady,
   validation,
   type AppError,
@@ -46,6 +50,7 @@ import {
   type MarketingConsent,
   type MarketingIneligibilityReason,
   type Result,
+  type SesSendFailure,
   type Suppression,
   type UnsubscribeToken,
 } from '#core/domain/index.js';
@@ -64,6 +69,7 @@ import type {
   EmailHmac,
   EmailEventRepository,
   EmailOutboxRepository,
+  EffectiveEmailTransport,
   IdGenerator,
   MarketingAudienceRepository,
   MarketingConsentRepository,
@@ -874,6 +880,7 @@ export interface SendDeps extends EligibilityDeps {
   events: EmailEventRepository;
   unsubscribes: UnsubscribeTokenRepository;
   sesSettings: TenantSesSettingsRepository;
+  emailTransport: EffectiveEmailTransport;
   ses: SesMarketingSender;
   credentials: MarketingSesCredentialResolver;
   quotaReader: SesMarketingQuotaReader | undefined;
@@ -955,9 +962,9 @@ const eligibilityFor = async (tenantId: string, input: MarketingMessageInput, de
 export const createSmokeTenantSilencedCredentials = (
   resolver: MarketingSesCredentialResolver,
 ): MarketingSesCredentialResolver => ({
-  resolve: async (tenantId) => isSmokeTenant(tenantId)
+  resolve: async (tenantId, bundle) => isSmokeTenant(tenantId)
     ? err(appError('broadcasts_disabled', 'The smoke tenant is excluded from marketing sends'))
-    : resolver.resolve(tenantId),
+    : resolver.resolve(tenantId, bundle),
 });
 
 const enqueueMarketingMessagesExecution = async (
@@ -967,12 +974,13 @@ const enqueueMarketingMessagesExecution = async (
 ): Promise<Result<MarketingSendResult[], AppError>> => {
   const tenantId = tenantIdFrom(ctx, 'marketing:message:send');
   if (!tenantId.ok) return tenantId;
-  const settings = await deps.sesSettings.findByTenant(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const settings = bundle.settings;
   if (settings === null) return err(appError('ses_not_configured', 'Tenant SES is not configured'));
   if (settings.trackingEnabled && settings.configurationSet === null) {
     return err(validation('Open and click tracking requires an SES configuration set'));
   }
-  const credentials = await deps.credentials.resolve(tenantId.value);
+  const credentials = await deps.credentials.resolve(tenantId.value, bundle);
   if (!credentials.ok) return credentials;
   if (!tenantSesBroadcastsReady(settings)) return err(appError('broadcasts_disabled', 'Marketing broadcasts are disabled'));
   const unsubscribeBaseUrl = await deps.unsubscribeBaseUrl(tenantId.value);
@@ -1141,7 +1149,7 @@ const enqueueMarketingMessagesExecution = async (
       },
       payloadPurgedAt: null, status: 'pending', attempts: 0, nextAttemptAt: queuedAt,
       lockedBy: null, lockedUntil: null, claimVersion: 0, sesMessageId: null, lastError: null,
-      createdAt: queuedAt, updatedAt: queuedAt,
+      ...marketingOutboxUnresolved, createdAt: queuedAt, updatedAt: queuedAt,
     });
     results.push({ to: send.email, sendId, status: 'queued' });
   }
@@ -1156,23 +1164,43 @@ export const sendMarketingMessages = async (
   const tenantId = tenantIdFrom(ctx, 'marketing:message:send');
   if (!tenantId.ok) return tenantId;
   if (deps.quotaReader !== undefined) {
-    const settings = await deps.sesSettings.findByTenant(tenantId.value);
+    const bundle = await deps.emailTransport.read(tenantId.value);
+    const settings = bundle.settings;
     if (settings === null) return err(appError('ses_not_configured', 'Tenant SES is not configured'));
-    const credentials = await deps.credentials.resolve(tenantId.value);
+    const credentials = await deps.credentials.resolve(tenantId.value, bundle);
     if (!credentials.ok) return credentials;
     const now = deps.clock.nowIso();
     if (settings.quotaRefreshedAt === null
       || Date.parse(now) - Date.parse(settings.quotaRefreshedAt) >= 15 * 60 * 1000) {
       const quota = await deps.quotaReader.read(credentials.value);
       if (!quota.ok) return quota;
-      await deps.sesSettings.upsert(tenantId.value, {
-        ...settings,
+      const latest = await deps.emailTransport.read(tenantId.value);
+      if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+      }
+      const refreshed = {
+        ...latest.settings,
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      });
+      };
+      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
+        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
+          source: bundle.source,
+          sesStateFingerprint: bundle.sesStateFingerprint,
+          identity: settings.identity,
+          fromAddress: settings.fromAddress,
+          configurationSet: latest.settings.configurationSet,
+          snsTopicArn: latest.settings.snsTopicArn,
+        });
+        if (saved === null) {
+          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
+        }
+      } else {
+        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }
     }
   }
   return deps.delivery.run(tenantId.value, (repos) => enqueueMarketingMessagesExecution(ctx, inputs, { ...deps, ...repos }));
@@ -1186,6 +1214,7 @@ interface TickDeps extends SendDeps {
   outbox: EmailOutboxRepository;
   scheduler: SchedulerPort;
   runs: SchedulerRunRepository;
+  marketingDispatch?: MarketingDispatchPolicy | undefined;
   /** Set on production only: the synthetic tenant never reaches a real audience. */
   silenceSmokeTenant?: boolean;
 }
@@ -1232,7 +1261,8 @@ const campaignTickExecution = async (
     if (scheduled.ok) metrics.reEnqueued = true;
     return scheduled;
   };
-  const settings = await deps.sesSettings.findByTenant(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const settings = bundle.settings;
   if (settings === null) return err(appError('ses_not_configured', 'Tenant SES is not configured'));
   if (settings.autoPauseOnCritical) {
     const reputation = deriveEmailReputation(await deps.events.reputationCounts(
@@ -1302,7 +1332,8 @@ const campaignTickExecution = async (
     metrics.skipped += outcome.value.filter((item) => item.status === 'skipped').length;
     lastCursor = member.cursor;
   }
-  const dispatched = await dispatchMarketingOutbox(ctx, { workerId: input.workerId, deadlineAt, maxSends: budget, ...(input.errorThreshold === undefined ? {} : { errorThreshold: input.errorThreshold }) }, {
+  const policy = deps.marketingDispatch ?? DEFAULT_MARKETING_DISPATCH_POLICY;
+  const dispatched = await dispatchMarketingOutbox(ctx, { workerId: input.workerId, deadlineAt, maxSends: budget, policy, ...(input.errorThreshold === undefined ? {} : { errorThreshold: input.errorThreshold }) }, {
     ...deps,
   });
   if (!dispatched.ok) return dispatched;
@@ -1312,7 +1343,7 @@ const campaignTickExecution = async (
   const current = await deps.campaigns.findById(tenantId.value, campaign.id);
   const reachedEnd = (members.length < budget && lastCursor === members.at(-1)?.cursor) || members.length === 0 || lastCursor === maxMemberId;
   if (current?.status === 'running') {
-    if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id)) {
+    if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id, { uncertainBefore: uncertainCutoff(deps.clock.nowIso(), policy) })) {
       await deps.campaigns.update(tenantId.value, { ...current, status: 'finished', finishedAt: deps.clock.nowIso(), lockedBy: null, lockedUntil: null });
     } else {
       await deps.campaigns.update(tenantId.value, { ...current, lockedBy: null, lockedUntil: deps.clock.nowIso() });
@@ -1428,12 +1459,13 @@ export const testSendCampaignToSelf = async (
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:send');
   if (!tenantId.ok) return tenantId;
   const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
-  const settings = await deps.sesSettings.findByTenant(tenantId.value);
+  const bundle = await deps.emailTransport.read(tenantId.value);
+  const settings = bundle.settings;
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (settings === null) return err(appError('ses_not_configured', 'Tenant SES is not configured'));
   const tenantSettings = await deps.tenants.findSettings(tenantId.value);
   const footerCopy = marketingFooterCopy(tenantSettings?.defaultLanguage);
-  const credentials = await deps.credentials.resolve(tenantId.value);
+  const credentials = await deps.credentials.resolve(tenantId.value, bundle);
   if (!credentials.ok) return credentials;
   if (!tenantSesBroadcastsReady(settings)) return err(appError('broadcasts_disabled', 'Marketing broadcasts are disabled'));
   const definition = await deps.definitions.findById(tenantId.value, campaign.consentDefinitionId);
@@ -1482,13 +1514,21 @@ export const testSendCampaignToSelf = async (
     layoutHtml: layout?.bodyHtml ?? null,
   }, deps);
   if (!rendered.ok) return rendered;
-  return deps.ses.send({
+  const sent = await deps.ses.send({
     credentials: credentials.value, from: { address: settings.fromAddress, name: settings.fromName }, to: ctx.identity.email,
     subject: `[TEST] ${rendered.value.subject}`, html: rendered.value.html, text: rendered.value.text,
     headers: rendered.value.headers,
     configurationSet: null,
     replyTo: campaign.replyTo ?? settings.replyTo ?? settings.fromAddress,
   });
+  return sent.ok ? sent : err(sesFailureAppError(sent.error));
+};
+
+const sesFailureAppError = (failure: SesSendFailure): AppError => {
+  if (failure.kind === 'throttled') return appError('rate_limited', failure.detail);
+  if (failure.kind === 'rejected') return validation(failure.detail);
+  if (failure.kind === 'blocked' && failure.cause === 'auth') return integrationAuth(failure.detail);
+  return integrationUnavailable(failure.detail);
 };
 
 export const claimIdempotencyKey = async (
@@ -1578,6 +1618,7 @@ export const applyVerifiedSesEvent = async (
     send = { ...send, status: 'sent', sesMessageId: event.messageId, sentAt: event.occurredAt };
     await deps.marketingOutbox.reconcile(tenantId.value, send, feedbackEvent(deps, tenantId.value, 'marketing', send.id, 'accepted', { sesMessageId: event.messageId }, event.occurredAt));
   }
+  if (event.kind === 'send') return ok(send === null ? { kind: 'ignored', reason: 'Send event has no marketing send' } : { kind: 'applied' });
     if (send === null) {
       if (event.kind === 'open' || event.kind === 'click') return ok({ kind: 'awaiting_correlation' });
       if (deps.outbox.correlateBySesMessageId === undefined || deps.outbox.markDelivery === undefined) {

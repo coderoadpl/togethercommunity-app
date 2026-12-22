@@ -1,3 +1,4 @@
+import { SHIPX_WEBHOOK_PREFIX } from '#core/contract/shipx.js';
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
@@ -81,15 +82,22 @@ const apiNotFoundMessage = (routes: RouterRoute[], method: string, requestPath: 
 const isFurgonetkaPath = (path: string): boolean =>
   path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
     .some((base) => path === base || path.startsWith(`${base}/`))
-  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path]
+  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path, API_ROUTES.organizationFurgonetkaSettings.path]
     .some((base) => routePathMatches(base, path) || routePathMatches(`${base}/*`, path));
+
+const sensitiveCarrier = (path: string): 'ShipX' | 'Furgonetka' | null => {
+  if (path.startsWith(SHIPX_WEBHOOK_PREFIX) || path === API_ROUTES.shipxWebhook.path) return 'ShipX';
+  return isFurgonetkaPath(path) ? 'Furgonetka' : null;
+};
 
 export const buildApp = (deps: AppDeps) => {
   const app = new Hono<AppVars>();
 
   app.use('*', async (c, next) => {
-    if (isFurgonetkaPath(c.req.path)) c.header('cache-control', 'private, no-store');
-    if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path) c.set('noReferrer', true);
+    const privateResponse = sensitiveCarrier(c.req.path) !== null;
+    if (privateResponse) c.header('cache-control', 'private, no-store');
+    if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path
+      || routePathMatches(API_ROUTES.organizationFurgonetkaOAuthCallback.path, c.req.path)) c.set('noReferrer', true);
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
       && c.req.query('status') === 'success';
     const dormantActivation = !deps.signInClientActivation.providerEnabled && isSignInClientActivationRoute(c.req.method, c.req.path);
@@ -117,6 +125,7 @@ export const buildApp = (deps: AppDeps) => {
       else c.res = denied;
     });
     if (oauth2Path || dormantActivation) applyOAuth2ResponseHeaders(c);
+    if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');
@@ -145,7 +154,7 @@ export const buildApp = (deps: AppDeps) => {
     }
     return bodyLimit({
       maxSize,
-      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
+      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || c.req.path.startsWith(SHIPX_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));
@@ -178,8 +187,9 @@ export const buildApp = (deps: AppDeps) => {
   app.use('*', (c, next) => isOAuth2Path(c.req.path) ? next() : guardImpersonation(c, next));
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
+    const carrier = sensitiveCarrier(c.req.path);
     recordException(isOAuth2Path(c.req.path) ? new Error('OAuth request failed')
-      : isFurgonetkaPath(c.req.path) ? new Error('Furgonetka request failed') : error);
+      : carrier === null ? error : new Error(`${carrier} request failed`));
     return respond(err(internal()));
   });
 

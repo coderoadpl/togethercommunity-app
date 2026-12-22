@@ -64,6 +64,8 @@ const initialPrices: ProductPrice[] = [{
   createdAt: '2026-07-12T10:00:00.000Z',
 }];
 
+const openRowMenu = async (title = 'Draft Course') => userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: ${title}` }));
+
 const renderProductsPanel = async (
   issues: ProductAccessIssues[] = [],
   initialEntry = '/panel/products',
@@ -489,11 +491,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` }));
     expect(screen.getByTestId('product-bulk-actions')).toHaveTextContent(en.studioEditor.selected({ count: 1 }));
     if (change === 'search') await userEvent.type(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }), 'Other');
-    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: en.products.filterPublished }));
+    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: (name) => name.startsWith(en.products.filterPublished) }));
     else if (change === 'page') await userEvent.click(screen.getByRole('button', { name: en.pagination.nextPage }));
     else if (change === 'delete') {
       await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
-      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: en.products.deleteDraft }));
       await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
       await waitFor(() => expect(screen.queryByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeInTheDocument());
     } else act(() => { queryClient.setQueryData(actions.products.queryKey, { products: products.slice(1), stock: [] }); });
@@ -503,14 +505,24 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       expect(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeChecked();
     }
   });
+  const openDeleteDraft = async (entry: string) => {
+    if (entry === '/panel/products') {
+      await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: en.products.deleteDraft }));
+    } else {
+      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    }
+    await screen.findByRole('dialog');
+  };
+
   it.each(['/panel/products', '/panel/products/draft-1'])('deletes a draft after confirmation from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
-    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
-    await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    await openDeleteDraft(entry);
     expect(screen.getByText(en.products.deleteDraftBody)).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.common.cancel }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    await userEvent.click(screen.getByRole('button', { name: en.products.deleteDraft }));
+    if (entry === '/panel/products') expect(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` })).toHaveFocus();
+    await openDeleteDraft(entry);
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
     expect(await screen.findByText(en.products.empty)).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/panel/products');
@@ -519,13 +531,12 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
 
   it.each(['/panel/products', '/panel/products/draft-1'])('shows an order-reference refusal from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
-    if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
     server.use(http.post('/api/products/delete', () => HttpResponse.json({
       ok: false,
       error: { code: 'validation', message: 'This product has orders and cannot be deleted', details: { productDraftRefusal: 'orders' } },
     }, { status: 400 })));
 
-    await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+    await openDeleteDraft(entry);
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
 
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
@@ -536,6 +547,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
   it.each(['/panel/products', '/panel/products/draft-1'])('does not offer draft deletion for a published product from %s', async (entry) => {
     await renderProductsPanel([], entry, initialProducts.map((product) => ({ ...product, published: true })));
     expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
+    if (entry === '/panel/products') {
+      await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      expect(await screen.findByRole('menuitem', { name: en.products.unpublish })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: en.products.deleteDraft })).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole('button', { name: en.products.deleteDraft })).not.toBeInTheDocument();
   });
 
@@ -544,9 +560,9 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
 
     expect((await screen.findAllByText('Draft Course')).length).toBeGreaterThan(0);
 
-    const publish = screen.getByRole('button', { name: en.products.publish });
-    await waitFor(() => expect(publish).toBeEnabled());
-    await userEvent.click(publish);
+    await openRowMenu();
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: en.products.publish })).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(screen.getByRole('menuitem', { name: en.products.publish }));
     expect(await screen.findByText(en.products.publishConfirmIntro)).toBeInTheDocument();
     expect(screen.getByRole('group', { name: en.products.publishPublicUrl })).toHaveTextContent(
       `${window.location.origin}/checkout/draft-1`,
@@ -563,7 +579,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
   it('opens product creation from the list and continues at the price editor', async () => {
     const user = userEvent.setup();
     await renderProductsPanel();
-    await user.click(await screen.findByRole('link', { name: `+ ${en.common.add}` }));
+    await user.click(await screen.findByRole('link', { name: en.products.create }));
     await user.click(await screen.findByLabelText(en.products.titleLabel));
     await user.paste('New Workshop');
     await user.click(screen.getByLabelText(en.common.description));
@@ -714,6 +730,24 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     expect(screen.getByRole('combobox', { name: en.products.intervalLabel })).toBeInTheDocument();
   });
 
+  it('lists a price row per currency with currency hints and warns only about a duplicate active currency', async () => {
+    const pln: ProductPrice = { id: 'price-pln', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    const eur: ProductPrice = { ...pln, id: 'price-eur', amountCents: 600, currency: 'EUR' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [pln, eur]);
+    const section = await screen.findByTestId('prices-section');
+    expect(await within(section).findAllByTestId('price-row')).toHaveLength(2);
+    expect(within(section).getByText(en.products.multiCurrencyPricesDescription)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.invoiceCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).getByText(en.products.deliveryFeeCurrencyLimitation)).toBeInTheDocument();
+    expect(within(section).queryByText(en.products.duplicateCurrencyPriceWarning)).not.toBeInTheDocument();
+  });
+
+  it('warns when two active one-time prices share a currency', async () => {
+    const eur: ProductPrice = { id: 'price-eur', tenantId: 't1', productId: 'draft-1', kind: 'one_time', interval: null, amountCents: 600, currency: 'EUR', active: true, createdAt: '2026-07-12T10:00:00.000Z' };
+    await renderProductsPanel([], '/panel/products/draft-1', initialProducts, [eur, { ...eur, id: 'price-eur-2', amountCents: 700 }, { ...eur, id: 'price-eur-old', active: false }]);
+    expect(await screen.findByText(en.products.duplicateCurrencyPriceWarning)).toBeInTheDocument();
+  });
+
   it('uploads an asset directly from a digital-download product editor', async () => {
     const baseProduct = initialProducts[0];
     if (baseProduct === undefined) throw new Error('Expected the base product fixture');
@@ -824,13 +858,25 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     expect(await screen.findByTestId('product-type-draft-1')).toHaveTextContent(en.products.typeCourse);
   });
 
+  it('filters the list by product type', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Expected the base product fixture');
+    await renderProductsPanel([], '/panel/products', [base, { ...base, id: 'club-1', slug: 'club', title: 'Creator Club', type: 'membership' }]);
+
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.typeLabel }));
+    await userEvent.click(screen.getByRole('option', { name: productTypeLabel('membership', en) }));
+
+    expect(await screen.findByRole('link', { name: 'Creator Club' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Draft Course' })).not.toBeInTheDocument());
+  });
+
   it('shows publish blockers for missing delivery and an inactive price', async () => {
     const product = initialProducts[0];
     if (product === undefined) throw new Error('Expected the base product fixture');
     await renderProductsPanel([], '/panel/products', [{ ...product, accessItems: [] }], []);
 
-    const publish = await screen.findByRole('button', { name: en.products.publish });
-    expect(publish).toBeDisabled();
+    await openRowMenu();
+    expect(await screen.findByRole('menuitem', { name: en.products.publish })).toHaveAttribute('aria-disabled', 'true');
     expect(await screen.findByText(en.products.publishNeedsDelivery)).toBeInTheDocument();
     expect(await screen.findByText(en.products.publishNeedsActivePrice)).toBeInTheDocument();
   });
@@ -863,7 +909,8 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     };
     await renderProductsPanel([], '/panel/products', [product], [price], [asset]);
 
-    await waitFor(() => expect(screen.getByRole('button', { name: en.products.publish })).toBeEnabled());
+    await openRowMenu();
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: en.products.publish })).not.toHaveAttribute('aria-disabled', 'true'));
     expect(screen.queryByText(en.products.publishNeedsDelivery)).not.toBeInTheDocument();
   });
 
@@ -901,7 +948,8 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     };
     await renderProductsPanel([], '/panel/products', [product], [price], [], [space]);
 
-    await waitFor(() => expect(screen.getByRole('button', { name: en.products.publish })).toBeEnabled());
+    await openRowMenu();
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: en.products.publish })).not.toHaveAttribute('aria-disabled', 'true'));
     expect(screen.queryByText(en.products.publishNeedsDelivery)).not.toBeInTheDocument();
   });
 
@@ -912,7 +960,8 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     });
     await renderProductsPanel();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.products.copyCheckoutLink }));
+    await openRowMenu();
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.products.copyCheckoutLink }));
 
     expect(await screen.findByText(en.products.checkoutLinkCopyFailed)).toBeInTheDocument();
     expect(screen.getByRole('group', { name: en.products.publishPublicUrl })).toHaveTextContent(
@@ -1071,6 +1120,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     await user.click(screen.getByLabelText(en.productVariants.group));
     await user.paste('printed-stand');
     await user.type(screen.getByLabelText(en.productVariants.label), 'Black');
+    await user.type(screen.getByLabelText(en.productVariants.position), '3');
     await user.click(within(screen.getByTestId('product-compliance')).getByRole('button'));
     await user.click(await screen.findByLabelText(en.productSafety.manufacturerName));
     await user.paste('Example Workshop');
@@ -1091,6 +1141,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       id: 'draft-1',
       variantGroup: 'printed-stand',
       variantLabel: 'Black',
+      variantPosition: 3,
       compliance: {
         manufacturerName: 'Example Workshop',
         manufacturerAddress: 'Example Street 1, Warsaw',
@@ -1103,6 +1154,11 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
       },
     })]);
     expect(screen.queryByLabelText(en.productSafety.responsiblePersonName)).not.toBeInTheDocument();
+    await user.clear(screen.getByLabelText(en.productVariants.position));
+    await user.click(screen.getByRole('button', { name: en.studioEditor.save }));
+    expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual(expect.objectContaining({ variantPosition: null }));
   });
 
   it('requires the responsible person when the manufacturer is outside the EU and saves it', async () => {
@@ -1915,7 +1971,7 @@ describe('ProductsPanel', { timeout: 30000 }, () => {
     expect(await screen.findByText(en.products.unpublishConfirmBody)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.products.unpublishConfirm }));
 
-    expect(await screen.findByRole('button', { name: en.products.publish })).toBeInTheDocument();
+    expect(await within(screen.getByTestId('product-row')).findByText(en.products.draft)).toBeInTheDocument();
   });
 
   it('flags products whose access items point at missing content', async () => {
@@ -1962,7 +2018,8 @@ it('keeps unlisted products in Studio with a chip and copyable checkout link', a
   if (base === undefined) throw new Error('Missing fixture');
   await renderProductsPanel([], '/panel/products', [{ ...base, published: true, visibility: 'unlisted' }]);
   expect(await screen.findByText(en.products.unlisted)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: en.products.copyCheckoutLink })).toBeEnabled();
+  await openRowMenu();
+  expect(await screen.findByRole('menuitem', { name: en.products.copyCheckoutLink })).not.toHaveAttribute('aria-disabled', 'true');
 });
 
 
@@ -1975,9 +2032,14 @@ it('marks a product sold only through sales links and offers no standalone check
   ]);
   expect(await screen.findByTestId('product-sales-links-only-draft-1')).toHaveTextContent(en.products.salesChannelSalesLinksOnly);
   expect(screen.getByText(en.products.unlisted)).toBeInTheDocument();
-  expect(screen.queryByTestId('copy-checkout-draft-1')).not.toBeInTheDocument();
   expect(screen.queryByTestId('product-sales-links-only-open-1')).not.toBeInTheDocument();
-  expect(screen.getByTestId('copy-checkout-open-1')).toBeEnabled();
+  await openRowMenu();
+  expect(await screen.findByRole('menuitem', { name: en.products.manage })).toBeInTheDocument();
+  expect(screen.queryByTestId('copy-checkout-draft-1')).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+  await openRowMenu('Open Course');
+  expect(await screen.findByTestId('copy-checkout-open-1')).not.toHaveAttribute('aria-disabled', 'true');
 });
 
 it('reuses the upload control with replacement details and hides earlier versions initially', async () => {
@@ -2044,9 +2106,7 @@ it('stops the old publish queue after leaving and returning to the list', async 
   await userEvent.click(within(screen.getByTestId('product-bulk-actions')).getByRole('button', { name: en.products.publish }));
   await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.publish }));
   await waitFor(() => expect(calls).toEqual(['first']));
-  const manage = (await screen.findAllByRole('link', { name: en.products.manage }))[0];
-  if (manage === undefined) throw new Error('Missing product link');
-  await userEvent.click(manage);
+  await userEvent.click(await screen.findByRole('link', { name: 'first' }));
   await userEvent.click(await screen.findByRole('link', { name: en.products.allProducts }));
   await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: second` });
   release();

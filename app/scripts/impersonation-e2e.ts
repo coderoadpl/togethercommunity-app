@@ -291,7 +291,7 @@ const leaveMemberView = async (page: Page, baseUrl: string): Promise<void> => {
     'The impersonation banner survived the exit',
   );
 
-  await page.goto(`${baseUrl}/panel/settings#security`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/panel/settings#team-activity`, { waitUntil: 'domcontentloaded' });
   const log = page.getByTestId('audit-log');
   await log.waitFor(visible);
   const entries = (await log.textContent())?.trim() ?? '';

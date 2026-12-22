@@ -480,7 +480,10 @@ references remains backlog item B1.
 The `dm_reports.snapshot` message bodies are moderation evidence and keep their
 original text; only the `senderDisplay` labels on the erased side are rewritten.
 
-Self-service data-subject export and deletion remain backlog item B1.
+Self-service data-subject export (`GET /api/me/data-export`) and self-service
+erasure requests (`/api/me/erasure-request`) are implemented; autonomous
+self-service immediate erasure execution without staff processing remains
+backlog item B1.
 Provider-side customer deletion and durable cancellation retry scheduling are
 not part of this flow. The operational retry and reconciliation procedure is in
 the [go-live checklist](go-live-checklist.md#15-provider-side-subscription-cancel-on-member-removal).

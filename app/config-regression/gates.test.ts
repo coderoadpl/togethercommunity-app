@@ -89,6 +89,10 @@ const eslintFixtures = {
     rel: join('adapters', 'scheduler', token, 'external.ts'),
     content: "import 'react';\n",
   },
+  currencyRatesExternal: {
+    rel: join('adapters', 'currency-rates', token, 'external.test.ts'),
+    content: "import 'node:path';\nimport 'zod';\n",
+  },
   unknownProductFile: {
     rel: join('adapters', token, 'unclassified.ts'),
     content: 'export const probe = 1;\n',
@@ -463,6 +467,17 @@ describe('ESLint gate', () => {
   ] as const)('rejects unapproved externals in %s', (fixture, element) => {
     expect(findMessage(fixture, 'boundaries/external')?.message).toContain(
       `${element} is not allowed to import external package "react"`,
+    );
+  });
+
+  it('rejects unapproved externals in currency-rate tests', () => {
+    const messages = messagesByFixture.get(eslintFixtures.currencyRatesExternal.rel);
+    expect(messages?.filter(({ ruleId }) => ruleId === 'boundaries/external')).toEqual(
+      ['node:path', 'zod'].map((dependency) => expect.objectContaining({
+        ruleId: 'boundaries/external',
+        severity: 2,
+        message: expect.stringContaining(`adapter-currency-rates is not allowed to import external package "${dependency}"`),
+      })),
     );
   });
 

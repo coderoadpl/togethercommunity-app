@@ -8,13 +8,19 @@ import {
   type AppError,
   type ConfigureStripeInput,
   type Result,
+  type StripeMode,
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
+import type { TenantUrlDeps } from '../tenant-url.js';
 import { configureStripeSlot, type ConfigureStripeDeps, type ConfigureStripeResult } from './configure-stripe-slot.js';
+import { stripeWebhookUrl } from './tenant-secrets.js';
 
 export type { ConfigureStripeDeps, ConfigureStripeResult } from './configure-stripe-slot.js';
+
+export const workspaceStripeWebhookUrl = (tenantSlug: string | null, tenantId: string, mode: StripeMode, deps: TenantUrlDeps): string =>
+  stripeWebhookUrl(tenantSlug, tenantId, deps) + (mode === 'test' ? '?mode=test' : '');
 
 export const configureStripe = async (
   ctx: Ctx,

@@ -1,15 +1,22 @@
-import { transactionalSesConfigurationSetName, TRANSACTIONAL_SES_CONFIGURATION_FAILURE } from '#core/domain/index.js';
+import {
+  emailTransportResendKey,
+  emailTransportSmtpSettings,
+  sanitizeSesProviderError,
+  selectTenantEmailTransport,
+  transactionalSesConfigurationSetName,
+  TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
+} from '#core/domain/index.js';
 import type {
   EmailIntegrationTransportResolver,
   EmailPort,
-  MarketingSesCredentialResolver,
+  EffectiveEmailTransport,
   TransactionalSesReadiness,
-  TenantSecretResolver,
   TenantSesSettingsRepository,
   TransactionalEmailTransportResolver,
 } from '#core/server/index.js';
 
 import { createSesEmailPort } from './ses.js';
+import { marketingSesCredentials } from './marketing-credentials.js';
 import { createSmtpEmailPort, type SmtpEmailSettings } from './smtp.js';
 import { createResendEmailPort, type ResendEmailSettings } from './resend.js';
 
@@ -17,7 +24,7 @@ const fromLine = (name: string, address: string): string => `${name} <${address}
 
 export const createTenantSesTransactionalResolver = (
   settings: TenantSesSettingsRepository,
-  credentials: MarketingSesCredentialResolver,
+  transport: EffectiveEmailTransport,
   infrastructure: {
     readiness: TransactionalSesReadiness;
     logger: { warn(message: string): void };
@@ -31,10 +38,11 @@ export const createTenantSesTransactionalResolver = (
     configurationRecovery: { tenantId: string; repair: (tenantId: string) => Promise<void> };
   }) => EmailPort = createSesEmailPort,
 ): TransactionalEmailTransportResolver => ({
-  resolve: async (tenantId) => {
-    const tenantSettings = await settings.findByTenant(tenantId);
+  resolve: async (tenantId, snapshot) => {
+    const bundle = snapshot ?? await transport.read(tenantId);
+    const tenantSettings = bundle.settings;
     if (tenantSettings === null || tenantSettings.identityVerifiedAt === null) return null;
-    const resolved = await credentials.resolve(tenantId);
+    const resolved = marketingSesCredentials(bundle);
     if (!resolved.ok) return null;
     if (tenantSettings.identityCheckError?.startsWith(TRANSACTIONAL_SES_CONFIGURATION_FAILURE)) {
       infrastructure.logger.warn(`[transactional-ses] configuration requires repair tenant=${tenantId} sending=continues`);
@@ -58,8 +66,25 @@ export const createTenantSesTransactionalResolver = (
           const repaired = await infrastructure.readiness.ensure(tenantId, resolved.value, tenantSettings);
           infrastructure.logger.warn(`[transactional-ses] missing configuration tenant=${tenantId} repair=${repaired.ok ? 'ready' : repaired.error.code} retry=outbox`);
           if (!repaired.ok) {
-            const current = await settings.findByTenant(tenantId);
-            if (current !== null) await settings.upsert(tenantId, { ...current, identityCheckError: repaired.error.message });
+            const current = await transport.read(tenantId);
+            if (current.settings !== null && current.source === bundle.source && current.sesStateFingerprint === bundle.sesStateFingerprint) {
+              const nextSettings = {
+                ...current.settings,
+                identityCheckError: sanitizeSesProviderError(repaired.error.message),
+              };
+              if (settings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
+                await settings.upsertIfSesStateMatches(tenantId, nextSettings, {
+                  source: bundle.source,
+                  sesStateFingerprint: bundle.sesStateFingerprint,
+                  identity: current.settings.identity,
+                  fromAddress: current.settings.fromAddress,
+                  configurationSet: current.settings.configurationSet,
+                  snsTopicArn: current.settings.snsTopicArn,
+                });
+              } else if (bundle.source === 'workspace') {
+                await settings.upsert(tenantId, nextSettings);
+              }
+            }
           }
         },
       },
@@ -67,40 +92,14 @@ export const createTenantSesTransactionalResolver = (
   },
 });
 
-const smtpSettings = async (
-  tenantId: string,
-  resolver: TenantSecretResolver,
-): Promise<Omit<SmtpEmailSettings, 'from'> | null> => {
-  const [host, port, user, password, secure] = await Promise.all([
-    resolver.resolve(tenantId, 'smtp.host'),
-    resolver.resolve(tenantId, 'smtp.port'),
-    resolver.resolve(tenantId, 'smtp.user'),
-    resolver.resolve(tenantId, 'smtp.password'),
-    resolver.resolve(tenantId, 'smtp.secure'),
-  ]);
-  if (!host.ok || !port.ok || !user.ok || !password.ok || !secure.ok) return null;
-  const portNumber = Number(port.value);
-  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65_535) return null;
-  if (secure.value !== 'true' && secure.value !== 'false') return null;
-  return {
-    host: host.value,
-    port: portNumber,
-    user: user.value,
-    password: password.value,
-    secure: secure.value === 'true',
-  };
-};
-
 export const createSmtpTransactionalResolver = (
-  settings: TenantSesSettingsRepository,
-  secrets: TenantSecretResolver,
+  transport: EffectiveEmailTransport,
   emailFor: (input: SmtpEmailSettings) => EmailPort = createSmtpEmailPort,
 ): TransactionalEmailTransportResolver => ({
-  resolve: async (tenantId) => {
-    const [tenantSettings, smtp] = await Promise.all([
-      settings.findByTenant(tenantId),
-      smtpSettings(tenantId, secrets),
-    ]);
+  resolve: async (tenantId, snapshot) => {
+    const bundle = snapshot ?? await transport.read(tenantId);
+    const tenantSettings = bundle.settings;
+    const smtp = emailTransportSmtpSettings(bundle);
     if (tenantSettings === null || smtp === null) return null;
     return emailFor({
       ...smtp,
@@ -110,18 +109,16 @@ export const createSmtpTransactionalResolver = (
 });
 
 export const createResendTransactionalResolver = (
-  settings: TenantSesSettingsRepository,
-  secrets: TenantSecretResolver,
+  transport: EffectiveEmailTransport,
   emailFor: (input: ResendEmailSettings) => EmailPort = createResendEmailPort,
 ): TransactionalEmailTransportResolver => ({
-  resolve: async (tenantId) => {
-    const [tenantSettings, apiKey] = await Promise.all([
-      settings.findByTenant(tenantId),
-      secrets.resolve(tenantId, 'resend.apiKey'),
-    ]);
-    if (tenantSettings === null || !apiKey.ok) return null;
+  resolve: async (tenantId, snapshot) => {
+    const bundle = snapshot ?? await transport.read(tenantId);
+    const tenantSettings = bundle.settings;
+    const apiKey = emailTransportResendKey(bundle);
+    if (tenantSettings === null || apiKey === null) return null;
     return emailFor({
-      apiKey: apiKey.value,
+      apiKey,
       from: fromLine(tenantSettings.fromName, tenantSettings.fromAddress),
     });
   },
@@ -131,6 +128,10 @@ export const createEmailIntegrationTransportResolver = (input: {
   smtp: TransactionalEmailTransportResolver;
   ses: TransactionalEmailTransportResolver;
   resend: TransactionalEmailTransportResolver;
-}): EmailIntegrationTransportResolver => ({
-  resolve: (tenantId, transport) => input[transport].resolve(tenantId),
+}, transport: EffectiveEmailTransport): EmailIntegrationTransportResolver => ({
+  resolve: (tenantId, selected) => input[selected].resolve(tenantId),
+  resolveFirst: async (tenantId) => {
+    const bundle = await transport.read(tenantId);
+    return selectTenantEmailTransport(bundle.source, (integration) => input[integration].resolve(tenantId, bundle));
+  },
 });

@@ -12,6 +12,7 @@ import {
 import { authorize } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type {
+  EffectiveTenantConfigReader,
   PaymentSource,
   PaymentSourceReader,
   ProductRepository,
@@ -21,6 +22,7 @@ import type {
   TenantSecretRepository,
 } from '../ports.js';
 import { organizationPaymentsReady } from './payment-source.js';
+import { effectiveStorageConfiguredAt } from './storage-assets.js';
 
 export interface OperatorTenantReadinessDeps {
   tenants: Pick<TenantRepository, 'findBySlug' | 'findSettings'>;
@@ -28,6 +30,7 @@ export interface OperatorTenantReadinessDeps {
   tenantSecrets: Pick<TenantSecretRepository, 'listByTenant'>;
   paymentSource: PaymentSourceReader;
   storageCorsCache: Pick<StorageCorsCache, 'read'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedStorage'>;
   products: Pick<ProductRepository, 'listPublishedByTenant'>;
 }
 
@@ -56,7 +59,11 @@ export const getOperatorTenantReadiness = async (
     deps.products.listPublishedByTenant(tenant.id),
   ]);
   const keys = new Set(secrets.map((secret) => secret.key));
-  const storage = secrets.find((secret) => secret.key === 's3.configuration');
+  const storageConfiguredAt = await effectiveStorageConfiguredAt(
+    tenant.id,
+    secrets.find((secret) => secret.key === 's3.configuration')?.updatedAt ?? null,
+    deps.configSources,
+  );
   const ready = (source: PaymentSource, keySlot: TenantSecretKey, webhookSecretSlot: TenantSecretKey): boolean =>
     source.source === 'workspace' ? keys.has(keySlot) && keys.has(webhookSecretSlot) : organizationPaymentsReady(source);
   const endpointRegistered = (source: PaymentSource, endpointSlot: TenantSecretKey): boolean =>
@@ -67,9 +74,9 @@ export const getOperatorTenantReadiness = async (
   return ok({
     tenantExists: true,
     ownerGrantPresent: staff.filter((grant) => grant.staffRole === 'owner').length === 1,
-    storageConfigured: storage !== undefined,
-    lastProbeOk: storage !== undefined && probe !== null
-      && Date.parse(probe.checkedAt) >= Date.parse(storage.updatedAt)
+    storageConfigured: storageConfiguredAt !== null,
+    lastProbeOk: storageConfiguredAt !== null && probe !== null
+      && Date.parse(probe.checkedAt) >= Date.parse(storageConfiguredAt)
       && probe.results.length > 0 && probe.results.every((result) => result.status === 'ok'),
     lastProbeAt: probe?.checkedAt ?? null,
     stripeConfigured: live || test,

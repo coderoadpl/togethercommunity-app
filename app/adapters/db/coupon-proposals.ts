@@ -33,7 +33,8 @@ export const createCouponProposalRepository = (db: Db): CouponProposalRepository
       .limit(1);
     return row === undefined;
   },
-  insert: async (tenantId, coupon, event) => {
+  insert: async (tenantId, input, event) => {
+    const coupon = couponSchema.parse(input);
     const inserted = insertedRowCount(await db.execute(sql`
       insert into coupons (
         id, tenant_id, code, kind, value, currency, scope, applies_to, recurring_duration, starts_at, ends_at,

@@ -201,6 +201,7 @@ const modulesRepo = (rows: CourseModule[]): CourseModuleRepository => ({
 const lessonsRepo = (rows: CourseLesson[]): CourseLessonRepository => ({
   list: async () => rows,
   listPreviews: async () => [],
+  listOutlines: async () => rows,
   findById: async (_t, id) => rows.find((r) => r.id === id) ?? null,
   findByIds: async (_t, ids) => rows.filter((r) => ids.includes(r.id)),
   create: async () => undefined,

@@ -1,5 +1,18 @@
-import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxWorkspaceSettings, type ShipxShipmentRequest } from '#core/domain/index.js';
+import {
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  ok,
+  SHIPX_WORKSPACE_CREDENTIAL_KEYS,
+  type AppError,
+  type Result,
+  type ShipxConfigSource,
+  type ShipxEnvironment,
+  type ShipxRemoteShipment,
+  type ShipxWorkspaceSettings,
+  type ShipxShipmentRequest,
+} from '#core/domain/index.js';
 
+import type { EffectiveTenantConfigReader, ShipxConfigSnapshot, TenantSecretRepository, WorkspaceShippingSourceRepository } from '../ports.js';
 import type {
   ShipxClient,
   ShipxCredentials,
@@ -149,6 +162,18 @@ export const createShipxShipmentRepositoryFake = () => {
       recordBought(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
       return shipment;
     },
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => {
+      const existing = rows.get(key(tenantId, orderId));
+      if (existing === undefined || !free(existing, leaseExpiredBefore)) return null;
+      const moved = storedChange(existing, { ...existing, ...readBefore }) || existing.boughtAt !== readBefore.boughtAt || existing.updatedAt !== readBefore.updatedAt;
+      const regresses = existing.trackingNumber !== null && patch.trackingNumber === null;
+      if (moved || regresses) return null;
+      const shipment = applyPatch(existing, patch);
+      if (unchanged(existing, shipment)) return existing;
+      rows.set(key(tenantId, orderId), shipment);
+      recordRefresh(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
+      return shipment;
+    },
     markLabelFetched: async (tenantId, orderId, audit) => {
       const existing = rows.get(key(tenantId, orderId));
       if (existing === undefined) return;
@@ -175,9 +200,19 @@ interface ShipxSettingsRow extends Partial<ShipxWorkspaceSettings> {
   legacyEnvironment?: ShipxEnvironment;
 }
 
-export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxSettingsRow> = {}) => {
+export const createShipxSettingsRepositoryFake = (
+  initial: Record<string, ShipxSettingsRow> = {},
+  options: {
+    tenantSecrets?: Pick<TenantSecretRepository, 'upsertMany' | 'delete'>;
+    source?: ShipxConfigSource | ((tenantId: string) => ShipxConfigSource | Promise<ShipxConfigSource>);
+  } = {},
+) => {
   const rows = new Map(Object.entries(initial));
   const legacyReads: string[] = [];
+  const unusedSecrets: Pick<TenantSecretRepository, 'upsertMany' | 'delete'> = {
+    upsertMany: async (_tenantId, secrets) => [...secrets],
+    delete: async () => false,
+  };
   const repository: ShipxSettingsRepository = {
     findSettings: async (tenantId) => {
       const row = rows.get(tenantId);
@@ -190,12 +225,43 @@ export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxS
     saveSettings: async (tenantId, patch) => {
       rows.set(tenantId, { ...rows.get(tenantId), ...patch });
     },
+    withWorkspaceLock: async (tenantId, operation) => {
+      const source = typeof options.source === 'function' ? await options.source(tenantId) : (options.source ?? 'workspace');
+      return operation({
+        source,
+        shipxSettings: repository,
+        tenantSecrets: options.tenantSecrets ?? unusedSecrets,
+      });
+    },
     legacyEnvironment: async (tenantId) => {
       legacyReads.push(tenantId);
       return rows.get(tenantId)?.legacyEnvironment ?? null;
     },
   };
   return { repository, rows, legacyReads };
+};
+
+export const workspaceShipxConfig = (
+  tenantSecrets: Pick<TenantSecretRepository, 'listByTenant'>,
+  settings: ShipxSettingsRepository,
+): Pick<EffectiveTenantConfigReader, 'readShipx'> => ({
+  readShipx: async (tenantId): Promise<ShipxConfigSnapshot> => {
+    const [rows, workspace, legacyEnvironment] = await Promise.all([
+      tenantSecrets.listByTenant(tenantId), settings.findSettings(tenantId), settings.legacyEnvironment(tenantId),
+    ]);
+    const keys: readonly string[] = SHIPX_WORKSPACE_CREDENTIAL_KEYS;
+    return {
+      source: 'workspace',
+      organizationStatus: null,
+      legacyEnvironment,
+      ...workspace,
+      secrets: Object.fromEntries(rows.filter((row) => keys.includes(row.key)).map((row) => [row.key, row])),
+    };
+  },
+});
+
+export const unlinkedWorkspaceShippingSources: WorkspaceShippingSourceRepository = {
+  change: async (_tenantId, input) => ({ status: input.actor.side === 'workspace' ? 'unchanged' : 'not_in_organization' }),
 };
 
 type Step = (shipmentId: string) => Result<ShipxRemoteShipment, AppError>;

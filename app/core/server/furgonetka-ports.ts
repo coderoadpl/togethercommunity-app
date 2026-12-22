@@ -1,4 +1,4 @@
-import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
+import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, OrganizationAuditEvent, OrganizationSecret, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
 import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaPackageState, FurgonetkaRegulation, FurgonetkaRegulationVersion, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
@@ -43,6 +43,57 @@ export interface FurgonetkaState {
   expiresAt: number;
 }
 
+export type OrganizationFurgonetkaConnection = Omit<FurgonetkaConnection, 'map'>;
+
+export type FurgonetkaWorkspaceSource =
+  | { source: 'workspace' }
+  | { source: 'organization'; organizationId: string; organizationStatus: 'active' | 'suspended' };
+
+export type FurgonetkaEffectiveSlot =
+  | { source: 'workspace'; connection: FurgonetkaConnection | null; credentials: TenantSecret[] }
+  | {
+    source: 'organization';
+    organizationId: string;
+    organizationStatus: 'active' | 'suspended';
+    connection: OrganizationFurgonetkaConnection | null;
+    credentials: OrganizationSecret[];
+    workspaceMap: FurgonetkaMap | null;
+  };
+
+type FurgonetkaMapChangeContext =
+  | { source: 'workspace'; companyId: number | null; generation: string; refreshVersion: number; refreshClaimUntil: number | null }
+  | {
+    source: 'organization';
+    organizationId: string;
+    organizationStatus: 'active' | 'suspended';
+    companyId: number | null;
+    generation: string | null;
+    refreshVersion: number;
+    refreshClaimUntil: number | null;
+  };
+
+export type OrganizationFurgonetkaAuditInput = Omit<OrganizationAuditEvent, 'organizationId'>;
+
+export interface OrganizationFurgonetkaSettingsStore {
+  read(organizationId: string, slot: FurgonetkaSlot): Promise<{
+    status: 'active' | 'suspended';
+    connection: OrganizationFurgonetkaConnection | null;
+    credentials: OrganizationSecret[];
+  } | null>;
+  findStateSlot(organizationId: string, hash: string): Promise<FurgonetkaSlot | null>;
+  change<T>(organizationId: string, slot: FurgonetkaSlot, fn: (
+    connection: OrganizationFurgonetkaConnection,
+    credentials: OrganizationSecret[],
+    state: FurgonetkaState | null,
+    meta: { status: 'active' | 'suspended'; inherited: boolean },
+  ) => Result<{
+    value: T;
+    credentials?: Omit<OrganizationSecret, 'organizationId'>[];
+    state?: FurgonetkaState | null;
+    audit?: OrganizationFurgonetkaAuditInput;
+  }, AppError>): Promise<Result<T, AppError>>;
+}
+
 export interface FurgonetkaSettingsStore {
   read(tenantId: string, slot: FurgonetkaSlot): Promise<{ connection: FurgonetkaConnection; credentials: TenantSecret[] } | null>;
   findStateSlot(tenantId: string, hash: string): Promise<FurgonetkaSlot | null>;
@@ -50,6 +101,13 @@ export interface FurgonetkaSettingsStore {
   change<T>(tenantId: string, slot: FurgonetkaSlot, fn: (
     connection: FurgonetkaConnection, credentials: TenantSecret[], state: FurgonetkaState | null,
   ) => Result<{ value: T; credentials?: TenantSecret[]; state?: FurgonetkaState | null }, AppError>): Promise<Result<T, AppError>>;
+
+  source?(tenantId: string): Promise<FurgonetkaWorkspaceSource>;
+  readEffective?(tenantId: string, slot: FurgonetkaSlot): Promise<FurgonetkaEffectiveSlot>;
+  changeMap?<T>(tenantId: string, slot: FurgonetkaSlot, fn: (
+    connection: FurgonetkaConnection,
+    effective: FurgonetkaMapChangeContext,
+  ) => Result<{ value: T }, AppError>): Promise<Result<T, AppError>>;
 }
 
 export type FurgonetkaPointRequest = { carrierCode: string; pointType: FurgonetkaPointType; code: string; pointId?: string | undefined };

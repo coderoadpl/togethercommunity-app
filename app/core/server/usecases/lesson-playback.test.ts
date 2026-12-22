@@ -158,6 +158,7 @@ const modules: CourseModuleRepository = {
 const lessonRepository = (value: CourseLesson | null): CourseLessonRepository => ({
   list: async () => (value === null ? [] : [value]),
   listPreviews: async () => [],
+  listOutlines: async () => (value === null ? [] : [value]),
   findById: async (_tenantId, id) => (value?.id === id ? value : null),
   findByIds: async () => (value === null ? [] : [value]),
   create: async () => undefined,

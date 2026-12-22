@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { productSchema } from './product.js';
 import { productPriceSchema } from './commerce.js';
 import { productStockSchema } from './stock.js';
-import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
+import { diffManifestProduct, diffShopSettings, effectiveShopSettings, manifestProductPrices, manifestValuesEqual, shopManifestProductSchema, shopManifestSchema } from './shop-manifest.js';
 
 const productInput = { slug: 'paperback', title: 'Paperback', price: { amountCents: 4900, currency: 'PLN' }, published: true };
 const manifest = { version: 1, shops: [{ workspace: 'acme', products: [productInput] }] };
@@ -31,6 +31,17 @@ describe('shop manifest v1', () => {
     { ...manifest, company: { settings: { shippingRates: [{ id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, deliveryEstimateDays: { min: 1, max: 2, token: 'forbidden' } }] } } },
   ])('rejects unknown keys at every object boundary', (input) => {
     expect(shopManifestSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('round-trips coupon gates through strict manifest settings and list replacement diffs', () => {
+    const rate = { id: 'courier', label: 'Courier', amountCents: 1000, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };
+    const parsed = shopManifestSchema.parse({ ...manifest, company: { settings: { shippingRates: [rate] } } });
+    const readBack = shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)));
+    const settings = effectiveShopSettings(readBack.company?.settings, undefined);
+    expect(settings.shippingRates).toEqual([{ ...rate, vatRatePercent: 23 }]);
+    expect(diffShopSettings(settings, { shippingRates: settings.shippingRates }).changes).toEqual({});
+    const publicRate = { id: rate.id, label: rate.label, amountCents: rate.amountCents, carrier: 'other', pickupPoint: 'none', active: rate.active, vatRatePercent: 23 } as const;
+    expect(diffShopSettings({ shippingRates: [publicRate] }, settings).changes).toEqual({ shippingRates: [publicRate] });
   });
 
   it('keeps a shipping threshold when applying manifest settings', () => {
@@ -90,6 +101,13 @@ describe('shop manifest v1', () => {
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'unchanged', price: 'unchanged', publication: 'unchanged' });
   });
 
+  it('plans a variant position change as managed product metadata', () => {
+    const desired = shopManifestProductSchema.parse({ ...productInput, variantPosition: 7 });
+    const currentWithPosition = { ...current, product: { ...current.product, variantPosition: 2 } };
+    expect(diffManifestProduct(desired, currentWithPosition)).toMatchObject({ product: 'update', fields: ['variantPosition'] });
+    expect(diffManifestProduct(shopManifestProductSchema.parse({ ...productInput, variantPosition: null }), currentWithPosition)).toMatchObject({ product: 'update', fields: ['variantPosition'] });
+  });
+
   it('diffs metadata, active prices, on-hand rather than available, cover and publication', () => {
     const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://example.com/cover.png', published: false });
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'update', fields: ['title'], price: 'add', deactivatePriceIds: ['price1'], stock: 'unchanged', cover: 'update', publication: 'unpublish' });
@@ -116,5 +134,29 @@ describe('shop manifest v1', () => {
     if (price === undefined) throw new Error('Expected an active price');
     expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, { ...price, id: 'price2' }] }).deactivatePriceIds).toEqual(['price2']);
     expect(diffManifestProduct(desired, { ...current, prices: current.prices.map((price) => ({ ...price, imported: true })) }).price).toBe('add');
+  });
+
+  it('accepts additional currency prices, rejects duplicate currencies, and round-trips them unchanged', () => {
+    const input = { ...manifest, shops: [{ ...manifest.shops[0], products: [{ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' }] }] }] };
+    const parsed = shopManifestSchema.parse(input);
+    expect(manifestProductPrices(parsed.shops[0]?.products[0] ?? shopManifestProductSchema.parse(productInput))).toEqual([
+      productInput.price, { amountCents: 1200, currency: 'EUR' }, { amountCents: 1300, currency: 'USD' },
+    ]);
+    expect(shopManifestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(shopManifestProductSchema.safeParse({ ...productInput, prices: [{ amountCents: 1200, currency: 'PLN' }] }).success).toBe(false);
+  });
+
+  it('reconciles every desired currency price independently', () => {
+    const desired = shopManifestProductSchema.parse({ ...productInput, prices: [{ amountCents: 1200, currency: 'EUR' }] });
+    const basePrice = current.prices[0];
+    if (basePrice === undefined) throw new Error('Expected an active price');
+    const euro = productPriceSchema.parse({ ...basePrice, id: 'price-eur', amountCents: 1200, currency: 'EUR' });
+    const stale = productPriceSchema.parse({ ...basePrice, id: 'stale' });
+    expect(diffManifestProduct(desired, { ...current, prices: [...current.prices, euro, stale] })).toMatchObject({
+      price: 'unchanged', priceOperations: [
+        { action: 'unchanged', matchingId: 'price1', price: { amountCents: 4900, currency: 'PLN' } },
+        { action: 'unchanged', matchingId: 'price-eur', price: { amountCents: 1200, currency: 'EUR' } },
+      ], deactivatePriceIds: ['stale'],
+    });
   });
 });

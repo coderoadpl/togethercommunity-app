@@ -5,6 +5,7 @@ import type { Clock, PublicRateLimitReader, PublicRateLimitRepository } from '..
 export interface RateLimitWindow {
   limit: number;
   windowMs: number;
+  startsAt?: string;
 }
 
 export interface PublicRateLimitDeps {
@@ -26,7 +27,7 @@ const withRateLimitWindow = async (
 ): Promise<Result<void, AppError>> => {
   if (input.window.limit <= 0 || input.window.windowMs <= 0) return ok(undefined);
   const now = clock.nowIso();
-  const startedAt = windowStart(now, input.window.windowMs);
+  const startedAt = input.window.startsAt ?? windowStart(now, input.window.windowMs);
   const allowed = await allows({
     scope: input.scope,
     key: input.key,

@@ -10,8 +10,9 @@ import {
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, TENANT_HEADER } from '#core/contract/index.js';
-import { err, isProductionEnvironment, marketingSignupFormSlugSchema, type AppError } from '#core/domain/index.js';
+import { err, isProductionEnvironment, marketingSignupFormSlugSchema, ok, type AppError } from '#core/domain/index.js';
 import {
+  claimCheckoutBillingMinute,
   claimRateLimitWindow,
   resolveTenant,
   type Clock,
@@ -179,6 +180,12 @@ const AUTH_LINK_PATHS = new Set<string>([
 ]);
 
 const UNATTRIBUTED_IP_KEY = 'unattributed';
+
+export const claimPublicBillingLookup = async (c: Context, deps: PublicRateLimitMiddlewareDeps) => {
+  const clientAddress = trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY;
+  const claimed = await claimCheckoutBillingMinute(clientAddress, { buckets: deps.rateLimitBuckets, clock: deps.clock });
+  return claimed.ok ? ok(clientAddress) : claimed;
+};
 
 const PARCEL_LOCKER_PATH_PATTERN = /^\/api\/public\/parcel-lockers\/[^/]+$/;
 

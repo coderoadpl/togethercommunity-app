@@ -1,4 +1,16 @@
 {
+  "0203_product_variant_position.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0201_organization_storage.sql": {
+    "class": "window"
+  },
+  "0200_shipment_tracking_event_scope.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0199_shipment_tracking_history.sql": {
+    "class": "unknown-needs-review"
+  },
   "0000_spicy_agent_zero.sql": {
     "class": "unknown-needs-review",
     "historical": true
@@ -705,7 +717,16 @@
     "class": "unknown-needs-review",
     "historical": true
   },
-  "0197_oidc_provider.sql": {
+  "0197_ksef_invoice_series.sql": {
+    "class": "alone"
+  },
+  "0198_organization_furgonetka.sql": {
+    "class": "window"
+  },
+  "0202_marketing_outbox_uncertain_resolution.sql": {
+    "class": "window"
+  },
+  "0213_oidc_provider.sql": {
     "class": "unknown-needs-review"
   }
 }

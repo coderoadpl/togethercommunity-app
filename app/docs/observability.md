@@ -251,7 +251,9 @@ dedicated e-mail transport is skipped by those probes instead of failing them �
 the response cannot distinguish "nothing to check" from "checked and fine", and
 that is deliberate; the per-check subject counts stay internal (they are
 asserted in `core/server/usecases/deep-health.test.ts`, so an inert probe is
-caught by the suite rather than by reading production output). The public
+caught by the suite rather than by reading production output). A tenant whose
+inherited organization e-mail source has no usable transport is not skipped: it
+adds the `email-transport` warning without failing deep health. The public
 `storageCors` field is only an aggregate status: `ok`, `warning`, or
 `not-applicable`. Per-tenant CORS results, tenant counts, and origins stay in the
 server-side report available to operator-authenticated code paths.
@@ -266,7 +268,7 @@ server-side report available to operator-authenticated code paths.
 | `public-offer` | per tenant | Builds the public offer (products, prices, preview lessons, branding). |
 | `course-content` | per tenant | Loads a course and the first lesson it references: the first publicly visible course through the anonymous structure, or — when every course is members-only — the first course through its modules. |
 | `tenant-secret-decryption` | per tenant | Decrypts every stored secret with the master key. The operator report names keys with decryption failures or empty values; the public report exposes only a generic failure. Secret values are never returned or logged. |
-| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. |
+| `email-transport` | per tenant | Resolves the transactional transport (tenant SES → SMTP → Resend). Tenants on the platform pool are skipped. A tenant whose inherited organization source has no usable transport adds a warning without failing deep health. |
 | `storage-presign` | per tenant | Signs a GET URL for the configured bucket. No request is sent to the bucket. |
 | `storage-cors` | per tenant | Sends a presigned `PUT` preflight for the platform origin and every verified custom domain. Database-backed results and rate limits are shared for ten minutes; blocked, unknown, and budget-limited origins add a warning without failing deep health. The public response exposes only the aggregate `storageCors` status, never origins or per-tenant entries. |
 | `deadline` | platform | Present only when the 20-second budget ran out; names the probes that did not finish. |
@@ -278,8 +280,10 @@ decides whether that failure pages.
 
 ## Post-deploy remote smoke
 
-`.github/workflows/prod-smoke.yml` runs on a `deployment_status` event with
-state `success` and environment `Production`, and on `workflow_dispatch`. A
+`.github/workflows/prod-smoke.yml` runs on manual `workflow_dispatch` — the
+supported Kubernetes path, passing the full 40-character `expected_sha` — and
+also listens to `deployment_status` with state `success` and environment
+`Production` if an external delivery step publishes a GitHub deployment status. A
 `deployment_status` run smokes the tenant smoke host
 `https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
 `base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
@@ -401,20 +405,29 @@ synthetic demo tenant instead of the deployment that matters.
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
+| `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
+| `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
 
-Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
+On Kubernetes deployments, trigger `prod-smoke.yml` via manual
+`workflow_dispatch` with the full 40-character `expected_sha`; its
+`deployment_status` trigger fires only if an external delivery step publishes a
+GitHub `Production` deployment status. Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
 the route rebuilds `tenant-acme` only, and wiping it would serve no run that
 checks something else.
 
 ## Main watchdog
 
-`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
-records without delivering its push event: no workflow starts, so `ci` never
-creates the release tag, and the hosting provider builds nothing while
-production keeps serving the previous release. It runs every ten minutes (at
-minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
-install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+`.github/workflows/main-watchdog.yml` checks whether the head of `main` has a
+`ci` push run and whether production health reports that commit. It detects a
+missing CI push event and a production SHA mismatch. It does not inspect Vercel
+builds, signed releases or cluster manifest digests directly, so an unpublished
+release or unapplied digest update shows up only as a SHA mismatch from 30
+minutes after the commit. Production delivery follows the
+[signed release workflow](promotion.md#runbook); the watchdog does not
+perform it. It runs every ten minutes (at minutes 7, 17, … 57) and on
+`workflow_dispatch`, on plain Node without an install
+(`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
 manual run from another ref that carries this workflow unchanged does nothing.
 The condition is read from the dispatched ref's own copy of the workflow, so it
 is a guard against accidents, not against a ref that edits it.
@@ -429,12 +442,12 @@ only in the reason text:
 
 The health endpoint's commit is the only deployment evidence. The `Production`
 deployment records for the head are read as one list only to say in the reason
-how many exist; a record never passes the part. Every `main` commit is built
-(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
-30 minutes cover the build's own wait of up to 20 minutes for a parallel build
-(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
-ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
-merge.
+how many exist; a record never passes the part, and an empty list never fails it
+when health reports the expected SHA. The script applies its fixed 30-minute
+grace to every head of `main`, regardless of owner release timing. It does not
+inspect hosting builds, image signatures or cluster manifests. With the
+ten-minute schedule a measured SHA mismatch is reported 30 to 40 minutes after
+the commit; this is not a guarantee that an owner-controlled release has run.
 
 Each run ends in one outcome:
 
@@ -601,10 +614,15 @@ wipes them again.
 
 ### The scheduler check on a non-production deployment
 
-Vercel cron jobs (`app/vercel.json`) fire against the production deployment only,
-so no scheduler run ever starts on staging or a preview. `scheduler-freshness`
-therefore reports `skipped` with `scheduler runs only on production` on every
-non-production deployment instead of ageing out into a failure. The check stays
+Kubernetes production scheduling follows the
+[Kubernetes scheduled-endpoint contract](kubernetes.md#scheduled-endpoints):
+the packaged Kubernetes app configuration disables in-process tickers and the
+packaged Kubernetes production manifests suspend CronJobs until operator activation.
+Vercel's `app/vercel.json` is not evidence that Kubernetes production
+scheduling is active, and non-production serverless deployments run without
+production cron invocations. `scheduler-freshness` reports `skipped`
+with `scheduler runs only on production` on every non-production deployment
+instead of ageing out into a failure. The check stays
 `ok`, measures no subject, and carries its reason in the report; only production
 compares the last run's age against the two-hour ceiling.
 
@@ -638,6 +656,7 @@ deployment without deployment protection.
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 Obtain the bypass secret in Vercel → Settings → Deployment Protection →
 Protection Bypass for Automation, then copy it into Settings → Secrets and

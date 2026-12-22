@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 
@@ -89,7 +90,7 @@ const fakeDeps = (
         : ok({ messageId: 'message-1', transport: 'platform' });
     },
   },
-  emailTransports: {
+  emailTransports: orderedEmailTransports({
     resolve: async (_tenantId, transport) =>
       options.emailMissing === true
       || !(options.tenantTransports ?? ['ses', 'smtp', 'resend']).includes(transport)
@@ -110,7 +111,7 @@ const fakeDeps = (
               : ok({ code: 'email.available', message: `${transport} accepted the settings.` });
           },
         }),
-  },
+  }),
   tenants: {
     findSettings: async () =>
       tenantSettingsSchema.parse({
@@ -143,6 +144,16 @@ const fakeDeps = (
 });
 
 describe('testIntegration', () => {
+  it('refuses default diagnostics for blocked inherited mail without testing or sending on the platform', async () => {
+    const deps = fakeDeps([]);
+    deps.emailTransports.resolveFirst = async () => ({ outcome: 'blocked' });
+    const test = vi.spyOn(deps.email, 'test');
+    const send = vi.spyOn(deps.emailSender, 'send');
+    expect(await testIntegration(ctx('owner'), { provider: 'email' }, deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    expect(test).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('resolves checkout appearance and canonical tenant branding for the payment connection test', async () => {
     const deps = fakeDeps([]);
     deps.tenants.findSettings = async () => tenantSettingsSchema.parse({

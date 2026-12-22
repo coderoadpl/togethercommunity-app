@@ -5,6 +5,8 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
+import { useTheme } from '@mui/material/styles';
+import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
@@ -12,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
+import { deterministicHue } from '../../lib/hue.js';
 import { refreshForNotificationKind } from '../../notifications-data.js';
 import { DashboardPanel } from './DashboardPanel.js';
 import {
@@ -25,7 +28,9 @@ import {
 } from './panel-routes.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
+import { applyBranding, withAccentTokens } from '../../theme-branding.js';
 import { ThemeModeProvider } from '../../theme-mode.js';
+import { createThemeForMode } from '../../theme.js';
 import { PanelLayout } from './PanelLayout.js';
 import { activeSubsection, studioSection, studioSubsections } from './studio-navigation.js';
 
@@ -39,6 +44,12 @@ const meWithTenant = {
 
 const MarketingTestRoute = () => <div data-testid="marketing-route" />;
 const ProposalsTestRoute = () => <div data-testid="proposals-route" />;
+const ThemeProbeRoute = () => {
+  const theme = useTheme();
+  const offer = useQuery(actions.publicOffer);
+  if (offer.data === undefined) return null;
+  return <div data-testid="theme-probe" data-mode={theme.palette.mode} data-primary={theme.palette.primary.main} />;
+};
 
 const stubViewport = (isDesktop: boolean) => {
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -62,6 +73,7 @@ const commonHandlers = () => {
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/reports', () =>
       HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 3 } })),
     http.get('/api/dm-reports', () =>
@@ -135,6 +147,7 @@ const renderPanelAt = async (
     component: MarketingTestRoute,
   });
   const proposalsRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'proposals', component: ProposalsTestRoute });
+  const themeProbeRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'theme-probe', component: ThemeProbeRoute });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       ...(renderPanelOnLogin ? [loginRoute] : []),
@@ -149,6 +162,7 @@ const renderPanelAt = async (
         settingsRoute,
         marketingRoute,
         proposalsRoute,
+        themeProbeRoute,
       ]),
     ]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
@@ -206,7 +220,7 @@ describe('Creator panel routing', () => {
     const { router } = await renderPanelAt('/panel');
     await waitFor(() => expect(document.title).toBe(`${en.dashboard.heading} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/products' }));
-    await waitFor(() => expect(document.title).toBe(`${en.products.heading} · Studio · Acme`));
+    await waitFor(() => expect(document.title).toBe(`${en.navigationGroups.offer} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/marketing/campaigns' }));
     await waitFor(() => expect(document.title).toBe('Acme'));
   });
@@ -395,7 +409,7 @@ describe('Creator panel routing', () => {
     await waitFor(() => expect(screen.queryByRole('navigation', { name: en.sections.aria })).toBeNull());
   });
 
-  it('names the tenant in the mobile topbar and repeats the brand block in the drawer', async () => {
+  it('shows the Together mark in the mobile topbar and names the tenant in the drawer', async () => {
     stubViewport(false);
     commonHandlers();
 
@@ -404,7 +418,8 @@ describe('Creator panel routing', () => {
 
     const topbar = screen.getByTestId('open-navigation').closest('header');
     if (topbar === null) throw new Error('The menu button must render inside the app bar');
-    expect(topbar).toHaveTextContent('Acme');
+    expect(within(topbar).getByTestId('panel-mobile-mark')).toBeInTheDocument();
+    expect(topbar).not.toHaveTextContent('Acme');
     expect(screen.queryByTestId('panel-brand-lockup')).toBeNull();
 
     await userEvent.click(screen.getByTestId('open-navigation'));
@@ -449,8 +464,8 @@ describe('Creator panel routing', () => {
     expect(screen.getByTestId('section-sales')).toHaveAttribute('aria-current', 'page');
   });
 
-  it.each([true, false])('links to the student view from the app bar and avatar menu on desktop=%s', async (desktop) => {
-    stubViewport(desktop);
+  it('links to the student view from the desktop app bar', async () => {
+    stubViewport(true);
     commonHandlers();
     await renderPanelAt('/panel/products');
     const link = await screen.findByTestId('panel-member-view-link');
@@ -458,7 +473,21 @@ describe('Creator panel routing', () => {
     expect(link).toHaveTextContent(en.panel.memberView);
     expect(link.querySelector('svg')).toBeInTheDocument();
     expect(window.getComputedStyle(link).getPropertyValue('min-height')).toBe('44px');
-    await userEvent.click(screen.getByTestId('user-menu'));
+  });
+
+  it('gives the phone app bar a labelled search trigger instead of the student view link', async () => {
+    stubViewport(false);
+    commonHandlers();
+    await renderPanelAt('/panel/products');
+    expect(await screen.findByTestId('command-palette-trigger')).toHaveTextContent(en.commandPalette.trigger);
+    expect(screen.queryByTestId('panel-member-view-link')).toBeNull();
+  });
+
+  it.each([true, false])('links to the student view from the avatar menu on desktop=%s', async (desktop) => {
+    stubViewport(desktop);
+    commonHandlers();
+    await renderPanelAt('/panel/products');
+    await userEvent.click(await screen.findByTestId('user-menu'));
     const menuLink = screen.getByTestId('user-menu-member-view');
     expect(menuLink).toHaveAttribute('href', '/start');
     expect(menuLink).toHaveTextContent(en.panel.memberView);
@@ -560,6 +589,30 @@ const serveProposalSummary = (pending: number) => {
   }));
   return reads;
 };
+
+describe('Studio theme', () => {
+  it('keeps the neutral Studio accent when the community has a brand colour', async () => {
+    stubViewport(true);
+    commonHandlers();
+    const branding = { logoUrl: null, logoDarkUrl: null, accentColor: '#0E7490', accentLight: null, faviconUrl: null };
+    server.use(
+      http.get('/api/public/offer', () =>
+        HttpResponse.json({
+          ok: true,
+          data: { tenant: { slug: 'acme', name: 'Acme', branding, socialLinks: [] }, contentVersion: 1, products: [] },
+        })),
+    );
+
+    await renderPanelAt('/panel/theme-probe');
+
+    const probe = await screen.findByTestId('theme-probe');
+    const scheme = probe.dataset.mode === 'dark' ? 'dark' : 'light';
+    const studio = createThemeForMode('shadcn', deterministicHue('acme'), scheme, 'studio');
+    const branded = applyBranding(studio, branding);
+    expect(branded.palette.primary.main).not.toBe(withAccentTokens(studio).palette.primary.main);
+    expect(probe.dataset.primary).toBe(withAccentTokens(studio).palette.primary.main);
+  });
+});
 
 describe('Owner proposal entry points', () => {
   it('shows pending proposals on Overview without adding a sidebar entry', async () => {

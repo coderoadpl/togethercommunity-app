@@ -1,6 +1,7 @@
 import { tenantTeamAddSchema, tenantTeamRemoveSchema } from '#core/contract/index.js';
 import { listTenantTeam, addTenantAdmin, removeTenantAdmin } from '#core/server/index.js';
 import { safeErrorMessage } from '#core/server/log-safety.js';
+import { checkCheckoutHandoff, checkSelectedShippingCoupon } from '#core/server/usecases/checkout-selection.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 import { registerMetaCapiRoutes } from './meta-capi-routes.js';
 import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
@@ -10,10 +11,12 @@ import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
+import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
 import { registerFurgonetkaRoutes } from './furgonetka-routes.js';
 import { registerFurgonetkaOrderRoutes } from './furgonetka-order-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
+import { registerShipxWebhookSettings } from './shipx-webhook-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
 import { registerListLayoutRoutes } from './list-layout-routes.js';
@@ -25,9 +28,14 @@ import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
+import { registerOrganizationFurgonetkaRoutes } from './organization-furgonetka-routes.js';
+import { registerOrganizationStorageRoutes } from './organization-storage-routes.js';
+import { registerWorkspaceEmailSourceRoutes } from './workspace-email-source-routes.js';
+import { registerWorkspacePaymentSourceRoutes } from './workspace-payment-source-routes.js';
+import { registerWorkspaceInvoicingSourceRoutes } from './workspace-invoicing-source-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
-import { listStripeSubscriptionsInputSchema, SIMULATED_SHIPPING_DETAILS } from '#core/domain/index.js';
+import { listStripeSubscriptionsInputSchema, simulatedShippingDetails } from '#core/domain/index.js';
 import { adoptStripeSubscription, listStripeSubscriptions, m2mAdoptStripeSubscription, m2mListStripeSubscriptions } from '#core/server/index.js';
 import { registerSessionMarketingSignupRoutes } from './marketing-signup-routes.js';
 import { marketingCampaignAudienceInputSchema } from '#core/contract/index.js';
@@ -85,6 +93,8 @@ import {
   m2mEnrollRequestSchema,
   marketingAudiencePreviewInputSchema,
   marketingCampaignActionInputSchema,
+  marketingCampaignUncertainMarkNotSentInputSchema,
+  marketingCampaignUncertainRetryInputSchema,
   marketingCampaignCreateInputSchema,
   marketingCampaignScheduleInputSchema,
   marketingCampaignUpdateInputSchema,
@@ -422,6 +432,9 @@ import {
   startDmConversation,
   unblockDmParticipant,
   pauseCampaign,
+  getCampaignUncertain,
+  markCampaignUncertainNotSent,
+  retryCampaignUncertain,
   pollSesOnboarding,
   previewMarketingAudience,
   probeStorageConnection,
@@ -436,6 +449,7 @@ import {
   reportPost,
   requestInvoice,
   correctInvoiceBilling,
+  lookupOrderBilling,
   downloadKsefInvoicePreview,
   previewKsefInvoice,
   sendInvoice,
@@ -510,7 +524,7 @@ import {
 
 import { ctxOf } from './ctx-of.js';
 import type { AppVars } from './app-vars.js';
-import type { AppDeps } from './composition.js';
+import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { readJson } from './read-json.js';
 import { impersonationDeps } from './impersonation-guard.js';
 import { checkoutConsentEvidence } from './auth-network.js';
@@ -542,7 +556,7 @@ import {
   SSE_HEADERS,
   SSE_LIFETIME_MS,
 } from './notifications-sse.js';
-import { plainInternalError, respond } from './respond.js';
+import { plainInternalError, respond, retryAfterHeaders } from './respond.js';
 import { secretEquals } from './secret-equals.js';
 import {
   assertSelfAuthenticatingRouteManifest,
@@ -891,6 +905,47 @@ const dispatchDueOrderRefunds = async (
   }
 };
 
+type MarketingUncertainRouteDeps = Pick<AppDeps, 'clock'> & {
+  marketing?: Pick<MarketingAppDeps, 'campaigns' | 'marketingOutbox' | 'sesSettings' | 'uncertainPolicy'> & {
+    scheduler: Pick<MarketingAppDeps['scheduler'], 'scheduleCampaignTick'>;
+  };
+};
+
+export const registerMarketingUncertainRoutes = (app: Hono<AppVars>, deps: MarketingUncertainRouteDeps): void => {
+  const uncertainDeps = () => {
+    if (deps.marketing === undefined) return null;
+    return {
+      campaigns: deps.marketing.campaigns,
+      marketingOutbox: deps.marketing.marketingOutbox,
+      sesSettings: deps.marketing.sesSettings,
+      clock: deps.clock,
+      policy: deps.marketing.uncertainPolicy,
+      scheduler: deps.marketing.scheduler,
+    };
+  };
+  app.get(API_PATHS.marketingCampaignUncertain, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    return respond(await getCampaignUncertain(ctxOf(c), { campaignId: c.req.param('id') }, marketing));
+  });
+  app.post(API_ROUTES.marketingCampaignUncertainResolve.path, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    const parsed = marketingCampaignUncertainMarkNotSentInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid uncertain resolution payload', parsed.error.flatten())));
+    if (parsed.data.campaignId !== c.req.param('id')) return respond(err(validation('Campaign id does not match the path')));
+    return respond(await markCampaignUncertainNotSent(ctxOf(c), parsed.data, marketing));
+  });
+  app.post(API_ROUTES.marketingCampaignUncertainRetry.path, async (c) => {
+    const marketing = uncertainDeps();
+    if (marketing === null) return respond(err(internal('Marketing e-mail is not configured')));
+    const parsed = marketingCampaignUncertainRetryInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid uncertain retry payload', parsed.error.flatten())));
+    if (parsed.data.campaignId !== c.req.param('id')) return respond(err(validation('Campaign id does not match the path')));
+    return respond(await retryCampaignUncertain(ctxOf(c), parsed.data, marketing));
+  });
+};
+
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   const selfAuthenticatingRouteStart = app.routes.length;
   registerConsentOAuth2Routes(app, deps);
@@ -931,6 +986,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (failures > 0) deps.logger.warn('Furgonetka tracking jobs could not be completed');
       } catch {
         deps.logger.warn('Furgonetka tracking dispatch could not be completed');
+      }
+    }
+    if (deps.shipxIntegration !== undefined && deps.orderDetails !== undefined && Date.parse(deps.clock.nowIso()) - tickStartedAt < 30_000) {
+      try {
+        const failures = await dispatchQueuedShipxTracking({ ...deps.shipxIntegration, orderDetails: deps.orderDetails, clock: deps.clock });
+        if (failures > 0) deps.logger.warn('InPost ShipX tracking jobs could not be completed');
+      } catch {
+        deps.logger.warn('InPost ShipX tracking dispatch could not be completed');
       }
     }
     return respond(emails);
@@ -1083,7 +1146,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       if (!invoiceRequest.ok) return respond(invoiceRequest);
       const invoiceRequested = invoiceRequest.value;
 
-      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test' });
+      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test', coupons: 'apply' });
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
@@ -1146,11 +1209,19 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
+          const shippingAvailability = await checkSelectedShippingCoupon(tenant.value.tenant.id, checkout, deps, validated.value.coupon.id);
+          if (!shippingAvailability.ok) return respond(shippingAvailability);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps, undefined, undefined, validated.value.lineDiscounts);
           if (!captured.ok) return respond(captured);
           const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
           try {
+            const finalShipping = await checkCheckoutHandoff(tenant.value.tenant.id, checkout, parsed.data, validated.value.coupon.id, deps);
+            if (!finalShipping.ok) {
+              const tenantId = tenant.value.tenant.id;
+              await cleanUpFailedCheckout([() => releaseCheckoutStock(tenantId, hold.value, 'checkout_failed', deps)], deps.logger);
+              return respond(finalShipping);
+            }
             const couponSessionId = deps.ids.nextId();
             const objectId = `simulated_${couponSessionId}`;
             const captureId = deps.ids.nextId();
@@ -1190,7 +1261,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 amountTotalCents: validated.value.breakdown.finalCents + (captured.value.shippingCents ?? 0),
                 discountTotalCents: validated.value.breakdown.discountCents,
                 ...(captured.value.shippingCents === undefined ? {} : {
-                  shipping: SIMULATED_SHIPPING_DETAILS,
+                  shipping: simulatedShippingDetails(checkout.shipping?.allowedCountries ?? ['PL']),
                   shippingCostCents: captured.value.shippingCents,
                 }),
                 metadata: {
@@ -1287,6 +1358,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             tenants: deps.tenants,
             tenantSecrets: deps.tenantSecrets,
             secretCrypto: deps.secretCrypto,
+            configSources: deps.configSources,
             ids: deps.ids,
             clock: deps.clock,
           });
@@ -1488,11 +1560,26 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrderChangeRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
+  registerShipxWebhookSettings(app, deps.shipxWebhook);
   registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
   registerFurgonetkaRoutes(app, deps.furgonetka);
   registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
+  registerOrganizationFurgonetkaRoutes(app, deps);
+  registerOrganizationStorageRoutes(app, deps);
+  registerWorkspacePaymentSourceRoutes(app, deps);
+  registerWorkspaceEmailSourceRoutes(app, {
+    ...deps,
+    ...(deps.marketing?.sesOnboarding === undefined ? {} : {
+      sesIdentity: {
+        settings: deps.marketing.sesSettings,
+        credentials: deps.marketing.sesOnboarding.credentials,
+        controlPlane: deps.marketing.sesOnboarding.controlPlane,
+      },
+    }),
+  });
+  registerWorkspaceInvoicingSourceRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
@@ -1574,6 +1661,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return respond(result.ok ? ok({ campaign: hidden.value ? campaignWithoutStatistics(result.value) : result.value }) : result);
   });
 
+  registerMarketingUncertainRoutes(app, deps);
+
   app.post(API_PATHS.marketingCampaignUpdate, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
     const body: unknown = await readJson(c.req.raw);
@@ -1618,7 +1707,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       events: deps.marketing.events,
       audience: deps.marketing.audience, suppressions: deps.marketing.suppressions,
       unsubscribes: deps.marketing.unsubscribes, sesSettings: deps.marketing.sesSettings,
-      ses: deps.marketing.marketingSes, credentials: deps.marketing.marketingCredentials,
+      ses: deps.marketing.marketingSes, credentials: deps.marketing.marketingCredentials, emailTransport: deps.emailTransport,
       quotaReader: deps.marketing.quotaReader, throttle: deps.marketing.throttle,
       hmac: deps.marketing.hmac, tenants: deps.tenants, ids: deps.ids, tokens: { nextToken: () => crypto.randomUUID().replaceAll('-', '') },
       clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
@@ -1721,7 +1810,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       webhookBaseUrl: sesWebhookBaseUrl,
     }, {
       settings: deps.marketing.sesSettings,
-      secrets: deps.tenantSecrets,
+      emailTransport: deps.emailTransport,
       pool: deps.marketing.platformTransactionalPool,
       snsDeliveries: deps.marketing.snsDeliveries,
     }));
@@ -1741,11 +1830,15 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const parsed = marketingSesSettingsUpdateInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid SES settings payload', parsed.error.flatten())));
     return respond(await updateTenantSesMarketingSettings(ctxOf(c), parsed.data, {
-      settings: deps.marketing.sesSettings, secrets: deps.tenantSecrets,
+      settings: deps.marketing.sesSettings, emailTransport: deps.emailTransport,
       tokens: { nextToken: () => crypto.randomUUID().replaceAll('-', '') }, clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       pool: deps.marketing.platformTransactionalPool,
       snsDeliveries: deps.marketing.snsDeliveries,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
       ...(deps.marketing.sesOnboarding === undefined ? {} : {
         sesOnboarding: {
           credentials: deps.marketing.sesOnboarding.credentials,
@@ -1761,11 +1854,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await pollSesOnboarding(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1775,6 +1873,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await listSesIdentities({ identity: c.get('identity') }, {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
@@ -1792,11 +1891,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) return respond(err(validation('Invalid SES identity payload', parsed.error.flatten())));
     return respond(await startSesIdentityVerification(ctxOf(c), parsed.data, {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1806,11 +1910,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await provisionSesInfrastructure(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -1820,11 +1929,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     return respond(await sendSesSimulatorTest(ctxOf(c), {
       settings: deps.marketing.sesSettings,
+      emailTransport: deps.emailTransport,
       credentials: deps.marketing.sesOnboarding.credentials,
       controlPlane: deps.marketing.sesOnboarding.controlPlane,
       clock: deps.clock,
       webhookBaseUrl: sesWebhookBaseUrl,
       logger: deps.logger,
+      organizationSenderAccess: {
+        workspaceEmailSources: deps.workspaceEmailSources,
+        organizationMembers: deps.organizationMembers,
+      },
     }));
   });
 
@@ -2557,6 +2671,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(marketing?.sesOnboarding === undefined ? {} : {
         sesIdentity: {
           settings: marketing.sesSettings,
+          emailTransport: deps.emailTransport,
           credentials: marketing.sesOnboarding.credentials,
           controlPlane: marketing.sesOnboarding.controlPlane,
           webhookBaseUrl: sesWebhookBaseUrl,
@@ -2613,6 +2728,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       resubscribeSesWebhookAfterDomainRemoval: (tenantId: string, domain: string) =>
         resubscribeSesWebhookAfterDomainRemoval(tenantId, domain, {
           settings: marketing.sesSettings,
+          emailTransport: deps.emailTransport,
           credentials: sesOnboarding.credentials,
           controlPlane: sesOnboarding.controlPlane,
           clock: deps.clock,
@@ -2763,7 +2879,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       tenantSecrets: deps.tenantSecrets,
       paymentSource: deps.paymentSource,
       spaces: deps.spaces,
-      sesSettings: deps.marketing?.sesSettings ?? null,
+      emailTransport: deps.emailTransport,
+      configSources: deps.configSources,
     });
     return respond(result.ok ? ok({ setup: result.value }) : result);
   });
@@ -3100,6 +3217,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     );
   });
 
+  app.post(API_PATHS.orderBillingLookup, async (c) => {
+    const result = await lookupOrderBilling(ctxOf(c), c.req.param('orderId'), deps);
+    return respond(result, { cacheControl: 'no-store', headers: result.ok ? {} : retryAfterHeaders(result.error) });
+  });
+
   app.post(API_PATHS.orderBillingCorrection, async (c) => {
     const parsed = orderBillingCorrectionInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return respond(err(validation('Invalid billing details', parsed.error.flatten())));
@@ -3118,6 +3240,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3141,6 +3264,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3194,6 +3318,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3214,6 +3339,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
@@ -3262,6 +3388,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         tenants: deps.tenants,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,
+        configSources: deps.configSources,
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),

@@ -193,7 +193,7 @@ const focusRingFor = (accent: string, theme: Theme): string =>
     theme.palette.background.paper,
   );
 
-const withAccentTokens = (theme: Theme): Theme => ({
+export const withAccentTokens = (theme: Theme): Theme => ({
   ...theme,
   accentInk: theme.palette.primary.contrastText,
   accentText: accentTextOn(

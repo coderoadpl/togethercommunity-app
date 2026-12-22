@@ -15,6 +15,7 @@ describe('checkout state', () => {
       couponVisible: true,
       couponCode: 'partner20',
       shippingRateId: null,
+      shippingSelectionCleared: false,
       pickupPointCode: '',
       furgonetkaPoint: null,
       lockerPhone: '',
@@ -52,6 +53,17 @@ describe('checkout state', () => {
 const withPhone = () => reduceCheckoutState(createCheckoutState(''), { type: 'lockerPhoneChanged', phone: '500000000' });
 
 describe('delivery selection', () => {
+  it('clears a removed code-unlocked option without silently selecting the remaining public rate', () => {
+    const selected = reduceCheckoutState(createCheckoutState('EXAMPLE'), { type: 'shippingRateSelected', rateId: 'invited' });
+    expect(chosenShippingRate(selected, [courierRate])).toBeNull();
+    const cleared = reduceCheckoutState(selected, { type: 'shippingRateRemoved' });
+    expect(cleared).toMatchObject({ shippingRateId: null, shippingSelectionCleared: true });
+    expect(selectDelivery(cleared, { required: true, rates: [courierRate] })).toEqual({ status: 'incomplete', missing: 'rate' });
+    const restored = reduceCheckoutState(cleared, { type: 'shippingRateSelected', rateId: courierRate.id });
+    expect(restored.shippingSelectionCleared).toBe(false);
+    expect(selectDelivery(restored, { required: true, rates: [courierRate] })).toMatchObject({ status: 'ready' });
+  });
+
   it('requires a Polish phone for lockers, persists it between rates, and ignores it for another carrier', () => {
     const locker = { ...createCheckoutState(''), shippingRateId: 'locker', pickupPointCode: 'ABC01M' };
     expect(selectDelivery(locker, { required: true, rates })).toEqual({ status: 'incomplete', missing: 'locker_phone' });
@@ -102,10 +114,10 @@ describe('delivery selection', () => {
     expect(selectDelivery(initial, { required: true, rates })).toEqual({ status: 'incomplete', missing: 'rate' });
   });
 
-  it('keeps a stored rate that is still offered and falls back to the only rate when the stored one is gone', () => {
+  it('keeps an offered stored rate but requires reselection when that rate disappears', () => {
     const storedCourier = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'courier' });
     expect(chosenShippingRate(storedCourier, rates)).toBe(courierRate);
-    expect(chosenShippingRate(storedCourier, [lockerRate])).toBe(lockerRate);
+    expect(chosenShippingRate(storedCourier, [lockerRate])).toBeNull();
     const retired = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'retired' });
     expect(chosenShippingRate(retired, rates)).toBeNull();
   });

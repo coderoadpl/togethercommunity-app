@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(651);
-    expect(inventory.useCases).toHaveLength(492);
+    expect(inventory.routes).toHaveLength(682);
+    expect(inventory.useCases).toHaveLength(526);
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [
@@ -72,6 +72,12 @@ describe('permission inventory', () => {
       .toMatchObject({ capability: 'order:read', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'GET /api/marketing/contacts/:contactId/timeline'))
       .toMatchObject({ capability: 'marketing:contact:read', before: ['owner', 'admin'], after: ['owner', 'admin'], evidence: 'staff session + marketing:contact:read and order:read' });
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/marketing/campaigns/:id/uncertain'))
+      .toMatchObject({ capability: 'marketing:campaign:read', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/marketing/campaigns/:id/uncertain'))
+      .toMatchObject({ capability: 'marketing:campaign:write', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/marketing/campaigns/:id/uncertain/retry'))
+      .toMatchObject({ capability: 'marketing:campaign:send', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/delivery-details'))
       .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'OPTIONS /api/public/sales-links/:slug'))

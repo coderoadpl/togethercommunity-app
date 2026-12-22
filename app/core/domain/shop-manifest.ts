@@ -15,6 +15,11 @@ const manifestShippingRatesSchema = z.array(shippingRateFieldsSchema.extend({
   deliveryEstimateDays: deliveryEstimateSchema.optional(),
 }).strict()).pipe(shippingRatesSchema);
 
+const manifestPriceSchema = z.object({
+  amountCents: z.number().int().nonnegative(),
+  currency: newProductSchema.shape.currency.removeDefault(),
+}).strict();
+
 const shopManifestSettingsSchema = updateTenantSettingsInputSchema.pick({
   name: true, defaultLanguage: true, logoUrl: true, logoDarkUrl: true, faviconUrl: true,
   accentColor: true, accentLight: true, ogTitle: true, ogDescription: true, ogImageUrl: true,
@@ -29,7 +34,7 @@ const shopManifestSettingsSchema = updateTenantSettingsInputSchema.pick({
   shippingRates: manifestShippingRatesSchema.optional(),
 }).strict();
 
-export const shopManifestProductSchema = newProductSchema.omit({
+const shopManifestProductBaseSchema = newProductSchema.omit({
   priceCents: true, currency: true, accessItems: true, visibility: true,
 }).extend({
   type: z.literal('physical').default('physical'),
@@ -41,10 +46,18 @@ export const shopManifestProductSchema = newProductSchema.omit({
   personalization: newProductSchema.shape.personalization.removeDefault().optional(),
   coverUrl: newProductSchema.shape.coverUrl.removeDefault().optional(),
   images: z.array(productImageSchema.strict()).pipe(productImagesSchema).optional(),
-  price: z.object({ amountCents: z.number().int().nonnegative(), currency: newProductSchema.shape.currency.removeDefault() }).strict(),
+  price: manifestPriceSchema,
+  prices: z.array(manifestPriceSchema).max(2).optional(),
   stock: z.object({ onHand: z.number().int().min(0).max(MAX_STOCK_QUANTITY) }).strict().optional(),
   published: z.boolean(),
 }).strict();
+
+export const shopManifestProductSchema = shopManifestProductBaseSchema.superRefine((product, context) => {
+  const currencies = [product.price, ...(product.prices ?? [])].map((price) => price.currency);
+  if (new Set(currencies).size !== currencies.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['prices'], message: 'A product manifest must contain at most one price per currency' });
+  }
+});
 
 export const SHOP_OPERATOR_SECRET_ENV = 'TOGETHER_SHOP_OPERATOR_SECRET';
 const PAYMENT_ENVIRONMENT_NAME = /^SHOP_STRIPE_[A-Z0-9]+(?:_[A-Z0-9]+)*$/;
@@ -201,11 +214,16 @@ export const diffShopSettings = (desired: ShopManifestSettings, current: Record<
   return { changes: shopManifestSettingsSchema.parse(changed), unchanged: Object.keys(desired).filter((key) => !(key in changed)) };
 };
 
-const productMetadataSchema = shopManifestProductSchema.omit({
-  slug: true, type: true, price: true, stock: true, published: true, coverUrl: true,
+const productMetadataSchema = shopManifestProductBaseSchema.omit({
+  slug: true, type: true, price: true, prices: true, stock: true, published: true, coverUrl: true,
 }).strip();
 
 export const productMetadata = (product: ShopManifestProduct) => productMetadataSchema.parse(product);
+
+export const manifestProductPrices = (product: Pick<ShopManifestProduct, 'price' | 'prices'>): ShopManifestProduct['price'][] => [
+  product.price,
+  ...(product.prices ?? []),
+];
 
 export const productVatConvergenceError = (product: Pick<ShopManifestProduct, 'vatRate' | 'vatExemptionBasis'>): string | null => {
   if (product.vatExemptionBasis === undefined) return null;
@@ -229,15 +247,21 @@ export const diffManifestProduct = (
     .filter(([key, value]) => !manifestValuesEqual(value, stored[key] ?? STORED_PRODUCT_DEFAULTS[key] ?? null))
     .map(([key]) => key);
   const active = current?.prices.filter((price) => price.active) ?? [];
-  const matching = active.find((price) => price.kind === 'one_time' && !price.imported &&
-    price.amountCents === desired.price.amountCents && price.currency === desired.price.currency);
-  const deactivatePriceIds = active.filter((price) => price.id !== matching?.id).map((price) => price.id);
+  const desiredPrices = manifestProductPrices(desired);
+  const priceOperations = desiredPrices.map((desiredPrice) => {
+    const matching = active.find((price) => price.kind === 'one_time' && !price.imported &&
+      price.amountCents === desiredPrice.amountCents && price.currency === desiredPrice.currency);
+    return { price: desiredPrice, action: matching === undefined ? 'add' as const : 'unchanged' as const, matchingId: matching?.id };
+  });
+  const matchingIds = new Set(priceOperations.flatMap((operation) => operation.matchingId === undefined ? [] : [operation.matchingId]));
+  const deactivatePriceIds = active.filter((price) => !matchingIds.has(price.id)).map((price) => price.id);
   return {
     slug: desired.slug,
     product: current === null ? 'create' as const : fields.length > 0 ? 'update' as const : 'unchanged' as const,
     fields,
     managedFields: managed.map(([key]) => key),
-    price: matching ? 'unchanged' as const : 'add' as const,
+    price: priceOperations.every((operation) => operation.action === 'unchanged') ? 'unchanged' as const : 'add' as const,
+    priceOperations,
     deactivatePriceIds,
     stock: desired.stock === undefined ? 'unmanaged' as const : current?.stock?.onHand === desired.stock.onHand
       ? 'unchanged' as const : current?.stock ? 'adjust' as const : 'enable' as const,

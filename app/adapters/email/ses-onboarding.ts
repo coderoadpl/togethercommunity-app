@@ -62,10 +62,30 @@ const errorName = (cause: unknown): string | null => {
   return typeof name === 'string' ? name : null;
 };
 
-const failed = (action: string, cause: unknown): Result<never, AppError> => ({
-  ok: false,
-  error: integrationUnavailable(`${action}. Check the tenant AWS key permissions and Region, then retry. AWS: ${String(cause)}`),
-});
+const SAFE_AWS_ERROR_NAMES = new Set([
+  'InvalidClientTokenId',
+  'AccessDenied',
+  'AccessDeniedException',
+  'SignatureDoesNotMatch',
+  'Throttling',
+  'ThrottlingException',
+]);
+
+const safeErrorCode = (cause: unknown): string | null => {
+  const name = errorName(cause);
+  return name !== null && SAFE_AWS_ERROR_NAMES.has(name) ? name : null;
+};
+
+const failed = (action: string, cause?: unknown): Result<never, AppError> => {
+  const code = safeErrorCode(cause);
+  const message = code === null
+    ? `${action}. Check the AWS key permissions and Region, then retry.`
+    : `${action} (${code}: check the AWS key permissions and Region, then retry).`;
+  return {
+    ok: false,
+    error: integrationUnavailable(message),
+  };
+};
 
 const dkimRecords = (identity: string, tokens: readonly string[] | undefined): SesDkimRecord[] =>
   (tokens ?? []).map((token) => ({
@@ -325,7 +345,7 @@ export const createSesOnboardingControlPlane = (
       const sns = factory(credentials).sns;
       const output = await sns.send(new CreateTopicCommand({ Name: name }));
       if (output.TopicArn === undefined) {
-        return failed('SNS created the topic without returning its ARN', 'missing TopicArn');
+        return failed('SNS created the topic without returning its ARN');
       }
       await sns.send(new SetTopicAttributesCommand({
         TopicArn: output.TopicArn,
@@ -438,7 +458,7 @@ export const createSesOnboardingControlPlane = (
       if (!input.engagementTracking && configuration.EventDestinations?.some((item) =>
         item.Name !== destinationName && item.Enabled === true
           && item.MatchingEventTypes?.some((type) => type === 'open' || type === 'click'))) {
-        return failed('Transactional SES configuration has another engagement destination', 'Remove engagement events from that destination before retrying');
+        return failed('Transactional SES configuration has another engagement destination');
       }
       const eventDestination = {
         Name: destinationName,
@@ -471,7 +491,7 @@ export const createSesOnboardingControlPlane = (
           item.Enabled === true && item.MatchingEventTypes?.some((type) => type === 'open' || type === 'click'));
         if (unsafe || managed?.Enabled !== true || managed.SNSDestination?.TopicARN !== input.topicArn
           || !required.every((type) => managed.MatchingEventTypes?.includes(type))) {
-          return failed('Concurrent SES event destination is not ready', 'Verify its topic and enabled event types before retrying');
+          return failed('Concurrent SES event destination is not ready');
         }
       }
       return ok({ ready: true });
@@ -519,7 +539,7 @@ export const createSesOnboardingControlPlane = (
         ConfigurationSetName: input.configurationSet,
       }));
       return output.MessageId === undefined
-        ? failed('SES accepted the simulator test without returning a message id', 'missing MessageId')
+        ? failed('SES accepted the simulator test without returning a message id')
         : ok({ messageId: output.MessageId });
     } catch (cause) {
       return failed('Could not send the SES mailbox simulator bounce', cause);

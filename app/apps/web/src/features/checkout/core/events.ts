@@ -13,10 +13,11 @@ export type LockerCheck =
   | { status: 'unavailable'; code: string };
 
 export type CheckoutEvent =
-  | { type: 'priceSelected'; priceId: string }
+  | { type: 'priceSelected'; priceId: string | null }
   | { type: 'couponVisibilityChanged'; visible: boolean }
   | { type: 'couponCodeChanged'; couponCode: string }
   | { type: 'shippingRateSelected'; rateId: string }
+  | { type: 'shippingRateRemoved' }
   | { type: 'lockerPhoneChanged'; phone: string }
   | { type: 'lockerPhoneValidationFailed'; phone: string }
   | { type: 'furgonetkaPointChanged'; rateKey: string; code: string; pointId?: string | undefined }

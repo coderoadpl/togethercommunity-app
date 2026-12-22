@@ -20,7 +20,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { ChangeProposalTransactionScope, StorageProvider, TenantSecretResolver } from '../ports.js';
+import type { ChangeProposalTransactionScope, ShipxConfigSnapshot, StorageProvider, TenantSecretResolver } from '../ports.js';
 import type { ShipxSenderStore } from '../shipx-sender-ports.js';
 import {
   changeProposalOwnerViewFakes,
@@ -33,7 +33,7 @@ import {
   storedShipxSenderOf,
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
-import { createShipxSettingsRepositoryFake } from '../testing/shipx-fakes.js';
+import { createShipxSettingsRepositoryFake, workspaceShipxConfig } from '../testing/shipx-fakes.js';
 import {
   approveChangeProposalGroup,
   createChangeProposalGroup,
@@ -180,13 +180,27 @@ describe('the narrow sender read of a propose-mode key', () => {
   const secretRow = (key: TenantSecretKey): TenantSecret => ({
     id: key, tenantId: TENANT, key, ciphertext: 'ciphertext', iv: 'iv', authTag: 'tag', maskedPreview: '1234', updatedAt: NOW,
   });
-  const readDeps = (stored: unknown, secrets: readonly TenantSecretKey[]) => {
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(stored), save: throwing('save') };
-    return {
-      shipxSender,
-      tenantSecrets: { findByKey: async (_tenantId: string, key: TenantSecretKey) => secrets.includes(key) ? secretRow(key) : null },
-      shipxSettings: createShipxSettingsRepositoryFake().repository,
+  const readDeps = (stored: unknown, secrets: readonly TenantSecretKey[], override?: Partial<ShipxConfigSnapshot>) => {
+    const shipxSender: ShipxSenderStore = {
+      read: async () => storedShipxSenderOf(stored),
+      save: throwing('save'),
+      saveIfNotInherited: throwing('saveIfNotInherited'),
     };
+    const shipxConfig = override === undefined
+      ? workspaceShipxConfig({ listByTenant: async () => secrets.map(secretRow) }, createShipxSettingsRepositoryFake().repository)
+      : {
+        readShipx: async (): Promise<ShipxConfigSnapshot> => ({
+          source: 'organization',
+          organizationStatus: 'active',
+          legacyEnvironment: null,
+          sender: current,
+          lockerSendingMethod: 'parcel_locker',
+          courierSendingMethod: 'pop',
+          secrets: Object.fromEntries(secrets.map((key) => [key, secretRow(key)])),
+          ...override,
+        }),
+      };
+    return { shipxSender, shipxConfig };
   };
 
   it('answers the sender and a configured flag per connection, never a credential', async () => {
@@ -199,6 +213,20 @@ describe('the narrow sender read of a propose-mode key', () => {
     for (const stored of [null, { ...current, extra: 'field' }, { name: 'only a name' }]) {
       expect(unwrap(await getShipxSenderSettings(keyCtx(), readDeps(stored, []))).sender).toBeNull();
     }
+  });
+
+  it('answers the organization sender and configured state when shipping_carrier is inherited', async () => {
+    const orgSender: ShipxSender = { ...current, name: 'Holding Warehouse', city: 'Gdansk' };
+    const view = unwrap(await getShipxSenderSettings(
+      keyCtx(),
+      readDeps(current, ['shipx.sandbox.organizationId', 'shipx.sandbox.token'], { sender: orgSender }),
+    ));
+    expect(view).toEqual({ sender: orgSender, connections: { sandbox: { configured: true }, production: { configured: false } } });
+    const suspended = unwrap(await getShipxSenderSettings(
+      keyCtx(),
+      readDeps(current, ['shipx.sandbox.organizationId', 'shipx.sandbox.token'], { organizationStatus: 'suspended', sender: orgSender }),
+    ));
+    expect(suspended).toEqual({ sender: orgSender, connections: { sandbox: { configured: false }, production: { configured: false } } });
   });
 
   it.each([
@@ -542,9 +570,17 @@ describe('a sender proposal in a group', () => {
 });
 
 describe('the sender-only save of a direct-mode key', () => {
-  const store = () => {
+  const store = (source: 'workspace' | 'organization' = 'workspace') => {
     const saved: Array<ShipxSender | null> = [];
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(current), save: async (_tenantId, sender) => { saved.push(sender); } };
+    const shipxSender: ShipxSenderStore = {
+      read: async () => storedShipxSenderOf(current),
+      save: throwing('save'),
+      saveIfNotInherited: async (_tenantId, sender) => {
+        if (source === 'organization') return { status: 'config_inherited' };
+        saved.push(sender);
+        return { status: 'saved' };
+      },
+    };
     return { shipxSender, saved };
   };
 
@@ -553,6 +589,13 @@ describe('the sender-only save of a direct-mode key', () => {
     expect(unwrap(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: { ...proposed, phone: '+48600000001' } }, { shipxSender })))
       .toEqual({ sender: proposed });
     expect(saved).toEqual([proposed]);
+  });
+
+  it('refuses a direct sender save with config_inherited when shipping_carrier is inherited', async () => {
+    const { shipxSender, saved } = store('organization');
+    expect(await saveShipxSender(keyCtx(['shop:integrations:write'], 'direct'), { sender: proposed }, { shipxSender }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'config_inherited' } } });
+    expect(saved).toEqual([]);
   });
 
   it('refuses a body carrying credentials and a propose-mode key', async () => {

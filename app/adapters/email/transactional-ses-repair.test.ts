@@ -1,3 +1,5 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
+import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { ensureTransactionalSesConfiguration } from '#core/server/usecases/transactional-ses-configuration.js';
 import {
   CreateConfigurationSetCommand,
@@ -86,7 +88,7 @@ const setup = () => {
     return result;
   });
   const resolver = createTenantSesTransactionalResolver(repository,
-    { resolve: async () => ok(credentials) }, { readiness: { ensure: repair }, logger }, emailFor);
+    workspaceEmailTransport({ settings: repository, credentials: { resolve: async () => ok(credentials) } }), { readiness: { ensure: repair }, logger }, emailFor);
   return { sets, state, resolver, factory, emailFor, port, logger, controlPlane, repair, repository, ses };
 };
 
@@ -204,7 +206,7 @@ it.each([true, false])('retries the transactional outbox without transport fallt
   await outbox.enqueue({ owner: { memberId: null, contactId: null }, id: 'outbox', tenantId: 'tenant', to: 'member@example.test', now,
     payload: { kind: 'thread-reply', language: 'en', tenantName: 'Example', lessonName: 'Lesson', authorDisplay: 'Author', snippet: 'Message', url: 'https://example.test/lesson' } });
   const resolve = vi.fn(async (tenantId: string) => test.resolver.resolve(tenantId));
-  const sender = createLayeredTransactionalEmailSender({ transports: { resolve }, platform: test.port,
+  const sender = createLayeredTransactionalEmailSender({ transports: orderedEmailTransports({ resolve }), platform: test.port,
     pool: { usage: async () => ({ sent: 0, reserved: 0 }), reserve: async () => true, settle: async () => undefined, recordCapExemptSend: async () => undefined }, platformLimit: 1000 });
   const deps = { emailOutbox: outbox, events, email: sender, clock: { nowIso: () => now }, logger: { error: vi.fn() }, batchSize: 1, attemptsCap: 3, backoffBaseMs: 0, backoffCapMs: 0,
     ids: { nextId: () => crypto.randomUUID() }, runs: new InMemorySchedulerRunRepository(), trigger: 'manual' as const };

@@ -40,9 +40,9 @@ category as not run rather than inferring a pass from it.
 
 | Check | Evidence and limit |
 | --- | --- |
-| [`pnpm run a11y`](../../scripts/a11y-scan.ts) | Runs the in-house [rule set](../../scripts/a11y-checks.ts) against Together's real public, member, and creator application surfaces at defined viewports and themes. Serious and critical findings fail; moderate and minor findings remain visible. Rules outside that set are not evaluated. The command is not part of `pnpm run check` or CI. |
+| [`pnpm run a11y`](../../scripts/a11y-scan.ts) | Runs the in-house [rule set](../../scripts/a11y-checks.ts) against Together's real public, member, and creator application surfaces at defined viewports (Shadcn theme). Serious and critical findings fail; moderate and minor findings remain visible. Rules outside that set are not evaluated. The command is not part of `pnpm run check` or CI. |
 | `pnpm run lint` | Carries no accessibility rules since `eslint-plugin-jsx-a11y` was removed with axe-core. Record the JSX syntax layer as not run. |
-| `pnpm run visual` | Supplies deterministic macOS visual evidence under the [visual-regression policy](../visual-regression.md). Pixel equality does not establish accessibility. The Argos track remains advisory. |
+| `pnpm run visual` | Supplies deterministic macOS visual evidence under the [visual-regression policy](../visual-regression.md). Pixel equality does not establish accessibility. The Chromatic track remains advisory. |
 
 ## Manual checks
 

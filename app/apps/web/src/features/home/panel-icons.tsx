@@ -2,17 +2,11 @@ import { SvgIcon } from '@mui/material';
 
 const iconViewBox = '0 0 24 24';
 
-export const PRODUCTS_ICON_PATH =
+const PRODUCTS_ICON_PATH =
   'M20 2H4c-1.1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-.9-2-2-2zm-5 12H9v-2h6v2zm5-7H4V4h16v3z';
-
-export const COURSES_ICON_PATH =
-  'M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82zM12 3 1 9l11 6 9-4.91V17h2V9L12 3z';
 
 export const SALES_ICON_PATH =
   'M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45C5.09 14.32 5 14.65 5 15c0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03L20.88 5H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z';
-
-export const MEMBERS_ICON_PATH =
-  'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z';
 
 export const DashboardIcon = () => (
   <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
@@ -26,39 +20,9 @@ export const ProductsIcon = () => (
   </SvgIcon>
 );
 
-export const CoursesIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d={COURSES_ICON_PATH} />
-  </SvgIcon>
-);
-
 export const LessonsIcon = () => (
   <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
     <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z" />
-  </SvgIcon>
-);
-
-export const SalesIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d={SALES_ICON_PATH} />
-  </SvgIcon>
-);
-
-export const SpacesIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" />
-  </SvgIcon>
-);
-
-export const MembersIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d={MEMBERS_ICON_PATH} />
-  </SvgIcon>
-);
-
-export const IntegrationsIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d="M16 7V3h-2v4h-4V3H8v4c-1.1 0-2 .9-2 2v5.5L9.5 18v3h5v-3l3.5-3.5V9c0-1.1-.9-2-2-2z" />
   </SvgIcon>
 );
 
@@ -92,12 +56,6 @@ export const MarketingSendsIcon = () => (
   </SvgIcon>
 );
 
-export const MarketingCampaignsIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d="M18 11v2h4v-2h-4zm-2 6.61c.96.71 2.21 1.65 3.2 2.39l1.2-1.6-3.2-2.4-1.2 1.61zM20.4 5.6 19.2 4 16 6.4 17.2 8l3.2-2.4zM4 9c-1.1 0-2 .9-2 2v2c0 1.1.9 2 2 2h1v4h2v-4h1l5 3V6L8 9H4zm6.03 5.5H4v-3h6.03l.97-.58v4.16l-.97-.58zM15.5 12c0-1.33-.58-2.53-1.5-3.35v6.69c.92-.81 1.5-2.01 1.5-3.34z" />
-  </SvgIcon>
-);
-
 export const MarketingConsentsIcon = () => (
   <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
     <path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z" />
@@ -113,12 +71,6 @@ export const MarketingDocumentsIcon = () => (
 export const MarketingLayoutsIcon = () => (
   <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
     <path d="M3 5v14h18V5H3zm8 12H5v-5h6v5zm0-7H5V7h6v3zm8 7h-6V7h6v10z" />
-  </SvgIcon>
-);
-
-export const SettingsIcon = () => (
-  <SvgIcon aria-hidden viewBox={iconViewBox} fontSize="small">
-    <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
   </SvgIcon>
 );
 

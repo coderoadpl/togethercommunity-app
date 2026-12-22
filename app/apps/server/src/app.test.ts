@@ -800,6 +800,7 @@ const deps = (input: {
           processedPaymentEvents: appDeps.processedPaymentEvents,
           enrollmentTransaction: appDeps.enrollmentTransaction,
           stock: appDeps.stock,
+          freeCheckoutFulfilments: { lockStatus: async () => null },
         }),
     },
     dispatchEmails: input.dispatchEmails ?? (async () => ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 })),

@@ -15,7 +15,7 @@ import { safeErrorMessage } from '../log-safety.js';
 import type { ClaimedFreeCheckoutFulfilment, Clock, FreeCheckoutFulfilmentRepository, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { cleanUpFailedCheckout } from './stock.js';
-import { PAYMENT_EVENT_IN_PROGRESS } from './stripe-webhook.js';
+import { FREE_CHECKOUT_FULFILMENT_CLOSED, PAYMENT_EVENT_IN_PROGRESS } from './stripe-webhook.js';
 
 export interface FreeCheckoutFulfilmentDeps {
   freeCheckoutFulfilments: FreeCheckoutFulfilmentRepository;
@@ -44,7 +44,8 @@ export type FreeCheckoutFulfilmentOutcome = Exclude<FreeCheckoutFulfilmentStatus
 type Attempt =
   | { kind: 'completed' }
   | { kind: 'transient'; lastError: string }
-  | { kind: 'deterministic'; error: AppError };
+  | { kind: 'deterministic'; error: AppError }
+  | { kind: 'closed'; error: AppError };
 
 export const FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS = 8;
 export const FREE_CHECKOUT_DISPATCH_BUDGET_MS = 30_000;
@@ -66,6 +67,7 @@ const attemptFulfilment = async (tenant: Tenant, event: FreeCheckoutEvent, deps:
   try {
     const fulfilled = await deps.fulfil(tenant, event);
     if (fulfilled.ok) return { kind: 'completed' };
+    if (fulfilled.error.code === 'conflict' && fulfilled.error.message === FREE_CHECKOUT_FULFILMENT_CLOSED) return { kind: 'closed', error: fulfilled.error };
     return isTransient(fulfilled.error) ? { kind: 'transient', lastError: fulfilled.error.code } : { kind: 'deterministic', error: fulfilled.error };
   } catch (cause) {
     deps.logger.error(`[free-checkout] fulfilment threw tenant=${tenant.id} event=${event.id}: ${safeErrorMessage(cause)}`);
@@ -104,6 +106,11 @@ const settleAttempt = async (
 ): Promise<FreeCheckoutFulfilmentStatus> => {
   const { intent, lease } = claim;
   const now = deps.clock.nowIso();
+  if (attempt.kind === 'closed') {
+    deps.logger.warn(`[free-checkout] fulfilment refused, intent closed tenant=${intent.tenantId} event=${intent.eventId}`);
+    await releaseHold(intent.tenantId, intent.checkoutSnapshotId, deps);
+    return 'failed';
+  }
   if (attempt.kind === 'deterministic') return giveUp(claim, attempt.error.code, deps, report);
   if (attempt.kind === 'transient' && intent.attempts >= FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS) {
     return giveUp(claim, `exhausted:${attempt.lastError}`, deps, true);
@@ -143,7 +150,7 @@ export const fulfilFreeCheckout = async (
   if (claim === null) return err(appError('conflict', PAYMENT_EVENT_IN_PROGRESS));
   const attempt = await attemptFulfilment(tenant, event, deps);
   const status = await settleAttempt(claim, attempt, deps, false);
-  if (attempt.kind === 'deterministic') return err(attempt.error);
+  if (attempt.kind === 'deterministic' || attempt.kind === 'closed') return err(attempt.error);
   return status === 'failed' ? err(internal()) : ok(status);
 };
 

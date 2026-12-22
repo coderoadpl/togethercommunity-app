@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  appError,
   allocateOrderLineGross,
   checkoutShippingFromStripe,
   err,
@@ -43,7 +44,7 @@ import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
 import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
-import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import { FREE_CHECKOUT_FULFILMENT_CLOSED, fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { simulateSubscriptionCycle, simulateSubscriptionFailure } from './subscription-simulate.js';
 
 /** Mirrors the partial unique index on processed_events: one fulfilment per object. */
@@ -555,6 +556,7 @@ const harness = (
           },
           processedPaymentEvents: deps.processedPaymentEvents,
           enrollmentTransaction: deps.enrollmentTransaction,
+          freeCheckoutFulfilments: { lockStatus: async () => null },
         }).catch((cause: unknown) => err(internal(String(cause))));
         if (result.ok && !options.rejectPaymentCommit) return result;
         members.clear();
@@ -4312,6 +4314,29 @@ it.each(['stripe', 'simulated'] as const)('binds an unbound checkout snapshot to
   expect(h.orders[0]?.providerObjectIds.checkoutSession).toBe(h.event.objectId);
 });
 
+it('refuses a zero-value event whose fulfilment intent is closed and applies it only while the intent is open', async () => {
+  const h = harness();
+  const event = completedEvent({ id: 'event_free_capture-closed', objectId: 'free_capture-closed', paymentStatus: 'no_payment_required', amountTotalCents: 0, paymentIntentId: '' });
+  const lockStatus = vi.fn(async (): Promise<'pending' | 'failed'> => 'failed');
+  const transaction = h.deps.paymentTransaction;
+  h.deps.paymentTransaction = {
+    run: (operation, tenantId) => transaction.run((repositories) => operation({ ...repositories, freeCheckoutFulfilments: { lockStatus } }), tenantId),
+  };
+  const closed = err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(closed);
+  expect(lockStatus).toHaveBeenCalledWith(tenantA.id, 'event_free_capture-closed');
+  expect(h.members.size).toBe(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.orders).toEqual([]);
+  lockStatus.mockResolvedValue('pending');
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(ok({ processed: true }));
+  expect(h.members.size).toBe(1);
+  expect(h.grants.size).toBe(1);
+  lockStatus.mockResolvedValue('failed');
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps, 'simulated')).toEqual(closed);
+  expect(h.members.size).toBe(1);
+  expect(h.grants.size).toBe(1);
+});
 
 it('records a direct coupon redemption for the email collected by Stripe', async () => {
   const h = couponHarness({ session: { memberEmail: null } });

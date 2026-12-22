@@ -315,6 +315,7 @@ export const createLegacyCheckoutHarness = (options: {
         },
         processedPaymentEvents,
         enrollmentTransaction,
+        freeCheckoutFulfilments: { lockStatus: async () => null },
       }),
     },
     enrollmentTransaction,

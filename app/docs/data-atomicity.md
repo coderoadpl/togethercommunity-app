@@ -448,7 +448,11 @@ so concurrent dispatchers never take the same row, and a settle succeeds only
 while `locked_at` still matches the lease it claimed. A lease that runs out
 makes the row due again with the same event id. Member erasure fails the
 member's pending rows inside its own transaction; a settle that still holds an
-old lease then finds no pending row and changes nothing.
+old lease then finds no pending row and changes nothing. Every fulfilment
+attempt reads its row `FOR UPDATE` inside `PaymentTransactionPort.run`, after
+the tenant erasure lock, and refuses a failed row before it writes, so an
+attempt that was already claimed or running when erasure committed records no
+member, grant or order.
 
 ## Sales links and order lines
 

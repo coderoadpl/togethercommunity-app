@@ -102,6 +102,7 @@ export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLi
 const WEBHOOK_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 export const PAYMENT_EVENT_IN_PROGRESS = 'Payment event is being processed';
+export const FREE_CHECKOUT_FULFILMENT_CLOSED = 'Zero-value checkout fulfilment is closed';
 
 export const CHECKOUT_SESSION_EVENT_TYPES = new Set<string>([
   'checkout.session.completed',
@@ -1459,6 +1460,8 @@ export const fulfillStripeWebhook = async (
   if (!('claim' in prepared.value)) return ok(prepared.value);
   const { claim: claimed, workerId } = prepared.value;
 
+  const closedFreeCheckout = async (transaction: PaymentTransactionDeps): Promise<boolean> =>
+    await transaction.freeCheckoutFulfilments.lockStatus(tenant.id, receivedEventId) === 'failed';
   const recheckApplication = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
   ): Promise<StripeWebhookSourceDecision<Result<EventApplication, AppError>>> => admission === undefined
@@ -1468,6 +1471,7 @@ export const fulfillStripeWebhook = async (
     onConsumed?.();
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
     const retry = await recheckApplication(async (transaction) => {
+      if (await closedFreeCheckout(transaction)) return err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
       const job = await transaction.checkoutConsentJobs.lockPending(tenant.id, event.objectId ?? '');
       if (job === null) return ok({ processed: false });
       const consent = await processCheckoutConsent(tenant, {
@@ -1501,6 +1505,7 @@ export const fulfillStripeWebhook = async (
 
   const applyEvent = (settledCancellation?: PaymentAdjustmentCancellation) =>
     async (transactionDeps: PaymentTransactionDeps) => {
+      if (await closedFreeCheckout(transactionDeps)) return err(appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED));
       const branchDeps = { ...deps, ...transactionDeps.webhookReads, ...transactionDeps };
       if (event.mode === 'test' && event.checkoutSession !== null && event.objectId !== null
         && await transactionDeps.purchaseSmoke?.hasCheckout(tenant.id, event.objectId)

@@ -1864,6 +1864,7 @@ export interface FreeCheckoutFulfilmentRepository {
   open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
   claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
   countDue(input: { now: string }): Promise<number>;
+  lockStatus(tenantId: string, eventId: string): Promise<FreeCheckoutFulfilmentStatus | null>;
   settle(
     tenantId: string,
     eventId: string,
@@ -2589,6 +2590,7 @@ export interface PaymentTransactionPort {
       purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
+      freeCheckoutFulfilments: Pick<FreeCheckoutFulfilmentRepository, 'lockStatus'>;
     }) => Promise<Result<T, AppError>>,
     tenantId?: string,
   ): Promise<Result<T, AppError>>;

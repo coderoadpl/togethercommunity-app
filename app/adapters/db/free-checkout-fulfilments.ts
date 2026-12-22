@@ -61,6 +61,12 @@ export const createFreeCheckoutFulfilmentRepository = (db: Db): FreeCheckoutFulf
     const [row] = await db.select({ due: count() }).from(freeCheckoutFulfilments).where(isDue(now));
     return row?.due ?? 0;
   },
+  lockStatus: async (tenantId, eventId) => {
+    const [row] = await db.select({ status: freeCheckoutFulfilments.status }).from(freeCheckoutFulfilments)
+      .where(and(eq(freeCheckoutFulfilments.tenantId, tenantId), eq(freeCheckoutFulfilments.eventId, eventId)))
+      .for('update');
+    return row?.status ?? null;
+  },
   settle: async (tenantId, eventId, lease, { now, ...update }) => {
     const settled = await db.update(freeCheckoutFulfilments)
       .set({

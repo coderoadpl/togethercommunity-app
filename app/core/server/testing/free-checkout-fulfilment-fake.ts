@@ -35,6 +35,8 @@ export const createFreeCheckoutFulfilmentFake = () => {
       return { intent: structuredClone(due), lease: { lockedAt: now } };
     },
     countDue: async ({ now }) => intents.filter((intent) => isDue(intent, now)).length,
+    lockStatus: async (tenantId, eventId) =>
+      intents.find((intent) => intent.tenantId === tenantId && intent.eventId === eventId)?.status ?? null,
     settle: async (tenantId, eventId, lease, { now, ...update }) => {
       const intent = intents.find((candidate) => candidate.tenantId === tenantId && candidate.eventId === eventId
         && candidate.status === 'pending' && candidate.lockedAt === lease.lockedAt);

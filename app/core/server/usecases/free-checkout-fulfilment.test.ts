@@ -11,7 +11,7 @@ import {
   fulfilFreeCheckout,
   type DispatchFreeCheckoutFulfilmentsDeps,
 } from './free-checkout-fulfilment.js';
-import { PAYMENT_EVENT_IN_PROGRESS } from './stripe-webhook.js';
+import { FREE_CHECKOUT_FULFILMENT_CLOSED, PAYMENT_EVENT_IN_PROGRESS } from './stripe-webhook.js';
 
 const tenant: Tenant = { id: 'tenant-a', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 const startedAt = '2026-12-22T10:00:00.000Z';
@@ -116,6 +116,21 @@ describe('fulfilFreeCheckout', () => {
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
 
+  it('returns the refusal and releases the hold when erasure closed the intent before fulfilment', async () => {
+    const closed = appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED);
+    const { deps, intents, stock, applied } = await harness([closed]);
+    deps.freeCheckoutFulfilments.open = async (tenantId, input) => {
+      const opened = await createFreeCheckoutFulfilmentFake().repository.open(tenantId, input);
+      if (opened === null) return null;
+      intents.push({ ...opened.intent, status: 'failed', lockedAt: null, lastError: 'member_erased' });
+      return opened;
+    };
+    expect(await fulfilFreeCheckout(tenant, freeEvent(), deps)).toEqual(err(closed));
+    expect(applied).toEqual([]);
+    expect(intents).toMatchObject([{ status: 'failed', lastError: 'member_erased' }]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+  });
+
   it('releases the hold and propagates when the intent cannot be stored', async () => {
     const { deps, stock, fulfil } = await harness();
     deps.freeCheckoutFulfilments.open = async () => { throw new Error('Intent storage unavailable'); };
@@ -159,6 +174,25 @@ describe('dispatchFreeCheckoutFulfilments', () => {
     expect(intents).toMatchObject([{ status: 'failed', lastError: 'validation' }]);
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[free-checkout] fulfilment failed for good tenant=tenant-a event=event_free_capture-1'));
+  });
+
+  it('counts a redelivery refused for a closed intent as failed without settling it', async () => {
+    const closed = appError('conflict', FREE_CHECKOUT_FULFILMENT_CLOSED);
+    const { deps, intents, stock, logger, applied, advanceToDue } = await harness([internal(), closed]);
+    await fulfilFreeCheckout(tenant, freeEvent(), deps);
+    advanceToDue();
+    const claimDue = deps.freeCheckoutFulfilments.claimDue;
+    deps.freeCheckoutFulfilments.claimDue = async (input) => {
+      const claim = await claimDue(input);
+      Object.assign(intents[0] ?? {}, { status: 'failed', lockedAt: null, nextAttemptAt: null, lastError: 'member_erased' });
+      return claim;
+    };
+    expect(await dispatchFreeCheckoutFulfilments(deps)).toEqual(ok({ processedCount: 1, outcomes: { failed: 1 } }));
+    expect(applied).toEqual([]);
+    expect(intents).toMatchObject([{ status: 'failed', lastError: 'member_erased', attempts: 2 }]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    expect(logger.warn).toHaveBeenCalledWith('[free-checkout] fulfilment refused, intent closed tenant=tenant-a event=event_free_capture-1');
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('gives up after the bounded attempts, releases the hold and logs the error', async () => {

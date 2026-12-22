@@ -4,6 +4,7 @@ export * from './authorize.js';
 export * from './ports.js';
 export { routeWorkspaceStripeWebhook } from './usecases/stripe-webhook-delivery.js';
 export * from './currency-rate-port.js';
+export * from './cross-border-ports.js';
 export * from './meta-capi-ports.js';
 export type { MemberCreationTransaction } from './member-creation-ports.js';
 export * from './usecases/meta-capi.js';

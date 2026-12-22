@@ -168,3 +168,7 @@ export const errorChainEntrySchema = z.object({
   routine: z.string().optional(),
   cause: z.unknown().optional(),
 });
+
+export const exchangeRateUnavailable = (message: string): AppError => appError('exchange_rate_unavailable', message);
+
+export const crossBorderRateMissing = (message: string): AppError => appError('cross_border_rate_missing', message);

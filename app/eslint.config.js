@@ -599,7 +599,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'zod'],
             },
             {
               from: ['adapter-crypto'],
@@ -876,6 +876,24 @@ export default tseslint.config(
             {
               from: ['adapter-auth'],
               allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'vitest', 'zod'],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/create-auth.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['adapter-auth'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
             },
           ],
         },

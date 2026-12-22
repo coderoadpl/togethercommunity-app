@@ -451,7 +451,7 @@ describe('custom account host check', () => {
       baseDomain: 'together.example',
       platformHost: null,
       singleTenantMode: false,
-    }, { ttlMs: 5_000, now: () => clock });
+    }, { now: () => clock });
 
     expect(await check('learn.acme.example')).toBe(true);
     expect(await check('pending.acme.example')).toBe(false);

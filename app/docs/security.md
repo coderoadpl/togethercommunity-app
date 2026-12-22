@@ -23,8 +23,11 @@ under the base domain get the shared base-domain relying party by the
 base-domain rule. Any other host gets a relying party only when the workspace
 domain lookup resolves it to a verified custom domain of an active workspace;
 that domain is then its own relying party. The server caches the lookup result
-per host for up to five seconds, so verifying or removing a domain, or
-suspending its workspace, reaches passkey requests within that window. Any
+per host for up to five seconds, so removing a domain or suspending its
+workspace reaches passkey requests within that window. A ceremony on a custom
+domain also needs that domain's own origin in the trusted-origin list, which
+the server caches separately for up to 60 seconds, so a newly verified domain
+can stay unavailable for passkeys for up to a minute. Any
 other host — a pending or failing domain, a domain of an inactive workspace, a
 deeper subdomain or an unrelated host — gets no relying party: the passkey
 registration and sign-in ceremonies and the passkey list answer `403` with
@@ -62,6 +65,9 @@ longer appear in any Security panel, because the list shows only passkeys of
 the relying party being served, so a member cannot delete them in the
 interface. They cannot sign anyone in while no host has that relying party, and
 they work again if the same domain becomes a verified account host again.
+That can happen under a different workspace, because a removed domain can be
+added and verified by another workspace: the passkeys bound to it then sign in
+the accounts that hold them on that workspace's host again.
 Deleting them from another address is tracked in
 [backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 

@@ -1717,8 +1717,9 @@ describe('host-scoped credentials', () => {
     const credentialIds = z.array(z.object({ id: z.string() })).optional()
       .transform((credentials) => (credentials ?? []).map(({ id }) => id));
 
-    const addPasskey = async (
+    const submitRegistration = async (
       auth: ReturnType<typeof buildAuth>['auth'], host: string, authenticated: string, expectedRpId: string,
+      extraBody: { createSession?: boolean } = {},
     ) => {
       const options = await call(auth, host, '/passkey/generate-register-options', { cookie: authenticated });
       await expectOk(options);
@@ -1731,11 +1732,18 @@ describe('host-scoped credentials', () => {
       expect(authenticatorSelection.userVerification).toBe('preferred');
       const credential = createTestPasskey(rp.id);
       const response = await call(auth, host, '/passkey/verify-registration', {
-        body: { response: credential.register({ challenge, origin: browserOrigin(host) }) },
+        body: { response: credential.register({ challenge, origin: browserOrigin(host) }), ...extraBody },
         cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}`,
       });
+      return { credential, excluded: excludeCredentials, response };
+    };
+
+    const addPasskey = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, authenticated: string, expectedRpId: string,
+    ) => {
+      const { credential, excluded, response } = await submitRegistration(auth, host, authenticated, expectedRpId);
       await expectOk(response);
-      return { credential, excluded: excludeCredentials };
+      return { credential, excluded };
     };
 
     const registerPasskey = async (auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string) => {
@@ -1849,15 +1857,37 @@ describe('host-scoped credentials', () => {
       expect(update.mock.calls.filter(([input]) => input.model === 'passkey')).toEqual([]);
     });
 
-    it('leaves no credential behind when the insert fails', async () => {
+    it('records the relying party when the registration also starts a session', async () => {
       const { auth } = buildCeremonyAuth();
-      const email = `passkey-insert-${crypto.randomUUID()}@example.test`;
-      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-insert'), '/sign-up/email');
+      const email = `passkey-session-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-session'), '/sign-up/email');
       const context = await auth.$context;
-      vi.spyOn(context.adapter, 'create').mockRejectedValueOnce(new Error('insert failed'));
+      const transaction = vi.spyOn(context.adapter, 'transaction');
 
-      await expect(addPasskey(auth, customHost, authenticated, customHost)).rejects.toThrow();
+      const { credential, response } = await submitRegistration(
+        auth, customHost, authenticated, customHost, { createSession: true },
+      );
 
+      await expectOk(response);
+      expect(transaction).toHaveBeenCalled();
+      expect(await recordedRelyingParty(credential.id)).toBe(customHost);
+    });
+
+    it('leaves no credential behind when the insert carrying the relying party fails', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `passkey-rp-write-rejected-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-insert'), '/sign-up/email');
+      await database.db.execute(sql`CREATE FUNCTION reject_passkey_rp_write() RETURNS trigger AS $$ BEGIN IF NEW.rp_id IS NOT NULL AND EXISTS (SELECT 1 FROM "user" WHERE id = NEW.user_id AND email LIKE 'passkey-rp-write-rejected-%') THEN RAISE EXCEPTION 'Test relying party write failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`);
+      await database.db.execute(sql`CREATE TRIGGER reject_passkey_rp_write BEFORE INSERT OR UPDATE ON passkey FOR EACH ROW EXECUTE FUNCTION reject_passkey_rp_write()`);
+      try {
+        const { response } = await submitRegistration(auth, customHost, authenticated, customHost);
+
+        expect(response.status, await response.clone().text()).toBe(500);
+        expect(await response.json()).toMatchObject({ code: 'FAILED_TO_VERIFY_REGISTRATION' });
+      } finally {
+        await database.db.execute(sql`DROP TRIGGER reject_passkey_rp_write ON passkey`);
+        await database.db.execute(sql`DROP FUNCTION reject_passkey_rp_write()`);
+      }
       expect(await passkeysOf(email)).toEqual([]);
     });
 

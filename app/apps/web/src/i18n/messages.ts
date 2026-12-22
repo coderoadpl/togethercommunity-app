@@ -1232,6 +1232,7 @@ export interface Messages {
       personalization: string;
       variantGroup: string;
       variantLabel: string;
+      variantPosition: string;
       vatRate: string;
       vatExemptionBasis: string;
       accessItems: string;
@@ -1692,6 +1693,8 @@ export interface Messages {
     groupHint: string;
     label: string;
     labelHint: string;
+    position: string;
+    positionHint: string;
     offerLabel: string;
     soldOut: string;
   };
@@ -2970,10 +2973,14 @@ export interface Messages {
     versionRestoreConfirm: string;
     versionRestoreDone: (params: { ordinal: number }) => string;
     versionClose: string;
-    structureFilterAria: string;
+    visibilityFilterAria: string;
     filterAll: string;
-    filterWithModules: string;
-    filterWithoutModules: string;
+    filterPublic: string;
+    filterNotPublic: string;
+    statusPublic: string;
+    statusNotPublic: string;
+    pageDescription: string;
+    newCourseHint: string;
     saveModule: string;
   };
   lessons: {
@@ -3104,6 +3111,12 @@ export interface Messages {
     filterAll: string;
     filterActive: string;
     filterExpired: string;
+    filterBanned: string;
+    headerSummary: (params: { total: number; active: number }) => string;
+    moreActions: string;
+    headerJoined: (params: { date: string }) => string;
+    headerLastActivity: (params: { time: string }) => string;
+    progressDetails: string;
     colEmail: string;
     colName: string;
     colProducts: string;

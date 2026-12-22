@@ -38,8 +38,14 @@ import { localizePanelError, useTranslations, type Messages } from '../../../i18
 import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import {
+  DetailMeta,
+  DetailThumb,
+  DetailTitle,
   Eyebrow,
+  OutlineIcon,
+  RailCard,
   ReorderCard,
+  StatusPill,
   ReorderRow,
   TreeChapterTitle,
   TreeModuleTitle,
@@ -982,6 +988,8 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
   const activeModuleId = selectedModuleId ?? (selectedLessonId === null && newLessonModuleId === null ? defaultSelection : undefined);
   const unattached = modules.data.modules.filter((module) => !module.courseIds.includes(course.id));
   const reorderPending = reorderModules.isPending || detachModule.isPending;
+  const lessonTotal = new Set(attached.flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
+  const structureSummary = `${attached.length} ${t.courses.moduleNoun({ count: attached.length })} · ${t.courseOverview.lessonCount({ count: lessonTotal })}`;
 
   const moveModule = (index: number, direction: -1 | 1) => {
     const reordered = move(attached, index, direction);
@@ -1002,8 +1010,10 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
 
   return (
     <PanelPage
-      width="wide"
-      title={course.name}
+      width="studio"
+      title={<DetailTitle><DetailThumb aria-hidden>{course.imageUrl === null ? course.name.charAt(0).toLocaleUpperCase() : <img src={course.imageUrl} alt="" />}</DetailThumb><span className="DetailTitle-text">{course.name}</span></DetailTitle>}
+      documentTitle={course.name}
+      description={<DetailMeta><StatusPill tone={course.publiclyVisible ? 'positive' : 'neutral'}>{course.publiclyVisible ? t.courses.statusPublic : t.courses.statusNotPublic}</StatusPill><span>{structureSummary}</span></DetailMeta>}
       backTo={<PanelBackLink
         to="/panel/courses"
         onClick={(event) => {
@@ -1012,18 +1022,20 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
         }}
       >{t.courses.allCourses}</PanelBackLink>}
       action={
-        <Button
-          variant="contained"
-          data-testid="add-module"
-          onClick={() =>
-            void navigate({ to: '/panel/courses/$courseId/modules/new', params: { courseId: course.id } })
-          }
-        >
-          + {t.courses.addModule}
-        </Button>
+        <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
+          <Button
+            variant="outlined"
+            data-testid="add-module"
+            onClick={() =>
+              void navigate({ to: '/panel/courses/$courseId/modules/new', params: { courseId: course.id } })
+            }
+          >
+            + {t.courses.addModule}
+          </Button>
+          <IconButton aria-label={t.studioEditor.more} onClick={(event) => setMenu(event.currentTarget)}><OutlineIcon aria-hidden viewBox="0 0 24 24"><path d="M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" /></OutlineIcon></IconButton>
+        </Stack>
       }
     >
-      <IconButton aria-label={t.studioEditor.more} sx={{ alignSelf: 'flex-end' }} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
       <Menu anchorEl={menu} open={menu !== null} onClose={() => setMenu(null)}><MenuItem onClick={() => { setMenu(null); setArchiveOpen(true); }}>{t.courses.archiveCourse}</MenuItem></Menu>
       <ConfirmDialog
         open={archiveOpen}
@@ -1036,9 +1048,12 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
         onConfirm={() => archiveCourse.mutate({ courseId: course.id })}
       />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(280px, 360px) minmax(0, 1fr)' }, gap: 3, alignItems: 'start' }}>
-      <Paper variant="outlined" sx={{ p: 2, position: { lg: 'sticky' }, top: 16, maxHeight: { lg: 'calc(100vh - 100px)' }, overflow: 'auto' }}>
-        <Typography variant="h6">{t.studioEditor.programme}</Typography>
-        <Button component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>{t.studioEditor.courseData}</Button>
+      <RailCard component="nav" aria-label={t.studioEditor.programme} sx={{ position: { lg: 'sticky' }, top: 16, maxHeight: { lg: 'calc(100vh - 100px)' }, overflow: 'auto' }}>
+        <div className="RailCard-header">
+          <h2>{t.studioEditor.programme}</h2>
+          <Typography component="span" variant="caption" color="text.secondary">{structureSummary}</Typography>
+        </div>
+        <Button component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`} sx={{ justifyContent: 'flex-start' }}>{t.studioEditor.courseData}</Button>
         {attached.map((module, index) => <ReorderCard key={module.id} data-testid="programme-module" variant="outlined" dropTarget={moduleDropTargetId === module.id} sx={{ my: 1, p: 1 }} onDragOver={(event) => {
           if (!draggedModuleId || draggedModuleId === module.id || reorderPending) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setModuleDropTargetId(module.id);
@@ -1057,7 +1072,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
           </Box>)}
         </ReorderCard>)}
         <AttachModuleForm courseId={course.id} modules={unattached} />
-      </Paper>
+      </RailCard>
       <Stack spacing={2} sx={{ minWidth: 0 }}>
       {selectedModuleId === null && selectedLessonId === null && newLessonModuleId === null ? <><CourseDetailsSection key={course.id} course={course} /><HistoryPanel courseId={course.id} /></> : null}
       {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={(id) => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { lesson: id } })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}

@@ -606,7 +606,13 @@ error; the tool does not convert product types or rename slugs.
 
 The metadata fields follow the existing physical product routes: `description`,
 `vatRate`, `vatExemptionBasis`, `deliveryMethod`, `parcelTemplate`, `salesChannel`,
-`compliance`, `personalization`, `variantGroup`, `variantLabel`, `images`, and `coverUrl`. Only the metadata fields an
+`compliance`, `personalization`, `variantGroup`, `variantLabel`, `variantPosition`,
+`images`, and `coverUrl`. `variantPosition` accepts an integer from `0` to `9999`
+or `null`. Lower positions appear first within the public variant group; unset
+positions follow, and ties retain creation order. Omit it to preserve the stored
+position, or set it to `null` to clear the position without clearing the group or
+label. Plan and drift report a changed position under `fields`, and apply writes
+it as ordinary product metadata. Only the metadata fields an
 entry specifies are managed: an omitted field of an existing product is not
 compared or written and keeps its stored value. When the tool creates a product,
 the product route's defaults fill omitted fields: an empty description, delivery

@@ -440,6 +440,7 @@ Required by the chosen configuration:
 - DNS verification: `DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET`, `DOMAIN_CHECK_SECRET`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
 The packaged production overlay wires the SES settings. Supply the SMTP

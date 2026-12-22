@@ -42,7 +42,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
-import { HOSTED_CART_PATH } from '#core/domain/index.js';
+import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { TenantBrandingBoundary } from './branding.js';
 import { BrandLoader } from './components/layout/BrandLoader.js';
@@ -82,6 +82,7 @@ const login = () => import('./routes/login.js');
 const register = () => import('./routes/register.js');
 const forgotPassword = () => import('./routes/forgot-password.js');
 const resetPassword = () => import('./routes/reset-password.js');
+const confirmEmailChange = () => import('./routes/confirm-email-change.js');
 const checkout = () => import('./routes/checkout.js');
 const survey = () => import('./routes/survey.js');
 const member = () => import('./routes/member.js');
@@ -182,6 +183,11 @@ const resetPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/reset-password',
   component: lazyRouteComponent(resetPassword, 'ResetPasswordRoute'),
+});
+const confirmEmailChangeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: EMAIL_CHANGE_CONFIRM_PATH,
+  component: lazyRouteComponent(confirmEmailChange, 'ConfirmEmailChangeRoute'),
 });
 const accountRoute = createRoute({
   getParentRoute: () => memberShellRoute,
@@ -507,6 +513,7 @@ const router = createRouter({
     registerRoute,
     forgotPasswordRoute,
     resetPasswordRoute,
+    confirmEmailChangeRoute,
     memberShellRoute.addChildren([
       startRoute,
       searchRoute,

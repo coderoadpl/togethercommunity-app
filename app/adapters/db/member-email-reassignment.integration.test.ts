@@ -6,7 +6,7 @@ import { changeMemberEmail, transferMemberAccess, type Ctx, type MemberEmailReas
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
-import { createTenantRepository } from './repositories.js';
+import { createPaymentRefundRepository, createTenantRepository } from './repositories.js';
 import * as dbSchema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -80,6 +80,12 @@ const grantsOf = async (memberId: string) => database.db
   .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId)))
   .orderBy(dbSchema.productGrants.productId);
 
+const originsOf = async (memberId: string) => database.db
+  .select({ productId: dbSchema.productGrants.productId, source: dbSchema.productGrants.source, origin: dbSchema.productGrants.transferredFromMemberId })
+  .from(dbSchema.productGrants)
+  .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId)))
+  .orderBy(dbSchema.productGrants.productId);
+
 const memberRow = async (memberId: string, tenantId = TENANT) => (await database.db
   .select({
     userId: dbSchema.members.userId,
@@ -128,7 +134,7 @@ describe('changeMemberEmail', () => {
 
     const result = await changeMemberEmail(ctxFor(TENANT), { memberId: ada.memberId, email: ' ADA.NEXT@example.test ', reason: 'Typo at checkout' }, depsOf());
 
-    expect(result).toEqual({ ok: true, value: { memberId: ada.memberId, createdAccount: false } });
+    expect(result).toEqual({ ok: true, value: { memberId: ada.memberId } });
     const after = await memberRow(ada.memberId);
     expect(after).toMatchObject({ userId: 'user-ada-next', email: 'ada.next@example.test' });
     expect(after?.incarnation).not.toBe(before?.incarnation);
@@ -161,7 +167,7 @@ describe('changeMemberEmail', () => {
 
     const result = await changeMemberEmail(ctxFor(TENANT), { memberId: bea.memberId, email: 'bea.fresh@example.test' }, depsOf());
 
-    expect(result).toEqual({ ok: true, value: { memberId: bea.memberId, createdAccount: true } });
+    expect(result).toEqual({ ok: true, value: { memberId: bea.memberId } });
     const after = await memberRow(bea.memberId);
     expect(after?.email).toBe('bea.fresh@example.test');
     expect(after?.userId).not.toBe(bea.userId);
@@ -201,22 +207,28 @@ describe('changeMemberEmail', () => {
 });
 
 describe('transferMemberAccess', () => {
-  it('moves every current grant to the receiving member, keeps the longer window and leaves the source a member', async () => {
+  it('moves every current grant to the receiving member, reuses an expired receiving row and leaves the source a member', async () => {
     const fay = await seedMember('fay');
     const gil = await seedMember('gil');
     await grant(fay.memberId, 'course', { expiresAt: LATER });
     await grant(fay.memberId, 'club', { mode: 'test', startsAt: NOW, expiresAt: SOON });
     await grant(fay.memberId, 'guide', { expiresAt: PAST });
-    await grant(gil.memberId, 'course', { startsAt: NOW, expiresAt: SOON });
-    await grant(gil.memberId, 'club', { expiresAt: SOON });
+    await grant(gil.memberId, 'course', { expiresAt: PAST });
 
     const result = await transferMemberAccess(ctxFor(TENANT), { memberId: fay.memberId, email: gil.email, reason: 'Gift to a colleague' }, depsOf());
 
     expect(result).toEqual({ ok: true, value: { fromMemberId: fay.memberId, toMemberId: gil.memberId, createdMember: false, movedGrants: 2 } });
     expect(await grantsOf(gil.memberId)).toEqual([
-      { productId: 'club', mode: 'live', startsAt: PAST, expiresAt: SOON },
+      { productId: 'club', mode: 'test', startsAt: NOW, expiresAt: SOON },
       { productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER },
     ]);
+    expect(await originsOf(gil.memberId)).toEqual([
+      { productId: 'club', source: 'manual', origin: fay.memberId },
+      { productId: 'course', source: 'manual', origin: fay.memberId },
+    ]);
+    expect(await database.db.select({ id: dbSchema.productGrants.id }).from(dbSchema.productGrants)
+      .where(and(eq(dbSchema.productGrants.memberId, gil.memberId), eq(dbSchema.productGrants.productId, 'course'))))
+      .toEqual([{ id: `grant-${gil.memberId}-course-live` }]);
     expect(await grantsOf(fay.memberId)).toEqual([
       { productId: 'club', mode: 'test', startsAt: NOW, expiresAt: NOW },
       { productId: 'course', mode: 'live', startsAt: PAST, expiresAt: NOW },
@@ -230,18 +242,78 @@ describe('transferMemberAccess', () => {
       .from(dbSchema.memberEvents)
       .where(and(eq(dbSchema.memberEvents.tenantId, TENANT), sql`${dbSchema.memberEvents.memberId} in (${fay.memberId}, ${gil.memberId})`));
     expect(events.filter(({ memberId }) => memberId === fay.memberId).map(({ type }) => type).sort()).toEqual(['revoke', 'revoke']);
-    expect(events.filter(({ memberId }) => memberId === gil.memberId).map(({ type }) => type)).toEqual(['grant']);
+    expect(events.filter(({ memberId }) => memberId === gil.memberId).map(({ type }) => type)).toEqual(['grant', 'grant']);
   });
 
-  it('replaces a receiving test grant with the moved live grant', async () => {
+  it.each([
+    ['a manual grant', { source: 'manual', mode: 'live', expiresAt: null }],
+    ['a payment-backed grant', { source: 'stripe', mode: 'live', expiresAt: SOON }],
+    ['a grant in the other mode', { source: 'stripe', mode: 'test', expiresAt: null }],
+  ] as const)('refuses the whole transfer when the receiving member holds %s for a moved product', async (_case, held) => {
+    const key = `${held.source}-${held.mode}`;
+    const giver = await seedMember(`giver-${key}`);
+    const taker = await seedMember(`taker-${key}`);
+    await grant(giver.memberId, 'guide', {});
+    await grant(giver.memberId, 'course', { expiresAt: LATER });
+    await database.db.insert(dbSchema.productGrants).values({
+      id: `held-${key}`, tenantId: TENANT, memberId: taker.memberId, productId: 'course', mode: held.mode, source: held.source,
+      startsAt: PAST, expiresAt: held.expiresAt, createdAt: PAST,
+    });
+    const giverBefore = await grantsOf(giver.memberId);
+    const takerBefore = await grantsOf(taker.memberId);
+    const auditBefore = (await auditRows()).length;
+
+    const result = await transferMemberAccess(ctxFor(TENANT), { memberId: giver.memberId, email: taker.email }, depsOf());
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_access' } } });
+    expect(await grantsOf(giver.memberId)).toEqual(giverBefore);
+    expect(await grantsOf(taker.memberId)).toEqual(takerBefore);
+    expect(await originsOf(taker.memberId)).toEqual([{ productId: 'course', source: held.source, origin: null }]);
+    expect(await auditRows()).toHaveLength(auditBefore);
+  });
+
+  it('refuses the whole transfer when the receiving member has an open subscription for a moved product', async () => {
     const hal = await seedMember('hal');
     const ivy = await seedMember('ivy');
-    await grant(hal.memberId, 'course', { expiresAt: SOON });
-    await grant(ivy.memberId, 'course', { mode: 'test', expiresAt: LATER });
+    await grant(hal.memberId, 'club', {});
+    await database.db.insert(dbSchema.memberSubscriptions).values({
+      id: 'sub-ivy', tenantId: TENANT, memberId: ivy.memberId, productId: 'club', priceId: 'price-club', provider: 'stripe',
+      providerSubscriptionId: 'sub_ivy', status: 'past_due', currentPeriodEnd: SOON, createdAt: NOW, updatedAt: NOW,
+    });
+    const auditBefore = (await auditRows()).length;
 
-    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: hal.memberId, email: ivy.email }, depsOf())).toMatchObject({ ok: true });
+    const result = await transferMemberAccess(ctxFor(TENANT), { memberId: hal.memberId, email: ivy.email }, depsOf());
 
-    expect(await grantsOf(ivy.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_subscription' } } });
+    expect(await grantsOf(hal.memberId)).toEqual([{ productId: 'club', mode: 'live', startsAt: PAST, expiresAt: null }]);
+    expect(await grantsOf(ivy.memberId)).toEqual([]);
+    expect(await auditRows()).toHaveLength(auditBefore);
+  });
+
+  it('refuses to move a test grant onto an expired live row of the receiving member', async () => {
+    const oda = await seedMember('oda');
+    const pia = await seedMember('pia');
+    await grant(oda.memberId, 'course', { mode: 'test' });
+    await grant(pia.memberId, 'course', { expiresAt: PAST });
+
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: oda.memberId, email: pia.email }, depsOf()))
+      .toMatchObject({ ok: false, error: { details: { reason: 'recipient_live_record' } } });
+    expect(await grantsOf(oda.memberId)).toEqual([{ productId: 'course', mode: 'test', startsAt: PAST, expiresAt: null }]);
+    expect(await originsOf(pia.memberId)).toEqual([{ productId: 'course', source: 'stripe', origin: null }]);
+  });
+
+  it('keeps the first holder as the origin along a chain of transfers', async () => {
+    const quin = await seedMember('quin');
+    const ross = await seedMember('ross');
+    const sam = await seedMember('sam');
+    await grant(quin.memberId, 'course', {});
+
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: quin.memberId, email: ross.email }, depsOf())).toMatchObject({ ok: true });
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: ross.memberId, email: sam.email }, depsOf())).toMatchObject({ ok: true });
+
+    expect(await originsOf(ross.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: quin.memberId }]);
+    expect(await originsOf(sam.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: quin.memberId }]);
+    expect((await grantsOf(sam.memberId)).map(({ expiresAt }) => expiresAt)).toEqual([null]);
   });
 
   it('adds the receiving address as a new member when nobody here uses it', async () => {
@@ -295,5 +367,33 @@ describe('transferMemberAccess', () => {
     const neighbourGrants = await database.db.select({ expiresAt: dbSchema.productGrants.expiresAt }).from(dbSchema.productGrants)
       .where(and(eq(dbSchema.productGrants.tenantId, NEIGHBOUR), eq(dbSchema.productGrants.memberId, ned.memberId)));
     expect(neighbourGrants).toEqual([{ expiresAt: null }]);
+  });
+});
+
+describe('refund follow-through for transferred access', () => {
+  it('revokes the moved grant at every later holder and nothing else', async () => {
+    const tia = await seedMember('tia');
+    const uma = await seedMember('uma');
+    const val = await seedMember('val');
+    const wes = await seedMember('wes');
+    await grant(tia.memberId, 'course', {});
+    await grant(tia.memberId, 'guide', {});
+    await grant(wes.memberId, 'course', {});
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: tia.memberId, email: uma.email }, depsOf())).toMatchObject({ ok: true });
+    await grant(uma.memberId, 'club', {});
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: uma.memberId, email: val.email }, depsOf())).toMatchObject({ ok: true });
+    const refunds = createPaymentRefundRepository(database.db);
+
+    const revoked = await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON });
+
+    expect(revoked).toBe(1);
+    expect(await grantsOf(val.memberId)).toEqual([
+      { productId: 'club', mode: 'live', startsAt: PAST, expiresAt: null },
+      { productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON },
+      { productId: 'guide', mode: 'live', startsAt: PAST, expiresAt: null },
+    ]);
+    expect(await grantsOf(wes.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'test', at: SOON })).toBe(0);
+    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON })).toBe(0);
   });
 });

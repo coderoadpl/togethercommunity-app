@@ -4016,6 +4016,28 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at }) => {
+    const grants = createProductGrantRepository(db);
+    let revoked = 0;
+    for (;;) {
+      const rows = await db
+        .select({ id: productGrants.id })
+        .from(productGrants)
+        .where(and(
+          eq(productGrants.tenantId, tenantId),
+          eq(productGrants.transferredFromMemberId, originMemberId),
+          eq(productGrants.productId, productId),
+          eq(productGrants.mode, mode),
+          or(isNull(productGrants.expiresAt), gt(productGrants.expiresAt, at)),
+        ))
+        .orderBy(productGrants.id)
+        .for('update');
+      if (rows.length === 0) return revoked;
+      for (const { id } of rows) {
+        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
+      }
+    }
+  },
 });
 
 export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRepository => {

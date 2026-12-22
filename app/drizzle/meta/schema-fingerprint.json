@@ -1,6 +1,6 @@
 {
-  "hash": "c10cbfd410b9fc0428cc1737ca49cddcb4119611319d056c90e24107004d3a58",
-  "shortId": "c10cbfd410b9",
+  "hash": "ca040b2a20aeae74431c20f460ab665c92b8da5525110cf2499450ef40a574a9",
+  "shortId": "ca040b2a20ae",
   "schema": {
     "constraints": [
       {
@@ -7779,6 +7779,14 @@
             "identity": "",
             "name": "tenant_id",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "transferred_from_member_id",
+            "notNull": false,
             "type": "text"
           }
         ],

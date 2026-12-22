@@ -558,19 +558,32 @@ is refused when the new address already belongs to a member of this workspace
 (the dialog offers a transfer instead), when either account holds a staff
 seat here or is the acting staff member, and for an erased member.
 
-Transferring access moves every current grant of member A to member B, adding
-B as a member when nobody here uses the address. Each moved grant is revoked
-on A as of now, and on B the grant of the same product, if any, gets the
-union of both windows: the earliest start and the latest end, with an
-open-ended grant winning. A live grant replaces a test grant of the same
-product on B; a test grant on A only widens a live grant on B. Moved grants
-are recorded with the `manual` source, every change bumps the grant's event
-revision and appends member events for both members, and A stays a member.
-Access paid by a subscription that is active, past due or cancelled with the
-paid period still running is refused, because the subscription stays bound to
-A and would renew or revoke the wrong member; orders and their refunds stay
-with A as well, so a later refund of A's order does not revoke what B
-received.
+Transferring access moves every current grant of member A to member B,
+adding B as a member when nobody here uses the address. It never merges
+access: the whole transfer is refused, with nothing moved and no activity
+entry, when B holds an unexpired grant of any source in either mode for a
+product being moved, or has a subscription for one that is active, past due
+or cancelled with the paid period still running. When B has only an expired
+or revoked grant row for the product in the same mode, that row is reused
+with the moved window; a test grant is not moved onto an expired live row
+of B. Each moved grant is revoked on A as of now, keeps its window on B, gets
+the `manual` source, and records the member it was first transferred away
+from; a grant moved on again keeps that first member. Every change
+bumps the grant's event revision and appends member events for both members,
+and A stays a member. Access paid by a subscription of A that is active, past
+due or cancelled with the paid period still running is refused, because the
+subscription stays bound to A and would renew or revoke the wrong member.
+Orders stay with A, and a refund or chargeback of A's order follows the
+moved access: when the refund revokes A's grant for a product (no other paid
+order or running subscription of A keeps it), it also revokes every
+unexpired grant of that product and mode that was transferred away from A,
+at whichever member holds it now, in the same payment transaction. Grants of
+other products and grants that were never transferred away from A are not
+touched. Transfers within a workspace are serialized by a workspace lock and
+lock the moved grant rows; a refund that runs first leaves nothing to move,
+and a refund that runs after a transfer finds the moved row by its
+provenance, re-reading until no unexpired transferred row remains, so neither
+order leaves access at both members or at a member whose order was refunded.
 
 Both actions take an optional staff reason of at most 500 characters, which
 may not contain an address. Each writes one team activity entry

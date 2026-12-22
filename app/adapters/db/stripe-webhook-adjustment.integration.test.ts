@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
@@ -8,7 +8,7 @@ import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/serv
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
-import { members, processedPaymentEvents, productPrices, products, tenants, user } from './schema.js';
+import { members, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -142,4 +142,50 @@ it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waitin
   const idempotencyKey = `payment-adjustment-${event.id}-${subscriptionId}`;
   expect(attempts).toEqual(Array.from({ length: scenario === 'success' ? 1 : 2 }, () => ({ tenantId, providerSubscriptionId, mode: 'live', idempotencyKey })));
   expect([...providerCancellations]).toEqual([idempotencyKey]);
+});
+
+it('revokes access moved away from the refunded buyer and nothing the buyer never held', async () => {
+  const { db } = database;
+  await db.insert(user).values([
+    { id: 'receiver', email: 'receiver@example.test', name: 'Receiver' },
+    { id: 'bystander', email: 'bystander@example.test', name: 'Bystander' },
+  ]);
+  await db.insert(members).values([
+    { id: 'receiver', tenantId, userId: 'receiver', email: 'receiver@example.test', createdAt: legacyNow },
+    { id: 'bystander', tenantId, userId: 'bystander', email: 'bystander@example.test', createdAt: legacyNow },
+  ]);
+  await db.insert(products).values({ id: 'guide', tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 900, currency: 'PLN', createdAt: legacyNow });
+  const window = { tenantId, mode: 'live', startsAt: legacyNow, createdAt: legacyNow } as const;
+  await db.insert(productGrants).values([
+    { ...window, id: 'grant-buyer-course', memberId: 'buyer', productId: 'course', source: 'stripe', expiresAt: legacyNow },
+    { ...window, id: 'grant-receiver-course', memberId: 'receiver', productId: 'course', source: 'manual', expiresAt: null, transferredFromMemberId: 'buyer' },
+    { ...window, id: 'grant-receiver-guide', memberId: 'receiver', productId: 'guide', source: 'manual', expiresAt: null, transferredFromMemberId: 'buyer' },
+    { ...window, id: 'grant-bystander-course', memberId: 'bystander', productId: 'course', source: 'stripe', expiresAt: null },
+  ]);
+  await createOrderRepository(db).create(tenantId, orderSchema.parse({
+    id: 'order-transferred', tenantId, memberId: 'buyer', productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
+    mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: 'pi_transferred' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+  }));
+  const { webhookDeps } = createLegacyCheckoutHarness();
+
+  const result = await fulfillStripeWebhook(legacyTenant, {
+    id: 'evt_refund_transferred', type: 'charge.refunded', objectId: 'ch_transferred', mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { invoiceId: null, chargeId: 'ch_transferred', paymentIntentId: 'pi_transferred', refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+  }, {
+    ...webhookDeps,
+    paymentRefunds: createPaymentRefundRepository(db),
+    paymentTransaction: createPaymentTransactionPort(db),
+    processedPaymentEvents: createProcessedPaymentEventRepository(db),
+  });
+
+  expect(result).toEqual(ok({ processed: true }));
+  const expiries = await db.select({ id: productGrants.id, expiresAt: productGrants.expiresAt }).from(productGrants)
+    .where(and(eq(productGrants.tenantId, tenantId), sql`${productGrants.memberId} in ('receiver', 'bystander')`))
+    .orderBy(productGrants.id);
+  expect(expiries).toEqual([
+    { id: 'grant-bystander-course', expiresAt: null },
+    { id: 'grant-receiver-course', expiresAt: legacyNow },
+    { id: 'grant-receiver-guide', expiresAt: null },
+  ]);
 });

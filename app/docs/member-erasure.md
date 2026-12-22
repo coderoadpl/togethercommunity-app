@@ -168,7 +168,9 @@ does not minimize these event and report fields.
 Team activity entries keep the erased member's id as subject or related
 member, and the activity log then labels it as removed; the e-mail change and
 access transfer entries never stored an address, so nothing in them needs
-rewriting.
+rewriting. A grant moved by an access transfer keeps the id of the member it
+was first transferred away from after either member is erased, so a later
+refund of that member's order still revokes it.
 
 Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that

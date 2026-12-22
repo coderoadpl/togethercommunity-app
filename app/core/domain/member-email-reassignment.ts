@@ -13,6 +13,9 @@ export const MEMBER_EMAIL_REASSIGNMENT_REFUSALS = [
   'erased',
   'subscription',
   'nothing_to_transfer',
+  'recipient_access',
+  'recipient_subscription',
+  'recipient_live_record',
 ] as const;
 
 export type MemberEmailReassignmentRefusal = (typeof MEMBER_EMAIL_REASSIGNMENT_REFUSALS)[number];
@@ -34,7 +37,6 @@ export type MemberEmailReassignmentInput = z.input<typeof memberEmailReassignmen
 
 export const memberEmailChangedSchema = z.object({
   memberId: z.string(),
-  createdAccount: z.boolean(),
 });
 
 export type MemberEmailChanged = z.infer<typeof memberEmailChangedSchema>;

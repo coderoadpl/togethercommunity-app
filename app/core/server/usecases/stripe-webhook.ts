@@ -947,8 +947,10 @@ const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWe
       }
     }
     if (!remainingAccess) {
+      const at = deps.clock.nowIso();
       const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
-      if (grant) await deps.grants.revokeGrant(tenant.id, grant.id, deps.clock.nowIso());
+      if (grant) await deps.grants.revokeGrant(tenant.id, grant.id, at);
+      await deps.paymentRefunds.revokeTransferredAccess(tenant.id, { originMemberId: order.memberId, productId, mode: order.mode, at });
     }
   }
 };

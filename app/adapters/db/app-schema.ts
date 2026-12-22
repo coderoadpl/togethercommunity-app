@@ -1116,6 +1116,7 @@ export const productGrants = pgTable(
     expiresAt: text('expires_at'),
     legacyId: text('legacy_id'),
     eventRevision: integer('event_revision').notNull().default(0),
+    transferredFromMemberId: text('transferred_from_member_id'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [

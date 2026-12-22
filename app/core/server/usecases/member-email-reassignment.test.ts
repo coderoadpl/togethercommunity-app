@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { appError, err, type AppError, type Capability, type Member } from '#core/domain/index.js';
+import { appError, err, type AppError, type Capability, type Member, type ProductGrant } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { MemberEmailReassignmentTransaction } from '../member-email-reassignment-ports.js';
+import type { MemberEmailReassignmentTransaction, TransferableGrant } from '../member-email-reassignment-ports.js';
 import type { EmailOutboxEnqueueInput } from '../ports.js';
 import { changeMemberEmail, transferMemberAccess, type MemberEmailReassignmentDeps } from './member-email-reassignment.js';
 
@@ -26,6 +26,83 @@ const member: Member = {
 };
 
 type Repositories = Parameters<Parameters<MemberEmailReassignmentTransaction['run']>[1]>[0];
+
+const receiver: Member = { ...member, id: 'member-b', userId: 'user-b', email: 'second.person@example.test' };
+
+const sourceGrant: ProductGrant = {
+  id: 'grant-a', tenantId: 'tenant', memberId: 'member-a', productId: 'course', mode: 'live', source: 'stripe',
+  startsAt: '2026-01-01T00:00:00.000Z', expiresAt: null, legacyId: null, createdAt: now,
+};
+
+const movingGrant: TransferableGrant = { ...sourceGrant, transferredFromMemberId: null };
+
+const repositoriesFor = (overrides: { store?: Partial<Repositories['store']> } = {}) => {
+  const writes: string[] = [];
+  const repositories: Repositories = {
+    authPort: { ensureUser: async () => ({ userId: 'user-b', created: false }) },
+    members: {
+      findById: async () => member,
+      findByEmail: async () => null,
+      create: async () => undefined,
+      listWithProductIds: async () => [],
+      updateEmail: async () => null,
+      updateDisplayName: async () => null,
+      updateLanguage: async () => null,
+      updateVideoAutoplay: async () => null,
+      updateDmOptOut: async () => null,
+      setBanned: async () => null,
+    },
+    grants: {
+      findById: async () => null,
+      findGrant: async () => null,
+      createGrant: async (_tenantId, grant) => {
+        writes.push(`create:${grant.memberId}:${grant.productId}`);
+        return true;
+      },
+      setGrantWindow: async (_tenantId, grantId, window) => {
+        writes.push(`window:${grantId}:${window.startsAt}`);
+        return sourceGrant;
+      },
+      revokeGrant: async (_tenantId, grantId) => {
+        writes.push(`revoke:${grantId}`);
+        return sourceGrant;
+      },
+      listForMemberWithProductNames: async () => [],
+      listActiveForMember: async () => [],
+      listGrantedProducts: async () => [],
+    },
+    store: {
+      lockMember: async () => member,
+      findMemberByUserId: async () => null,
+      isStaff: async () => false,
+      repointMember: async () => ({ ...member, userId: 'user-b', email: 'second.person@example.test' }),
+      hasOpenSubscription: async () => false,
+      listUnexpiredGrants: async () => [],
+      lockGrantsForProducts: async () => [],
+      markTransferred: async (_tenantId, grantId, originMemberId) => {
+        writes.push(`origin:${grantId}:${originMemberId}`);
+        return true;
+      },
+      ...overrides.store,
+    },
+    auditEvents: {
+      record: async (_tenantId, event) => {
+        writes.push(`audit:${event.kind}`);
+      },
+    },
+  };
+  return { repositories, writes };
+};
+
+const transferScenario = (store: Partial<Repositories['store']>) =>
+  repositoriesFor({
+    store: {
+      lockMember: async (_tenantId, memberId) => (memberId === receiver.id ? receiver : member),
+      findMemberByUserId: async (_tenantId, userId) => (userId === receiver.userId ? receiver : null),
+      listUnexpiredGrants: async (_tenantId, memberId) => (memberId === member.id ? [movingGrant] : []),
+      ...store,
+    },
+  });
 
 const fixture = () => {
   const opened: string[] = [];
@@ -97,44 +174,11 @@ describe('member email reassignment authorization and input', () => {
 describe('member email reassignment notices', () => {
   it('tells the old address only a masked new address and the new address no old one', async () => {
     const { deps, script, enqueued, dispatchEmail } = fixture();
-    script.repositories = {
-      authPort: { ensureUser: async () => ({ userId: 'user-b', created: false }) },
-      members: {
-        findById: async () => member,
-        findByEmail: async () => null,
-        create: async () => undefined,
-        listWithProductIds: async () => [],
-        updateEmail: async () => null,
-        updateDisplayName: async () => null,
-        updateLanguage: async () => null,
-        updateVideoAutoplay: async () => null,
-        updateDmOptOut: async () => null,
-        setBanned: async () => null,
-      },
-      grants: {
-        findById: async () => null,
-        findGrant: async () => null,
-        createGrant: async () => true,
-        setGrantWindow: async () => null,
-        revokeGrant: async () => null,
-        listForMemberWithProductNames: async () => [],
-        listActiveForMember: async () => [],
-        listGrantedProducts: async () => [],
-      },
-      store: {
-        lockMember: async () => member,
-        findMemberByUserId: async () => null,
-        isStaff: async () => false,
-        repointMember: async () => ({ ...member, userId: 'user-b', email: 'second.person@example.test' }),
-        hasOpenSubscription: async () => false,
-        listUnexpiredGrants: async () => [],
-      },
-      auditEvents: { record: async () => undefined },
-    };
+    script.repositories = repositoriesFor().repositories;
 
     const result = await changeMemberEmail(ctxWith(['member:email:reassign']), { memberId: 'member-a', email: 'second.person@example.test' }, deps);
 
-    expect(result).toEqual({ ok: true, value: { memberId: 'member-a', createdAccount: false } });
+    expect(result).toEqual({ ok: true, value: { memberId: 'member-a' } });
     expect(enqueued.map(({ to }) => to)).toEqual(['first@example.test', 'second.person@example.test']);
     const [toOld, toNew] = enqueued.map(({ payload }) => JSON.stringify(payload));
     expect(toOld).not.toContain('second.person@example.test');
@@ -152,5 +196,85 @@ describe('member email reassignment notices', () => {
     expect(result).toMatchObject({ ok: false, error: { details: { reason: 'staff' } } });
     expect(enqueued).toEqual([]);
     expect(dispatchEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('member access transfer onto a receiving member', () => {
+  const transfer = (repositories: Repositories) => {
+    const { deps, script } = fixture();
+    script.repositories = repositories;
+    return transferMemberAccess(ctxWith(['member:email:reassign']), { memberId: member.id, email: receiver.email }, deps);
+  };
+
+  const receivingRow = (fields: Partial<ProductGrant>): ProductGrant => ({
+    ...sourceGrant, id: 'grant-b', memberId: receiver.id, source: 'manual', ...fields,
+  });
+
+  it.each([
+    ['a manual grant', receivingRow({ source: 'manual' })],
+    ['a payment-backed grant', receivingRow({ source: 'stripe', expiresAt: '2027-06-01T00:00:00.000Z' })],
+    ['a grant in the other mode', receivingRow({ mode: 'test' })],
+  ])('refuses the whole transfer when the receiving member holds %s for a moved product', async (_case, held) => {
+    const { repositories, writes } = transferScenario({ lockGrantsForProducts: async () => [held] });
+
+    const result = await transfer(repositories);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_access' } } });
+    expect(writes).toEqual([]);
+  });
+
+  it('refuses the whole transfer when the receiving member has an open subscription for a moved product', async () => {
+    const subscriptionChecks: (readonly string[] | undefined)[] = [];
+    const { repositories, writes } = transferScenario({
+      hasOpenSubscription: async (_tenantId, memberId, _now, productIds) => {
+        subscriptionChecks.push(productIds);
+        return memberId === receiver.id;
+      },
+    });
+
+    const result = await transfer(repositories);
+
+    expect(result).toMatchObject({ ok: false, error: { details: { reason: 'recipient_subscription' } } });
+    expect(subscriptionChecks).toEqual([undefined, ['course']]);
+    expect(writes).toEqual([]);
+  });
+
+  it('reuses an expired receiving row of the same mode and stamps the original holder on it', async () => {
+    const { repositories, writes } = transferScenario({
+      lockGrantsForProducts: async () => [receivingRow({ source: 'stripe', expiresAt: '2026-02-01T00:00:00.000Z' })],
+    });
+
+    const result = await transfer(repositories);
+
+    expect(result).toMatchObject({ ok: true, value: { movedGrants: 1 } });
+    expect(writes).toEqual([
+      'origin:grant-b:member-a',
+      'window:grant-b:2026-01-01T00:00:00.000Z',
+      'revoke:grant-a',
+      'audit:member.access_transferred',
+    ]);
+  });
+
+  it('keeps the first holder as the origin when transferred access moves on', async () => {
+    const { repositories, writes } = transferScenario({
+      listUnexpiredGrants: async (_tenantId, memberId) => (memberId === member.id ? [{ ...movingGrant, transferredFromMemberId: 'member-origin' }] : []),
+    });
+
+    const result = await transfer(repositories);
+
+    expect(result.ok).toBe(true);
+    expect(writes).toEqual(['create:member-b:course', 'origin:id:member-origin', 'revoke:grant-a', 'audit:member.access_transferred']);
+  });
+
+  it('refuses to move a test grant onto an expired live record of the receiving member', async () => {
+    const { repositories, writes } = transferScenario({
+      listUnexpiredGrants: async (_tenantId, memberId) => (memberId === member.id ? [{ ...movingGrant, mode: 'test' }] : []),
+      lockGrantsForProducts: async () => [receivingRow({ expiresAt: '2026-02-01T00:00:00.000Z' })],
+    });
+
+    const result = await transfer(repositories);
+
+    expect(result).toMatchObject({ ok: false, error: { details: { reason: 'recipient_live_record' } } });
+    expect(writes).toEqual([]);
   });
 });

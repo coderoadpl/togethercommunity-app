@@ -608,7 +608,7 @@ describe('member email reassignment', () => {
     const bodies: unknown[] = [];
     server.use(http.post('/api/members/email-change', async ({ request }) => {
       bodies.push(await request.json());
-      return HttpResponse.json({ ok: true, data: { memberId: member.id, createdAccount: true } });
+      return HttpResponse.json({ ok: true, data: { memberId: member.id } });
     }));
     const user = userEvent.setup();
     renderMemberDetail();
@@ -669,10 +669,10 @@ describe('member email reassignment', () => {
     expect(await screen.findByText(en.members.reassignTransferred({ email: 'partner@example.test' }))).toBeInTheDocument();
   });
 
-  it('names the refusal of a transfer backed by a subscription', async () => {
+  it.each(['subscription', 'recipient_access', 'recipient_subscription', 'recipient_live_record'] as const)('names the %s refusal of a transfer', async (reason) => {
     setup();
     server.use(http.post('/api/members/access-transfer', () => HttpResponse.json({ ok: false, error: {
-      code: 'conflict', message: 'Access backed by a subscription cannot be moved', details: { reason: 'subscription' },
+      code: 'conflict', message: 'The transfer was refused', details: { reason },
     } }, { status: 409 })));
     const user = userEvent.setup();
     renderMemberDetail();
@@ -682,6 +682,6 @@ describe('member email reassignment', () => {
     await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'partner@example.test');
     await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmTransfer }));
 
-    expect(await within(dialog).findByText(en.members.reassignRefusal.subscription)).toBeInTheDocument();
+    expect(await within(dialog).findByText(en.members.reassignRefusal[reason])).toBeInTheDocument();
   });
 });

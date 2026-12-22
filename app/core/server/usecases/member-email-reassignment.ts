@@ -24,6 +24,7 @@ import type { Ctx } from '../context.js';
 import type {
   MemberEmailReassignmentStore,
   MemberEmailReassignmentTransaction,
+  TransferableGrant,
 } from '../member-email-reassignment-ports.js';
 import type { Clock, EmailOutboxRepository, IdGenerator, ProductGrantRepository, TenantRepository } from '../ports.js';
 import { ensureMember } from './ensure-member.js';
@@ -164,61 +165,74 @@ export const changeMemberEmail = async (
       movedFrom: { memberId, email: member.value.email, language: member.value.language ?? null },
       movedTo: { memberId, email, language: member.value.language ?? null },
     };
-    return ok({ changed: { memberId, createdAccount: account.created }, notice });
+    return ok({ changed: { memberId }, notice });
   });
   if (!outcome.ok) return outcome;
   await sendNotices(tenantId, outcome.value.notice, deps);
   return ok(outcome.value.changed);
 };
 
-const unionWindow = (
-  first: Pick<ProductGrant, 'startsAt' | 'expiresAt'>,
-  second: Pick<ProductGrant, 'startsAt' | 'expiresAt'>,
-): { startsAt: string; expiresAt: string | null } => ({
-  startsAt: Date.parse(first.startsAt) <= Date.parse(second.startsAt) ? first.startsAt : second.startsAt,
-  expiresAt: first.expiresAt === null || second.expiresAt === null
-    ? null
-    : Date.parse(first.expiresAt) >= Date.parse(second.expiresAt) ? first.expiresAt : second.expiresAt,
-});
+const isUnexpired = (grant: Pick<ProductGrant, 'expiresAt'>, now: string): boolean =>
+  grant.expiresAt === null || Date.parse(grant.expiresAt) > Date.parse(now);
 
-const findAnyModeGrant = async (
-  tenantId: string,
-  memberId: string,
-  productId: string,
-  grants: ProductGrantRepository,
-): Promise<ProductGrant | null> =>
-  (await grants.findGrant(tenantId, memberId, productId, 'live'))
-  ?? (await grants.findGrant(tenantId, memberId, productId, 'test'));
+const receivingGrantChanged = (): Result<never, AppError> =>
+  err(appError('conflict', 'The receiving grant changed during the transfer'));
 
-const moveGrant = async (
+const placeMovedGrant = async (
   tenantId: string,
-  grant: ProductGrant,
+  grant: TransferableGrant,
   targetMemberId: string,
-  { grants, now, nextId }: { grants: ProductGrantRepository; now: string; nextId: () => string },
+  previous: ProductGrant | null,
+  { grants, store, now, nextId }: { grants: ProductGrantRepository; store: MemberEmailReassignmentStore; now: string; nextId: () => string },
 ): Promise<Result<void, AppError>> => {
-  const existing = await findAnyModeGrant(tenantId, targetMemberId, grant.productId, grants);
-  const window = existing === null ? grant : unionWindow(existing, grant);
-  const keepsExistingRow = existing !== null && !(existing.mode === 'test' && grant.mode === 'live');
-  if (keepsExistingRow) {
-    const widened = await grants.setGrantWindow(tenantId, existing.id, { ...window, occurredAt: now });
-    if (widened === null) return err(appError('conflict', 'The receiving grant changed during the transfer'));
-  } else {
-    const created = await grants.createGrant(tenantId, {
-      id: nextId(),
-      tenantId,
-      memberId: targetMemberId,
-      productId: grant.productId,
-      mode: grant.mode,
-      source: 'manual',
-      startsAt: window.startsAt,
-      expiresAt: window.expiresAt,
-      legacyId: null,
-      createdAt: now,
-    });
-    if (!created) return err(appError('conflict', 'The receiving grant changed during the transfer'));
+  const originMemberId = grant.transferredFromMemberId ?? grant.memberId;
+  if (previous !== null && previous.mode === grant.mode) {
+    if (!await store.markTransferred(tenantId, previous.id, originMemberId)) return receivingGrantChanged();
+    const window = { startsAt: grant.startsAt, expiresAt: grant.expiresAt, occurredAt: now };
+    if (await grants.setGrantWindow(tenantId, previous.id, window) === null) return receivingGrantChanged();
+    return ok(undefined);
   }
-  const revoked = await grants.revokeGrant(tenantId, grant.id, now);
-  if (revoked === null) return err(appError('conflict', 'The moved grant changed during the transfer'));
+  if (previous !== null && grant.mode === 'test') {
+    return refuse('recipient_live_record', 'The receiving member has a live access record for a product moved in test mode');
+  }
+  const id = nextId();
+  const created = await grants.createGrant(tenantId, {
+    id,
+    tenantId,
+    memberId: targetMemberId,
+    productId: grant.productId,
+    mode: grant.mode,
+    source: 'manual',
+    startsAt: grant.startsAt,
+    expiresAt: grant.expiresAt,
+    legacyId: null,
+    createdAt: now,
+  });
+  if (!created || !await store.markTransferred(tenantId, id, originMemberId)) return receivingGrantChanged();
+  return ok(undefined);
+};
+
+const moveGrants = async (
+  tenantId: string,
+  moving: readonly TransferableGrant[],
+  targetMemberId: string,
+  deps: { grants: ProductGrantRepository; store: MemberEmailReassignmentStore; now: string; nextId: () => string },
+): Promise<Result<void, AppError>> => {
+  const productIds = [...new Set(moving.map((grant) => grant.productId))];
+  if (await deps.store.hasOpenSubscription(tenantId, targetMemberId, deps.now, productIds)) {
+    return refuse('recipient_subscription', 'The receiving member has a subscription for a moved product');
+  }
+  const receiving = await deps.store.lockGrantsForProducts(tenantId, targetMemberId, productIds);
+  if (receiving.some((grant) => isUnexpired(grant, deps.now))) {
+    return refuse('recipient_access', 'The receiving member already holds access to a moved product');
+  }
+  for (const grant of moving) {
+    const previous = receiving.find((candidate) => candidate.productId === grant.productId) ?? null;
+    const placed = await placeMovedGrant(tenantId, grant, targetMemberId, previous, deps);
+    if (!placed.ok) return placed;
+    const revoked = await deps.grants.revokeGrant(tenantId, grant.id, deps.now);
+    if (revoked === null) return err(appError('conflict', 'The moved grant changed during the transfer'));
+  }
   return ok(undefined);
 };
 
@@ -249,10 +263,10 @@ export const transferMemberAccess = async (
     if (moving.length === 0) return refuse('nothing_to_transfer', 'The member has no current access to move');
 
     const listed = await members.findByEmail(tenantId, email);
-    const account = listed === null ? await authPort.ensureUser(email) : { userId: listed.userId, created: false };
-    const targetHolder = await refuseProtectedAccount(tenantId, account.userId, ctx, store);
+    const targetUserId = listed === null ? (await authPort.ensureUser(email)).userId : listed.userId;
+    const targetHolder = await refuseProtectedAccount(tenantId, targetUserId, ctx, store);
     if (targetHolder !== null) return targetHolder;
-    const existingTarget = listed ?? await store.findMemberByUserId(tenantId, account.userId);
+    const existingTarget = listed ?? await store.findMemberByUserId(tenantId, targetUserId);
     const target = existingTarget === null
       ? await ensureMember(tenantId, email, { authPort, members, ids: deps.ids, clock: deps.clock })
       : ok(existingTarget);
@@ -261,10 +275,8 @@ export const transferMemberAccess = async (
     if (!lockedTarget.ok) return lockedTarget;
     if (lockedTarget.value.id === memberId) return refuse('unchanged', 'The member already uses this address');
 
-    for (const grant of moving) {
-      const moved = await moveGrant(tenantId, grant, lockedTarget.value.id, { grants, now, nextId: () => deps.ids.nextId() });
-      if (!moved.ok) return moved;
-    }
+    const moved = await moveGrants(tenantId, moving, lockedTarget.value.id, { grants, store, now, nextId: () => deps.ids.nextId() });
+    if (!moved.ok) return moved;
 
     await auditEvents.record(tenantId, {
       id: deps.ids.nextId(),

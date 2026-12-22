@@ -2,13 +2,17 @@ import type { AppError, Member, ProductGrant, Result } from '#core/domain/index.
 
 import type { AuthPort, MemberRepository, ProductGrantRepository, TenantAuditEventRepository } from './ports.js';
 
+export type TransferableGrant = ProductGrant & { transferredFromMemberId: string | null };
+
 export interface MemberEmailReassignmentStore {
   lockMember(tenantId: string, memberId: string): Promise<Member | null>;
   findMemberByUserId(tenantId: string, userId: string): Promise<Member | null>;
   isStaff(tenantId: string, userId: string): Promise<boolean>;
   repointMember(tenantId: string, memberId: string, account: { userId: string; email: string }): Promise<Member | null>;
-  hasOpenSubscription(tenantId: string, memberId: string, now: string): Promise<boolean>;
-  listUnexpiredGrants(tenantId: string, memberId: string, now: string): Promise<ProductGrant[]>;
+  hasOpenSubscription(tenantId: string, memberId: string, now: string, productIds?: readonly string[]): Promise<boolean>;
+  listUnexpiredGrants(tenantId: string, memberId: string, now: string): Promise<TransferableGrant[]>;
+  lockGrantsForProducts(tenantId: string, memberId: string, productIds: readonly string[]): Promise<ProductGrant[]>;
+  markTransferred(tenantId: string, grantId: string, originMemberId: string): Promise<boolean>;
 }
 
 type MemberEmailReassignmentRepositories = {

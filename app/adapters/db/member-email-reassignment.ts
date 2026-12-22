@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 
-import type { AppError, Result } from '#core/domain/index.js';
+import { productGrantSchema, type AppError, type Result } from '#core/domain/index.js';
 import type {
   AuthPort,
   MemberEmailReassignmentStore,
@@ -23,7 +23,6 @@ const isUniqueViolation = (cause: unknown): boolean =>
 
 const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStore => {
   const memberRepository = createMemberRepository(tx);
-  const grantRepository = createProductGrantRepository(tx);
   return {
     lockMember: async (tenantId, memberId) => {
       const [locked] = await tx
@@ -56,13 +55,14 @@ const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStor
         throw cause;
       }
     },
-    hasOpenSubscription: async (tenantId, memberId, now) => {
+    hasOpenSubscription: async (tenantId, memberId, now, productIds) => {
       const [open] = await tx
         .select({ id: memberSubscriptions.id })
         .from(memberSubscriptions)
         .where(and(
           eq(memberSubscriptions.tenantId, tenantId),
           eq(memberSubscriptions.memberId, memberId),
+          productIds === undefined ? undefined : inArray(memberSubscriptions.productId, [...productIds]),
           or(
             inArray(memberSubscriptions.status, ['active', 'past_due']),
             gt(memberSubscriptions.currentPeriodEnd, now),
@@ -73,7 +73,7 @@ const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStor
     },
     listUnexpiredGrants: async (tenantId, memberId, now) => {
       const rows = await tx
-        .select({ id: productGrants.id })
+        .select()
         .from(productGrants)
         .where(and(
           eq(productGrants.tenantId, tenantId),
@@ -82,8 +82,29 @@ const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStor
         ))
         .orderBy(productGrants.productId)
         .for('update');
-      const grants = await Promise.all(rows.map(({ id }) => grantRepository.findById(tenantId, id)));
-      return grants.flatMap((grant) => (grant === null ? [] : [grant]));
+      return rows.map((row) => ({ ...productGrantSchema.parse(row), transferredFromMemberId: row.transferredFromMemberId }));
+    },
+    lockGrantsForProducts: async (tenantId, memberId, productIds) => {
+      if (productIds.length === 0) return [];
+      const rows = await tx
+        .select()
+        .from(productGrants)
+        .where(and(
+          eq(productGrants.tenantId, tenantId),
+          eq(productGrants.memberId, memberId),
+          inArray(productGrants.productId, [...productIds]),
+        ))
+        .orderBy(productGrants.productId)
+        .for('update');
+      return rows.map((row) => productGrantSchema.parse(row));
+    },
+    markTransferred: async (tenantId, grantId, originMemberId) => {
+      const rows = await tx
+        .update(productGrants)
+        .set({ source: 'manual', transferredFromMemberId: originMemberId })
+        .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
+        .returning({ id: productGrants.id });
+      return rows.length > 0;
     },
   };
 };

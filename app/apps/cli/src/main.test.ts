@@ -607,7 +607,7 @@ beforeEach(() => {
   h.requestAccountEmailChange.mockReset();
   h.requestAccountEmailChange.mockResolvedValue(ok({ requested: true }));
   h.changeMemberEmail.mockReset();
-  h.changeMemberEmail.mockResolvedValue(ok({ memberId: 'member-a', createdAccount: true }));
+  h.changeMemberEmail.mockResolvedValue(ok({ memberId: 'member-a' }));
   h.transferMemberAccess.mockReset();
   h.transferMemberAccess.mockResolvedValue(ok({ fromMemberId: 'member-a', toMemberId: 'member-b', createdMember: false, movedGrants: 2 }));
   h.confirmAccountEmailChange.mockReset();
@@ -1159,6 +1159,15 @@ describe('member change-email and transfer-access', () => {
 
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'member_email_exists' } });
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.member_email_exists);
+  });
+
+  it('keeps the refusal reason of a receiving member that already holds the access', async () => {
+    h.transferMemberAccess.mockResolvedValue(err(appError('conflict', 'The receiving member already holds access to a moved product', { reason: 'recipient_access' })));
+
+    await run('--json', 'member', 'transfer-access', '--member', 'member-a', '--email', 'holder@example.test');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_access' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
 });
 

@@ -546,7 +546,7 @@ export const checkoutSessionOutputSchema = z.object({
   clientSecret: z.string().min(1).optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
-});
+}).refine(({ url, clientSecret, free }) => (url === undefined) !== (clientSecret === undefined) && (!free || url !== undefined));
 
 export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.pick({
   salesLinkId: true,
@@ -1636,6 +1636,7 @@ export const tenantSecretsListOutputSchema = z.object({
   secrets: z.array(tenantSecretMaskedSchema),
   stripeMode: stripeModeSchema.nullable(),
   stripeWebhookUrl: z.string().url(),
+  stripeElementsEnabled: z.boolean().optional(),
   stripeTestLastEventAt: z.string().datetime().nullable().default(null),
 });
 

@@ -59,7 +59,7 @@ const fixtureFor = (scenario: string, product: Record<string, unknown>, payment:
   calls: {
     ...checkout.calls,
     [offerKey]: { ok: true, value: { ...recordedOffer, tenant, products: [{ ...recordedOffer.products[0], ...product }] } },
-    'publicPaymentConfig:[]': { ok: true, value: { ...recordedPaymentConfig, simulatedPaymentsEnabled: false, stripeConfigured: true, stripePublishableKey: 'pk_test_story', ...payment } },
+    'publicPaymentConfig:[]': { ok: true, value: { ...recordedPaymentConfig, simulatedPaymentsEnabled: false, stripeConfigured: true, ...payment } },
     ...extra.calls,
   },
 });
@@ -75,7 +75,7 @@ const cartFixtureFor = (scenario: string, product: Record<string, unknown>, paym
   calls: {
     ...checkout.calls,
     [`publicOffer:["${cartStandId}"]`]: { ok: true, value: { ...recordedOffer, tenant, products: [{ ...recordedOffer.products[0], ...product, id: cartStandId, slug: 'printed-desk-stand' }] } },
-    'publicPaymentConfig:[]': { ok: true, value: { ...recordedPaymentConfig, simulatedPaymentsEnabled: false, stripeConfigured: true, stripePublishableKey: 'pk_test_story', ...payment } },
+    'publicPaymentConfig:[]': { ok: true, value: { ...recordedPaymentConfig, simulatedPaymentsEnabled: false, stripeConfigured: true, ...payment } },
   },
 });
 const cartLockerMapFixture = cartFixtureFor('together-cart-checkout-locker-map', stand, lockerMapPayment);
@@ -101,8 +101,9 @@ const lockerCheckFixture = (pending: boolean) => {
 };
 const variantsFixture = fixtureFor('together-checkout-variants', { ...stand, variants: standVariants }, { shippingRates });
 const freeFixture = fixtureFor('together-checkout-free', { priceCents: 0, prices: [price(0)] }, {});
-const inlinePaymentUnavailableFixture = fixtureFor('together-checkout-inline-payment-unavailable', stand, { shippingRates, stripePublishableKey: null });
-const inlinePaymentConfiguredFixture = fixtureFor('together-checkout-inline-payment-configured', stand, { shippingRates });
+const paidCourse = { type: 'course', deliveryMethod: 'pickup', priceCents: 15900, prices: [price(15900)] };
+const inlinePaymentUnavailableFixture = fixtureFor('together-checkout-inline-payment-unavailable', paidCourse, { stripePublishableKey: null });
+const inlinePaymentConfiguredFixture = fixtureFor('together-checkout-inline-payment-configured', paidCourse, { stripePublishableKey: 'pk_live_story' });
 const signedInFixture = fixtureFor('together-checkout-signed-in', stand, { shippingRates }, { calls: { 'me:[]': account.calls['me:[]'] } });
 const safetyFixture = (scenario: string, change: Record<string, unknown>) => fixtureFor(scenario, { ...stand, coverUrl: standCover, ...change }, { shippingRates });
 const safetyNoWarningFixture = safetyFixture('together-checkout-safety-no-warning', { compliance: { ...compliance, safetyWarnings: '', safetyWarningsHtml: '' } });
@@ -538,7 +539,7 @@ export const InlinePaymentConfiguredMobile: Story = withMobile(InlinePaymentConf
 export const InlinePaymentUnavailable: Story = {
   parameters: {
     fixture: inlinePaymentUnavailableFixture,
-    docs: { description: { story: 'A paid checkout whose Stripe account is configured without a matching publishable key; payment stays unavailable instead of redirecting to hosted Checkout.' } },
+    docs: { description: { story: 'A paid checkout whose Stripe account is configured without a matching publishable key; payment continues through hosted Checkout.' } },
   },
 };
 export const SignedInBuyer: Story = { parameters: { fixture: signedInFixture }, play: async ({ canvasElement }) => chooseRate(canvasElement, /courier/u) };

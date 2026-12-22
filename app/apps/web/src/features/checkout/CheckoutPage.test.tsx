@@ -59,7 +59,7 @@ describe('CheckoutPage', () => {
     const unlocked = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { ...offerBody, products: [{ ...offerBody.products[0], type: 'physical', deliveryMethod: 'shipping' }] } })),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates: [{ ...unlocked, id: 'courier', label: 'Courier', amountCents: 100 }] } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [{ ...unlocked, id: 'courier', label: 'Courier', amountCents: 100 }] } })),
       http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
         breakdown: { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 4900, discountCents: 1, finalCents: 4899, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
         recurringDuration: 'first_invoice', unlockedShippingRates: [unlocked],
@@ -198,7 +198,7 @@ describe('CheckoutPage', () => {
         data: { ...offerBody, products: [{ ...offerBody.products[0], type: 'physical', stock: { tracked: true, soldOut: false, low: true } }] },
       })),
       http.get('/api/public/payment-config', () =>
-        HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } }),
+        HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } }),
       ),
     );
 
@@ -749,7 +749,7 @@ describe('CheckoutPage', () => {
         }),
       ),
       http.get('/api/public/payment-config', () =>
-        HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } }),
+        HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } }),
       ),
     );
 
@@ -787,7 +787,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () =>
-        HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } }),
+        HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } }),
       ),
     );
 
@@ -801,7 +801,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
+        stripeConfigured: true, simulatedPaymentsEnabled: false,
         canTest: true, testConfigured: false, testEnabled: false,
       } })),
     );
@@ -818,7 +818,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
+        stripeConfigured: true, simulatedPaymentsEnabled: false,
         canTest: true, testConfigured: true, testEnabled,
       } })),
       http.post('/api/checkout/stripe-test-session', async ({ request }) => {
@@ -844,7 +844,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
+        stripeConfigured: true, simulatedPaymentsEnabled: false,
         canTest: true, testConfigured: false, testEnabled: true,
       } })),
     );
@@ -869,7 +869,7 @@ describe('CheckoutPage', () => {
     window.history.replaceState(null, '', '/checkout/course-1?status=success&test_purchase=1&session_id=cs_test_example');
     server.use(
       http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
+        stripeConfigured: true, simulatedPaymentsEnabled: false,
         canTest: true, testConfigured: true, testEnabled: false,
       } })),
     );
@@ -965,7 +965,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () =>
-        HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } }),
+        HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } }),
       ),
       http.post('/api/public/checkout/coupon', async () => {
         couponRequested = true;
@@ -1006,7 +1006,7 @@ describe('CheckoutPage', () => {
     server.use(
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offerBody })),
       http.get('/api/public/payment-config', () =>
-        HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } }),
+        HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } }),
       ),
       http.post('/api/public/checkout/coupon', async ({ request }) => {
         couponRequests.push(await request.json());

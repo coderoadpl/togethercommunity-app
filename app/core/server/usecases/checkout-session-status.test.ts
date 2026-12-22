@@ -384,3 +384,11 @@ describe('checkout session shop return address', () => {
     expect(deps.checkoutSnapshots.findByProviderSession).not.toHaveBeenCalled();
   });
 });
+
+it('checks free returns against a completed zero-value order in this workspace', async () => {
+  const free = { ...order, amountCents: 0, provider: 'simulated' as const, providerObjectIds: { checkoutSession: 'free_123' } };
+  expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([free]))).toEqual(ok({ status: 'paid' }));
+  for (const row of [{ ...free, tenantId: 'other' }, { ...free, amountCents: 100 }, { ...free, provider: 'stripe' as const }]) {
+    expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([row]))).toEqual(ok({ status: 'pending' }));
+  }
+});

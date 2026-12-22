@@ -740,6 +740,7 @@ export interface AppDeps extends SignInClientDeps {
   secretResolver: TenantSecretResolver;
   paymentSource: PaymentSourceReader;
   payment: PaymentProvider;
+  stripeElementsEnabled?: boolean;
   checkoutConsentCaptures: CheckoutConsentCaptureRepository;
   invoices: InvoiceRepository;
   invoicing: InvoicingPort;

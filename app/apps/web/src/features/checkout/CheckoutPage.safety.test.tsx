@@ -50,7 +50,7 @@ const serve = (products: unknown[]) => {
   server.use(
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1, products } })),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
   );
 };
 
@@ -267,7 +267,7 @@ describe('sales-link product safety information', () => {
         tenant: { slug: 'acme', name: 'Acme School', defaultLanguage: 'en', signInNotice: { enabled: false, text: '' }, branding: {}, socialLinks: [], legal: { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' }, support: { url: null }, timezone: 'Europe/Warsaw' },
         marketingConsents: [],
       } })),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
     );
   };
   const renderLink = () => {

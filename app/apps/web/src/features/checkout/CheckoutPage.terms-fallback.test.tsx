@@ -37,7 +37,7 @@ const serve = (sessions: unknown[], answers: (() => Response)[]) => {
       }],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates,
+      stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates,
     } })),
     http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: coupon })),
     http.post('/api/public/checkout/session', async ({ request }) => {

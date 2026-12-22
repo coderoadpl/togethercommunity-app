@@ -406,3 +406,18 @@ describe('probeStripePermissions', () => {
       .toEqual(err(integrationUnavailable('The restricted key is not configured')));
   });
 });
+
+it('does not trust same-mode prefixes, and clears the previous pair on restricted-only rotation', async () => {
+  const h = harness(payment(async () => ok({ webhookEndpointId: 'we_created', webhookSecret: 'whsec_created' })));
+  const ctx = { identity: identity('owner') };
+  const pair = { restrictedKey: 'rk_live_example', publishableKey: 'pk_live_example' };
+  h.deps.stripeElementsEnabled = true;
+  h.deps.payment.verifyStripeKeyPair = async () => err(integrationUnavailable('Different accounts'));
+  expect(await configureStripe(ctx, pair, h.deps)).toMatchObject({ ok: false });
+  expect(h.rows).toHaveLength(0);
+  h.deps.payment.verifyStripeKeyPair = async () => ok(true as const);
+  expect(await configureStripe(ctx, pair, h.deps)).toMatchObject({ ok: true });
+  expect(h.rows.some(({ key }) => key === 'stripe.publishableKey')).toBe(true);
+  expect(await configureStripe(ctx, { restrictedKey: 'rk_live_rotated' }, h.deps)).toMatchObject({ ok: true });
+  expect(h.rows.some(({ key }) => key === 'stripe.publishableKey')).toBe(false);
+});

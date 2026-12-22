@@ -19,8 +19,8 @@ export const stripeModeFromKey = (restrictedKey: string): StripeMode | null => {
 };
 
 export const stripePublishableKeyMode = (publishableKey: string): StripeMode | null => {
-  if (publishableKey.startsWith('pk_test_')) return 'test';
-  if (publishableKey.startsWith('pk_live_')) return 'live';
+  if (/^pk_test_[A-Za-z0-9_]+$/u.test(publishableKey)) return 'test';
+  if (/^pk_live_[A-Za-z0-9_]+$/u.test(publishableKey)) return 'live';
   return null;
 };
 
@@ -34,7 +34,7 @@ export const stripeKeyModeConflicts = (restrictedKey: string, mode: StripeMode):
 export const configureStripeInputSchema = z.object({
   mode: stripeModeSchema.default('live'),
   restrictedKey: z.string().trim().min(1),
-  publishableKey: z.string().trim().min(1).optional(),
+  publishableKey: z.string().trim().min(1).max(255).optional(),
 });
 
 export type ConfigureStripeInput = z.input<typeof configureStripeInputSchema>;

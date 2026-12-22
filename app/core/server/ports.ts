@@ -1592,6 +1592,7 @@ export interface PaymentProvider {
   }): Promise<Result<StripePermissionCheck[], AppError>>;
   retrieveStripeSubscription?(tenantId: string, subscriptionId: string): Promise<Result<StripeSubscriptionSnapshot, AppError>>;
   listStripeSubscriptions?(tenantId: string, input: ListStripeSubscriptionsInput): Promise<Result<{ subscriptions: StripeSubscriptionListEntry[]; nextCursor: string | null }, AppError>>;
+  verifyStripeKeyPair?(input: { restrictedKey: string; publishableKey: string; mode: StripeMode }): Promise<Result<true, AppError>>;
   configureWebhook?(input: {
     tenantId: string;
     restrictedKey: string;

@@ -1880,3 +1880,81 @@ describe('checkout personalisation', () => {
     expect(h.snapshots).toHaveLength(0);
   });
 });
+
+const withElements = (deps: CheckoutDeps) => {
+  deps.stripeElementsEnabled = true;
+  deps.secretCrypto = {
+    encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }),
+    decrypt: ({ ciphertext }) => ok(ciphertext),
+  };
+  deps.tenantSecrets.findByKey = async (_tenant, key) => ({ ...secret(key), ciphertext:
+    key === 'stripe.publishableKey' ? 'tag:pk_live_example' : key === 'stripe.restrictedKey' ? 'rk_live_example' : 'other' });
+  return deps;
+};
+
+const inlineInput = { productId: product.id, inline: true, expectedMode: 'live' as const, inlinePublishableKey: 'pk_live_example', email: 'buyer@example.test' };
+
+it.each(['organization', 'no key', 'different account', 'missing email', 'terms', 'shipping', 'policy disabled', 'rotated credential'])(
+  'keeps the hosted session for %s', async (reason) => {
+    const { startCheckoutSession } = await import('./checkout.js');
+    const deps = withElements(checkoutDeps());
+    if (reason === 'organization') deps.paymentSource = { read: async () => ({ source: 'organization', keyPresent: true, webhookReady: true, keyMode: 'live' }) };
+    if (reason === 'rotated credential') {
+      const read = deps.tenantSecrets.findByKey;
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey'
+        ? { ...secret(key), authTag: 'new-tag', ciphertext: 'rk_live_rotated' } : read(id, key);
+    }
+    if (reason === 'policy disabled') deps.stripeElementsEnabled = false;
+    if (reason === 'no key') deps.tenantSecrets.findByKey = async (_id, key) => key === 'stripe.publishableKey' ? null : secret(key);
+    const create = vi.spyOn(deps.payment, 'createCheckoutSession');
+    const input = { ...inlineInput, ...(reason === 'missing email' ? { email: undefined } : {}),
+      ...(reason === 'different account' ? { inlinePublishableKey: 'pk_live_different' } : {}) };
+    const selected = reason === 'shipping' ? { ...product, deliveryMethod: 'shipping' as const } : product;
+    const result = await startCheckoutSession(tenant, 'https://shop.example.test', input, { product: selected, price: null }, deps,
+      undefined, undefined, reason === 'terms' ? { termsUrl: 'https://shop.example.test/terms', privacyUrl: 'https://shop.example.test/privacy', termsAcceptanceMessage: 'Accept terms' } : undefined);
+    expect(result).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/default' } });
+    expect(create.mock.calls[0]?.[0].inline).toBeUndefined();
+  },
+);
+
+it('pins the verified tenant credential, never projects live into test and rejects drift before creation', async () => {
+  const { getPaymentConfig, createCheckoutSession } = await import('./checkout.js');
+  const deps = withElements(checkoutDeps());
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockResolvedValue(ok({ clientSecret: 'client', sessionId: 'cs_live_one' }));
+  expect(await getPaymentConfig(tenant.id, deps)).toMatchObject({ value: { stripePublishableKey: 'pk_live_example' } });
+  expect(await getPaymentConfig(tenant.id, deps, 'test')).not.toHaveProperty('value.stripePublishableKey');
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', { ...inlineInput, expectedMode: 'test' }, deps)).toMatchObject({ ok: false });
+  expect(create).not.toHaveBeenCalled();
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, deps)).toMatchObject({ value: { clientSecret: 'client' } });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ inline: true, successUrl: expect.stringContaining('session_id={CHECKOUT_SESSION_ID}') }), { restrictedKey: 'rk_live_example' });
+});
+
+it('hands eligible direct links to the consent form before creating a session and preserves explicit cancel destinations', async () => {
+  const h = await directCheckout();
+  for (const item of h.products) item.type = 'course';
+  withElements(h.deps);
+  expect(await h.start()).toEqual(ok({ url: 'https://workspace.example.com/offer/collection?checkout=together&terms=page' }));
+  expect(h.calls).toHaveLength(0);
+  expect(h.snapshots).toHaveLength(0);
+  const custom = await directCheckout('https://shop.example.test/cart');
+  withElements(custom.deps);
+  await custom.start();
+  expect(custom.calls[0]?.cancelUrl).toBe('https://shop.example.test/cart');
+});
+
+it('keeps a stock hold hosted and attaches one coupon capture even with a verified pair', async () => {
+  const h = await directCouponCheckout();
+  for (const item of h.products) item.type = 'course';
+  withElements(h.deps);
+  const { stock } = trackPrintedItem(h.deps);
+  const { createCheckoutSession } = await import('./checkout.js');
+  const result = await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    ...inlineInput, salesLinkId: h.link.id, couponCode: 'SAVE',
+  }, h.deps);
+  expect(result).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/bundle' } });
+  expect(h.calls).toHaveLength(1);
+  expect(h.calls[0]?.inline).toBeUndefined();
+  expect(stock.reservations).toHaveLength(1);
+  expect(h.sessions).toHaveLength(1);
+  expect(h.attach).toHaveBeenCalledOnce();
+});

@@ -1,4 +1,4 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
 import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
@@ -83,11 +83,14 @@ export const createDirectSalesLinkCheckout = async (
   if (!built.ok) return built;
   const coupon = await resolveSelectionCoupon(tenant.id, input.couponCode, selection.value, built.value, deps);
   if (!coupon.ok) return coupon;
-  if (coupon.value.kind === 'together') {
+  const elements = configured.value.stripePublishableKey !== undefined && link.cancelReturnUrl == null && input.returnUrl === undefined &&
+    (selection.value.products ?? [selection.value.product]).every((item) => item.type !== 'physical' && item.deliveryMethod !== 'shipping');
+  if (coupon.value.kind === 'together' || elements) {
     const query = attributionToSearchParams(input.attribution);
     if (input.currency !== undefined) query.set('currency', input.currency);
     query.set('checkout', 'together');
-    query.set('code', normalizeCouponCode(input.couponCode ?? ''));
+    if (elements) query.set(CHECKOUT_TERMS_PARAM, CHECKOUT_TERMS_ON_PAGE);
+    if (input.couponCode !== undefined) query.set('code', normalizeCouponCode(input.couponCode));
     const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl);
     if (returnUrl !== undefined && returnUrl !== null) query.set('return', returnUrl);
     return ok({ url: `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}?${query}` });
@@ -184,5 +187,5 @@ export const createDirectSalesLinkCheckout = async (
     ], deps.logger);
     throw cause;
   }
-  return ok({ url: created.value.url });
+  return created.value.url === undefined ? err(validation('Hosted checkout URL is missing')) : ok({ url: created.value.url });
 };

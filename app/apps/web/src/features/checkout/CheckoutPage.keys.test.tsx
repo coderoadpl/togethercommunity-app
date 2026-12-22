@@ -69,7 +69,7 @@ const serve = (input: { pageTerms?: boolean; map?: boolean; longWarning?: boolea
       products: [new URL(request.url).searchParams.get('productRef') === walnut.slug ? walnut : input.longWarning === true ? longWarningProduct : product],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates,
+      stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates,
       inpostGeowidgetToken: input.map === true ? 'public-map-token' : null, inpostGeowidgetWithheld: false,
     } })),
     http.post('/api/public/checkout/coupon', async ({ request }) => {
@@ -572,7 +572,7 @@ describe('checkout state kept across neighbouring edits', () => {
     await tickEngraving();
     await fillInvoice();
     const email = screen.getByLabelText(en.checkout.emailLabel);
-    await userEvent.type(email, 'buyer@example.org');
+    fireEvent.change(email, { target: { value: 'buyer@example.org' } });
     await userEvent.click(within(screen.getByTestId('terms-consent')).getByRole('checkbox'));
 
     const everythingKept = async () => {

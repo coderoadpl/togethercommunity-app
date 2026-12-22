@@ -14,13 +14,15 @@ import { checkoutPersonalizationsSchema } from './personalization.js';
 import { integrationNotConfigured, integrationUnavailable, type AppError } from './errors.js';
 
 export const checkoutSessionStatusInputSchema = z.object({
-  session_id: z.string().regex(/^cs_(live|test)_[A-Za-z0-9]{1,200}$/),
+  session_id: z.string().regex(/^(?:cs_(live|test)_[A-Za-z0-9]{1,200}|free_[A-Za-z0-9-]{1,100})$/),
   locale: languageSchema.optional(),
 });
 
 export const checkoutSessionInputSchema = z.object({
   attribution: attributionSchema,
   inline: z.boolean().optional(),
+  expectedMode: z.enum(['live', 'test']).optional(),
+  inlinePublishableKey: z.string().min(1).max(255).optional(),
   productId: z.string().min(1),
   salesLinkId: z.string().min(1).optional(),
   salesLinkSlug: z.string().min(1).optional(),

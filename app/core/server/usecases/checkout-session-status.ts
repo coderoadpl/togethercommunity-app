@@ -51,6 +51,7 @@ export const getCheckoutSessionStatus = async (
     ['paid', 'partially_refunded', 'refunded'].includes(order.status);
   if (!paid || order === null) return ok({ status: 'pending' });
   if (order.cancelReason != null) return ok({ status: 'cancelled', charged: order.amountCents > 0 });
+  if (sessionId.startsWith('free_')) return ok({ status: order.amountCents === 0 && order.provider === 'simulated' ? 'paid' : 'pending' });
   const settings = await deps.tenants.findSettings(tenantId);
   const metaCapiEnabled = settings?.analyticsMetaCapiEnabled === true && !!settings.analyticsMetaPixelId;
   const metaCapi = deps.metaCapi && metaCapiEnabled ? await getMetaCapiConfig(tenantId, sessionId, deps.metaCapi, locale) : undefined;

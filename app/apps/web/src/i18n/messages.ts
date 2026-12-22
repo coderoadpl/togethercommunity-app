@@ -2497,6 +2497,9 @@ export interface Messages {
     stripeHeading: string;
     stripeDescription: string;
     restrictedKeyLabel: string;
+    publishableKeyLabel: string;
+    publishableKeyPlaceholder: string;
+    stripePairProbeNote: string;
     stripeProbePermissions: string;
     stripeProbeNote: string;
     stripeProbeRead: string;
@@ -4161,6 +4164,10 @@ export interface Messages {
     cancelledBody: string;
     retry: string;
     paymentUnavailable: string;
+    inlineLoading: string;
+    inlineFailure: string;
+    inlineMismatch: string;
+    inlineReady: string;
     inlineWalletDivider: string;
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;

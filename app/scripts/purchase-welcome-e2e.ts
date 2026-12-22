@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 
 import { en } from '../apps/web/src/i18n/en.js';
-import { formatPrice } from '../apps/web/src/lib/format.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
 import { delay } from './server-harness.js';
 import { createAuthE2eTransport } from './auth-e2e-transport.js';
@@ -104,8 +103,8 @@ export const runAttributionPurchase = async (webBaseUrl: string, launchBrowser =
     assert(checkoutUrl.searchParams.get('utm_source') === 'meta' && checkoutUrl.searchParams.get('fbclid') === 'X',
       'the checkout redirect lost campaign parameters');
     await page.locator('#checkout-email').fill('attribution-buyer@together.dev');
-    assert((await page.getByTestId('checkout-pay-cta').textContent())?.includes(en.checkout.freeIdle({ price: formatPrice(0, 'PLN', 'en') })) === true,
-      'the free order did not expose a zero-payment action');
+    assert((await page.getByTestId('checkout-steps').count()) === 0,
+      'a free order that never reaches Stripe showed the Stripe step indicator');
     await page.getByTestId('terms-consent').getByRole('checkbox').check();
     await page.getByTestId('checkout-pay-cta').click();
     await page.getByRole('heading', { name: en.checkout.successTitle }).waitFor({ state: 'visible', timeout: 15000 });

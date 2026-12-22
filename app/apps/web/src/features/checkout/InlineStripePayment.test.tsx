@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
@@ -11,13 +11,18 @@ const stripeBoundary = vi.hoisted(() => ({
   checkout: {
     type: 'success' as const,
     checkout: {
+      id: 'cs_test', currency: 'pln', livemode: false,
+      total: { total: { amount: 'PLN 49.00', minorUnitsAmount: 4900 } },
       canConfirm: true,
       confirm: vi.fn(),
     },
   },
 }));
 
-vi.mock('@stripe/stripe-js', () => ({
+vi.mock('./use-full-navigation-exit.js', () => ({ useFullNavigationExit: () => armExit }));
+const armExit = vi.fn();
+
+vi.mock('@stripe/stripe-js/pure', () => ({
   loadStripe: vi.fn(() => Promise.resolve({})),
 }));
 
@@ -57,13 +62,13 @@ describe('InlineStripePayment', () => {
       <InlineStripePayment
         clientSecret="cs_test"
         publishableKey="pk_test_example"
-        returnUrl="https://shop.example.test/checkout?status=success"
+        currency="PLN" payableCents={4900} testEnabled walletTarget={document.body} verifyConfig={async () => true}
         onConfirmReady={vi.fn()}
         onError={vi.fn()}
       />,
     );
 
-    expect(screen.getByTestId('stripe-payment-element')).toBeInTheDocument();
+    expect(await screen.findByTestId('stripe-payment-element')).toBeInTheDocument();
     expect(screen.queryByText('OR')).not.toBeInTheDocument();
     stripeBoundary.availablePaymentMethods = { link: true };
     await user.click(screen.getByTestId('stripe-wallet-ready'));
@@ -77,7 +82,7 @@ describe('InlineStripePayment', () => {
       <InlineStripePayment
         clientSecret="cs_test"
         publishableKey="pk_test_example"
-        returnUrl="https://shop.example.test/checkout?status=success"
+        currency="PLN" payableCents={4900} testEnabled walletTarget={document.body} verifyConfig={async () => true}
         onConfirmReady={onConfirmReady}
         onError={vi.fn()}
       />,
@@ -86,24 +91,21 @@ describe('InlineStripePayment', () => {
     await vi.waitFor(() => expect(onConfirmReady).toHaveBeenCalled());
     const confirm = onConfirmReady.mock.calls[0]?.[0];
     expect(confirm).toBeTypeOf('function');
-    if (typeof confirm === 'function') await confirm();
-    expect(stripeBoundary.checkout.checkout.confirm).toHaveBeenCalledWith({
-      returnUrl: 'https://shop.example.test/checkout?status=success',
-    });
+    if (typeof confirm === 'function') await act(async () => { await confirm(); });
+    expect(stripeBoundary.checkout.checkout.confirm).toHaveBeenCalledWith({});
     rendered.unmount();
     renderWithProviders(
       <InlineStripePayment
         clientSecret="cs_test_next"
         publishableKey="pk_test_example"
-        returnUrl="https://shop.example.test/checkout?status=success"
+        currency="PLN" payableCents={4900} testEnabled walletTarget={document.body} verifyConfig={async () => true}
         onConfirmReady={vi.fn()}
         onError={vi.fn()}
       />,
     );
 
-    await user.click(screen.getByTestId('stripe-wallet-confirm'));
+    await user.click(await screen.findByTestId('stripe-wallet-confirm'));
     expect(stripeBoundary.checkout.checkout.confirm).toHaveBeenLastCalledWith({
-      returnUrl: 'https://shop.example.test/checkout?status=success',
       expressCheckoutConfirmEvent: expect.anything(),
     });
   });
@@ -116,14 +118,46 @@ describe('InlineStripePayment', () => {
       <InlineStripePayment
         clientSecret="cs_test"
         publishableKey="pk_test_example"
-        returnUrl="https://shop.example.test/checkout?status=success"
+        currency="PLN" payableCents={4900} testEnabled walletTarget={document.body} verifyConfig={async () => true}
         onConfirmReady={vi.fn()}
         onError={onError}
       />,
     );
 
-    await user.click(screen.getByTestId('stripe-wallet-confirm'));
+    await user.click(await screen.findByTestId('stripe-wallet-confirm'));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('Card was declined'));
     expect(screen.getByTestId('stripe-wallet-confirm')).toBeEnabled();
   });
+});
+
+it.each([['EUR', 4900], ['PLN', 4950]] as const)('shows Stripe total but blocks a mismatched quote: %s %d', async (currency, payableCents) => {
+  const register = vi.fn();
+  renderWithProviders(<InlineStripePayment clientSecret="cs_test" publishableKey="pk_test_example" testEnabled
+    currency={currency} payableCents={payableCents} walletTarget={document.body} verifyConfig={async () => true}
+    onConfirmReady={register} onError={vi.fn()} />);
+  expect(await screen.findByTestId('stripe-total')).toHaveTextContent('PLN 49.00');
+  expect(screen.queryByTestId('stripe-payment-element')).toBeNull();
+  expect(register).toHaveBeenLastCalledWith(null);
+});
+
+it('recovers after a thrown confirmation, checks the mode again and rejects a detached callback', async () => {
+  const onError = vi.fn();
+  const verifyConfig = vi.fn(async () => true);
+  const confirm = stripeBoundary.checkout.checkout.confirm.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ type: 'success' });
+  let submit: (() => Promise<void>) | null = null;
+  const run = async () => { await submit?.(); };
+  const view = renderWithProviders(<InlineStripePayment clientSecret="cs_test" publishableKey="pk_test_example" testEnabled
+    currency="PLN" payableCents={4900} walletTarget={document.body} verifyConfig={verifyConfig}
+    onConfirmReady={(value) => { if (value !== null) submit = value; }} onError={onError} />);
+  expect(await screen.findByTestId('stripe-total')).toHaveTextContent('PLN 49.00');
+  expect(armExit).toHaveBeenCalled();
+  await act(run);
+  expect(onError).toHaveBeenCalledWith(expect.any(String));
+  await act(run);
+  verifyConfig.mockResolvedValue(false);
+  await act(run);
+  view.unmount();
+  await act(run);
+  expect(verifyConfig).toHaveBeenCalledTimes(3);
+  expect(confirm).toHaveBeenCalledTimes(2);
 });

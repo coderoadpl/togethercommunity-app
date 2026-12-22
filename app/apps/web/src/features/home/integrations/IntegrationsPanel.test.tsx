@@ -816,6 +816,29 @@ describe('IntegrationsPanel', () => {
     expect(screen.getByText(en.integrations.webhookUrlHint)).toBeInTheDocument();
   });
 
+  it('offers key pairing only when the server enables Elements and sends both keys together', async () => {
+    const { queryClient } = renderPanel();
+    await screen.findByTestId('stripe-key-status');
+    expect(screen.queryByTestId('stripe-publishable-key')).toBeNull();
+    const requests: unknown[] = [];
+    server.use(
+      http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: {
+        secrets: [], stripeMode: null, stripeElementsEnabled: true, stripeWebhookUrl: 'https://app.example.test/webhook',
+      } })),
+      http.post('/api/integrations/stripe/configure', async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { mode: 'live', webhookUrl: 'https://app.example.test/webhook' } });
+      }),
+    );
+    await queryClient.invalidateQueries(actions.tenantSecrets);
+    await userEvent.type(await screen.findByTestId('stripe-publishable-key'), 'pk_live_example');
+    await userEvent.type(screen.getByTestId('stripe-restricted-key'), 'rk_live_example');
+    await userEvent.click(screen.getByTestId('stripe-configure'));
+    await screen.findByTestId('stripe-configured');
+    expect(requests).toEqual([{ mode: 'live', restrictedKey: 'rk_live_example', publishableKey: 'pk_live_example' }]);
+    expect(screen.getByTestId('stripe-publishable-key')).toHaveValue('');
+  });
+
   it('saves the restricted key, creates the webhook, and shows the persisted live-mode badge', async () => {
     const { stripeConfigurations } = renderPanel();
 

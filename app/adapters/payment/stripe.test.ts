@@ -463,16 +463,19 @@ describe('stripeCheckoutSessionParams', () => {
       productName: 'Course One',
       priceCents: 4900,
       currency: 'PLN',
-      successUrl: 'https://alpha.example.com/checkout/product-1?status=success',
+      successUrl: 'https://alpha.example.com/checkout/product-1?status=success&test_purchase=1&session_id={CHECKOUT_SESSION_ID}',
       cancelUrl: 'https://alpha.example.com/checkout/product-1?status=cancelled',
       inline: true,
+      customerEmail: 'buyer@example.test',
+      checkoutBranding: { displayName: 'Example Shop' },
     });
     expect(params).toMatchObject({
       ui_mode: 'custom',
-      return_url: 'https://alpha.example.com/checkout/product-1?status=success',
+      return_url: 'https://alpha.example.com/checkout/product-1?status=success&test_purchase=1&session_id={CHECKOUT_SESSION_ID}',
     });
     expect(params).not.toHaveProperty('success_url');
     expect(params).not.toHaveProperty('cancel_url');
+    expect(params).not.toHaveProperty('branding_settings');
   });
 
   it('keeps every metadata value inside the Stripe 500-character cap', () => {
@@ -1373,7 +1376,7 @@ it('returns a custom Checkout Session client secret', async () => {
   }));
   const result = await payment.createCheckoutSession({
     tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
-    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', inline: true,
+    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline: true,
   });
   expect(result).toEqual(ok({ clientSecret: 'cs_test_client_secret', sessionId: 'cs_test_inline' }));
 });
@@ -1392,7 +1395,7 @@ it('rejects a custom Checkout Session without a client secret', async () => {
   }));
   const result = await payment.createCheckoutSession({
     tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
-    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', inline: true,
+    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline: true,
   });
   expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
 });
@@ -2392,4 +2395,33 @@ it('reports no shipping details for sessions that collected none', async () => {
     id: 'cs_no_shipping', customer_details: { email: 'buyer@example.test' }, metadata: { tenantId: 'tenant-a', productId: 'course' },
   } } }));
   expect(result).toMatchObject({ ok: true, value: { checkoutSession: { shipping: null, shippingCostCents: null } } });
+});
+
+it('does not send hosted-only fields in a custom subscription or accept missing collection UI', () => {
+  const input = {
+    tenantId: 'tenant-1', productId: 'product-1', productName: 'Course', priceCents: 1000, currency: 'PLN',
+    customerEmail: 'buyer@example.test', successUrl: 'https://example.test/checkout?session_id={CHECKOUT_SESSION_ID}',
+    cancelUrl: 'https://example.test/cancel', inline: true, recurringInterval: 'month', checkoutBranding: { displayName: 'Store' },
+  } as const;
+  const terms = { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'Accept terms' };
+  expect(stripeCheckoutSessionParams(input)).not.toHaveProperty('branding_settings');
+  expect(stripeCheckoutSessionParams({ ...input, inline: false })).toHaveProperty('branding_settings.display_name', 'Store');
+  for (const fields of [{ stripeTerms: terms }, { directCheckout: terms }, { customerEmail: '' }, { successUrl: 'https://example.test/checkout' },
+    { shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Courier', amountCents: 1000, currency: 'PLN' } } }]) {
+    expect(() => stripeCheckoutSessionParams({ ...input, ...fields })).toThrow('Unsupported inline checkout parameters');
+  }
+});
+
+it.each([true, false])('requires the public credential to read the same probe and cancels it (matched: %s)', async (match) => {
+  const requests: string[] = [];
+  const provider = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_example') },
+    clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(async (url: string | URL | Request) => {
+      requests.push(key + (String(url).includes('/cancel') ? ':cancel' : ''));
+      return stripeJson({ id: key.startsWith('pk_') && !match ? 'seti_other' : 'seti_example', client_secret: 'probe', livemode: false });
+    }) }),
+  }));
+  const result = await provider.verifyStripeKeyPair?.({ mode: 'test', restrictedKey: 'rk_test_example', publishableKey: 'pk_test_example' });
+  expect(result?.ok).toBe(match);
+  expect(requests).toEqual(['rk_test_example', 'pk_test_example', 'rk_test_example:cancel']);
 });

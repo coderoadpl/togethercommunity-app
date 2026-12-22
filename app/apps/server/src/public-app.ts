@@ -742,9 +742,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       config.ok
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
           testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
-          ...(testEnabled && testConfig.ok && testConfig.value.stripePublishableKey !== undefined
-            ? { stripePublishableKey: testConfig.value.stripePublishableKey }
-            : {}),
+          ...(testEnabled ? { stripePublishableKey: testConfig.ok ? testConfig.value.stripePublishableKey ?? null : null } : {}),
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
           shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
@@ -874,7 +872,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
-    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
+    const mode = testMode ? 'test' : 'live';
+    const { expectedMode } = request.value.input;
+    if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation('Checkout mode changed')));
+    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, mode, deps);
     if (!paymentSource.ok) return respondPublic(paymentSource);
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
@@ -983,12 +984,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         await releaseHold();
         return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
+      if (session.value.url === undefined) return respondPublic(err(internal()));
+      return respondPublic(ok({ ...session.value, url: `${session.value.url}&session_id=${encodeURIComponent(objectId)}` }));
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {
       deps.logger.warn(`[checkout] Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${tenant.value.tenant.id} mode=${testMode ? 'test' : 'live'}`);
     }
     c.res = respondPublic(session);
-    if (session.ok && testMode) deleteCookie(c, 'together_stripe_test', { path: '/' });
+    if (session.ok && testMode && session.value.clientSecret === undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
     return c.res;
   });
 

@@ -231,31 +231,26 @@ it('keeps the sold-out card without a contact link when the workspace has no sup
 });
 
 it.each([
-  ['confirms the order without claiming a payment and without polling when session_id is absent', '&purchase_kind=one_time'],
-  ['does not poll for an empty session_id and confirms the order', '&purchase_kind=one_time&session_id='],
-])('%s', async (_name, query) => {
+  ['BLIK', '&purchase_kind=one_time'],
+  ['P24', '&purchase_kind=one_time&session_id='],
+  ['3DS', '&purchase_kind=subscription'],
+])('does not confirm an unverifiable %s return', async (_name, query) => {
   const statusRequest = vi.fn(() => HttpResponse.json({ ok: true, data: { status: 'paid' } }));
   server.use(http.get('/api/public/checkout/session-status', statusRequest));
   await renderReturn(query);
-  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
-  expect(screen.getByText(en.checkout.successConfirmedEyebrow)).toBeVisible();
+  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.queryByText(en.checkout.successConfirmedEyebrow)).toBeNull();
   expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
-  expect(screen.getByText(en.checkout.successBody)).toBeVisible();
-  expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toHaveClass('MuiButton-contained');
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(statusRequest).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(210_000));
-  expect(statusRequest).not.toHaveBeenCalled();
-  expect(screen.getByText(en.checkout.successBody)).toBeVisible();
-  expect(screen.queryByText(en.checkout.successPendingBody)).toBeNull();
-  expect(screen.queryByText(en.checkout.successPendingTimeout)).toBeNull();
 });
 
 it('keeps the no-email guidance throughout a staff test purchase, including timeout', async () => {
   let paid = false;
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
+      stripeConfigured: true, simulatedPaymentsEnabled: false,
       canTest: true, testConfigured: true, testEnabled: false,
     } })),
     http.get('/api/public/checkout/session-status', () =>
@@ -301,4 +296,19 @@ it('shows no way back to the shop for a paid session without a return address', 
   expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
   expect(screen.queryByRole('link', { name: en.checkout.backToShop })).toBeNull();
   expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toHaveClass('MuiButton-contained');
+});
+
+it.each(['BLIK', 'P24', '3DS'])('keeps an unverified %s redirect pending on a failed status check', async (method) => {
+  const sessionId = `cs_test_${method}`;
+  const seen: (string | null)[] = [];
+  server.use(offerWithSupport(null), http.get('/api/public/checkout/session-status', ({ request }) => {
+    seen.push(new URL(request.url).searchParams.get('session_id'));
+    return seen.length === 1 ? HttpResponse.json({ ok: true, data: { status: 'pending' } }) : HttpResponse.error();
+  }));
+  await renderReturn(`&session_id=${sessionId}&test_purchase=1&redirect_status=failed`);
+  expect(screen.getByText(en.checkout.successPendingEyebrow)).toBeVisible();
+  await act(() => vi.advanceTimersByTimeAsync(4500));
+  expect(seen).toEqual([sessionId, sessionId, sessionId]);
+  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
 });

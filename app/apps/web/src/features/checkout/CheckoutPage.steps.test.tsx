@@ -42,7 +42,7 @@ const serve = (input: {
       products: [product(input.product)],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, ...input.payment,
+      stripeConfigured: true, simulatedPaymentsEnabled: false, ...input.payment,
     } })),
     http.post('/api/public/checkout/coupon', async ({ request }) => {
       const body = couponBody.parse(await request.json());
@@ -538,7 +538,7 @@ describe('sales-link checkout step one', () => {
       anonymousMe(),
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1, products: [] } })),
       http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
     );
   });
 

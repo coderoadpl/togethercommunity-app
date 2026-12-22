@@ -8,7 +8,7 @@ import { useCouponShipping } from './use-coupon-shipping.js';
 import { PersonalizationField, usePersonalizations } from './PersonalizationField.js';
 import { ProductVariantChips } from './ProductSafetyInfo.js';
 import { ProductSafetySummary } from './ProductSafetySummary.js';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   AlertTitle,
@@ -158,10 +158,10 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     retry: 1,
     retryDelay: 1000,
   });
-  const paymentPaid = !hasSessionId || paymentStatus.data?.status === 'paid';
+  const paymentPaid = hasSessionId && paymentStatus.data?.status === 'paid';
   const soldOutRefund = hasSessionId && paymentStatus.data?.status === 'cancelled';
   const paymentSettled = paymentPaid || soldOutRefund;
-  const statusRequestFailed = hasSessionId && paymentStatus.isError && !paymentSettled;
+  const statusRequestFailed = !hasSessionId || (paymentStatus.isError && !paymentSettled);
   const workspaceOffer = useQuery({ ...actions.publicOffer, enabled: checkoutStatus === 'success' });
   const supportUrl = workspaceOffer.data?.tenant.support.url ?? null;
   const returnTitle = useRef<HTMLHeadingElement | null>(null);
@@ -179,13 +179,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   };
 
   useEffect(() => {
-    if (checkoutStatus !== 'success' || paymentSettled) return;
+    if (checkoutStatus !== 'success' || paymentSettled || !hasSessionId) return;
     const timeout = window.setTimeout(() => setStatusTimedOut(true), Math.max(0, statusDeadline - Date.now()));
     return () => window.clearTimeout(timeout);
-  }, [checkoutStatus, paymentSettled, statusDeadline]);
+  }, [checkoutStatus, paymentSettled, statusDeadline, hasSessionId]);
   const testSession = useMutation({
     ...actions.stripeTestSession,
-    onSuccess: () => { void paymentConfig.refetch(); },
+    onSuccess: async () => { await paymentConfig.refetch(); },
   });
   const testEnabled = paymentConfig.data?.testEnabled === true;
   const testPurchase = paymentConfig.data?.canTest === true &&
@@ -205,6 +205,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const [marketingConsentDefinitionIds, setMarketingConsentDefinitionIds] = useState<string[]>([]);
   const [purchaseComplete, setPurchaseComplete] = useState(false);
   const [magicLinkUrl, setMagicLinkUrl] = useState<string | null>(null);
+  const [walletTarget, setWalletTarget] = useState<HTMLDivElement | null>(null);
   const inlineConfirm = useRef<(() => Promise<void>) | null>(null);
   const inlineSessionRequestKey = useRef<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -320,6 +321,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const checkoutSession = useMutation({
     ...actions.createCheckoutSession,
     onSuccess: (data) => {
+      if (inlineSessionRequestKey.current === null) return;
       if (data.url !== undefined) window.location.assign(data.url);
       else setInlineError(null);
     },
@@ -340,7 +342,11 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const brokerRateSelected = shippingRequired && shippingRates.some((rate) => rate.id === checkoutState.shippingRateId && rate.carrier === 'furgonetka');
   const simulationOffered = selectedAmountCents > 0 && stripeConfigured && paymentConfig.data?.simulatedPaymentsEnabled === true && (!brokerRateSelected || testEnabled);
-  const pageCollectsBuyer = termsOnPageFallback || !stripeConfigured || !legal?.termsUrl || !legal.privacyUrl || simulationOffered;
+  const publishableKey = paymentConfig.data?.stripePublishableKey;
+  const expectedMode = testEnabled ? 'test' as const : 'live' as const;
+  const inlineAvailable = payableCents > 0 && stripeConfigured && !shippingRequired && typeof publishableKey === 'string' &&
+    publishableKey.startsWith(`pk_${expectedMode}_`);
+  const pageCollectsBuyer = inlineAvailable || termsOnPageFallback || !stripeConfigured || !legal?.termsUrl || !legal.privacyUrl || simulationOffered;
   const viaStripe = stripeConfigured && payableCents > 0;
   const stripeCollectsBuyer = viaStripe && !pageCollectsBuyer;
   const emailPlacement = signedInEmail !== null ? null
@@ -350,7 +356,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const optionalEmail = signedInEmail === null && emailPlacement === null && stripeCollectsBuyer && !testEnabled;
   const typedEmail = (emailPlacement === null && !optionalEmail) || !completeEmail(email) ? undefined : email;
   const buyerEmail = signedInEmail ?? (emailPlacement === 'details' || (optionalEmail && email !== '') ? email : typedEmail);
-  const inlineAvailable = payableCents > 0 && stripeConfigured && typeof paymentConfig.data?.stripePublishableKey === 'string';
+
   const termsOnPage = consentRequired && !stripeCollectsBuyer;
   const consent = termsOnPage ? { termsAccepted } : {};
 
@@ -393,18 +399,17 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     language,
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
-    ...(termsOnPageFallback && termsOnPage ? { termsOnPage: true as const } : {}),
+    ...((inlineAvailable || termsOnPageFallback) && termsOnPage ? { termsOnPage: true as const } : {}),
     ...invoice.request,
     ...shipping,
     ...personalization.request,
     ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
-    ...(inlineAvailable ? { inline: true as const } : {}),
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
-  const purchaseRequestKey = JSON.stringify(purchaseRequest());
+  const purchaseRequestKey = JSON.stringify({ request: purchaseRequest(), buyerEmail: buyerEmail?.trim().toLowerCase(), selectedCurrency, selectedAmountCents, returnUrl, attribution: attributionFromSearchParams(search), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
   const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === purchaseRequestKey;
   const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === purchaseRequestKey) return;
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
@@ -426,6 +431,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       const keyAtSubmit = autoValidationKey;
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
+        ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
+        ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),
@@ -453,12 +460,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (payDisabled) return;
     if (inlineSessionMatches) {
-      if (inlineConfirm.current === null) setInlineError('Payment form is still loading');
+      if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
       else void inlineConfirm.current();
       return;
     }
-    if (!payDisabled) lockerHold.submit();
+    if (inlineSessionRequestKey.current === null || checkoutSession.isError) lockerHold.submit();
   };
 
   const togetherCheckout = search.get('checkout') === 'together';
@@ -491,9 +499,9 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
 
   if (checkoutStatus === 'success') {
     const subscriptionSuccess = new URLSearchParams(window.location.search).get('purchase_kind') === 'subscription';
-    const waiting = !paymentSettled && !testPurchase;
+    const waiting = !paymentSettled;
     const failed = waiting && statusRequestFailed;
-    const timedOut = waiting && !failed && statusTimedOut;
+    const timedOut = waiting && !failed && statusTimedOut && !testPurchase;
     const title = soldOutRefund
       ? t.checkout.soldOutRefundTitle
       : paymentPaid
@@ -506,9 +514,9 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     const eyebrow = soldOutRefund
       ? t.checkout.soldOutRefundEyebrow
       : paymentPaid
-        ? subscriptionSuccess ? t.checkout.subscriptionSuccessEyebrow : hasSessionId ? t.checkout.successPaidEyebrow : t.checkout.successConfirmedEyebrow
+        ? subscriptionSuccess ? t.checkout.subscriptionSuccessEyebrow : sessionId?.startsWith('free_') === true ? t.checkout.successConfirmedEyebrow : t.checkout.successPaidEyebrow
         : t.checkout.successPendingEyebrow;
-    const body = testPurchase
+    const body = testPurchase && !failed
       ? [t.checkout.testPurchaseBody]
       : soldOutRefund
         ? paymentStatus.data?.charged === false
@@ -525,7 +533,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       ? [t.checkout.successBody, `${t.checkout.successWhere} ${t.checkout.successShipping}`, t.checkout.successSpam]
       : null;
     const failedContact = failed && statusTimedOut && supportUrl !== null;
-    const offersRecheck = failed || timedOut;
+    const offersRecheck = hasSessionId && (failed || timedOut);
     const externalContact = supportUrl !== null && !supportUrl.toLowerCase().startsWith('mailto:');
     const contactLink = supportUrl !== null && (soldOutRefund || timedOut || failedContact)
       ? externalContact
@@ -551,7 +559,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
               </>
             ) : (paidLines ?? body).map((line) => <Typography key={line} variant="body1">{line}</Typography>)}
           </Stack>
-          {paymentSettled || offersRecheck ? null : <LinearProgress aria-label={title} />}
+          {paymentSettled || !hasSessionId || offersRecheck ? null : <LinearProgress aria-label={title} />}
           {offersRecheck ? (
             <Button variant="contained" fullWidth onClick={checkAgain} disabled={rechecking}>
               {t.checkout.checkAgain}
@@ -708,8 +716,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   }
 
   const pending = simulatePurchase.isPending || checkoutSession.isPending || lockerHold.holding;
-  const inlineUnavailable = payableCents > 0 && stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled && typeof paymentConfig.data.stripePublishableKey !== 'string';
-  const paymentUnavailable = payableCents > 0 && (inlineUnavailable || (!stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled));
+  const paymentUnavailable = payableCents > 0 && !stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled;
   const testModeFreeOrder = testEnabled && payableCents === 0;
   const payDisabled = priceBlocked || soldOut || pending || testSession.isPending || delivery.status === 'incomplete' ||
     personalization.blocked || couponResolving || testModeFreeOrder || paymentUnavailable;
@@ -722,13 +729,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
           : couponResolving ? t.checkout.payBlockedCoupon
             : testModeFreeOrder ? t.checkout.testModeCouponBlocked
               : null;
-  const payLabel = priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
+  const payLabel = inlineSessionMatches ? t.checkout.payIdle({ price: formattedPayable }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : priceBlocked ? defaultResolution.kind === 'ambiguous' ? t.checkout.priceChoiceLabel : t.checkout.currencyChoiceLabel
     : soldOut ? t.checkout.soldOut
     : payableCents === 0 ? pending ? t.checkout.freePending : t.checkout.freeOrderIdle
       : stripeConfigured ? checkoutSession.isPending || lockerHold.holding ? t.checkout.payPending : t.checkout.goToPayment({ price: formattedPayable })
         : simulatePurchase.isPending || lockerHold.holding ? t.checkout.submitPending : t.checkout.payIdle({ price: formattedPayable });
   const simulatedPrimary = payableCents > 0 && !stripeConfigured && paymentConfig.data.simulatedPaymentsEnabled;
-  const payNote = payBlockedReason !== null ? null : viaStripe
+  const payNote = inlineAvailable || payBlockedReason !== null ? null : viaStripe
     ? t.checkout.nextStep({ email: buyerEmail === undefined && !testEnabled, address: shippingRequired, terms: stripeCollectsBuyer })
     : simulatedPrimary ? t.checkout.simulatedPaymentNote : null;
   const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null;
@@ -997,17 +1004,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       payDisabled={payDisabled}
     >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
-      {inlineClientSecret !== undefined && typeof paymentConfig.data.stripePublishableKey === 'string' ? (
-        <Suspense fallback={null}>
-          <LazyInlineStripePayment
-            clientSecret={inlineClientSecret}
-            publishableKey={paymentConfig.data.stripePublishableKey}
-            returnUrl={(() => { const url = new URL(window.location.href); url.searchParams.set('status', 'success'); url.searchParams.set('purchase_kind', selectedPrice?.kind === 'recurring' ? 'subscription' : 'one_time'); return url.toString(); })()}
-            onConfirmReady={(confirm) => { inlineConfirm.current = confirm; }}
-            onError={setInlineError}
-          />
-        </Suspense>
-      ) : null}
+      {inlineClientSecret === undefined ? null : <div ref={setWalletTarget} />}
       {signedInEmail !== null || emailPlacement === 'details' || optionalEmail || product.marketingConsents.length > 0 ? (
         <Stack useFlexGap spacing="0.625rem">
           <Typography variant="h2">{t.checkout.contactTitle}</Typography>
@@ -1063,6 +1060,25 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         error={testSession.error}
       /> : null}
       <ProductSafetySummary entries={safetyEntries} multiProduct={multiProduct} />
+      {inlineClientSecret !== undefined && typeof publishableKey === 'string' && walletTarget !== null ? (
+        <Suspense fallback={<Typography role="status">{t.checkout.inlineLoading}</Typography>}>
+          <LazyInlineStripePayment
+            key={inlineClientSecret}
+            clientSecret={inlineClientSecret}
+            publishableKey={publishableKey}
+            walletTarget={walletTarget}
+            payableCents={payableCents}
+            currency={selectedCurrency}
+            testEnabled={testEnabled}
+            verifyConfig={async () => {
+              const fresh = await paymentConfig.refetch();
+              return fresh.isSuccess && fresh.data.testEnabled === testEnabled && fresh.data.stripePublishableKey === publishableKey;
+            }}
+            onConfirmReady={(confirm) => { inlineConfirm.current = confirm; }}
+            onError={setInlineError}
+          />
+        </Suspense>
+      ) : null}
       <CheckoutPayBar
         label={payLabel}
         disabled={payDisabled}

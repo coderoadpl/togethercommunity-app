@@ -45,7 +45,7 @@ const serve = (input: {
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: input.simulated !== true, stripePublishableKey: input.simulated === true ? null : 'pk_test_story', simulatedPaymentsEnabled: input.simulated === true, shippingRates: input.rates ?? [lockerRate],
+      stripeConfigured: input.simulated !== true, simulatedPaymentsEnabled: input.simulated === true, shippingRates: input.rates ?? [lockerRate],
       inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: false,
       canTest: input.canTest ?? false, testConfigured: input.canTest === true, testEnabled: input.testEnabled ?? false,
     } })),

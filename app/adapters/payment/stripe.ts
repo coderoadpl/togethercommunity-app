@@ -40,6 +40,8 @@ import {
   validation,
   stripeKeyModeConflicts,
   stripeModeFromKey,
+  stripePublishableKeyMode,
+  checkoutSessionInputSchema,
   type AppError,
   type CheckoutBranding,
   type ProviderRefund,
@@ -196,6 +198,11 @@ export const stripeCheckoutSessionParams = (
   input: CreateCheckoutSessionRequest,
   perUnitCouponId?: string,
 ): Stripe.Checkout.SessionCreateParams => {
+  if (input.inline === true && (input.shipping !== undefined || input.stripeTerms !== undefined || input.directCheckout !== undefined ||
+    !checkoutSessionInputSchema.shape.email.unwrap().safeParse(input.customerEmail).success ||
+    !input.successUrl.includes('session_id={CHECKOUT_SESSION_ID}'))) {
+    throw new Error('Unsupported inline checkout parameters');
+  }
   const attribution = attributionMetadata(input.attribution);
   const locale = localeFor(input.language);
   const productList = input.lines === undefined ? undefined : JSON.stringify(input.lines.map((line) => line.productId));
@@ -232,7 +239,7 @@ export const stripeCheckoutSessionParams = (
     throw new Error('Checkout metadata exceeds Stripe limits');
   }
   return {
-    ...checkoutBrandingParams(input.checkoutBranding),
+    ...(input.inline === true ? {} : checkoutBrandingParams(input.checkoutBranding)),
     ...checkoutShippingParams(input.shipping),
     mode: input.recurringInterval === undefined ? 'payment' : 'subscription',
     ...(input.recurringInterval === undefined ? {
@@ -864,6 +871,23 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe rejected the subscription listing', client.value.redact(cause)));
       }
     },
+    verifyStripeKeyPair: async ({ restrictedKey, publishableKey, mode }) => {
+      const mismatch = validation('Cannot verify the Stripe key pair. Check the account, mode and SetupIntent permissions.');
+      if (stripeModeFromKey(restrictedKey) !== mode || stripePublishableKeyMode(publishableKey) !== mode) return err(mismatch);
+      try {
+        const intents = createClient(restrictedKey).setupIntents;
+        const probe = await intents.create({ payment_method_types: ['card'] });
+        try {
+          if (!probe.client_secret || probe.livemode !== (mode === 'live')) return err(mismatch);
+          const read = await createClient(publishableKey).setupIntents.retrieve(probe.id, { client_secret: probe.client_secret });
+          return read.id === probe.id && read.livemode === probe.livemode ? ok(true as const) : err(mismatch);
+        } finally {
+          await intents.cancel(probe.id);
+        }
+      } catch {
+        return err(mismatch);
+      }
+    },
     configureWebhook: async (input) => {
       try {
         const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
@@ -982,7 +1006,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         }
         const session = await client.value.client.checkout.sessions.create(stripeCheckoutSessionParams(input, discountCouponId), sessionRequestOptions);
         if (input.inline === true) {
-          if (session.client_secret === null) return err(validation('Stripe did not return a Checkout Session client secret'));
+          if (!session.client_secret) {
+            await client.value.client.checkout.sessions.expire(session.id);
+            return err(validation('Stripe did not return a Checkout Session client secret'));
+          }
           return ok({ clientSecret: session.client_secret, sessionId: session.id });
         }
         if (session.url === null) return err(validation('Stripe did not return a checkout URL'));

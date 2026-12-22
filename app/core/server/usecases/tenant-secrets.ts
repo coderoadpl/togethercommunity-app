@@ -4,7 +4,6 @@ import {
   ok,
   setTenantSecretInputSchema,
   stripeModeFromKey,
-  stripePublishableKeyMode,
   validation,
   type AppError,
   type Result,
@@ -110,12 +109,10 @@ export const setTenantSecret = async (
     if (stripeModeFromKey(parsed.data.value) !== expected) {
       return err(validation(`The Stripe ${expected} slot requires a ${expected} restricted key`));
     }
+    await deps.tenantSecrets.delete(tenant.value, expected === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey');
   }
   if (parsed.data.key === 'stripe.publishableKey' || parsed.data.key === 'stripe.testPublishableKey') {
-    const expected = parsed.data.key === 'stripe.testPublishableKey' ? 'test' : 'live';
-    if (stripePublishableKeyMode(parsed.data.value) !== expected) {
-      return err(validation(`The Stripe ${expected} slot requires a ${expected} publishable key`));
-    }
+    return err(validation('Configure the Stripe key pair together'));
   }
   const stored = await deps.tenantSecrets.upsert(
     tenant.value,
@@ -129,6 +126,7 @@ export interface TenantSecretsView {
   secrets: TenantSecretMasked[];
   stripeMode: StripeMode | null;
   stripeWebhookUrl: string;
+  stripeElementsEnabled?: boolean;
   stripeTestLastEventAt: string | null;
 }
 
@@ -146,7 +144,7 @@ export const stripeWebhookUrl = (
   deps: TenantUrlDeps,
 ): string => tenantUrl(tenantSlug, `/api/webhooks/stripe/${encodeURIComponent(tenantId)}`, deps);
 
-export type TenantSecretsViewDeps = TenantSecretDeps & TenantUrlDeps & { paymentSource: PaymentSourceReader };
+export type TenantSecretsViewDeps = TenantSecretDeps & TenantUrlDeps & { paymentSource: PaymentSourceReader; stripeElementsEnabled?: boolean };
 
 export const getTenantSecretsMasked = async (
   ctx: Ctx,
@@ -161,6 +159,7 @@ export const getTenantSecretsMasked = async (
   return ok({
     secrets: rows.filter((row) => !row.key.startsWith('furgonetka.')).map(masked),
     stripeTestLastEventAt: rows.find((row) => row.key === 'stripe.testLastEventAt')?.updatedAt ?? null,
+    ...(deps.stripeElementsEnabled ? { stripeElementsEnabled: true } : {}),
     stripeMode: livePaymentSource.source === 'workspace' ? readStripeMode(rows, deps.secretCrypto) : livePaymentSource.keyMode,
     stripeWebhookUrl: stripeWebhookUrl(ctx.identity.tenantSlug, tenant.value, deps),
   });
@@ -177,6 +176,9 @@ export const deleteTenantSecret = async (
   if (key === 'telemetry.mongodb') return err(validation('Use the telemetry disconnect flow'));
   if (!(await deps.tenantSecrets.delete(tenant.value, key))) {
     return err(notFound(`No secret "${key}" in this tenant`));
+  }
+  if (key === 'stripe.restrictedKey' || key === 'stripe.testRestrictedKey') {
+    await deps.tenantSecrets.delete(tenant.value, key === 'stripe.testRestrictedKey' ? 'stripe.testPublishableKey' : 'stripe.publishableKey');
   }
   return ok({ key });
 };

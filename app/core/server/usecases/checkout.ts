@@ -20,6 +20,7 @@ import {
   resolveSellableOneTimePrice,
   stripeKeyModeConflicts,
   stripePublishableKeyMode,
+  stripeModeFromKey,
   validation,
   type AppError,
   type CheckoutCartInput,
@@ -64,6 +65,7 @@ import { memoizedPaymentSource, organizationCheckoutReady } from './payment-sour
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
 
 export interface CheckoutDeps {
+  stripeElementsEnabled?: boolean;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
   tenants?: TenantRepository;
@@ -92,11 +94,14 @@ const TERMS_REQUIRED_MESSAGE = 'Accepting the terms and privacy policy is requir
 
 const STRIPE_NOT_CONFIGURED_MESSAGE = 'Stripe is not configured for this tenant';
 
-type WorkspacePaymentConfigDeps = Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto'>;
+type WorkspacePaymentConfigDeps = Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto' | 'stripeElementsEnabled'>;
+
+const workspaceCredential = (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode) =>
+  deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
 
 const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> => {
   const [key, webhookSecret] = await Promise.all([
-    deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey'),
+    workspaceCredential(tenantId, deps, mode),
     deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret'),
   ]);
   if (key === null || webhookSecret === null) return false;
@@ -108,23 +113,32 @@ const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaym
 const paymentsConfigured = (tenantId: string, source: PaymentSource, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> =>
   source.source === 'organization' ? Promise.resolve(organizationCheckoutReady(source, mode)) : workspacePaymentsConfigured(tenantId, deps, mode);
 
-const workspacePublishableKey = async (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<string | null> => {
-  const stored = await deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey');
-  if (stored === null || deps.secretCrypto === undefined) return null;
-  const decrypted = deps.secretCrypto.decrypt(stored);
-  return decrypted.ok && stripePublishableKeyMode(decrypted.value) === mode ? decrypted.value : null;
+const workspaceElementsKeys = async (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode) => {
+  if (!deps.stripeElementsEnabled || deps.secretCrypto === undefined) return null;
+  const [credential, stored] = await Promise.all([
+    workspaceCredential(tenantId, deps, mode),
+    deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey'),
+  ]);
+  if (credential?.tenantId !== tenantId || stored?.tenantId !== tenantId) return null;
+  const pair = deps.secretCrypto.decrypt(stored);
+  const restricted = deps.secretCrypto.decrypt(credential);
+  const binding = `${credential.authTag}:`;
+  if (!pair.ok || !pair.value.startsWith(binding) || !restricted.ok || stripeModeFromKey(restricted.value) !== mode) return null;
+  const publishableKey = pair.value.slice(binding.length);
+  return stripePublishableKeyMode(publishableKey) === mode ? { publishableKey, restrictedKey: restricted.value } : null;
 };
 
 export const getPaymentConfig = async (
   tenantId: string,
-  deps: Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto' | 'paymentSource'>,
+  deps: WorkspacePaymentConfigDeps & Pick<CheckoutDeps, 'paymentSource'>,
   mode: StripeMode = 'live',
 ): Promise<Result<{ stripeConfigured: boolean; stripePublishableKey?: string }, AppError>> => {
   const source = await deps.paymentSource.read(tenantId, mode);
-  const publishableKey = source.source === 'organization' ? null : await workspacePublishableKey(tenantId, deps, mode);
+  const stripeConfigured = await paymentsConfigured(tenantId, source, deps, mode);
+  const keys = !stripeConfigured || source.source === 'organization' ? null : await workspaceElementsKeys(tenantId, deps, mode);
   return ok({
-    stripeConfigured: await paymentsConfigured(tenantId, source, deps, mode),
-    ...(publishableKey === null ? {} : { stripePublishableKey: publishableKey }),
+    stripeConfigured,
+    ...(keys === null ? {} : { stripePublishableKey: keys.publishableKey }),
   });
 };
 
@@ -284,7 +298,8 @@ export const startCheckoutSession = async (
   testSession?: { mode: 'test'; memberId: string },
   stripeTerms?: StripeTermsCollection,
 ): Promise<Result<{
-  url: string;
+  url?: string;
+  clientSecret?: string;
   sessionId?: string;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
@@ -294,6 +309,7 @@ export const startCheckoutSession = async (
   const invoiceRequest = resolveCheckoutInvoiceRequest(input);
   if (!invoiceRequest.ok) return invoiceRequest;
   const mode = testSession?.mode ?? 'live';
+  if (input.expectedMode !== undefined && input.expectedMode !== mode) return err(validation('Checkout mode changed'));
   const paymentSource = await deps.paymentSource.read(tenant.id, mode);
   const inheritedRefusal = inheritedPaymentsRefusal(paymentSource, mode);
   if (inheritedRefusal !== null) return err(inheritedRefusal);
@@ -388,9 +404,10 @@ export const startCheckoutSession = async (
   if (input.couponCode === undefined) {
     if (!await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
   }
-  if (input.inline === true && (paymentSource.source === 'organization' || await workspacePublishableKey(tenant.id, deps, mode) === null)) {
-    return err(validation('Inline Stripe checkout is not configured for this tenant'));
-  }
+  const keys = input.inline === true && input.expectedMode === mode && paymentSource.source === 'workspace' && shipping === undefined && stripeTerms === undefined &&
+    input.inlinePublishableKey !== undefined && checkoutSessionInputSchema.shape.email.unwrap().safeParse(input.email).success &&
+    (selection.products ?? [product]).every((item) => item.type !== 'physical' && item.deliveryMethod !== 'shipping')
+    ? await workspaceElementsKeys(tenant.id, deps, mode) : null;
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
@@ -406,6 +423,8 @@ export const startCheckoutSession = async (
   const couponQuery = pendingCoupon === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;
   const hold = await reserveStock();
   if (!hold.ok) return hold;
+  const credentials: [] | [{ restrictedKey: string }] = hold.value === null && keys !== null && keys.publishableKey === input.inlinePublishableKey
+    ? [{ restrictedKey: keys.restrictedKey }] : [];
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
     const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
     if (!finalShipping.ok) return finalShipping;
@@ -446,7 +465,7 @@ export const startCheckoutSession = async (
       cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
       ...(input.email === undefined ? {} : { customerEmail: input.email }),
       ...(input.language === undefined ? {} : { language: input.language }),
-      ...(input.inline === undefined ? {} : { inline: input.inline }),
+      ...(credentials.length === 0 ? {} : { inline: true }),
       ...(price === null ? {} : { priceId: price.id }),
       ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
         ? { recurringInterval: price.interval }
@@ -460,18 +479,22 @@ export const startCheckoutSession = async (
             couponCheckoutSessionId: applied.checkoutSessionId,
           }),
       ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
-    });
+    }, ...credentials);
   });
   if (!created.ok) return created;
   const expireFailedSession = async () => {
     const { sessionId } = created.value;
     try {
-      const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode }, ...credentials);
       if (!expired.ok) deps.logger?.error(`[checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
     } catch {
       deps.logger?.error(`[checkout] Could not expire session=${sessionId}`);
     }
   };
+  if (credentials.length === 0 ? !created.value.url || created.value.clientSecret !== undefined : !created.value.clientSecret || created.value.url !== undefined) {
+    await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+    return err(validation('Invalid checkout session response'));
+  }
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {
       await deps.checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
@@ -508,7 +531,7 @@ export const startCheckoutSession = async (
         created.value.sessionId,
       );
     } catch (cause) {
-      await cleanUpFailedCheckout([() => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+      await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
       throw cause;
     }
   }

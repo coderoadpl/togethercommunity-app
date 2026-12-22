@@ -124,7 +124,7 @@ const serve = (input: {
     http.get('/api/public/payment-config', ({ request }) => {
       record(request);
       return HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, analytics: analyticsConfig,
+        stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: analyticsConfig,
         shippingRates: rates.filter((rate) => input.onlyRate === undefined || rate.id === input.onlyRate).map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
         checkoutReturnOrigins: input.checkoutReturnOrigins ?? [],
         inpostGeowidgetToken: input.token ?? null, canTest: input.canTest ?? false,
@@ -180,6 +180,53 @@ const renderCheckoutRoutes = (path: string) => {
   const router = createRouter({ routeTree: root.addChildren([cart, single]), history: createMemoryHistory({ initialEntries: [path] }) });
   return renderWithProviders(<RouterProvider router={router} />);
 };
+
+const confirmPayment = vi.hoisted(() => vi.fn(async () => ({ type: 'error', error: { message: 'Try another card' } })));
+vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe: async () => ({}) }));
+vi.mock('@stripe/react-stripe-js/checkout', () => ({
+  CheckoutElementsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  ExpressCheckoutElement: () => <div data-testid="express-wallet" />,
+  PaymentElement: () => <div data-testid="card-fields" />,
+  useCheckoutElements: () => ({ type: 'success', checkout: {
+    id: 'cs_live_example', livemode: true, canConfirm: true, confirm: confirmPayment,
+    currency: 'pln', total: { total: { amount: 'PLN 25.00', minorUnitsAmount: 2500 } },
+  } }),
+}));
+
+it.each(['cart', 'single'])('creates one session only on explicit submit and invalidates it on buyer edit: %s', async (kind) => {
+  const bodies: unknown[] = [];
+  serve();
+  server.use(anonymousMe(),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: false, stripePublishableKey: 'pk_live_example',
+    } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { clientSecret: 'cs_live_example_secret' } });
+    }),
+  );
+  if (kind === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+  else renderCheckoutRoutes(`/checkout/${ebook}`);
+  const email = await screen.findByLabelText(en.checkout.emailLabel);
+  await userEvent.type(email, 'buyer@example.test');
+  await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+  expect(bodies).toHaveLength(0);
+  const pay = screen.getByTestId('checkout-pay-cta');
+  await userEvent.click(pay);
+  const card = await screen.findByTestId('card-fields');
+  expect(bodies).toEqual([expect.objectContaining({ inline: true, inlinePublishableKey: 'pk_live_example', expectedMode: 'live', email: 'buyer@example.test', termsAccepted: true })]);
+  expect(screen.getByTestId('express-wallet').compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText(en.checkout.paymentTitle).compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card.compareDocumentPosition(pay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  confirmPayment.mockClear();
+  await userEvent.click(pay);
+  expect(await screen.findByText('Try another card')).toBeVisible();
+  expect(confirmPayment).toHaveBeenCalledExactlyOnceWith({});
+  expect(screen.getByTestId('card-fields')).toBe(card);
+  await userEvent.type(email, 'x');
+  expect(screen.queryByTestId('card-fields')).toBeNull();
+  expect(bodies).toHaveLength(1);
+});
 
 describe('hosted cart checkout', () => {
   it.each(['replace', 'email', 'refused'] as const)('removes unlocked delivery and clears its selection when the coupon becomes invalid by %s', async (change) => {
@@ -647,7 +694,6 @@ describe('hosted cart checkout', () => {
       lines: [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }],
       attribution: { utmSource: 'meta' },
       email: 'buyer@example.org',
-      inline: true,
       language: 'en',
       marketingConsentDefinitionIds: ['news'],
       termsAccepted: true,

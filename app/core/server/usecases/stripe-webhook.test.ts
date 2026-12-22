@@ -381,7 +381,7 @@ const harness = (
         const providerObjectIds = { ...current.providerObjectIds };
         delete providerObjectIds.paymentIntent;
         delete providerObjectIds.charge;
-        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
+        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, createdAt: paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
         orders[index] = paid;
         return paid;
       },
@@ -1850,6 +1850,20 @@ describe('fulfillStripeWebhook', () => {
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(internal('Stripe invoice could not be parsed')));
 
     expect(h.subscriptions.get(h.subscription.id)).toEqual(h.subscription);
+    expect(h.orders).toEqual(orders);
+  });
+
+  it.each(['invoice.paid', 'invoice.payment_failed'] as const)('acknowledges an unparseable %s of a stored subscription of the other payment mode', async (type) => {
+    const h = await subscribedHarness();
+    const subscription = { ...h.subscription, mode: 'test' as const };
+    h.subscriptions.set(h.subscription.id, subscription);
+    const orders = [...h.orders];
+    const event = { ...invoiceEvent({ id: 'evt_unparseable_other_mode', type, invoiceId: 'in-unparseable', subscriptionId: 'sub-1' }), mode: 'live' as const, invoiceUnparseable: true as const };
+
+    expect(await validateStripeInvoiceTenant(tenantA.id, event, h.deps)).toEqual(ok('other-mode'));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(subscription);
     expect(h.orders).toEqual(orders);
   });
 

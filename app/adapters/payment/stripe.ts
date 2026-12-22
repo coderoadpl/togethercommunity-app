@@ -353,13 +353,10 @@ const isSubscriptionLine = (line: StripeInvoiceLine): boolean => line.parent != 
 
 const isUnclassifiedLine = (line: StripeInvoiceLine): boolean => line.parent == null && line.type === undefined && line.proration !== true;
 
-const invoiceSubscriptionLines = (invoice: StripeInvoice) => {
-  const lines = invoice.lines?.data ?? [];
-  const subscriptionLines = lines.filter(isSubscriptionLine);
-  return subscriptionLines.length > 0 ? subscriptionLines : lines.filter(isUnclassifiedLine);
-};
+const invoiceSubscriptionLines = (invoice: StripeInvoice) => (invoice.lines?.data ?? []).filter(isSubscriptionLine);
 
-const invoiceLinesComplete = (invoice: StripeInvoice): boolean => invoice.lines?.has_more === false;
+const invoiceLinesDecideRenewal = (invoice: StripeInvoice): boolean => invoice.lines?.has_more === false
+  && !invoice.lines.data.some(isUnclassifiedLine);
 
 const linesPeriodEnd = (lines: StripeInvoiceLine[], invoice: StripeInvoice): InvoiceSubscriptionPeriod => ({
   periodEnd: epochToIso(lines.map((line) => line.period?.end).filter((value): value is number => value !== undefined)
@@ -368,7 +365,7 @@ const linesPeriodEnd = (lines: StripeInvoiceLine[], invoice: StripeInvoice): Inv
 
 const invoiceSubscriptionPeriod = (invoice: StripeInvoice): InvoiceSubscriptionPeriod => {
   const candidates = invoiceSubscriptionLines(invoice);
-  if (candidates.length === 0) return invoiceLinesComplete(invoice) ? { periodEnd: null, renewsSubscription: false } : { periodEnd: null };
+  if (candidates.length === 0) return invoiceLinesDecideRenewal(invoice) ? { periodEnd: null, renewsSubscription: false } : { periodEnd: null };
   return linesPeriodEnd(candidates, invoice);
 };
 
@@ -380,7 +377,7 @@ const fetchedInvoiceSubscriptionPeriod = (invoice: StripeInvoice): Result<Invoic
   return ok({ periodEnd: null, renewsSubscription: false });
 };
 
-const invoiceNeedsLineLookup = (invoice: StripeInvoice): boolean => !invoiceLinesComplete(invoice) && invoiceSubscriptionLines(invoice).length === 0;
+const invoiceNeedsLineLookup = (invoice: StripeInvoice): boolean => !invoiceLinesDecideRenewal(invoice) && invoiceSubscriptionLines(invoice).length === 0;
 
 const toInvoiceEvent = (eventId: string, type: string, object: unknown): PaymentWebhookEvent | null => {
   const invoice = stripeInvoiceObjectSchema.safeParse(object);
@@ -1267,7 +1264,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const ownership = await input.validateInvoiceTenant(event);
         if (!ownership.ok) return ownership;
         if (ownership.value === 'foreign') return ok({ ...bare, foreignTenant: true });
-        if (ownership.value === 'conflict') return ok(event);
+        if (ownership.value === 'conflict' || ownership.value === 'other-mode') return ok(event);
         if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
       }
       if (event.livemode !== (input.mode === 'live')) return ok(event);

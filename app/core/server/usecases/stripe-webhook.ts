@@ -1424,12 +1424,13 @@ export const validateStripeInvoiceTenant = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: Pick<StripeWebhookDeps, 'subscriptions' | 'paymentRefunds' | 'stripeWebhookOwnership'>,
-): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>> => {
+): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict' | 'other-mode', AppError>> => {
   const ownership = await validateStoredStripeWebhookTenant(tenantId, event, deps);
   if (ownership !== 'owned') return ok(ownership);
   const subscriptionId = event.invoice?.subscriptionId;
   const subscription = subscriptionId == null ? null :
     await deps.subscriptions.findByProviderSubscriptionId(tenantId, subscriptionId);
+  if (subscription !== null && subscription.mode !== (event.mode ?? 'live')) return ok('other-mode');
   const order = subscription !== null || event.objectId === null ? null :
     await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: event.objectId }, event.mode ?? 'live');
   return ok(subscription !== null || order !== null ? 'owned' : 'unknown');

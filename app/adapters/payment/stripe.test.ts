@@ -87,7 +87,7 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
       id: 'in_renewal', payments,
       parent: { subscription_details: { subscription: 'sub_1', ...(subscriptionMetadata === undefined ? {} : { metadata: subscriptionMetadata }) } },
       amount_paid: 4900, amount_due: 5900, currency: 'pln',
-      lines: { data: [{ period: { end: 916_387_200 } }] },
+      lines: { data: [subscriptionInvoiceLine(false, 916_387_200)] },
     } },
   });
 
@@ -128,7 +128,7 @@ const webhookProviderOverHttp = (
 
 const invoiceDeliveryHarness = (
   respond: (request: Request) => Response,
-  ownership: 'owned' | 'unknown' | 'conflict' = 'owned',
+  ownership: 'owned' | 'unknown' | 'conflict' | 'stored' = 'owned',
 ) => {
   const h = createLegacyCheckoutHarness();
   const api = webhookProviderOverHttp(respond);
@@ -160,7 +160,7 @@ const invoiceDeliveryHarness = (
     } },
     tenantSecrets: h.checkoutDeps.tenantSecrets,
     payment: { ...h.webhookDeps.payment, enrichWebhookInvoice: async (...[event, input]: Parameters<typeof enrich>) => {
-      const result = await enrich(event, { ...input, validateInvoiceTenant: async () => ok(ownership) });
+      const result = await enrich(event, ownership === 'stored' ? input : { ...input, validateInvoiceTenant: async () => ok(ownership) });
       return result.ok && missingObjectId ? ok({ ...result.value, objectId: null }) : result;
     } },
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }] },
@@ -846,7 +846,7 @@ describe('verifyWebhookEvent', () => {
         parent: { subscription_details: { subscription: { id: 'sub_1' } } },
         amount_paid: 4900,
         currency: 'pln',
-        lines: { data: [{ period: { end: 916_387_200 } }] },
+        lines: { data: [subscriptionInvoiceLine(false, 916_387_200)] },
         payments: { data: [{ status: 'paid', created: 916_000_000, payment }] },
       } },
     });
@@ -995,6 +995,31 @@ describe('verifyWebhookEvent', () => {
       expect(await api.verify(payload)).toMatchObject({ ok: true, value: { invoice: expected } });
       expect(api.requests).toEqual([]);
     });
+
+    it.each([
+      ['has_more: false', { has_more: false }], ['has_more: true', { has_more: true }], ['no has_more', {}],
+    ] as const)('reads the lines of an embedded list with %s whose only non-proration line cannot be classified', async (_label, completeness) => {
+      const api = fetchedLinesProvider([fetchedProration, unclassifiedLine]);
+      const payload = lineListWebhook({ data: [subscriptionInvoiceLine(true, 1_900_000_000), { ...unclassifiedLine, period: { end: 2_000_000_000 } }], ...completeness });
+
+      const verified = await verifyOnly(api, payload);
+      expect(verified).toMatchObject({ ok: true, value: { invoiceNeedsLineLookup: true, invoiceNeedsPaymentLookup: true, invoice: { periodEnd: null } } });
+      if (verified.ok) expect(verified.value.invoice).not.toHaveProperty('renewsSubscription');
+      expect(await api.verify(payload)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
+    });
+
+    it('extends an embedded list only from its recognized subscription line beside an unclassified one', async () => {
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+      const payload = lineListWebhook({ data: [
+        { ...unclassifiedLine, period: { end: 2_000_000_000 } }, subscriptionInvoiceLine(false, 916_387_200),
+      ], has_more: false });
+
+      const verified = await verifyOnly(api, payload);
+      expect(verified).toMatchObject({ ok: true, value: { invoice: { periodEnd: '1999-01-15T08:00:00.000Z' } } });
+      if (verified.ok) expect(verified.value).not.toHaveProperty('invoiceNeedsLineLookup');
+      expect(await api.verify(payload)).toMatchObject({ ok: true, value: { invoice: { periodEnd: '1999-01-15T08:00:00.000Z' } } });
+      expect(api.requests).toEqual([]);
+    });
   });
 
   it.each([
@@ -1051,7 +1076,7 @@ describe('verifyWebhookEvent', () => {
       const api = webhookProviderOverHttp(() => stripeJson({
         id: 'in_renewal', amount_paid: 9900, amount_due: 0, currency: 'usd',
         parent: { subscription_details: { subscription: 'sub_later' } },
-        lines: { data: [{ period: { end: 1_900_000_000 } }] },
+        lines: { data: [subscriptionInvoiceLine(false, 1_900_000_000)] },
         payments: { data: [{ status: type === 'invoice.paid' ? 'paid' : 'open', payment }] },
       }));
       expect(await api.verify(invoiceWebhook(type, payments))).toEqual(ok({
@@ -1259,6 +1284,25 @@ describe('verifyWebhookEvent', () => {
       expect(h.rows.size).toBe(0);
       expect(h.outbox.size).toBe(0);
       expect(h.orders).toHaveLength(0);
+    });
+
+    it.each(['invoice.paid', 'invoice.payment_failed'] as const)('acknowledges an unparseable %s of a stored subscription of the other payment mode', async (type) => {
+      const h = invoiceDeliveryHarness(() => { throw new Error('Unexpected invoice lookup'); }, 'stored');
+      vi.spyOn(h.deps.subscriptions, 'findByProviderSubscriptionId').mockResolvedValue(memberSubscriptionSchema.parse({
+        id: 'subscription-test-mode', tenantId: legacyTenant.id, memberId: 'buyer', productId: 'course-1', priceId: 'price-course-1',
+        mode: 'test', provider: 'stripe', providerSubscriptionId: 'sub_1', status: 'active', currentPeriodEnd: '2026-11-15T10:00:00.000Z',
+        cancelAtPeriodEnd: false, couponId: null, couponDiscountCents: 0, couponRecurringDuration: null,
+        createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-01T10:00:00.000Z',
+      }));
+      const update = vi.spyOn(h.deps.subscriptions, 'update');
+
+      expect(await h.deliver(unparseableWebhook(type, 'sub_1'))).toEqual(ok({ received: true, processed: false }));
+
+      expect(h.rows.size).toBe(0);
+      expect(h.outbox.size).toBe(0);
+      expect(update).not.toHaveBeenCalled();
+      expect(h.orders).toHaveLength(0);
+      expect(h.api.requests).toEqual([]);
     });
   });
 
@@ -1937,7 +1981,7 @@ it('reports a permission failure as an integration diagnostic instead of throwin
 
 it('maps a legacy invoice.paid without metadata by subscription id', async () => {
   const payload = JSON.stringify({ id: 'evt_legacy', type: 'invoice.paid', created: 904608000,
-    data: { object: { id: 'in_legacy', subscription: 'sub_existing', amount_paid: 3500, currency: 'eur', lines: { data: [{ period: { end: 904608000 } }] } } } });
+    data: { object: { id: 'in_legacy', subscription: 'sub_existing', amount_paid: 3500, currency: 'eur', lines: { data: [{ type: 'subscription', proration: false, period: { end: 904608000 } }] } } } });
   const signatureHeader = stripe.webhooks.generateTestHeaderString({ payload, secret: webhookSecret });
   expect(await provider.verifyWebhookEvent({ tenantId: 'tenant-a', mode: 'live', payloadRaw: payload, signatureHeader, webhookSecret }))
     .toMatchObject({ ok: true, value: { checkoutSession: null, invoice: { subscriptionId: 'sub_existing', amountCents: 3500, currency: 'EUR' } } });

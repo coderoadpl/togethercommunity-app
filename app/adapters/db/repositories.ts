@@ -4027,6 +4027,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .set({
         status: 'paid',
         paidAt,
+        createdAt: paidAt,
         providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb`,
         ...settlement,
         lines: sql`order_single_product_line(${orders.tenantId}, ${orders.productId}, ${settlement.amountCents + settlement.discountCents}::integer)`,

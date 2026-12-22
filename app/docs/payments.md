@@ -720,27 +720,31 @@ key for the webhook's live or test slot. The key needs read
 access to Invoices. The original event supplies the invoice amounts and currency.
 Payment-reference lookup alone preserves its signed billing period. The
 embedded line list counts as complete only when it carries `has_more: false`.
-When it is not known to be complete and contains no qualifying non-proration
-subscription line, Together also reads the complete paginated invoice line list,
-after the ownership check, before deciding whether the payment renews the
-subscription. A renewal line on a later page supplies the paid period; a
+Whether Together decides from the embedded list or from the complete list it
+reads, it extends the period only from a line it identifies as a non-proration
+subscription line: a line whose parent is a subscription item that is not a
+proration or, for a line without a parent, a line of type `subscription` that is
+not a proration. Known prorations, invoice items and other typed lines never
+extend it. When the embedded list holds no such line and is either not known to
+be complete or holds a line with neither a parent nor a type (both missing),
+Together also reads the complete paginated invoice line list, after the
+ownership check, before deciding whether the payment renews the subscription.
+A renewal line on a later page supplies the paid period; a
 complete list containing only prorations, unrelated items or no lines does not
 extend the subscription period or its access grant. The invoice's own
 `period_end` is used only together with a non-proration subscription line.
-The read list extends the period only from a line it identifies as a
-non-proration subscription line. A read list with no such line that holds a
-line without a parent or a type is not decided either way: the event stays
-unconsumed for retry with the invoice-lookup-failure rejection. An embedded
-list of an older payload shape, whose lines carry neither a parent nor a type,
-still treats such a non-proration line as the subscription line, because that
-shape has no other way to name it.
+A read list with no non-proration subscription line that holds a line with
+neither a parent nor a type is not decided either way: the event stays
+unconsumed for retry with the invoice-lookup-failure rejection.
 A line lookup failure leaves the event unconsumed for retry and records the
 invoice-lookup-failure rejection that staff see, rather than treating an
 incomplete list as a non-renewal. An invoice event whose object does not match
-the expected shape but names a subscription of this workspace also stays
-unconsumed for retry and records its own invoice-parse-failure rejection; one
-that names no subscription, a subscription no workspace holds, or a
-subscription of the other payment mode is acknowledged without changes.
+the expected shape but names a subscription this workspace holds in the
+event's payment mode also stays unconsumed for retry and records its own
+invoice-parse-failure rejection. One that names no subscription or a
+subscription no workspace holds is acknowledged without changes, and so is one
+whose own mode differs from the endpoint's or that names a subscription this
+workspace stores in the other payment mode.
 
 A paid non-renewing invoice records a paid recurring order without extending
 access. If the same invoice previously failed, its existing failed order becomes
@@ -750,6 +754,13 @@ In the same update the order takes what an immediately paid invoice would have
 recorded: the amount and currency of the paid invoice, the order lines for that
 amount, the billing snapshot and invoice request of the subscription's latest
 other order, and, for a renewal, the forever coupon and its discount.
+Its creation time also becomes the settlement time, as for an invoice paid at
+once, so the uninvoiced consumer sales summary, which dates an order by its
+creation time, reports a payment made in a later month than the failure in the
+month of payment. The failed attempt's time is not kept on the order; it stays
+recoverable from the `changed_at` of the order's first entry in the
+[order change log](data-atomicity.md#order-change-log), written when the failed
+order was recorded, and from the processing time of the stored failure event.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
 does not clear an independent unpaid renewal. Neither recovery nor redelivery

@@ -1850,7 +1850,9 @@ eligible variant like any other. See
 [Products sold only through sales links](sales-links.md#products-sold-only-through-sales-links).
 
 Sales-link offers, including one-line offers, show chips below each eligible
-line name. A chip stays on `/offer/<slug>` and carries repeatable
+line name. Each line's variants use the same `variantPosition` ordering rules,
+including stable ties, unset positions last and sold-out placement; the saved
+sales-link line order stays unchanged. A chip stays on `/offer/<slug>` and carries repeatable
 `variant=<baseProductId>.<chosenProductId>` query parameters. Eligible siblings
 are published products of the same workspace and variant group, with the same
 type and delivery method, exactly one active non-imported one-time price in the

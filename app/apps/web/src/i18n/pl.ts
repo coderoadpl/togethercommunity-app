@@ -1536,6 +1536,7 @@ export const pl: Messages = {
       personalization: 'Personalizacja',
       variantGroup: 'Grupa wariantów',
       variantLabel: 'Nazwa wariantu',
+      variantPosition: 'Pozycja wariantu',
       vatRate: 'Stawka VAT',
       vatExemptionBasis: 'Podstawa zwolnienia z VAT',
       accessItems: 'Dostęp w cenie',

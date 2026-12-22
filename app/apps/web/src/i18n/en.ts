@@ -1495,6 +1495,7 @@ export const en: Messages = {
       personalization: 'Personalization',
       variantGroup: 'Variant group',
       variantLabel: 'Variant name',
+      variantPosition: 'Variant position',
       vatRate: 'VAT rate',
       vatExemptionBasis: 'VAT exemption basis',
       accessItems: 'Included access',

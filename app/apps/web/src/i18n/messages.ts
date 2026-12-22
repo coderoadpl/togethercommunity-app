@@ -1210,6 +1210,7 @@ export interface Messages {
       personalization: string;
       variantGroup: string;
       variantLabel: string;
+      variantPosition: string;
       vatRate: string;
       vatExemptionBasis: string;
       accessItems: string;

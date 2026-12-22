@@ -1839,6 +1839,7 @@ export interface Messages {
     consumerSalesExempt: string;
     consumerSalesDownload: string;
     consumerSalesGeneratedAt: string;
+    consumerSalesTimezone: string;
     consumerSalesOrderNumbers: string;
     consumerSalesManualRefunds: string;
     consumerSalesManualRefundsHint: (values: { count: number; gross: string }) => string;

@@ -84,7 +84,7 @@ const SummaryTable = ({ data, language, manualLabel, manualHint, exemptLabel, to
     <TableCell>{row.lineCount}</TableCell>
     <TableCell>{formatPrice(row.netCents, data.currency, language)}</TableCell>
     <TableCell>{formatPrice(row.vatCents, data.currency, language)}</TableCell>
-    <TableCell>{formatPrice(row.grossCents, data.currency, language)}{row.isTotal ? <Typography variant="caption" display="block" color="text.secondary">{manualLabel}: {manualHint}</Typography> : null}</TableCell>
+    <TableCell>{formatPrice(row.grossCents, data.currency, language)}{row.isTotal ? <Typography variant="caption" sx={{ display: 'block' }} color="text.secondary">{manualLabel}: {manualHint}</Typography> : null}</TableCell>
   </TableRow>)}</TableBody>
 </Table></ResponsiveTable>;
 
@@ -121,11 +121,11 @@ export const ConsumerSalesCard = () => {
   };
   const data = summary.data;
   const manualRefunds = data?.refundsNeedingManualAllocation;
-  const manualHint = manualRefunds === undefined ? t.sales.consumerSalesNoRows : t.sales.consumerSalesManualRefundsHint({ count: manualRefunds.count, gross: formatPrice(manualRefunds.grossCents, data.currency, language) });
+  const manualHint = manualRefunds === undefined || data === undefined ? t.sales.consumerSalesNoRows : t.sales.consumerSalesManualRefundsHint({ count: manualRefunds.count, gross: formatPrice(manualRefunds.grossCents, data.currency, language) });
   return <SectionCard title={t.sales.consumerSalesTitle} data-testid="consumer-sales-card">
     <Stack spacing={2}>
       <Typography>{t.sales.consumerSalesHint}</Typography>
-      <Typography variant="caption">{t.sales.timezone}: {SALES_LINK_TIME_ZONE}</Typography>
+      <Typography variant="caption">{t.sales.consumerSalesTimezone}: {SALES_LINK_TIME_ZONE}</Typography>
       <Stack component="form" direction={{ xs: 'column', sm: 'row' }} spacing={2} onSubmit={(event) => {
         event.preventDefault();
         if (draftRange === null) return;

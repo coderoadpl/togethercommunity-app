@@ -2229,6 +2229,7 @@ export const en: Messages = {
     consumerSalesExempt: 'Exempt',
     consumerSalesDownload: 'Download CSV',
     consumerSalesGeneratedAt: 'Generated at',
+    consumerSalesTimezone: 'Sales timezone',
     consumerSalesOrderNumbers: 'Order numbers',
     consumerSalesManualRefunds: 'Refunds needing manual allocation',
     consumerSalesManualRefundsHint: ({ count, gross }) => `${count} refund(s), ${gross} gross`,

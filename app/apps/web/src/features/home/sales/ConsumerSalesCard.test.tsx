@@ -42,6 +42,7 @@ describe('ConsumerSalesCard', () => {
     }));
     renderWithProviders(<ConsumerSalesCard />);
     const table = await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
+    expect(screen.getByText(`${en.sales.consumerSalesTimezone}: Europe/Warsaw`)).toBeInTheDocument();
     expect(screen.getByTestId('consumer-sales-range')).toHaveTextContent('2026-09-01 – 2026-09-30');
     expect(within(table).getByText(en.sales.consumerSalesTotal).closest('tr')).toHaveTextContent('PLN 1.00');
     expect(screen.getByRole('link', { name: 'order-1' })).toHaveAttribute('href', '/panel/sales/order-1');

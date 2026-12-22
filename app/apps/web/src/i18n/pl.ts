@@ -2271,6 +2271,7 @@ export const pl: Messages = {
     consumerSalesExempt: 'Zwolnione',
     consumerSalesDownload: 'Pobierz CSV',
     consumerSalesGeneratedAt: 'Wygenerowano',
+    consumerSalesTimezone: 'Strefa czasowa sprzedaży',
     consumerSalesOrderNumbers: 'Numery zamówień',
     consumerSalesManualRefunds: 'Zwroty wymagające ręcznego przypisania',
     consumerSalesManualRefundsHint: ({ count, gross }) => `${count} zwrot(y), ${gross} brutto`,

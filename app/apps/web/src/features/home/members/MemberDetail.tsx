@@ -45,7 +45,7 @@ import { PanelPage, SectionCard, StatusView } from '../../../components/layout/i
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
-import { DetailMeta, DetailTitle, EntryDate, RailCard, RailFact, StatusPill } from '../../../theme.js';
+import { DetailMeta, DetailTitle, EntryDate, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
@@ -560,7 +560,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
       title={<DetailTitle><MemberAvatar member={member} large /><span>{member.displayName ?? member.email}</span><MemberStatusPill member={member} /></DetailTitle>}
       documentTitle={member.displayName ?? member.email}
       description={<HeaderMeta member={member} />}
-      action={member.deletedAt === null ? <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}>⋯</IconButton></Stack> : undefined}
+      action={member.deletedAt === null ? <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}><OutlineIcon aria-hidden viewBox="0 0 24 24"><path d="M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" /></OutlineIcon></IconButton></Stack> : undefined}
       backTo={<PanelBackLink
         to="/panel/members"
         onClick={(event) => {
@@ -606,7 +606,6 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
         </Box>
       ) : tab === 'overview' ? (
         <>
-          <AccountSummary member={member} />
           <FormControl size="small" sx={{ alignSelf: 'flex-start', minWidth: '12rem' }}>
             <InputLabel id="member-payment-mode-label">{t.sales.mode}</InputLabel>
             <Select labelId="member-payment-mode-label" label={t.sales.mode} value={mode} onChange={(event) => {
@@ -617,36 +616,6 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               <MenuItem value="test">{t.integrations.stripeTestMode}</MenuItem>
             </Select>
           </FormControl>
-          <CommerceSummary mode={mode} memberId={member.id} />
-          {member.deletedAt === null ? (
-            <SectionCard title={t.members.moderationHeading}>
-              <Stack useFlexGap spacing="0.75rem">
-                <Typography variant="body2" color="text.secondary">{t.members.banVsRemoval}</Typography>
-                {member.bannedAt === null ? null : (
-                  <>
-                    <Chip
-                      color="warning"
-                      label={t.members.bannedSince({ date: formatDate(member.bannedAt, language) })}
-                      sx={{ alignSelf: 'flex-start' }}
-                    />
-                    {member.bannedReason === null ? null : <Typography variant="body2">{member.bannedReason}</Typography>}
-                  </>
-                )}
-              </Stack>
-            </SectionCard>
-          ) : null}
-          {member.deletedAt === null ? (
-            <>
-              <Typography variant="body2" color="text.secondary">{t.members.adoptionHint}</Typography>
-              <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
-            </>
-          ) : (
-            <StatusView
-              state={{ kind: 'empty', title: t.members.tombstoneNotice }}
-              data-testid="member-tombstone-notice"
-            />
-          )}
-
           <SectionCard title={t.members.grantedProducts}>
             {grants.isPending ? (
               <StatusView state={{ kind: 'loading', label: t.members.loadingGrants }} />
@@ -710,7 +679,36 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
             )}
             {revoke.isError ? <MutationError error={revoke.error} /> : null}
           </SectionCard>
-
+          <AccountSummary member={member} />
+          <CommerceSummary mode={mode} memberId={member.id} />
+          {member.deletedAt === null ? (
+            <SectionCard title={t.members.moderationHeading}>
+              <Stack useFlexGap spacing="0.75rem">
+                <Typography variant="body2" color="text.secondary">{t.members.banVsRemoval}</Typography>
+                {member.bannedAt === null ? null : (
+                  <>
+                    <Chip
+                      color="warning"
+                      label={t.members.bannedSince({ date: formatDate(member.bannedAt, language) })}
+                      sx={{ alignSelf: 'flex-start' }}
+                    />
+                    {member.bannedReason === null ? null : <Typography variant="body2">{member.bannedReason}</Typography>}
+                  </>
+                )}
+              </Stack>
+            </SectionCard>
+          ) : null}
+          {member.deletedAt === null ? (
+            <>
+              <Typography variant="body2" color="text.secondary">{t.members.adoptionHint}</Typography>
+              <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
+            </>
+          ) : (
+            <StatusView
+              state={{ kind: 'empty', title: t.members.tombstoneNotice }}
+              data-testid="member-tombstone-notice"
+            />
+          )}
         </>
       ) : null}
       </Stack>

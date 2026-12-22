@@ -42,6 +42,7 @@ import {
   DetailThumb,
   DetailTitle,
   Eyebrow,
+  OutlineIcon,
   RailCard,
   ReorderCard,
   StatusPill,
@@ -1031,7 +1032,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
           >
             + {t.courses.addModule}
           </Button>
-          <IconButton aria-label={t.studioEditor.more} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
+          <IconButton aria-label={t.studioEditor.more} onClick={(event) => setMenu(event.currentTarget)}><OutlineIcon aria-hidden viewBox="0 0 24 24"><path d="M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" /></OutlineIcon></IconButton>
         </Stack>
       }
     >

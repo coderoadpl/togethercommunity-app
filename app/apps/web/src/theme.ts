@@ -5424,3 +5424,87 @@ export const RefundFieldset = styled('fieldset')(({ theme }) => ({
   border: `1px solid ${theme.palette.divider}`,
   borderRadius: theme.shape.borderRadius,
 }));
+export type StatusTone = 'positive' | 'neutral' | 'warning' | 'negative' | 'info';
+export const StatusPill = styled('span', { shouldForwardProp: (prop) => prop !== 'tone' })<{ tone: StatusTone }>(({ theme, tone }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 11,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.primary,
+  fontSize: '0.75rem',
+  fontWeight: 500,
+  lineHeight: 1,
+  whiteSpace: 'nowrap',
+  verticalAlign: 'middle',
+  '&::before': {
+    content: '""',
+    width: 6,
+    height: 6,
+    flex: 'none',
+    borderRadius: '50%',
+    backgroundColor: {
+      positive: theme.palette.success.main,
+      neutral: theme.palette.text.disabled,
+      warning: theme.palette.warning.main,
+      negative: theme.palette.error.main,
+      info: theme.palette.info.main,
+    }[tone],
+  },
+}));
+export const ProductsTableFrame = styled(Box)(({ theme }) => ({
+  '& table': { tableLayout: 'fixed', width: '100%' },
+  '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500, whiteSpace: 'nowrap' },
+  '& .ProductsTable-select': { width: 52 },
+  '& .ProductsTable-type': { width: 132 },
+  '& .ProductsTable-price': { width: 128 },
+  '& .ProductsTable-sales': { width: 150 },
+  '& .ProductsTable-status': { width: 136 },
+  '& .ProductsTable-actions': { width: 56 },
+  '& .ProductsTable-narrow, & .ProductsTable-givesNarrow': { display: 'none' },
+  '& .ProductsTable-notice > td': { paddingTop: 0 },
+  [theme.breakpoints.down('lg')]: {
+    '& .ProductsTable-lg': { display: 'none' },
+    '& .ProductsTable-givesNarrow': { display: 'inline-block', marginTop: 4 },
+  },
+  [theme.breakpoints.down('md')]: {
+    '& .ProductsTable-md': { display: 'none' },
+    '& .ProductsTable-narrow': { display: 'block' },
+  },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
+    '& .ProductsTable-select': { width: 44 },
+    '& .ProductsTable-actions': { width: 48 },
+  },
+}));
+export const ProductsTableProduct = styled('div')({ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 });
+export const ProductsTableText = styled('div')({ minWidth: 0, flex: 1 });
+export const OfferTagList = styled('div')({ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 });
+export const OfferTag = styled('span', { shouldForwardProp: (prop) => prop !== 'warning' })<{ warning?: boolean }>(({ theme, warning }) => ({
+  ...ellipsis,
+  display: 'inline-block',
+  maxWidth: '100%',
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: `1px solid ${warning ? theme.palette.warning.main : theme.palette.divider}`,
+  color: warning ? (theme.palette.mode === 'light' ? theme.palette.warning.dark : theme.palette.warning.light) : theme.palette.text.secondary,
+  fontSize: '0.75rem',
+  fontWeight: 500,
+  lineHeight: '20px',
+}));
+export const OfferMutedText = styled(Typography)<AsElement>(({ theme }) => ({ color: theme.palette.text.secondary, fontSize: '0.75rem' }));
+export const SalesListBody = styled('div')({
+  minWidth: 0,
+  '& .MuiDataGrid-root.MuiDataGrid-root, & .SalesList-flush.SalesList-flush': { border: 0, borderRadius: 0 },
+  '& > .SalesList-inset': { padding: '12px 12px 0' },
+});
+export const SalesProductCell = styled('div')({ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, width: '100%' });
+export const SalesProductText = styled('div')({ minWidth: 0, flex: 1 });
+export const SalesProductType = styled('span')(({ theme }) => ({ ...theme.typography.caption, ...ellipsis, display: 'block', color: theme.palette.text.secondary }));
+export const SalesCardLine = styled('div')({ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, minWidth: 0 });
+export const SalesCardSummary = styled('span')({ ...ellipsis, minWidth: 0, flex: 1 });
+export const SalesCardMember = styled(SalesCardControl)({ minWidth: 0, '& > span': { whiteSpace: 'nowrap', overflowWrap: 'normal' } });

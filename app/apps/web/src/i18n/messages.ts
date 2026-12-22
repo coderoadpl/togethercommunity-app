@@ -2069,6 +2069,7 @@ export interface Messages {
     invoiceRequestedLabelled: (params: { value: string }) => string;
     invoiceRequestedCaption: (params: { value: string }) => string;
     invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
+    viewsAria: string;
   };
   coupons: {
     title: string;
@@ -2785,6 +2786,20 @@ export interface Messages {
     checkoutConsentsSaving: string;
     checkoutConsentsSave: string;
     accessIssuesHeading: string;
+    pageDescription: string;
+    colProduct: string;
+    colType: string;
+    colGives: string;
+    colPrice: string;
+    colSales: string;
+    colStatus: string;
+    colActions: string;
+    salesChannelPublic: string;
+    givesNothing: string;
+    givesNothingYet: string;
+    typeFilterAll: string;
+    selectPage: string;
+    readyFileCount: (params: { count: number }) => string;
   };
   access: {
     loading: string;

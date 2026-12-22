@@ -212,7 +212,7 @@ describe('orders grid', () => {
     await render();
     const rows = await screen.findAllByTestId('sales-row');
     expect(headers().slice(1)).toEqual([
-      en.sales.date, en.sales.member, en.sales.product, en.sales.amount, en.sales.status, en.shipping.fulfilmentColumn, en.sales.invoiceColumn, en.sales.orderNumber,
+      en.sales.member, en.sales.product, en.sales.date, en.sales.amount, en.sales.status, en.shipping.fulfilmentColumn, en.sales.invoiceColumn, en.sales.orderNumber,
     ]);
     expect(screen.queryAllByTestId('sales-billing-state')).toEqual([]);
     expect(screen.queryAllByTestId('sales-invoice-request-state')).toEqual([]);
@@ -401,23 +401,23 @@ describe('orders grid', () => {
     within(dialog).getByRole('checkbox', { name: en.sales.invoiceData }).focus();
     await user.keyboard(' ');
     await waitFor(() => expect(headers()).not.toContain(en.sales.invoiceData));
-    within(dialog).getByRole('button', { name: en.dataGrid.moveUp({ column: en.sales.member }) }).focus();
+    within(dialog).getByRole('button', { name: en.dataGrid.moveUp({ column: en.sales.product }) }).focus();
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.member, en.sales.date]));
-    expect(within(dialog).getByRole('button', { name: en.dataGrid.moveUp({ column: en.sales.member }) })).toBeDisabled();
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.member }) })).toHaveFocus());
+    await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.product, en.sales.member]));
+    expect(within(dialog).getByRole('button', { name: en.dataGrid.moveUp({ column: en.sales.product }) })).toBeDisabled();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.product }) })).toHaveFocus());
     expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.orderNumber }) })).toBeDisabled();
     await waitFor(() => expect(recorded.saves.length).toBe(1), { timeout: 3000 });
     expect(recorded.saves[0]).toMatchObject({ layout: { version: 1, sort: null, filters: {} } });
     const { layout } = z.object({ layout: listLayoutSchema }).parse(recorded.saves[0]);
     const savedColumns = layout.columns;
-    expect(savedColumns.slice(0, 2).map((column) => column.field)).toEqual(['member', 'date']);
+    expect(savedColumns.slice(0, 2).map((column) => column.field)).toEqual(['product', 'member']);
     expect(savedColumns.find((column) => column.field === 'billing')?.visible).toBe(false);
     expect(window.localStorage.getItem('together-list-layout:orders:t1:u1')).toBe(JSON.stringify(layout));
     expect(Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index))).not.toEqual(expect.arrayContaining([expect.stringContaining('@')]));
     await user.click(within(dialog).getByRole('button', { name: en.dataGrid.resetLayout }));
     await waitFor(() => expect(recorded.resets).toBe(1));
-    await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.date, en.sales.member]));
+    await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.member, en.sales.product]));
     expect(headers()).toContain(en.sales.invoiceData);
     expect(window.localStorage.getItem('together-list-layout:orders:t1:u1')).toBeNull();
   });
@@ -446,7 +446,7 @@ describe('orders grid', () => {
     switchContext({ ...ownerContext, userId: account });
     try {
       await waitFor(() => expect(readers).toEqual(['u1', 'u2']));
-      await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.date, en.sales.member]));
+      await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.member, en.sales.product]));
       await waitFor(() => expect(recorded.list.at(-1)?.has('status')).toBe(false));
       await new Promise((resolve) => setTimeout(resolve, 850));
       expect(recorded.saves).toEqual([]);

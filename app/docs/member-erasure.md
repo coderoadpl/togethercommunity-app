@@ -134,7 +134,7 @@ key as a safeguard for auth-user deletion through any other path. Invitation
 rows store pending state only; activation and revocation already remove them.
 Staff list layouts and push devices in other workspaces stay until their auth
 user is deleted, which cascades through the `user_id` foreign keys in
-`0173_staff_list_layouts.sql` and `0207_push_devices.sql`.
+`0173_staff_list_layouts.sql` and `0204_push_devices.sql`.
 
 The same transaction redacts conversations owned by the erased member and any
 member-less conversation from every ownership epoch of an associated contact

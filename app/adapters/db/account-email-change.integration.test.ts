@@ -1,10 +1,11 @@
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, emailChangedNotice, maskEmailAddress, memberTombstone, prerenderedTransactionalPayload } from '#core/domain/index.js';
 import type { EmailChangeNotice } from '#core/server/index.js';
 
 import { createAccountEmailChangeRepository } from './account-email-change.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberErasureRepository } from './repositories.js';
@@ -57,6 +58,20 @@ const incarnationOf = async (userId: string) =>
 const accountOf = async (userId: string) =>
   (await database.db.select({ email: dbSchema.user.email, emailVerified: dbSchema.user.emailVerified }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)))[0];
 
+const waitingForAdvisoryLock = async () => {
+  const result: unknown = await database.db.execute(sql`select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+    where a.datname = current_database() and l.locktype = 'advisory' and l.granted = false) as waiting`);
+  if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing lock state');
+  const [row]: unknown[] = result.rows;
+  return typeof row === 'object' && row !== null && 'waiting' in row && row.waiting === true;
+};
+
+const latch = () => {
+  let resolve: () => void = () => { throw new Error('Latch not initialized'); };
+  const promise = new Promise<void>((notify) => { resolve = notify; });
+  return { resolve, promise };
+};
+
 beforeAll(async () => {
   database = await createTestDatabase('together_account_email_change_test', baseDatabaseUrl);
   await database.db.insert(dbSchema.tenants).values([
@@ -87,8 +102,8 @@ describe('account email change repository', () => {
       { id: 'v-other', identifier: 'magic-link:other', value: JSON.stringify({ email: 'other@example.test' }), expiresAt: new Date(EXPIRY), updatedAt: new Date(NOW) },
     ]);
     await database.db.insert(dbSchema.devMagicLinks).values([
-      { email: oldEmail, url: 'https://platform.example.test/link', token: 'dev-old', createdAt: NOW },
-      { email: 'other@example.test', url: 'https://platform.example.test/link', token: 'dev-other', createdAt: NOW },
+      { email: oldEmail, url: 'https://platform.example.com/link', token: 'dev-old', createdAt: NOW },
+      { email: 'other@example.test', url: 'https://platform.example.com/link', token: 'dev-other', createdAt: NOW },
     ]);
     await database.db.insert(dbSchema.tenantAdmins).values({ id: 'admin-ada', tenantId: TENANT, userId, role: 'admin' });
     await database.db.insert(dbSchema.tenantAdminInvitations).values({ id: 'invite-ada', tenantId: NEIGHBOUR, userId, email: oldEmail, invitedAt: NOW });
@@ -185,6 +200,37 @@ describe('account email change repository', () => {
     expect(await repository.apply({ tokenHash: hashOf('4'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-dee-retry') })).toMatchObject({ status: 'changed', newEmail });
     expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
     expect(await outboxRow('notice-dee-retry')).toEqual({ to: oldEmail, ownerMemberId: memberId });
+  });
+
+  it('waits for the workspace erasure lock before it touches the request, account or member rows', async () => {
+    const { userId, newEmail } = await seedAccount('gil', true);
+    const repository = createAccountEmailChangeRepository(database.db);
+    await requestChange(userId, newEmail, hashOf('5'));
+    const locked = latch();
+    const release = latch();
+    const erasure = database.db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, TENANT);
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const confirm = repository.apply({ tokenHash: hashOf('5'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-gil') });
+    try {
+      await vi.waitFor(async () => expect(await waitingForAdvisoryLock()).toBe(true));
+      const untouched = await database.db.transaction(async (tx) => ({
+        requests: await tx.select({ id: dbSchema.accountEmailChangeRequests.id }).from(dbSchema.accountEmailChangeRequests)
+          .where(eq(dbSchema.accountEmailChangeRequests.tokenHash, hashOf('5'))).for('update', { noWait: true }),
+        accounts: await tx.select({ id: dbSchema.user.id }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)).for('update', { noWait: true }),
+        members: await tx.select({ id: dbSchema.members.id }).from(dbSchema.members).where(eq(dbSchema.members.userId, userId)).orderBy(dbSchema.members.id).for('update', { noWait: true }),
+      }));
+      expect(untouched).toEqual({ requests: [{ id: `request-${hashOf('5').slice(0, 6)}` }], accounts: [{ id: userId }], members: [{ id: 'member-gil' }, { id: 'member-gil-n' }] });
+    } finally {
+      release.resolve();
+      await erasure;
+    }
+
+    expect(await confirm).toMatchObject({ status: 'changed', newEmail });
+    expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
   });
 
   it('removes pending requests in the workspace that erases the member', async () => {

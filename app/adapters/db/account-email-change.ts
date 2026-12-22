@@ -4,6 +4,7 @@ import { languageSchema, normalizeEmail } from '#core/domain/index.js';
 import type { AccountEmailChangeRepository, EmailChangeApplyOutcome, EmailChangeNotice } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { uniqueViolation } from './pg-errors.js';
 import { accountEmailChangeRequests, devMagicLinks, members, memberSignInProofs, session, user, verification } from './schema.js';
@@ -34,6 +35,8 @@ const applyInTransaction = async (
   tx: Tx,
   input: { tokenHash: string; tenantId: string; now: string; notice: EmailChangeNotice },
 ): Promise<EmailChangeApplyOutcome> => {
+  // Member erasure takes this lock before the member and account rows; the same order here keeps the two from deadlocking.
+  await lockEmailEventErasure(tx, input.tenantId);
   const [request] = await tx.delete(accountEmailChangeRequests)
     .where(eq(accountEmailChangeRequests.tokenHash, input.tokenHash))
     .returning();

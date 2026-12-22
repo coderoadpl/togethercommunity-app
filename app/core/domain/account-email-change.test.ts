@@ -14,7 +14,7 @@ describe('email change request input', () => {
       .toEqual({ newEmail: 'new@example.com', password: 'secret' });
   });
 
-  it.each(['', 'not-an-address', 'a@', '@b.com', `${'a'.repeat(250)}@b.com`])('rejects the malformed address %j', (newEmail) => {
+  it.each(['', 'not-an-address', 'a@', '@example.com', `${'a'.repeat(250)}@example.com`])('rejects the malformed address %j', (newEmail) => {
     expect(emailChangeRequestInputSchema.safeParse({ newEmail, password: 'secret' }).success).toBe(false);
   });
 
@@ -50,7 +50,8 @@ describe('maskEmailAddress', () => {
   });
 
   it('never returns the local part or host in full', () => {
-    const masked = maskEmailAddress('jane.doe@company.example');
+    const masked = maskEmailAddress('jane.doe@company.example.com');
+    expect(masked).toBe('j***@c***.com');
     expect(masked).not.toContain('jane.doe');
     expect(masked).not.toContain('company');
   });

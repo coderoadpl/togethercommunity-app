@@ -211,7 +211,8 @@ at all.
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent.
-- Account e-mail change: `AccountEmailChangeRepository.apply` consumes the
+- Account e-mail change: `AccountEmailChangeRepository.apply` takes the
+  tenant erasure lock of the confirming workspace first, then consumes the
   request, writes the new address, rotates the sign-in incarnation, updates
   live memberships, deletes sessions, sign-in tokens and other pending
   requests, and queues the notice to the old address in one transaction. A
@@ -378,6 +379,8 @@ These transactions take it:
 
 - Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
   and the erased-address backfill pages and suppression-key scrubs.
+- Account e-mail change: `AccountEmailChangeRepository.apply`, before it
+  deletes the request row or locks the account and member rows.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.

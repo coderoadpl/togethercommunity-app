@@ -147,8 +147,8 @@ const harness = (options: { password?: AccountPasswordCheck; now?: () => string;
     limiter: { buckets, clock },
     ids,
     clock,
-    appBaseUrl: 'https://platform.example.test',
-    baseDomain: 'platform.example.test',
+    appBaseUrl: 'https://platform.example.com',
+    baseDomain: 'platform.example.com',
     singleTenantMode: false,
     tenantDomains: createInMemoryTenantDomainRepository(options.customDomain === undefined ? [] : [tenantDomainFixture({
       id: 'domain-1', tenantId: 'tenant-1', domain: options.customDomain, verified: true, verifiedAt: NOW,
@@ -183,7 +183,7 @@ describe('requestMyEmailChange', () => {
     expect(h.verifyPassword).toHaveBeenCalledExactlyOnceWith('user-1', 'correct horse');
     const sent = h.sendEmailChangeLink.mock.lastCall?.[0];
     expect(sent).toMatchObject({ tenantId: 'tenant-1', userId: 'user-1', to: 'new.person@example.test' });
-    expect(sent?.message.text).toContain('https://acme.platform.example.test/confirm-email-change#token=');
+    expect(sent?.message.text).toContain('https://acme.platform.example.com/confirm-email-change#token=');
     expect([...h.requests.rows.values()]).toEqual([expect.objectContaining({
       userId: 'user-1',
       tenantId: 'tenant-1',
@@ -197,7 +197,7 @@ describe('requestMyEmailChange', () => {
     const h = harness({ customDomain: 'learn.example.org' });
 
     await requestMyEmailChange(ctx(), input, h.requestDeps);
-    const forged = await requestMyEmailChange(ctx(), { ...input, redirect: 'https://evil.example' }, h.requestDeps);
+    const forged = await requestMyEmailChange(ctx(), { ...input, redirect: 'https://attacker.example' }, h.requestDeps);
 
     expect(h.sendEmailChangeLink.mock.lastCall?.[0].message.text).toContain('https://learn.example.org/confirm-email-change#token=');
     expect(forged.ok).toBe(false);

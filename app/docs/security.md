@@ -505,8 +505,11 @@ on its own workspace. It is classified `auth:use`, uses the
 address and per workspace. `confirm-email-change` is a reserved redirect root, so a
 workspace redirect row cannot shadow the page.
 
-The confirmation runs in one transaction. It deletes the request row first, so
-a token works at most once, and refuses an expired one. It then locks the account row,
+The confirmation runs in one transaction. It first takes the tenant erasure
+lock of the confirming workspace, which member removal also takes before it
+locks the member and account rows, so the two cannot wait on each other in
+opposite orders. It then deletes the request row, so a token works at most
+once, and refuses an expired one. It then locks the account row,
 checks again that no other account holds the new address (the unique index on
 the address is the final guard), writes the new address marked as verified,
 rotates the account's sign-in incarnation, copies the address into the

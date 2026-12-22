@@ -40,7 +40,7 @@ const serve = (personalization: typeof engraving | null, bodies: unknown[], pric
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: bundle })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
-      bodies.push(await request.text());
+      bodies.push((await request.text()).replace(/"inlineAttemptId":"[0-9a-f-]{36}"/u, '"inlineAttemptId":"<page attempt>"'));
       return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Stop before redirect' } }, { status: 400 });
     }),
   );

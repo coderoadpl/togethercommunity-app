@@ -47,7 +47,7 @@ export const checkoutSessionInputSchema = z.object({
 
 export type CheckoutSessionInput = z.input<typeof checkoutSessionInputSchema>;
 
-export const checkoutInlineRetireInputSchema = z.object({ attemptId: z.string().uuid() }).strict();
+export const checkoutInlineRetireInputSchema = z.object({ attemptId: z.string().uuid(), generation: z.number().int().positive() }).strict();
 
 export type CheckoutInlineRetireInput = z.input<typeof checkoutInlineRetireInputSchema>;
 

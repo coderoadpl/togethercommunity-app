@@ -114,6 +114,7 @@ const fakeRefunds = (resolver: TenantSecretResolver, options: FakePaymentProvide
 export const createFakePaymentProvider = (resolver: TenantSecretResolver, options: FakePaymentProviderOptions = {}): PaymentProvider => {
   const { refundMethods, noteCharge } = fakeRefunds(resolver, options);
   const idempotentSessions = new Map<string, { sessionId: string; clientSecret?: string; url?: string }>();
+  const openInlineSessions = new Map<string, { tenantId: string; inlineAttemptId: string }>();
   return {
     ...refundMethods,
     configureWebhook: async () => ok({
@@ -146,6 +147,9 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
         ? { sessionId, clientSecret: `${sessionId}_secret_${randomUUID()}` }
         : { sessionId, url: `https://fake.checkout.local/${sessionId}` };
       if (replayKey !== undefined) idempotentSessions.set(replayKey, session);
+      if (input.inline === true && input.inlineAttemptId !== undefined) {
+        openInlineSessions.set(sessionId, { tenantId: input.tenantId, inlineAttemptId: input.inlineAttemptId });
+      }
       return ok(session);
     },
     expireCheckoutSession: async (input, credential) => {
@@ -153,7 +157,14 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
         ? await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
         : ok(credential.restrictedKey);
       if (!key.ok) return key;
+      openInlineSessions.delete(input.sessionId);
       return ok({ expired: true });
+    },
+    expireOpenInlineSessions: async (input) => {
+      const matching = [...openInlineSessions].filter(([, session]) =>
+        session.tenantId === input.tenantId && session.inlineAttemptId === input.inlineAttemptId);
+      for (const [sessionId] of matching) openInlineSessions.delete(sessionId);
+      return ok({ expired: matching.length });
     },
     cancelSubscription: async () => ok({ canceled: true, alreadySettled: false }),
     verifyWebhookEvent: async (input) => {

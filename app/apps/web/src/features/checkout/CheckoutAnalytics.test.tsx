@@ -153,7 +153,7 @@ it('guards navigation when only Meta Pixel loaded', async () => {
 it.each([
   ['a free order', 'free_order-1', 1],
   ['a paid session before its purchase details arrive', 'cs_live_one', 0],
-] as const)('starts Meta Pixel with its page view for %s only when no purchase is still expected', async (_case, sessionId, initialised) => {
+] as const)('starts Meta Pixel with its page view and no purchase event for %s only when no purchase is still expected', async (_case, sessionId, initialised) => {
   analytics.loadMetaPixel.mockReturnValue(true);
   const root = createRootRoute({ component: () => <>
     <CheckoutAnalytics config={{ ...config, metaPixelId: '12345678' }} sessionId={sessionId} purchase={undefined} testMode={false} />
@@ -162,5 +162,6 @@ it.each([
   render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) })} />);
   await screen.findByText('Purchase return');
   expect(analytics.loadMetaPixel).toHaveBeenCalledTimes(initialised);
-  if (initialised === 1) expect(analytics.loadMetaPixel).toHaveBeenCalledWith(expect.objectContaining({ metaPixelId: '12345678' }));
+  if (initialised === 1) expect(analytics.loadMetaPixel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ metaPixelId: '12345678' }));
+  expect(analytics.trackCheckoutPurchase).not.toHaveBeenCalled();
 });

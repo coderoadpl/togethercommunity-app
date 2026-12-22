@@ -547,9 +547,11 @@ export const isCheckoutCartRequest = (body: unknown): boolean =>
 export const checkoutSessionOutputSchema = z.object({
   url: z.string().url().optional(),
   clientSecret: z.string().min(1).optional(),
+  inlineGeneration: z.number().int().positive().optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
-}).refine(({ url, clientSecret, free }) => (url === undefined) !== (clientSecret === undefined) && (!free || url !== undefined));
+}).refine(({ url, clientSecret, inlineGeneration, free }) => (url === undefined) !== (clientSecret === undefined) &&
+  (inlineGeneration === undefined) === (clientSecret === undefined) && (!free || url !== undefined));
 
 export const checkoutInlineRetireRequestSchema = checkoutInlineRetireInputSchema;
 

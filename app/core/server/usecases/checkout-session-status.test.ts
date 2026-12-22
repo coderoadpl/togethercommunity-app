@@ -392,3 +392,9 @@ it('checks free returns against a completed zero-value order in this workspace',
     expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([row]))).toEqual(ok({ status: 'pending' }));
   }
 });
+
+it('returns no purchase analytics for a free order even when the workspace tracks purchases', async () => {
+  const free = { ...order, amountCents: 0, provider: 'simulated' as const, providerObjectIds: { checkoutSession: 'free_123' } };
+  const tracked = { ...analyticsSettings, analyticsMetaPixelId: '12345678' };
+  expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([free], tracked))).toEqual(ok({ status: 'paid', mode: 'live', purchaseKind: 'one_time' }));
+});

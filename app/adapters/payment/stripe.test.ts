@@ -478,6 +478,14 @@ describe('stripeCheckoutSessionParams', () => {
     expect(params).not.toHaveProperty('branding_settings');
   });
 
+  it('tags only inline sessions with their attempt', () => {
+    const input = { tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900, currency: 'PLN',
+      successUrl: 'https://alpha.example.com/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://alpha.example.com/cancel',
+      customerEmail: 'buyer@example.test', inlineAttemptId: 'attempt-1' };
+    expect(stripeCheckoutSessionParams({ ...input, inline: true }).metadata).toMatchObject({ inlineAttemptId: 'attempt-1' });
+    expect(stripeCheckoutSessionParams(input).metadata).not.toHaveProperty('inlineAttemptId');
+  });
+
   it('keeps every metadata value inside the Stripe 500-character cap', () => {
     const params = stripeCheckoutSessionParams({
       tenantId: 'tenant-a',
@@ -1415,6 +1423,42 @@ it.each([['expired', true], ['complete', false], ['open', false]] as const)(
     expect((await payment.expireCheckoutSession({ tenantId: 'tenant-1', mode: 'test', sessionId: 'cs_test_inline' })).ok).toBe(expired);
   },
 );
+
+it('expires only the open sessions of the named attempt in the workspace', async () => {
+  const requests: string[] = [];
+  const session = (id: string, tenantId: string, inlineAttemptId: string) => ({ id, object: 'checkout.session', status: 'open', metadata: { tenantId, inlineAttemptId } });
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request) => {
+        requests.push(String(input));
+        return String(input).endsWith('/expire') ? stripeJson({ id: 'cs_test_match', object: 'checkout.session', status: 'expired' })
+          : stripeJson({ object: 'list', url: '/v1/checkout/sessions', has_more: false, data: [
+            session('cs_test_match', 'tenant-1', 'attempt-1'), session('cs_test_other_attempt', 'tenant-1', 'attempt-2'), session('cs_test_neighbour', 'tenant-2', 'attempt-1'),
+          ] });
+      }),
+    }),
+  }));
+  const credential = { restrictedKey: 'rk_test_inline' };
+  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z' }, credential))
+    .toEqual(ok({ expired: 1 }));
+  expect(requests[0]).toContain('status=open');
+  expect(decodeURIComponent(requests[0] ?? '')).toContain('created[gte]=1797932700');
+  expect(requests.slice(1)).toEqual([expect.stringContaining('/v1/checkout/sessions/cs_test_match/expire')]);
+});
+
+it('reports a failed search for open inline sessions', async () => {
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500)),
+    }),
+  }));
+  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z' }, { restrictedKey: 'rk_test_inline' }))
+    .toMatchObject({ ok: false });
+});
 
 it('rejects a custom Checkout Session without a client secret', async () => {
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({

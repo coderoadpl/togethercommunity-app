@@ -205,7 +205,8 @@ describe('Vercel platform entry boundary', () => {
     });
 
     it('lists the payment provider origins only in the checkout form entries', () => {
-      const withStripe = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.includes('stripe.com')));
+      const stripeOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://api.stripe.com', 'https://hooks.stripe.com'];
+      const withStripe = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.split(/[;\s]+/).some((source) => stripeOrigins.includes(source))));
       expect(withStripe.map(({ source, has, missing }) => ({ source, has, missing }))).toEqual([
         { source: '/checkout/(.*)', has: undefined, missing: notSuccess },
         { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }], missing: notSuccess },

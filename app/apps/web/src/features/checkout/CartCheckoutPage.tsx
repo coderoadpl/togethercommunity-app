@@ -378,7 +378,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     lines: cartLines,
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
     ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
-    ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey, inlineAttemptId: inline.attemptId } : {}),
+    ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+    inlineAttemptId: inline.attemptId,
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
     email,
@@ -410,8 +411,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
     if (checkoutSession.data?.clientSecret !== undefined) {
+      inline.retire(checkoutSession.data.inlineGeneration);
       checkoutSession.reset();
-      inline.retire();
     }
     setInlineError(null);
   }, [checkoutRequestKey, checkoutSession, inline]);
@@ -433,7 +434,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
     setInlineError(null);
-    if (checkoutSession.data?.clientSecret !== undefined) inline.retire();
+    inline.retire(checkoutSession.data?.inlineGeneration);
     checkoutSession.reset();
   };
 

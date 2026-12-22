@@ -22,22 +22,45 @@ afterAll(async () => {
   await database.close();
 });
 
+const LATER = '2026-12-22T10:05:00.000Z';
+const ATTEMPT_B = '5a9c3e21-7b4d-4f80-8e6a-2c1d0f9b3a47';
+const live = (sessionId: string) => ({ sessionId, mode: 'live' as const });
+
 describe('checkout inline attempts', () => {
-  it('advances the generation on every claim and attaches only for the current generation', async () => {
+  it('advances the generation on every claim, marks it unrecorded and records only for the current generation', async () => {
     const attempts = createCheckoutInlineAttemptRepository(database.db);
-    expect(await attempts.claim(TENANT, ATTEMPT, NOW)).toEqual({ generation: 1, session: null });
-    expect(await attempts.attach(TENANT, ATTEMPT, 1, { sessionId: 'cs_live_1', mode: 'live' }, NOW)).toBe(true);
-    expect(await attempts.claim(TENANT, ATTEMPT, NOW)).toEqual({ generation: 2, session: { sessionId: 'cs_live_1', mode: 'live' } });
-    expect(await attempts.attach(TENANT, ATTEMPT, 1, { sessionId: 'cs_live_stale', mode: 'live' }, NOW)).toBe(false);
-    expect(await attempts.attach(TENANT, ATTEMPT, 2, null, NOW)).toBe(true);
-    expect(await attempts.advance(TENANT, ATTEMPT, NOW)).toEqual({ generation: 3, session: null });
+    expect(await attempts.claim(TENANT, ATTEMPT, NOW)).toEqual({ generation: 1, session: null, unrecordedSince: null });
+    expect(await attempts.record(TENANT, ATTEMPT, 1, live('cs_live_1'), NOW)).toBe(true);
+    expect(await attempts.claim(TENANT, ATTEMPT, LATER)).toEqual({ generation: 2, session: live('cs_live_1'), unrecordedSince: null });
+    expect(await attempts.record(TENANT, ATTEMPT, 1, live('cs_live_stale'), NOW)).toBe(false);
+    expect(await attempts.settle(TENANT, ATTEMPT, 2, LATER, LATER)).toBe(true);
+    expect(await attempts.retire(TENANT, ATTEMPT, null, LATER)).toEqual({ generation: 3, session: null, unrecordedSince: LATER });
   });
 
-  it('keeps attempts apart per workspace and never creates one on advance', async () => {
+  it('keeps the first unrecorded instant until a session is recorded', async () => {
     const attempts = createCheckoutInlineAttemptRepository(database.db);
-    expect(await attempts.advance(NEIGHBOUR, ATTEMPT, NOW)).toBeNull();
-    expect(await attempts.attach(NEIGHBOUR, ATTEMPT, 1, { sessionId: 'cs_test_x', mode: 'test' }, NOW)).toBe(false);
-    expect(await attempts.claim(NEIGHBOUR, ATTEMPT, NOW)).toEqual({ generation: 1, session: null });
+    await attempts.claim(TENANT, ATTEMPT_B, NOW);
+    expect(await attempts.claim(TENANT, ATTEMPT_B, LATER)).toEqual({ generation: 2, session: null, unrecordedSince: NOW });
+    expect(await attempts.record(TENANT, ATTEMPT_B, 2, live('cs_live_b'), LATER)).toBe(true);
+    expect(await attempts.claim(TENANT, ATTEMPT_B, LATER)).toEqual({ generation: 3, session: live('cs_live_b'), unrecordedSince: null });
+  });
+
+  it('ignores a late retire of an older generation once a newer session is recorded', async () => {
+    const attempts = createCheckoutInlineAttemptRepository(database.db);
+    const attempt = '3e8d1f60-9a2b-4c75-b1e4-7f0a6d2c5b18';
+    await attempts.claim(TENANT, attempt, NOW);
+    await attempts.record(TENANT, attempt, 1, live('cs_live_a'), NOW);
+    await attempts.claim(TENANT, attempt, LATER);
+    expect(await attempts.record(TENANT, attempt, 2, live('cs_live_b'), LATER)).toBe(true);
+    expect(await attempts.retire(TENANT, attempt, 1, LATER)).toBeNull();
+    expect(await attempts.retire(TENANT, attempt, 2, LATER)).toEqual({ generation: 3, session: live('cs_live_b'), unrecordedSince: null });
+  });
+
+  it('keeps attempts apart per workspace and never creates one on retire', async () => {
+    const attempts = createCheckoutInlineAttemptRepository(database.db);
+    expect(await attempts.retire(NEIGHBOUR, ATTEMPT, null, NOW)).toBeNull();
+    expect(await attempts.record(NEIGHBOUR, ATTEMPT, 1, { sessionId: 'cs_test_x', mode: 'test' }, NOW)).toBe(false);
+    expect(await attempts.claim(NEIGHBOUR, ATTEMPT, NOW)).toEqual({ generation: 1, session: null, unrecordedSince: null });
   });
 
   it('refuses a session id without its mode', async () => {

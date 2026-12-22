@@ -8,5 +8,6 @@ export const checkoutInlineAttempts = pgTable('checkout_inline_attempts', {
   generation: integer('generation').notNull(),
   providerSessionId: text('provider_session_id'),
   providerSessionMode: text('provider_session_mode', { enum: ['live', 'test'] }),
+  unrecordedSince: text('unrecorded_since'),
   updatedAt: text('updated_at').notNull(),
 }, (table) => [primaryKey({ columns: [table.tenantId, table.attemptId] })]);

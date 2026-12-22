@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS "checkout_inline_attempts" (
   "generation" integer NOT NULL,
   "provider_session_id" text,
   "provider_session_mode" text,
+  "unrecorded_since" text,
   "updated_at" text NOT NULL,
   CONSTRAINT "checkout_inline_attempts_tenant_id_attempt_id_pk" PRIMARY KEY("tenant_id","attempt_id"),
   CONSTRAINT "checkout_inline_attempts_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action,

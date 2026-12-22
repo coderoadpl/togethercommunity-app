@@ -234,6 +234,7 @@ export const stripeCheckoutSessionParams = (
     ...(input.couponCheckoutSessionId === undefined
       ? {}
       : { couponCheckoutSessionId: input.couponCheckoutSessionId }),
+    ...(input.inline !== true || input.inlineAttemptId === undefined ? {} : { inlineAttemptId: input.inlineAttemptId }),
   };
   if (Object.keys(metadata).length > 50 || Object.values(metadata).some((value) => value.length > 500)) {
     throw new Error('Checkout metadata exceeds Stripe limits');
@@ -514,6 +515,8 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
   }
   return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
 };
+
+const OPEN_INLINE_SESSION_SCAN_LIMIT = 1000;
 
 export const createStripePaymentProvider = (config: StripePaymentProviderConfig): PaymentProvider => {
   const createClient = config.clientFactory ?? ((restrictedKey: string) => new Stripe(restrictedKey));
@@ -1034,6 +1037,29 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const current = await client.value.client.checkout.sessions.retrieve(input.sessionId).catch(() => null);
         if (current?.status === 'expired') return ok({ expired: true });
         return err(asDiagnostic('Stripe could not expire the session', client.value.redact(cause)));
+      }
+    },
+    expireOpenInlineSessions: async (input, credential) => {
+      const client = await clientFor(input.tenantId, input.mode, credential);
+      if (!client.ok) return client;
+      try {
+        const open = client.value.client.checkout.sessions.list({
+          status: 'open',
+          created: { gte: Math.floor(Date.parse(input.createdSince) / 1000) },
+          limit: 100,
+        });
+        let scanned = 0;
+        let expired = 0;
+        for await (const session of open) {
+          scanned += 1;
+          if (scanned > OPEN_INLINE_SESSION_SCAN_LIMIT) return err(validation('Too many open checkout sessions to search'));
+          if (session.metadata?.['tenantId'] !== input.tenantId || session.metadata['inlineAttemptId'] !== input.inlineAttemptId) continue;
+          await client.value.client.checkout.sessions.expire(session.id);
+          expired += 1;
+        }
+        return ok({ expired });
+      } catch (cause) {
+        return err(asDiagnostic('Stripe could not expire the open inline sessions', client.value.redact(cause)));
       }
     },
     cancelSubscription: async (input, credential) => {

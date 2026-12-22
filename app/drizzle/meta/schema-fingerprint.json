@@ -1,6 +1,6 @@
 {
-  "hash": "019501953ed48aebd016dd33da45ca5b85ec680a3a9c0ff58d6f83918c90090d",
-  "shortId": "019501953ed4",
+  "hash": "4b2027b17f294db107b2a714b194b4d75f6b7e5cec36e7e89fc4bfa78a9e5829",
+  "shortId": "4b2027b17f29",
   "schema": {
     "constraints": [
       {
@@ -15257,6 +15257,14 @@
             "identity": "",
             "name": "tenant_id",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "unrecorded_since",
+            "notNull": false,
             "type": "text"
           },
           {

@@ -61,7 +61,7 @@ import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
-import { claimInlineAttempt, inlineSessionExpiresAt, INLINE_ATTEMPT_REPLACED, recordInlineSession, retireInlineCheckout, type InlineSessionCredential } from './checkout-inline-attempt.js';
+import { claimInlineAttempt, closeInlineAttempt, inlineSessionExpiresAt, INLINE_ATTEMPT_REPLACED, recordInlineSession, retireInlineCheckout, type InlineSessionCredential } from './checkout-inline-attempt.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, prepareCouponCheckoutCapture, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { checkCheckoutHandoff, checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
@@ -318,6 +318,7 @@ export const startCheckoutSession = async (
 ): Promise<Result<{
   url?: string;
   clientSecret?: string;
+  inlineGeneration?: number;
   sessionId?: string;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
@@ -444,10 +445,15 @@ export const startCheckoutSession = async (
   if (!hold.ok) return hold;
   const credentials: [] | [{ restrictedKey: string }] = hold.value === null && keys !== null && keys.publishableKey === input.inlinePublishableKey
     ? [{ restrictedKey: keys.restrictedKey }] : [];
-  const inlineAttempt = credentials.length === 0 || input.inlineAttemptId === undefined
-    ? null
-    : await claimInlineAttempt(tenant.id, input.inlineAttemptId, workspaceInlineCredential(tenant.id, deps), deps);
-  if (inlineAttempt !== null && !inlineAttempt.ok) return inlineAttempt;
+  const attemptCredential = workspaceInlineCredential(tenant.id, deps);
+  const preparedAttempt = input.inlineAttemptId === undefined ? ok(null)
+    : credentials.length === 0 ? await closeInlineAttempt(tenant.id, input.inlineAttemptId, attemptCredential, deps)
+    : await claimInlineAttempt(tenant.id, input.inlineAttemptId, attemptCredential, deps);
+  if (!preparedAttempt.ok) {
+    await releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps);
+    return preparedAttempt;
+  }
+  const inlineAttempt = preparedAttempt.value;
   const sessionExpiry = checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount);
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
     const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
@@ -489,7 +495,7 @@ export const startCheckoutSession = async (
       cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
       ...(input.email === undefined ? {} : { customerEmail: input.email }),
       ...(input.language === undefined ? {} : { language: input.language }),
-      ...(credentials.length === 0 ? {} : { inline: true }),
+      ...(inlineAttempt === null ? {} : { inline: true, inlineAttemptId: inlineAttempt.attemptId }),
       ...(price === null ? {} : { priceId: price.id }),
       ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
         ? { recurringInterval: price.interval }
@@ -504,7 +510,7 @@ export const startCheckoutSession = async (
           }),
       ...(inlineAttempt === null || deps.clock === undefined
         ? checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount)
-        : { idempotencyKey: inlineAttempt.value.idempotencyKey, expiresAt: inlineSessionExpiresAt(deps.clock, sessionExpiry.expiresAt) }),
+        : { idempotencyKey: inlineAttempt.idempotencyKey, expiresAt: inlineSessionExpiresAt(deps.clock, sessionExpiry.expiresAt) }),
     }, ...credentials);
   });
   if (!created.ok) return created;
@@ -521,9 +527,18 @@ export const startCheckoutSession = async (
     await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
     return err(validation('Invalid checkout session response'));
   }
-  if (inlineAttempt !== null && !await recordInlineSession(tenant.id, inlineAttempt.value, { sessionId: created.value.sessionId, mode }, deps)) {
-    await expireFailedSession();
-    return err(appError('conflict', INLINE_ATTEMPT_REPLACED));
+  if (inlineAttempt !== null) {
+    let recorded: boolean;
+    try {
+      recorded = await recordInlineSession(tenant.id, inlineAttempt, { sessionId: created.value.sessionId, mode }, deps);
+    } catch (cause) {
+      await expireFailedSession();
+      throw cause;
+    }
+    if (!recorded) {
+      await expireFailedSession();
+      return err(appError('conflict', INLINE_ATTEMPT_REPLACED));
+    }
   }
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {
@@ -567,7 +582,7 @@ export const startCheckoutSession = async (
   }
   return ok({
     ...(created.value.url === undefined ? {} : { url: created.value.url }),
-    ...(created.value.clientSecret === undefined ? {} : { clientSecret: created.value.clientSecret }),
+    ...(created.value.clientSecret === undefined || inlineAttempt === null ? {} : { clientSecret: created.value.clientSecret, inlineGeneration: inlineAttempt.generation }),
     ...(testSession === undefined ? {} : { sessionId: created.value.sessionId }),
     ...(applied === undefined ? {} : { coupon: applied.breakdown }),
     ...(applied === undefined ? {} : { couponCheckoutSessionId: applied.checkoutSessionId }),
@@ -583,6 +598,7 @@ export const createCheckoutSession = async (
 ): Promise<Result<{
   url?: string;
   clientSecret?: string;
+  inlineGeneration?: number;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
   checkoutSnapshotId?: string;

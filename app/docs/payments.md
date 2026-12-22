@@ -69,7 +69,7 @@ wiring, or production rate fetch.
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are fulfilled synchronously and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists; legacy returns and empty session IDs show the order confirmation immediately without polling. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are fulfilled synchronously and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists; a return without a session ID or with an empty one, such as a legacy link, does not poll and shows the status error card instead of a confirmation. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
 
 ## Checkout analytics
 
@@ -178,8 +178,10 @@ Once Meta has loaded, the card emits
 `num_items` is the sum of the line quantities. The order ID is the event ID for future server-side deduplication. The
 separate local-storage key `together.analytics.meta-purchase.<session_id>` is set
 before emission, preventing another Meta event for that session on reload.
-Returns without a session ID, including free checkouts and legacy links, may load
-the libraries but never emit a purchase event.
+Free checkouts (a `free_` session ID) may load both libraries, and the Meta
+Pixel sends its page view, but they never emit a purchase event: the status
+endpoint returns no purchase analytics for a zero-value order. Returns without a
+session ID emit no purchase event either.
 
 For server-served HTML success returns under `/offer/` and `/checkout/`, the CSP
 extends `script-src` only when `status=success`, permitting
@@ -739,15 +741,31 @@ need shipping, checkout keeps using the hosted page.
 
 The buyer fills in the form and submits it once; only then does the server
 create a custom-mode Checkout Session and the page load Stripe.js. Each page
-holds one purchase attempt. The server stores the attempt, its generation and
-the current provider session, creates every session with an idempotency key
-derived from the attempt and generation, and expires the previous session
-before it creates the next one; if that session can no longer be expired
-(because a payment is already under way) the request is refused. When the buyer
-changes the order after a session exists, the page asks
-`POST /api/public/checkout/inline-retire` to expire that session, and the
-server expires a session whose generation was replaced while it was being
-created. An inline session expires at the provider after at most 60 minutes.
+holds one purchase attempt, and every checkout request from the page names it,
+whether it asks for the inline form or the hosted page. The server stores the
+attempt, its generation and the current provider session, and expires the
+previous session before it creates the next one, inline or hosted; if that
+session can no longer be expired (because a payment is already under way) the
+request is refused. The server tags every inline session with its attempt and
+marks the attempt as unrecorded until the new session is stored; if the server
+stops between creating the session and storing it, the next request for that
+attempt first expires the open inline sessions tagged with it, and is refused
+when it cannot. A session whose generation was replaced while it was being
+created is expired. An inline session expires at the provider after at most 60
+minutes.
+
+Each response with an inline session carries its generation. When the buyer
+changes the order, the page asks `POST /api/public/checkout/inline-retire` to
+expire the session of that generation; a retire that names an older generation
+changes nothing, so a late retire never expires a newer session. The route
+refuses every request while the deployment flag is off.
+
+Repeating an identical request does not return the earlier provider session:
+the provider idempotency key covers only retries inside one request, because
+each request carries fresh checkout and consent record ids. A repeated request
+replaces the earlier session instead. Two concurrent requests for one attempt
+during a server failure can still leave one session open until its 60-minute
+expiry.
 While a payment is confirming, the order summary, the form and the test-mode
 switch are locked, and only one confirmation can run per page.
 
@@ -757,7 +775,10 @@ The form follows the light or dark theme of the page, including the wallet
 buttons. For staff test mode the test flag stays set while inline sessions are
 replaced, and the return page clears it once the server confirms the test
 payment as paid. The content security policy for this form is described in
-[Security](security.md#account-and-delivery-boundaries).
+[Security](security.md#account-and-delivery-boundaries). The Stripe origins are
+part of the policy of every checkout form document in every environment,
+whether or not the flag is on; that policy change is the only effect of this
+feature that a production deployment shows.
 
 To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
 deployment, save the workspace's sandbox `rk_test_` restricted key (with the

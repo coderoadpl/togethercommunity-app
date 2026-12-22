@@ -407,7 +407,9 @@ inline payment form (owner decision 2026-12-22): `https://js.stripe.com` and
 `https://hooks.stripe.com` in `frame-src`. The server middleware, the static
 hosting headers and the generated edge routes list these origins only for those
 documents; success, sign-in, member and Studio documents never list them, which
-the configuration regression tests assert. The page requests Stripe.js only
+the configuration regression tests assert. The origins are listed in every
+environment, independent of the flag, so production checkout form documents
+carry them even though the form stays off there. The page requests Stripe.js only
 when the deployment enables the inline form (`STRIPE_ELEMENTS_ENABLED`, refused
 in production), the workspace has a verified publishable key and the buyer has
 submitted a payable order; once requested, leaving the document becomes a full

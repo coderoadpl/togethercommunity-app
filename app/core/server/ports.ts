@@ -1638,6 +1638,7 @@ export interface PaymentProvider {
     couponCheckoutSessionId?: string;
     expiresAt?: string;
     inline?: boolean;
+    inlineAttemptId?: string;
     idempotencyKey?: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ url?: string; clientSecret?: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
@@ -1656,6 +1657,12 @@ export interface PaymentProvider {
     tenantId: string;
     sessionId: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
+  expireOpenInlineSessions?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    inlineAttemptId: string;
+    createdSince: string;
+  }, credential: { restrictedKey: string }): Promise<Result<{ expired: number }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;

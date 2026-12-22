@@ -1023,6 +1023,15 @@ describe('inline payment form flag', () => {
     }
     expect(envSchema.safeParse(productionEnvironment()).success).toBe(true);
   });
+
+  it('refuses the flag on a production build that does not name its environment', () => {
+    const parsed = envSchema.safeParse(productionEnvironment({ APP_ENV: undefined, STRIPE_ELEMENTS_ENABLED: 'true' }));
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
+    }
+  });
 });
 
 describe('marketing retention windows', () => {

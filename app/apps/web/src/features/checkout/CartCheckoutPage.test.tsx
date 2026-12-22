@@ -210,7 +210,8 @@ const serveInlineCheckout = () => {
     http.post('/api/public/checkout/session', async ({ request }) => {
       const body = inlineSessionBody.parse(await request.json());
       bodies.push(body);
-      return HttpResponse.json({ ok: true, data: body.inline === true ? { clientSecret: 'cs_live_example_secret' } : { url: 'https://checkout.example.test/hosted' } });
+      return HttpResponse.json({ ok: true, data: body.inline === true
+        ? { clientSecret: 'cs_live_example_secret', inlineGeneration: bodies.length } : { url: 'https://checkout.example.test/hosted' } });
     }),
     http.post('/api/public/checkout/inline-retire', async ({ request }) => {
       retired.push(await request.json());
@@ -262,7 +263,7 @@ describe('inline payment attempt', () => {
     await waitFor(() => expect(screen.queryByTestId('card-fields')).toBeNull());
     const attemptId = bodies[0]?.inlineAttemptId;
     expect(attemptId).toEqual(expect.any(String));
-    await waitFor(() => expect(retired).toEqual([{ attemptId }]));
+    await waitFor(() => expect(retired).toEqual([{ attemptId, generation: 1 }]));
 
     await userEvent.click(pay);
     await screen.findByTestId('card-fields');
@@ -278,7 +279,7 @@ describe('inline payment attempt', () => {
     await openInlineCheckout(kind);
     expect(await screen.findByText(en.checkout.inlineUnavailable)).toBeVisible();
     expect(screen.queryByTestId('card-fields')).toBeNull();
-    await waitFor(() => expect(retired).toEqual([{ attemptId: bodies[0]?.inlineAttemptId }]));
+    await waitFor(() => expect(retired).toEqual([{ attemptId: bodies[0]?.inlineAttemptId, generation: 1 }]));
 
     const assign = vi.fn();
     const current = window.location;
@@ -287,7 +288,7 @@ describe('inline payment attempt', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://checkout.example.test/hosted'));
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).not.toHaveProperty('inline');
-    expect(bodies[1]).not.toHaveProperty('inlineAttemptId');
+    expect(bodies[1]?.inlineAttemptId).toBe(bodies[0]?.inlineAttemptId);
     expect(confirmPayment).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
@@ -302,7 +303,7 @@ it.each(['cart', 'single'])('creates one session only on explicit submit and inv
     } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       bodies.push(await request.json());
-      return HttpResponse.json({ ok: true, data: { clientSecret: 'cs_live_example_secret' } });
+      return HttpResponse.json({ ok: true, data: { clientSecret: 'cs_live_example_secret', inlineGeneration: 1 } });
     }),
   );
   if (kind === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
@@ -800,6 +801,7 @@ describe('hosted cart checkout', () => {
       invoiceRequested: true,
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
+      inlineAttemptId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
     });
   });
 

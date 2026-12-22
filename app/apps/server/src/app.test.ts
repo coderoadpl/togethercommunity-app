@@ -203,6 +203,8 @@ const parseCsp = (response: Response): Map<string, Set<string>> => {
   return directives;
 };
 
+const stripeCspOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://api.stripe.com', 'https://hooks.stripe.com'];
+
 const scriptNonce = (directives: Map<string, Set<string>>): string => {
   const nonces = [...(directives.get('script-src') ?? [])].filter((source) => /^'nonce-[^']+'$/u.test(source));
   expect(nonces).toHaveLength(1);
@@ -5737,13 +5739,13 @@ describe('server edge security baseline', () => {
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('frame-src'), path).toEqual(new Set(['https:']));
       expect(['script-src', 'connect-src', 'frame-src'].flatMap((name) => [...directives.get(name) ?? []])
-        .filter((source) => source.includes('stripe.com')), path).toEqual([]);
+        .filter((source) => stripeCspOrigins.includes(source)), path).toEqual([]);
       expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
     expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
-    expect(legal.headers.get('content-security-policy')).not.toContain('stripe.com');
+    expect((legal.headers.get('content-security-policy') ?? '').split(/[;\s]+/).filter((source) => stripeCspOrigins.includes(source))).toEqual([]);
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -12245,25 +12247,32 @@ describe('staff Stripe test mode routes', () => {
     const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
     const now = '2026-12-22T12:00:00.000Z';
     const claimed = await attempts.repository.claim(acme.id, attemptId, now);
-    await attempts.repository.attach(acme.id, attemptId, claimed.generation, { sessionId: 'cs_inline_open', mode: 'live' }, now);
+    await attempts.repository.record(acme.id, attemptId, claimed.generation, { sessionId: 'cs_inline_open', mode: 'live' }, now);
     const expire = vi.fn(async () => ok({ expired: true as const }));
-    const app = scopedApp('none', { overrides: {
+    const overrides: Partial<AppDeps> = {
+      stripeElementsEnabled: true,
       secretCrypto: crypto,
       checkoutInlineAttempts: attempts.repository,
       payment: { ...base.payment, expireCheckoutSession: expire },
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
         id: key, tenantId: acme.id, key, ciphertext: 'rk_live_example', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
       }) },
-    } });
+    };
+    const disabled = scopedApp('none', { overrides: { ...overrides, stripeElementsEnabled: false } });
+    const refused = await disabled.request(API_PATHS.checkoutInlineRetire, { method: 'POST', headers, body: JSON.stringify({ attemptId, generation: 1 }) });
+    expect(refused.status).toBe(400);
+    expect(expire).not.toHaveBeenCalled();
+    const app = scopedApp('none', { overrides });
     const retire = (body: unknown) => app.request(API_PATHS.checkoutInlineRetire, { method: 'POST', headers, body: JSON.stringify(body) });
 
-    expect((await retire({ attemptId: 'not-a-uuid' })).status).toBe(400);
-    const retired = await retire({ attemptId });
+    expect((await retire({ attemptId: 'not-a-uuid', generation: 1 })).status).toBe(400);
+    expect((await retire({ attemptId })).status).toBe(400);
+    const retired = await retire({ attemptId, generation: 1 });
     expect(retired.headers.get('cache-control')).toBe('no-store');
     expect(await retired.json()).toEqual({ ok: true, data: { retired: true } });
     expect(expire).toHaveBeenCalledWith({ mode: 'live', tenantId: acme.id, sessionId: 'cs_inline_open' }, { restrictedKey: 'rk_live_example' });
-    expect(await (await retire({ attemptId })).json()).toEqual({ ok: true, data: { retired: false } });
-    expect(await (await retire({ attemptId: '0b8e7f52-4a3c-4d1e-9f6a-2c5d7e8f9a10' })).json()).toEqual({ ok: true, data: { retired: false } });
+    expect(await (await retire({ attemptId, generation: 2 })).json()).toEqual({ ok: true, data: { retired: false } });
+    expect(await (await retire({ attemptId: '0b8e7f52-4a3c-4d1e-9f6a-2c5d7e8f9a10', generation: 1 })).json()).toEqual({ ok: true, data: { retired: false } });
   });
 
   const testSlotDeps = (base: AppDeps, overrides: Partial<AppDeps>): Partial<AppDeps> => ({

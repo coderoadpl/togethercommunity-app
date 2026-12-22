@@ -26,7 +26,9 @@ export const useInlineCheckoutAttempt = () => {
       setConfirming(false);
     },
   }), []);
-  const retire = useCallback(() => retireAttempt({ attemptId }), [attemptId, retireAttempt]);
+  const retire = useCallback((generation: number | undefined) => {
+    if (generation !== undefined) retireAttempt({ attemptId, generation });
+  }, [attemptId, retireAttempt]);
   const fallBack = useCallback(() => setUnavailable(true), []);
   return { attemptId, confirming, lock, unavailable, retire, fallBack };
 };

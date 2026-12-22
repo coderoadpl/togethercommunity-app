@@ -419,8 +419,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     inlineSessionRequestKey.current = null;
     inlineConfirm.current = null;
     if (checkoutSession.data?.clientSecret !== undefined) {
+      inline.retire(checkoutSession.data.inlineGeneration);
       checkoutSession.reset();
-      inline.retire();
     }
     setInlineError(null);
   }, [checkoutSession, inline, purchaseRequestKey]);
@@ -440,7 +440,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
         ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
-        ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey, inlineAttemptId: inline.attemptId } : {}),
+        ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+        inlineAttemptId: inline.attemptId,
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),

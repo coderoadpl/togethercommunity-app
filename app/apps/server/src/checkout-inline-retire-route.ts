@@ -14,6 +14,7 @@ const respondRetire = <T>(result: Result<T, AppError>): Response =>
 
 export const registerCheckoutInlineRetireRoute = (app: Hono<AppVars>, deps: AppDeps): void => {
   app.post(API_PATHS.checkoutInlineRetire, async (c) => {
+    if (deps.stripeElementsEnabled !== true) return respondRetire(err(validation('Inline checkout is not enabled')));
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!tenant.ok) return respondRetire(tenant);
     if (!tenant.value) return respondRetire(err(tenantNotFound()));

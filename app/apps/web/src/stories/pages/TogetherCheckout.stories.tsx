@@ -293,7 +293,14 @@ const leaveField = async (canvasElement: HTMLElement, find: (canvas: ReturnType<
   field.focus();
   field.blur();
 };
+const revealSummary = async (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement);
+  await canvas.findByTestId('checkout-pay-cta');
+  const toggle = canvas.queryByTestId('checkout-summary-toggle');
+  if (toggle?.getAttribute('aria-expanded') === 'false') await userEvent.click(toggle);
+};
 const openSafetyDetails = async (canvasElement: HTMLElement) => {
+  await revealSummary(canvasElement);
   const safety = within(await within(canvasElement).findByTestId('product-safety-info'));
   for (const toggle of safety.getAllByRole('button', { name: /Details/u })) await userEvent.click(toggle);
 };
@@ -324,6 +331,7 @@ const settled = async () => {
   await Promise.all(finite.map((animation) => animation.finished.catch(() => undefined)));
 };
 const openSummaryDetails = async (canvasElement: HTMLElement) => {
+  await revealSummary(canvasElement);
   await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Details and VAT' }));
 };
 const mobile375 = { parameters: { viewport: { defaultViewport: 'mobile-375' } }, globals: { viewport: { value: 'mobile-375' } } };
@@ -441,6 +449,7 @@ export const CartInvoiceLookupFilled: Story = invoiceLookupStory(true);
 export const DiscountOpenEmpty: Story = {
   play: async ({ canvasElement }) => {
     await chooseRate(canvasElement, /courier/u);
+    await revealSummary(canvasElement);
     await userEvent.click(await within(canvasElement).findByTestId('checkout-coupon-reveal'));
   },
 };
@@ -448,16 +457,21 @@ export const DiscountOpenEmptyMobile: Story = {
   ...mobile375,
   play: async ({ canvasElement }) => {
     await chooseRate(canvasElement, /courier/u);
+    await revealSummary(canvasElement);
     await userEvent.click(await within(canvasElement).findByTestId('checkout-coupon-reveal'));
   },
 };
 export const CouponApplied: Story = {
   parameters: { fixture: couponFixture },
-  play: async ({ canvasElement }) => { await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 }); },
+  play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
+    await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 });
+  },
 };
 export const CouponAppliedDark: Story = { ...CouponApplied, parameters: { ...CouponApplied.parameters, colorScheme: 'dark' } };
 const askForCouponEmail = async (canvasElement: HTMLElement) => {
   const canvas = within(canvasElement);
+  await revealSummary(canvasElement);
   await userEvent.click(await canvas.findByTestId('checkout-coupon-reveal'));
   await userEvent.type(await canvas.findByLabelText('Discount code'), couponCode);
   await userEvent.click(canvas.getByRole('button', { name: 'Apply code' }));
@@ -480,6 +494,7 @@ export const SafetyLongWarningMobile: Story = withMobile(SafetyLongWarning);
 export const SafetyLongWarningExpanded: Story = {
   parameters: { fixture: safetyLongWarningFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     await userEvent.click(await within(await within(canvasElement).findByTestId('product-safety-info')).findByRole('button', { name: 'Show more' }));
   },
 };
@@ -540,7 +555,7 @@ export const SalesLinkMobile: Story = { ...mobile375, parameters: { ...mobile375
 export const SalesLinkDetailsOpen: Story = {
   parameters: { fixture: bundleFixture },
   play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Details and VAT' }));
+    await openSummaryDetails(canvasElement);
     await openSafetyDetails(canvasElement);
   },
 };
@@ -559,6 +574,7 @@ export const ProductGalleryMobile: Story = withMobile(ProductGallery);
 export const ProductGalleryViewerOpen: Story = {
   parameters: { fixture: galleryFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     const [thumbnail] = await within(canvasElement).findAllByTestId('product-gallery-thumbnail');
     if (thumbnail !== undefined) await userEvent.click(thumbnail);
   },
@@ -581,6 +597,7 @@ export const SalesLinkCourierDetailsOpen: Story = {
 export const CouponCourier: Story = {
   parameters: { fixture: couponCourierFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     await within(canvasElement).findByTestId('checkout-coupon-breakdown', {}, { timeout: 5000 });
     await chooseRate(canvasElement, /courier/u);
     await openSummaryDetails(canvasElement);
@@ -685,6 +702,7 @@ export const TwoManufacturersDetailsOpen: Story = {
 export const TwoManufacturersOnePanelOpen: Story = {
   parameters: { fixture: twoManufacturersFixture },
   play: async ({ canvasElement }) => {
+    await revealSummary(canvasElement);
     const [first] = within(await within(canvasElement).findByTestId('product-safety-info')).getAllByRole('button', { name: /Details/u });
     if (first === undefined) throw new Error('expected a Details toggle per manufacturer');
     await userEvent.click(first);

@@ -122,13 +122,18 @@ stock holds or snapshots and resolve prices and VAT on the server. Order lines,
 the order's first-product identity, stock, purchase consents, safety information,
 coupon scope and analytics follow the chosen products, not the saved bases.
 
-An offer with at least one two-variant line always routes to
-`?checkout=together`, including when its saved product is sold out. Chips use
-full navigation, retaining attribution, the coupon code, the Together marker,
-the staff test-purchase flag and other effective line choices. Unsaved form
-fields reset. Cancellation and Retry retain variant parameters. The direct
-handoff POST does not accept selections and continues to sell the saved products;
-public listing cards also retain saved-product totals. See [Product variants](shop.md#product-variants).
+An offer with a line that has at least two eligible variants always routes to
+`?checkout=together`, even when the saved product is sold out. Clicking a
+variant chip replaces the URL in place, keeping attribution, the coupon code
+from the link, the Together marker, requested currency, staff test-purchase
+flag and choices on other lines. Changing currency keeps the selected variants.
+Both changes preserve email and invoice details but reset price selection,
+terms acceptance and marketing choices. Together checks a remembered code
+against the new selection before applying its discount or unlocking delivery.
+Cancellation and Retry retain variant parameters.
+
+The direct handoff POST does not accept selections and sells only the saved
+products. Public listing cards also retain saved-product totals. See [Product variants](shop.md#product-variants).
 
 ## Public offer
 
@@ -356,21 +361,20 @@ only the eligible units in a mixed selection. Success and cancellation return
 to the Together page without restarting
 the automatic handoff.
 
-On that Together page Stripe collects the terms acceptance and, unless Together
-already knows it, the buyer email, with the same per-session agreement as the
-direct handoff. The page keeps the delivery and parcel-locker choice, the
-Polish mobile number for every InPost option (Stripe still asks for a phone
-during the rollback window), the invoice data, the coupon, the purchase consent
-checkboxes and the product safety information. It asks for the email only for a
-coupon with a per-member limit, and for the email and the terms only for an order
-with nothing to pay, which never reaches Stripe. The webhook fulfils a paid
-Together session only with Stripe's terms evidence; the marketing consents and the
-invoice data come from the capture the page stored before the session started.
-See [Payments](payments.md#terms-acceptance-on-the-together-checkout-page).
-The page is one short step: a one-row order summary with the per-line VAT
-details behind **Details and VAT**, the delivery choice, collapsed invoice and
-discount code rows, a compact product safety line and a pay button with the
-total; see [Layout of the Together checkout page](shop.md#layout-of-the-together-checkout-page).
+The Together page shares the [checkout layout](shop.md#layout-of-the-together-checkout-page)
+with products and carts. The order summary includes line items, variant
+choices, the code and totals. **Details and VAT** shows per-line amounts;
+the products VAT total is omitted for discounts or missing rates. Delivery
+shows **Not chosen yet** until ready. The form provides delivery and locker
+choices, the InPost mobile number, purchase consents, invoice details and
+product safety information. There is no step indicator or sticky pay button.
+
+For a paid hosted session the anonymous buyer may prefill Stripe's email
+without accepting terms on this page. A per-member coupon can require email;
+free orders and the terms fallback require page acceptance. The webhook
+fulfils a Stripe-terms session only with Stripe's terms evidence; marketing
+choices and invoice details come from the page capture. See
+[Payments](payments.md#terms-acceptance-on-the-together-checkout-page).
 
 Owners configure **Integrations → Payments → Checkout appearance**: display name,
 HTTPS logo and icon URLs, background and button hex colours, font and corners.

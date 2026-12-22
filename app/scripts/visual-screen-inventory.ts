@@ -664,7 +664,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     fixtureName: 'panel-settings-security',
     ready: async (page) => {
       await waitForFixtureCall(page, 'listTenantTeam:[]');
-      await page.getByRole('button', { name: en.common.add, exact: true }).waitFor(visible);
+      await page.getByRole('button', { name: en.tenantTeam.invite, exact: true }).waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'team-settings');
     },
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),

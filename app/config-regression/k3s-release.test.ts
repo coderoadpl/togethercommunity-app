@@ -354,23 +354,25 @@ describe('K3s release artifacts', () => {
   it('packages only the backup runtime in the unprivileged final stage', () => {
     const source = read(deploy, 'backup.Dockerfile');
     const stages = source.split(/^FROM /mu).slice(1);
-    expect(stages.slice(0, -1)).toHaveLength(3);
-    for (const stage of stages.slice(0, -1)) {
+    const externalStages = stages.filter((stage) => !/^(?:scratch|runtime-files)\b/u.test(stage));
+    expect(externalStages).toHaveLength(4);
+    for (const stage of externalStages) {
       expect(stage.split('\n')[0]).toMatch(/@sha256:[a-f0-9]{64} AS /u);
     }
+    const runtimeFiles = stages.find((stage) => stage.includes(' AS runtime-files\n'));
     const runtime = stages.at(-1);
-    expect(runtime).toMatch(/^scratch\n/u);
+    expect(runtime).toMatch(/^scratch AS backup\n/u);
     expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
     expect(stages[0]).toContain('RUN test -s /etc/ssl/certs/ca-certificates.crt');
     expect(stages[0]).toMatch(/RUN test -s \/usr\/share\/doc\/ca-certificates\/copyright &&[^\n]*\n[^\n]*> \/build\/ca-certificates\.tsv/u);
     expect(stages[0]).toContain('LC_ALL=C dpkg-query -W -f=\'${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n\' ca-certificates > /build/ca-certificates.tsv');
-    expect(runtime).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt');
-    expect(stages[2]).not.toContain('ca-certificates.crt');
-    expect(stages[2]).toContain('COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv');
+    expect(runtimeFiles).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /runtime/etc/ssl/certs/ca-certificates.crt');
+    expect(runtimeFiles).not.toContain('update-ca-certificates');
+    expect(runtimeFiles).toContain('COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv');
     expect(stages[0]?.split('\n').filter((line) => /ca-certificates\.crt/u.test(line))).toEqual([
       'RUN test -s /etc/ssl/certs/ca-certificates.crt && pnpm run build:backup',
     ]);
-    expect(stages[2]).toContain('for binary in node pg_dump psql; do ldd "/runtime/usr/local/bin/$binary"; done');
+    expect(runtimeFiles).toContain('for binary in node pg_dump psql; do ldd "/runtime/usr/local/bin/$binary"; done');
     expect(runtime).toContain('USER 65532:65532');
     expect(runtime).toContain('ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]');
     expect(runtime).not.toMatch(/^RUN |node_modules/mu);
@@ -477,55 +479,44 @@ describe('K3s release artifacts', () => {
   });
 
   it('never copies additional shared object paths in the final stage', () => {
-    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1] ?? '';
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch AS backup\n')[1] ?? '';
     expect(finalStage.split('\n').filter((line) => /^\s*(?:COPY|ADD)\b/iu.test(line))).toEqual([
       'COPY --from=runtime-files /runtime/ /',
-      'COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt',
-      'COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates',
       'COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE',
-      'COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql',
-      'COPY --from=node /usr/local/LICENSE /usr/share/licenses/node',
-      'COPY --from=builder /build/age/LICENSE /usr/share/licenses/age',
-      'COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules',
+      'COPY --from=runtime-files /runtime/usr/share/licenses/postgresql-client-17 /usr/share/licenses/postgresql',
       'COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs',
       'COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt',
     ]);
   });
 
-  it('writes exact source download addresses from the installed package versions', () => {
+  it('requires exact package, offline build metadata, and source proofs before copying the runtime', () => {
     const source = read(deploy, 'backup.Dockerfile');
-    expect(source).toContain('/runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv');
-    const program = /awk -F '[^']+' '(?<program>function encode[^']+)'/u.exec(source)?.groups?.['program'];
-    if (program === undefined) throw new Error('Missing backup source directions generator');
-    const result = spawnSync('awk', ['-F', '\t', program], {
-      input: [
-        'libexample\t2:1.0+dfsg1~1+b1\texample\t2:1.0+dfsg1~1',
-        'postgresql-client-17\t17.1-1.pgdg12+1\tpostgresql-17\t17.1-1.pgdg12+1',
-        'libexample\t2:1.0-1.pgdg12+1\tlibexample\t2:1.0-1.pgdg12+1',
-        'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1',
-        'base-files\t1+synthetic1\tbase-files\t1+synthetic1',
-      ].join('\n'),
-      encoding: 'utf8',
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim().split('\n')).toEqual([
-      'libexample\texample\t2:1.0+dfsg1~1\thttps://snapshot.debian.org/package/example/2%3A1.0%2Bdfsg1%7E1/',
-      'postgresql-client-17\tpostgresql-17\t17.1-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.1-1.pgdg12%2B1.dsc',
-      'libexample\tlibexample\t2:1.0-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/libe/libexample/libexample_1.0-1.pgdg12%2B1.dsc',
-      'ca-certificates\tca-certificates\t20260101+synthetic1\thttps://snapshot.debian.org/package/ca-certificates/20260101%2Bsynthetic1/',
-      'base-files\tbase-files\t1+synthetic1\thttps://snapshot.debian.org/package/base-files/1%2Bsynthetic1/',
-    ]);
+    const stages = source.split(/^FROM /mu).slice(1);
+    const proofBuilder = stages.find((stage) => stage.includes(' AS proof-builder\n'));
+    const runtimeFiles = stages.find((stage) => stage.includes(' AS runtime-files\n'));
+    expect(proofBuilder).toContain('ENV GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off');
+    expect(proofBuilder).toContain('RUN --network=none go test ./...');
+    expect(runtimeFiles).toContain('COPY backup-image-lock.json /runtime/usr/share/licenses/IMAGE-LOCK.json');
+    expect(runtimeFiles).toContain('COPY backup-image-sources.lock.json /runtime/usr/share/licenses/SOURCE-LOCK.json');
+    expect(runtimeFiles).toContain('imageproof inventory /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json');
+    expect(runtimeFiles).toContain('imageproof verify-root /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json');
+    expect(runtimeFiles).toContain('imageproof fetch-sources /runtime /runtime/usr/share/licenses/IMAGE-LOCK.json /runtime/usr/share/licenses/SOURCE-LOCK.json /sources');
+    expect(stages.at(-1)).toContain('COPY --from=runtime-files /runtime/ /');
+    const mirror = stages.find((stage) => stage.includes(' AS mirror-preparation\n'));
+    expect(mirror).toContain('RUN --network=none imageproof prepare-mirror');
+    expect(source).toContain('FROM scratch AS source-mirror\nCOPY --from=mirror-preparation /mirror/ /');
     expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/SOURCES.tsv');
   });
 
   it('ships the Debian package manifest, source directions, and earlier license notices in the backup image', () => {
-    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1];
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch AS backup\n')[1];
     expect(finalStage).toContain('COPY --from=runtime-files /runtime/ /');
     expect(finalStage).toContain('COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE');
-    expect(finalStage).toContain('COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql');
-    expect(finalStage).toContain('COPY --from=node /usr/local/LICENSE /usr/share/licenses/node');
-    expect(finalStage).toContain('COPY --from=builder /build/age/LICENSE /usr/share/licenses/age');
-    expect(finalStage).toContain('COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates');
+    expect(finalStage).toContain('COPY --from=runtime-files /runtime/usr/share/licenses/postgresql-client-17 /usr/share/licenses/postgresql');
+    const runtimeFiles = read(deploy, 'backup.Dockerfile').split(/^FROM /mu).find((stage) => stage.includes(' AS runtime-files\n'));
+    expect(runtimeFiles).toContain('COPY --from=node /usr/local/LICENSE /runtime/usr/share/licenses/node');
+    expect(runtimeFiles).toContain('COPY --from=builder /build/age/LICENSE /runtime/usr/share/licenses/age');
+    expect(runtimeFiles).toContain('COPY --from=builder /usr/share/doc/ca-certificates/copyright /runtime/usr/share/licenses/ca-certificates');
     expect(finalStage).toContain('COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
     const notice = read(app, 'backup-image-NOTICE.txt');
     expect(notice).toContain('/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
@@ -556,8 +547,8 @@ describe('K3s release artifacts', () => {
     const ageVersion = /age\/releases\/download\/(?<version>v[^/]+)\//u.exec(read(deploy, 'backup.Dockerfile'))?.groups?.['version'];
     expect(ageVersion).toBeDefined();
     expect(notices).toContain(`age ${ageVersion ?? ''} —`);
-    expect(read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1])
-      .toContain('COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules');
+    expect(read(deploy, 'backup.Dockerfile').split(/^FROM /mu).find((stage) => stage.includes(' AS runtime-files\n')))
+      .toContain('COPY backup-image-age-NOTICES.txt /runtime/usr/share/licenses/age-go-modules');
     expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/age-go-modules');
   });
 

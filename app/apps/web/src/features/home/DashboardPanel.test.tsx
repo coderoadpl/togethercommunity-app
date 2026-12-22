@@ -42,13 +42,14 @@ const setup = (manual = false) => {
       return HttpResponse.json({ ok: true, data: { orders: [], total: url.searchParams.get('invoice') === 'with' ? 501 : 3, page: Number(url.searchParams.get('page') ?? 1), pageSize: Number(url.searchParams.get('pageSize') ?? 1) } });
     }),
     http.get('/api/reports', () => HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 2 } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: manual ? 'ksef' : null, ksefSubmissionMode: 'manual' } } })),
   );
   return pages;
 };
 const renderDashboard = async (role: 'owner' | 'admin' = 'owner', aside = false, access: { emailVerified?: boolean; impersonating?: boolean } = {}) => {
   const root = createRootRoute();
-  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true, ...access }}><DashboardPanel {...(aside ? { aside: <div data-testid="provided-setup" /> } : {})} /></PanelContextProvider> });
+  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'studio', name: 'Workspace', staffRole: role, memberId: null }, email: 'creator@example.test', emailVerified: true, ...access }}><DashboardPanel {...(aside ? { setup: <div data-testid="provided-setup" />, gettingStarted: <div data-testid="provided-started" /> } : {})} /></PanelContextProvider> });
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel'] }) });
   await router.load();
   return renderWithProviders(<RouterProvider router={router} />);
@@ -62,21 +63,24 @@ describe('DashboardPanel', () => {
     expect(tiles.children).toHaveLength(4);
     expect(screen.getAllByTestId('dashboard-revenue-currency')).toHaveLength(2);
     expect(screen.getByTestId('dashboard-tile-revenue')).not.toHaveTextContent('+');
-    expect(screen.getByTestId('dashboard-tile-grants')).toHaveTextContent('6');
+    expect(screen.getByTestId('dashboard-tile-members')).toHaveTextContent(en.dashboard.membersTotal({ count: 6 }));
     expect(screen.getByTestId('dashboard-tile-members')).toHaveTextContent(en.dashboard.membersRemoved({ count: 1 }));
     expect(screen.getByTestId('dashboard-tile-orders')).toHaveTextContent('4');
     expect(screen.getByTestId('dashboard-tile-subscriptions')).toHaveTextContent('2');
+    expect(await screen.findByTestId('dashboard-tile-spaces')).toHaveTextContent(`0 ${en.dashboard.spacesNoun({ count: 0 })}`);
   });
 
-  it('links recent participants and quick actions, keeping configuration full width', async () => {
+  it('links recent participants and quick actions, placing setup above the tiles and first steps beside them', async () => {
     setup();
     await renderDashboard('owner', true);
     const rows = await screen.findAllByTestId('dashboard-member-row');
     expect(rows).toHaveLength(5);
     expect(rows[0]).toHaveAttribute('href', '/panel/members/m6');
     expect(screen.getByRole('link', { name: en.members.grantProduct })).toHaveAttribute('href', '/panel/members?grant=1');
-    expect(screen.getByTestId('dashboard-aside')).toContainElement(screen.getByTestId('provided-setup'));
-    expect(screen.getByTestId('dashboard-grid').lastElementChild).toBe(screen.getByTestId('dashboard-aside'));
+    expect(screen.getByTestId('dashboard-setup')).toContainElement(screen.getByTestId('provided-setup'));
+    expect(screen.getByTestId('dashboard-grid').firstElementChild).toBe(screen.getByTestId('dashboard-setup'));
+    expect(screen.getByTestId('dashboard-getting-started')).toContainElement(screen.getByTestId('provided-started'));
+    expect(screen.getByTestId('dashboard-getting-started').nextElementSibling).toBe(screen.getByTestId('dashboard-recent-members'));
   });
 
   it('does not request owner-only decisions for an admin', async () => {

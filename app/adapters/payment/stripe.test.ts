@@ -894,7 +894,7 @@ describe('verifyWebhookEvent', () => {
       id: 'evt_clover_period', type: 'invoice.paid', api_version: STRIPE_WEBHOOK_API_VERSION,
       data: { object: {
         id: 'in_clover_period', parent: { subscription_details: { subscription: 'sub_1' } },
-        amount_paid: 4900, currency: 'pln', period_end: 2_100_000_000, lines: { data: lines },
+        amount_paid: 4900, currency: 'pln', period_end: 2_100_000_000, lines: { data: lines, has_more: false },
       } },
     });
 
@@ -909,10 +909,64 @@ describe('verifyWebhookEvent', () => {
       id: 'evt_legacy_proration', type: 'invoice.paid', api_version: '2024-06-20',
       data: { object: {
         id: 'in_legacy_proration', subscription: 'sub_1', period_end: 2_100_000_000,
-        lines: { data: [{ type: 'subscription', proration: true, period: { end: 1_900_000_000 } }] },
+        lines: { data: [{ type: 'subscription', proration: true, period: { end: 1_900_000_000 } }], has_more: false },
       } },
     });
     expect(await verify(payload)).toMatchObject({ ok: true, value: { invoice: { periodEnd: null, renewsSubscription: false } } });
+  });
+
+  describe('invoice line list completeness', () => {
+    const lineListWebhook = (lines: unknown) => JSON.stringify({
+      id: 'evt_line_list', type: 'invoice.paid', livemode: true,
+      data: { object: {
+        id: 'in_line_list', subscription: 'sub_1', amount_paid: 500, currency: 'pln', period_end: 2_100_000_000,
+        payments: { data: [{ status: 'paid', payment: { payment_intent: 'pi_paid' } }] }, lines,
+      } },
+    });
+    const verifyOnly = (api: ReturnType<typeof webhookProviderOverHttp>, payload: string) => api.payment.verifyWebhookEvent({
+      tenantId: 'tenant-a', mode: 'live', payloadRaw: payload, webhookSecret,
+      signatureHeader: stripe.webhooks.generateTestHeaderString({ payload, secret: webhookSecret }),
+    });
+
+    it.each([
+      ['proration lines', [subscriptionInvoiceLine(true, 1_900_000_000)]],
+      ['an empty list', []],
+    ] as const)('reads the lines of a list with %s and no has_more before deciding the period', async (_label, data) => {
+      let linesAvailable = false;
+      const api = webhookProviderOverHttp((request) => {
+        if (!new URL(request.url).pathname.endsWith('/lines')) return stripeJson({ id: 'in_line_list', payments: { data: [] } });
+        return linesAvailable
+          ? stripeJson({ data: [{ id: 'il_proration', ...subscriptionInvoiceLine(true, 1_900_000_000) }], has_more: false })
+          : stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500);
+      });
+      const payload = lineListWebhook({ data });
+
+      const verified = await verifyOnly(api, payload);
+      expect(verified).toMatchObject({ ok: true, value: { invoiceNeedsLineLookup: true, invoiceNeedsPaymentLookup: true, invoice: { periodEnd: null } } });
+      if (verified.ok) expect(verified.value.invoice).not.toHaveProperty('renewsSubscription');
+      expect(await api.verify(payload)).toMatchObject({ ok: false, error: { message: 'Stripe invoice enrichment failed' } });
+      linesAvailable = true;
+      expect(await api.verify(payload)).toMatchObject({
+        ok: true, value: { invoiceLookupSucceeded: true, invoice: { periodEnd: null, renewsSubscription: false } },
+      });
+    });
+
+    it.each([
+      ['an empty list', [], { periodEnd: null, renewsSubscription: false }],
+      ['a regular subscription line', [subscriptionInvoiceLine(false, 916_387_200)], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ] as const)('trusts a complete list with %s without a lookup', async (_label, data, expected) => {
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+      const payload = lineListWebhook({ data, has_more: false });
+
+      const verified = await verifyOnly(api, payload);
+      expect(verified).toMatchObject({ ok: true, value: { invoice: expected } });
+      if (verified.ok) {
+        expect(verified.value).not.toHaveProperty('invoiceNeedsLineLookup');
+        if (expected.periodEnd !== null) expect(verified.value.invoice).not.toHaveProperty('renewsSubscription');
+      }
+      expect(await api.verify(payload)).toMatchObject({ ok: true, value: { invoice: expected } });
+      expect(api.requests).toEqual([]);
+    });
   });
 
   it.each([
@@ -1142,6 +1196,40 @@ describe('verifyWebhookEvent', () => {
       });
       expect(await api.verify(payload)).toMatchObject({ ok: false, error: { message: 'Stripe invoice enrichment failed' } });
       expect(api.requests).toHaveLength(2);
+    });
+  });
+
+  describe('unparseable invoice events', () => {
+    const unparseableWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', subscription: string | null) => JSON.stringify({
+      id: `evt_unparseable_${type}`, type, livemode: true,
+      data: { object: { id: 'in_unparseable', subscription, amount_paid: 'not a number', amount_due: 'not a number', currency: 'pln' } },
+    });
+
+    it.each(['invoice.paid', 'invoice.payment_failed'] as const)('rejects %s of an owned subscription as retryable and visible to staff', async (type) => {
+      const h = invoiceDeliveryHarness(() => { throw new Error('Unexpected invoice lookup'); });
+      const update = vi.spyOn(h.deps.subscriptions, 'update');
+
+      expect(await h.deliver(unparseableWebhook(type, 'sub_1'))).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expect(await h.deliver(unparseableWebhook(type, 'sub_1'))).toMatchObject({ ok: false, error: { code: 'internal' } });
+
+      expect([...h.rows.values()]).toMatchObject([{ eventType: type, attempts: 2, resolvedAt: null, reasonMessage: INVOICE_LOOKUP_FAILURE_REASON }]);
+      expect(h.outbox.size).toBe(1);
+      expect(update).not.toHaveBeenCalled();
+      expect(h.orders).toHaveLength(0);
+      expect(h.api.requests).toEqual([]);
+    });
+
+    it.each([
+      ['an unknown subscription', 'unknown', 'sub_1'],
+      ['no subscription', 'owned', null],
+    ] as const)('acknowledges an unparseable invoice of %s as before', async (_label, ownership, subscription) => {
+      const h = invoiceDeliveryHarness(() => { throw new Error('Unexpected invoice lookup'); }, ownership);
+
+      expect(await h.deliver(unparseableWebhook('invoice.paid', subscription))).toEqual(ok({ received: true, processed: false }));
+
+      expect(h.rows.size).toBe(0);
+      expect(h.outbox.size).toBe(0);
+      expect(h.orders).toHaveLength(0);
     });
   });
 
@@ -1395,7 +1483,8 @@ describe('verifyWebhookEvent', () => {
     const api = webhookProviderOverHttp(() => stripeJson({ id: 'in_legacy', payments: { data: [] } }));
     const payload = JSON.stringify({
       id: 'evt_legacy_payment', type: 'invoice.paid', api_version: '2024-06-20', livemode: true,
-      data: { object: { id: 'in_legacy', charge: { id: 'ch_legacy' }, payment_intent: { id: 'pi_legacy' } } },
+      data: { object: { id: 'in_legacy', charge: { id: 'ch_legacy' }, payment_intent: { id: 'pi_legacy' },
+        lines: { data: [{ type: 'subscription', proration: false, period: { end: 916_387_200 } }], has_more: false } } },
     });
     expect(await api.verify(payload)).toMatchObject({
       ok: true, value: { invoice: { chargeId: 'ch_legacy', paymentIntentId: 'pi_legacy' } },

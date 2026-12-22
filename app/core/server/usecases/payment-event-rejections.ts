@@ -48,7 +48,7 @@ const PAID_CHECKOUT_EVENT_TYPES = new Set<string>([
 
 const isLivePaymentRejectionCandidate = (event: PaymentWebhookEvent): boolean => {
   const paidCheckout = PAID_CHECKOUT_EVENT_TYPES.has(event.type) && event.checkoutSession?.paymentStatus === 'paid';
-  const paidInvoiceLookup = event.type === 'invoice.paid' && event.invoiceNeedsPaymentLookup === true;
+  const paidInvoiceLookup = (event.type === 'invoice.paid' && event.invoiceNeedsPaymentLookup === true) || event.invoiceUnparseable === true;
   return (paidCheckout || paidInvoiceLookup) && event.foreignTenant !== true &&
     (event.mode ?? 'live') === 'live' && event.livemode !== false;
 };

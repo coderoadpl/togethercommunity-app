@@ -718,14 +718,21 @@ missing or empty, Together
 retrieves the invoice with `expand: ['payments']` using the tenant's restricted
 key for the webhook's live or test slot. The key needs read
 access to Invoices. The original event supplies the invoice amounts and currency.
-Payment-reference lookup alone preserves its signed billing period. When the
-embedded line list has `has_more: true` and contains no qualifying non-proration
-subscription line, Together also reads the complete paginated invoice line list
-before deciding whether the payment renews the subscription. A renewal line on a
-later page supplies the paid period; a complete list containing only prorations
-or unrelated items does not extend the subscription period or its access grant.
-A line lookup failure leaves the event unconsumed for retry, rather than treating
-an incomplete list as a non-renewal.
+Payment-reference lookup alone preserves its signed billing period. The
+embedded line list counts as complete only when it carries `has_more: false`.
+When it is not known to be complete and contains no qualifying non-proration
+subscription line, Together also reads the complete paginated invoice line list,
+after the ownership check, before deciding whether the payment renews the
+subscription. A renewal line on a later page supplies the paid period; a
+complete list containing only prorations, unrelated items or no lines does not
+extend the subscription period or its access grant. The invoice's own
+`period_end` is used only together with a non-proration subscription line.
+A line lookup failure leaves the event unconsumed for retry and records the
+invoice-lookup-failure rejection that staff see, rather than treating an
+incomplete list as a non-renewal. An invoice event whose object does not match
+the expected shape but names a subscription of this workspace ends the same
+way; one that names no subscription, or a subscription no workspace holds, is
+acknowledged without changes.
 
 A paid non-renewing invoice records a paid recurring order without extending
 access. If the same invoice previously failed, its existing failed order becomes
@@ -734,7 +741,16 @@ failed-attempt payment references are removed and no second order is created.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
 does not clear an independent unpaid renewal. Neither recovery nor redelivery
-changes the paid period or the grant window.
+changes the paid period or the grant window. A failed renewal invoice that is
+paid later settles its failed order the same way and extends the period once.
+
+Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
+in either order. A payment failure for an invoice whose order is already paid,
+partially refunded or refunded is acknowledged without changes: no status
+change, no order and no payment-failed notice. All invoice events of one
+workspace are applied under one transaction-scoped payment settlement lock, so
+two failed invoices of one subscription paid at the same time each see the
+other's settlement and the subscription ends active.
 
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
 disputes can find them. A subscription Checkout Session carries no payment

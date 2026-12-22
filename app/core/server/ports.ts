@@ -1461,6 +1461,7 @@ export interface PaymentWebhookEvent {
   } | null;
   invoiceNeedsPaymentLookup?: true;
   invoiceNeedsLineLookup?: true;
+  invoiceUnparseable?: true;
   invoice?: {
     subscriptionId: string | null;
     chargeId?: string | null;

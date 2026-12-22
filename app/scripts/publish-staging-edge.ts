@@ -31,6 +31,7 @@ const PAGE_SIZE = 100;
 const PAGE_LIMIT = 6400;
 const SNAPSHOT_ATTEMPTS = 3;
 const PAST_LAST_PAGE = /^Error from server \(BadRequest\):/u;
+const ALREADY_EXISTS = /^Error from server \(AlreadyExists\):/u;
 const REMOVAL_CHECKS = 30;
 const REMOVAL_PAUSE_MS = 2000;
 const SOLVER_NAME = /^cm-acme-http-solver-[a-z0-9]+$/u;
@@ -751,7 +752,11 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
   };
   const create = (manifest: unknown, what: string): Owned => {
     const result = kubectl(['create', '-f', '-', '-o', 'json'], toYaml([manifest]));
-    if (result.status !== 0) refuse(`could not create ${what}, and an object already under its name is left untouched: ${result.stderr.trim()}`);
+    if (result.status !== 0) {
+      refuse(ALREADY_EXISTS.test(result.stderr.trim())
+        ? `could not create ${what}, and an object already under its name is left untouched: ${result.stderr.trim()}`
+        : `could not tell whether ${what} was created, and an object left behind is removed by the next run: ${result.stderr.trim()}`);
+    }
     const created = ownedSchema.safeParse(JSON.parse(result.stdout));
     if (!created.success) refuse(`could not tell which object was created as ${what}: ${zodProblems(created.error)}`);
     return { kind: created.data.kind, name: created.data.metadata.name, uid: created.data.metadata.uid };
@@ -792,37 +797,36 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
   const unservedApi = (pod: string, path: string, result: CommandResult): never =>
     refuse(`traefik pod ${pod} does not serve its API at ${path} on its internal entry point, so its effective configuration cannot be checked: ${result.stderr.trim()}`);
   const refusesPastEnd = (result: CommandResult) => result.status !== 0 && PAST_LAST_PAGE.test(result.stderr.trim());
-  const confirmEnd = (pod: string, port: number, path: string, entries: readonly { name: string }[]) => {
-    const last = entries.at(-1);
-    if (last === undefined) return;
-    const single = (page: number) => traefikApi(pod, port, `${path}?page=${String(page)}&per_page=1`);
-    const atLast = single(entries.length);
-    const lastNames = atLast.status === 0 ? z.array(z.object({ name: z.string() })).safeParse(JSON.parse(atLast.stdout)).data?.map((entry) => entry.name) : undefined;
-    if (JSON.stringify(lastNames) !== JSON.stringify([last.name]) || !refusesPastEnd(single(entries.length + 1))) {
-      refuse(`traefik pod ${pod} refused the page of ${path} after ${String(entries.length)} entries, but at one entry a page it did not answer entry ${String(entries.length)} with ${last.name} and refuse the next, so the list cannot be proven complete`);
-    }
+  const namesAt = (pod: string, port: number, path: string, page: number, size: number) => {
+    const result = traefikApi(pod, port, `${path}?page=${String(page)}&per_page=${String(size)}`);
+    return result.status === 0 ? z.array(z.object({ name: z.string() })).safeParse(JSON.parse(result.stdout)).data?.map((entry) => entry.name) : undefined;
   };
-  const traefikList = <S extends z.ZodType<{ name: string }, z.ZodTypeDef, unknown>>(pod: string, port: number, path: string, item: S): z.infer<S>[] => {
+  const endProblem = (pod: string, port: number, path: string, names: readonly string[]): string | null => {
+    const whole = namesAt(pod, port, path, 1, names.length + 1);
+    if (JSON.stringify(whole) !== JSON.stringify(names)) {
+      return `${path} ended after ${String(names.length)} entries page by page, but one page of ${String(names.length + 1)} entries did not hold exactly those entries in order`;
+    }
+    const last = names.at(-1);
+    if (last === undefined) return null;
+    if (JSON.stringify(namesAt(pod, port, path, names.length, 1)) !== JSON.stringify([last]) || !refusesPastEnd(traefikApi(pod, port, `${path}?page=${String(names.length + 1)}&per_page=1`))) {
+      return `${path} ended after ${String(names.length)} entries page by page, but at one entry a page, page ${String(names.length)} did not hold only ${last} or page ${String(names.length + 1)} was not refused`;
+    }
+    return null;
+  };
+  const traefikList = <S extends z.ZodType<{ name: string }, z.ZodTypeDef, unknown>>(pod: string, port: number, path: string, item: S): z.infer<S>[] | string => {
     const entries: z.infer<S>[] = [];
     const names = new Set<string>();
     for (let page = 1; ; page += 1) {
       const result = traefikApi(pod, port, `${path}?page=${String(page)}&per_page=${String(PAGE_SIZE)}`);
       if (result.status !== 0) {
-        if (page > 1 && PAST_LAST_PAGE.test(result.stderr.trim())) {
-          confirmEnd(pod, port, path, entries);
-          return entries;
-        }
+        if (page > 1 && PAST_LAST_PAGE.test(result.stderr.trim())) return endProblem(pod, port, path, entries.map((entry) => entry.name)) ?? entries;
         unservedApi(pod, path, result);
       }
       const parsed = z.array(item).safeParse(JSON.parse(result.stdout));
       if (!parsed.success) refuse(`traefik pod ${pod} answered ${path} in an unknown shape: ${zodProblems(parsed.error)}`);
-      if (page > 1 && parsed.data.length === 0) {
-        refuse(`traefik pod ${pod} answered page ${String(page)} of ${path} with an empty page instead of refusing a page past the end, so the list cannot be proven complete`);
-      }
+      if (page > 1 && parsed.data.length === 0) return `${path} answered page ${String(page)} with an empty page instead of refusing it`;
       for (const entry of parsed.data) {
-        if (names.has(entry.name)) {
-          refuse(`traefik pod ${pod} listed ${entry.name} again on page ${String(page)} of ${path}, so its pages do not advance and the list cannot be proven complete`);
-        }
+        if (names.has(entry.name)) return `${path} listed ${entry.name} again on page ${String(page)}`;
         names.add(entry.name);
         entries.push(entry);
       }
@@ -881,25 +885,32 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       .filter((pod) => pod.status.phase === 'Running')
       .map((pod) => ({ name: pod.metadata.name, port: pod.spec.containers.flatMap((container) => container.ports).find((port) => port.name === 'traefik')?.containerPort }));
     if (traefikPods.length === 0) refuse('no running traefik pod carries app.kubernetes.io/name=traefik');
-    const traefikLists = (name: string, port: number) => ({
-      entryPoints: traefikList(name, port, '/api/entrypoints', entryPointSchema),
-      routers: traefikList(name, port, '/api/http/routers', routerSchema),
-      tcpRouters: traefikList(name, port, '/api/tcp/routers', tcpRouterSchema),
-    });
+    const traefikLists = (name: string, port: number): Omit<TraefikView, 'pod'> | string => {
+      const entryPoints = traefikList(name, port, '/api/entrypoints', entryPointSchema);
+      if (typeof entryPoints === 'string') return entryPoints;
+      const routers = traefikList(name, port, '/api/http/routers', routerSchema);
+      if (typeof routers === 'string') return routers;
+      const tcpRouters = traefikList(name, port, '/api/tcp/routers', tcpRouterSchema);
+      if (typeof tcpRouters === 'string') return tcpRouters;
+      return { entryPoints, routers, tcpRouters };
+    };
     const podSnapshot = (name: string, port: number): TraefikView | string => {
       let mismatch = '';
       for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt += 1) {
         if (attempt > 0) tools.pause(REMOVAL_PAUSE_MS);
         const before = routerTotals(name, port);
         const first = traefikLists(name, port);
-        const second = traefikLists(name, port);
+        const second = typeof first === 'string' ? first : traefikLists(name, port);
         const after = routerTotals(name, port);
-        const listed = { http: second.routers.length, tcp: second.tcpRouters.length };
-        if (JSON.stringify(first) !== JSON.stringify(second)) mismatch = `traefik pod ${name} listed different entries in two consecutive walks`;
-        else if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(listed) === JSON.stringify(before)) return { pod: name, ...second };
-        else mismatch = `traefik pod ${name} counts routers in /api/overview as ${JSON.stringify(before)} before the lists and ${JSON.stringify(after)} after, but listed ${JSON.stringify(listed)}`;
+        if (typeof first === 'string' || typeof second === 'string') mismatch = typeof first === 'string' ? first : String(second);
+        else if (JSON.stringify(first) !== JSON.stringify(second)) mismatch = 'two consecutive walks listed different entries';
+        else {
+          const listed = { http: second.routers.length, tcp: second.tcpRouters.length };
+          if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(listed) === JSON.stringify(before)) return { pod: name, ...second };
+          mismatch = `/api/overview counted routers as ${JSON.stringify(before)} before the lists and ${JSON.stringify(after)} after, but the lists held ${JSON.stringify(listed)}`;
+        }
       }
-      return `${mismatch} in ${String(SNAPSHOT_ATTEMPTS)} reads, so the lists cannot be proven complete`;
+      return `the lists of traefik pod ${name} could not be proven complete in ${String(SNAPSHOT_ATTEMPTS)} reads, as they may have changed while they were read; in the last read ${mismatch}`;
     };
     const readTraefik = (): TraefikView[] | string => {
       const views: TraefikView[] = [];

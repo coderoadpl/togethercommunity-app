@@ -116,6 +116,7 @@ type Cluster = {
   api: boolean;
   paging: Paging;
   pagedLists: readonly TraefikList[];
+  refusedFrom: number;
   beforeList: (path: TraefikList, query: URLSearchParams) => void;
   overview: (totals: RouterTotals, read: number) => unknown;
   entryPoints: Json[];
@@ -141,6 +142,7 @@ type Cluster = {
   ingressRemoval: Removal;
   probeRemoval: Removal;
   takenBeforeCreate: (kind: string, name: string) => boolean;
+  createTimesOut: (kind: string, name: string) => boolean;
   objects: Map<string, Stored>;
 };
 
@@ -196,6 +198,7 @@ const healthy = (): Cluster => ({
   api: true,
   paging: 'honours per_page',
   pagedLists: TRAEFIK_LISTS,
+  refusedFrom: Number.POSITIVE_INFINITY,
   beforeList: () => undefined,
   overview: (totals) => ({ http: { routers: { total: totals.http } }, tcp: { routers: { total: totals.tcp } } }),
   entryPoints: [
@@ -231,6 +234,7 @@ const healthy = (): Cluster => ({
   ingressRemoval: 'works',
   probeRemoval: 'works',
   takenBeforeCreate: () => false,
+  createTimesOut: () => false,
   objects: new Map(),
 });
 
@@ -248,11 +252,13 @@ const uidOf = (cluster: Cluster, key: string) => {
   return typeof uid === 'string' ? uid : null;
 };
 const ANOTHER_OBJECT = 'uid-of-another-object';
+const CREATE_TIMEOUT = 'Error from server (Timeout): the server was unable to return a response in the time allotted, but may still be processing the request (post services)';
 const LATER_POD = 'uid-of-a-later-pod';
 const storedIn = (cluster: Cluster, namespace: string, kind: string) => [...cluster.objects.entries()]
   .filter(([key]) => key.startsWith(`${namespace}/${kind.toLowerCase()}/`)).map(([, value]) => value);
 const ingressesOf = (cluster: Cluster): Ingress[] => storedIn(cluster, 'together', 'Ingress').map((value) => ingressSchema.parse(value));
 const isPublished = (cluster: Cluster) => cluster.objects.has('together/ingress/together-app');
+const isProbing = (cluster: Cluster) => [...cluster.objects.keys()].some((key) => key.startsWith('together/ingress/together-edge-probe-'));
 const probesOf = (cluster: Cluster) => [...cluster.objects.keys()].filter((key) => /-(?:edge|reach)-probe-/u.test(key));
 
 const routersOf = (cluster: Cluster): Json[] => ingressesOf(cluster)
@@ -334,7 +340,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (!(requested > 0) || !(number > 0) || paging === 'rejects every page' || (paging === 'rejects page 2' && number === 2)) return failed(BAD_REQUEST);
     const size = paging === 'honours per_page' ? requested : pageSize(requested);
     const start = paging === 'ignores page' ? 0 : (number - 1) * size;
-    if (start !== 0 && start >= list.length) {
+    if (start !== 0 && (start >= list.length || (cluster.pagedLists.includes(path) && start >= cluster.refusedFrom))) {
       if (paging === 'answers an empty page past the end') return json([]);
       if (paging === 'fails past the end') return failed('Error from server (ServiceUnavailable): the server is currently unable to handle the request');
       return failed(BAD_REQUEST);
@@ -419,6 +425,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     }
     if (cluster.objects.has(key)) return failed(`Error from server (AlreadyExists): ${stored.kind} "${stored.metadata.name}" already exists`);
     const uid = store(cluster, manifest);
+    if (cluster.createTimesOut(stored.kind, stored.metadata.name)) return failed(CREATE_TIMEOUT);
     return json({ ...stored, metadata: { ...stored.metadata, uid } });
   };
 
@@ -585,6 +592,7 @@ const removalOf = (namespace: string, name: string) => [
 ];
 const listWalk = (list: string, count: number) => [
   ...Array.from({ length: Math.max(Math.ceil(count / 100), 1) + 1 }, (_, index) => `/api/${list}?page=${String(index + 1)}&per_page=100`),
+  `/api/${list}?page=1&per_page=${String(count + 1)}`,
   ...count === 0 ? [] : [`/api/${list}?page=${String(count)}&per_page=1`, `/api/${list}?page=${String(count + 1)}&per_page=1`],
 ];
 const snapshotPaths = (entryPoints: number, routers: number, tcpRouters: number) => {
@@ -598,6 +606,7 @@ const unrelatedTcpRouters = (count: number) => Array.from({ length: count }, (_,
 const forgedHeaderNames = (call: Call) => headerArguments(call).map((line) => line.slice(0, line.indexOf(':')));
 
 const without = (object: Json, field: string): Json => Object.fromEntries(Object.entries(object).filter(([key]) => key !== field));
+const UNPROVEN = 'the lists of traefik pod traefik-0 could not be proven complete in 3 reads, as they may have changed while they were read; in the last read ';
 const shadowAfter = (cluster: Cluster, count: number) => {
   cluster.otherRouters.push(...unrelatedRouters(count), { name: 'shadow@file', provider: 'file', rule: `Host(\`${DOMAIN}\`)`, service: 'shadow@file', entryPoints: ['websecure'], status: 'enabled' });
 };
@@ -874,51 +883,51 @@ describe('publish-staging-edge', () => {
     ['the API caps per_page and a router for a public host sits on a later page', (cluster) => {
       cluster.paging = 'caps per_page';
       shadowAfter(cluster, 100);
-    }, 'router shadow@file'],
+    }, `${UNPROVEN}/api/http/routers ended after 103 entries page by page, but one page of 104 entries did not hold exactly those entries in order`],
     ['the API ignores per_page and a router for a public host sits on a later page', (cluster) => {
       cluster.paging = 'ignores per_page';
       shadowAfter(cluster, 100);
-    }, 'refused the page of /api/entrypoints after 3 entries, but at one entry a page it did not answer entry 3 with websecure and refuse the next, so the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/entrypoints ended after 3 entries page by page, but at one entry a page, page 3 did not hold only websecure or page 4 was not refused`],
     ['the API refuses a later page of the entry points for another reason than its end', (cluster) => {
       cluster.entryPoints.push(...extraEntryPoints(98));
       cluster.paging = 'rejects page 2';
       cluster.pagedLists = ['/api/entrypoints'];
-    }, 'refused the page of /api/entrypoints after 100 entries, but at one entry a page it did not answer entry 100 with extra-96 and refuse the next, so the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/entrypoints ended after 100 entries page by page, but one page of 101 entries did not hold exactly those entries in order`],
     ['the API ignores page on the HTTP routers only and a router for a public host sits beyond the first page', (cluster) => {
       cluster.paging = 'ignores page';
       cluster.pagedLists = ['/api/http/routers'];
       shadowAfter(cluster, 100);
-    }, 'listed dashboard@internal again on page 2 of /api/http/routers, so its pages do not advance and the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/http/routers listed dashboard@internal again on page 2`],
     ['the API ignores page on the TCP routers only', (cluster) => {
       cluster.paging = 'ignores page';
       cluster.pagedLists = ['/api/tcp/routers'];
       cluster.tcpRouters = unrelatedTcpRouters(1);
-    }, 'listed unrelated-0@kubernetescrd again on page 2 of /api/tcp/routers, so its pages do not advance and the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/tcp/routers listed unrelated-0@kubernetescrd again on page 2`],
     ['a TCP router passes TLS through for every host beyond the first page of TCP routers', (cluster) => {
       cluster.tcpRouters = [...unrelatedTcpRouters(150), { name: 'passthrough@kubernetescrd', rule: 'HostSNI(`*`)', entryPoints: ['websecure'] }];
     }, 'TCP router passthrough@kubernetescrd'],
     ['the overview counts more routers after the lists than before while the lists match the first count', (cluster) => {
       cluster.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read % 2 === 0 ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
-    }, 'counts routers in /api/overview as {"http":2,"tcp":0} before the lists and {"http":3,"tcp":0} after, but listed {"http":2,"tcp":0} in 3 reads'],
+    }, `${UNPROVEN}/api/overview counted routers as {"http":2,"tcp":0} before the lists and {"http":3,"tcp":0} after, but the lists held {"http":2,"tcp":0}`],
     ['the lists change between two walks in every read', (cluster) => {
       cluster.beforeList = (path, query) => {
         const [first] = cluster.otherRouters;
-        if (path === '/api/http/routers' && query.get('page') === '1' && query.get('per_page') === '100' && first !== undefined) {
+        if (path === '/api/entrypoints' && query.get('page') === '1' && query.get('per_page') === '100' && first !== undefined) {
           cluster.otherRouters[0] = { ...first, name: first.name === 'dashboard@internal' ? 'dashboard-next@internal' : 'dashboard@internal' };
         }
       };
-    }, 'traefik pod traefik-0 listed different entries in two consecutive walks in 3 reads, so the lists cannot be proven complete'],
+    }, `${UNPROVEN}two consecutive walks listed different entries`],
     ['the API ignores page and a router for a public host sits beyond the first page', (cluster) => {
       cluster.paging = 'ignores page';
       shadowAfter(cluster, 100);
-    }, 'listed traefik again on page 2 of /api/entrypoints, so its pages do not advance and the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/entrypoints listed traefik again on page 2`],
     ['the API answers pages shorter than per_page and so skips a router for a public host', (cluster) => {
       cluster.paging = 'truncates pages';
       shadowAfter(cluster, 48);
-    }, 'refused the page of /api/http/routers after 40 entries, but at one entry a page it did not answer entry 40 with unrelated-37@file and refuse the next'],
+    }, `${UNPROVEN}/api/http/routers ended after 40 entries page by page, but at one entry a page, page 40 did not hold only unrelated-37@file or page 41 was not refused`],
     ['the API answers an empty page past the end of a list', (cluster) => {
       cluster.paging = 'answers an empty page past the end';
-    }, 'answered page 2 of /api/entrypoints with an empty page instead of refusing a page past the end, so the list cannot be proven complete'],
+    }, `${UNPROVEN}/api/entrypoints answered page 2 with an empty page instead of refusing it`],
     ['the API rejects the first page of a list', (cluster) => {
       cluster.paging = 'rejects every page';
     }, 'does not serve its API at /api/entrypoints on its internal entry point, so its effective configuration cannot be checked: Error from server (BadRequest)'],
@@ -927,7 +936,23 @@ describe('publish-staging-edge', () => {
     }, 'does not serve its API at /api/entrypoints on its internal entry point, so its effective configuration cannot be checked: Error from server (ServiceUnavailable)'],
     ['the overview counts more routers than the lists hold in every read', (cluster) => {
       cluster.overview = (totals) => ({ http: { routers: { total: totals.http + 1 } }, tcp: { routers: { total: totals.tcp } } });
-    }, 'but listed {"http":2,"tcp":0} in 3 reads, so the lists cannot be proven complete'],
+    }, `${UNPROVEN}/api/overview counted routers as {"http":3,"tcp":0} before the lists and {"http":3,"tcp":0} after, but the lists held {"http":2,"tcp":0}`],
+    ['an incomplete list of TCP routers ends at exactly 100 entries behind an API that refuses every later offset', (cluster) => {
+      cluster.tcpRouters = [...unrelatedTcpRouters(150), { name: 'passthrough@kubernetescrd', rule: 'HostSNI(`*`)', entryPoints: ['websecure'] }];
+      cluster.refusedFrom = 100;
+    }, `${UNPROVEN}/api/tcp/routers ended after 100 entries page by page, but one page of 101 entries did not hold exactly those entries in order`],
+    ['an incomplete list of HTTP routers ends at exactly 200 entries behind an API that refuses every later offset', (cluster) => {
+      shadowAfter(cluster, 248);
+      cluster.refusedFrom = 200;
+    }, `${UNPROVEN}/api/http/routers ended after 200 entries page by page, but one page of 201 entries did not hold exactly those entries in order`],
+    ['an incomplete list of entry points ends at exactly 100 entries behind an API that refuses every later offset', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(147));
+      cluster.refusedFrom = 100;
+    }, `${UNPROVEN}/api/entrypoints ended after 100 entries page by page, but one page of 101 entries did not hold exactly those entries in order`],
+    ['an incomplete list of entry points ends at exactly 200 entries behind an API that refuses every later offset', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(297));
+      cluster.refusedFrom = 200;
+    }, `${UNPROVEN}/api/entrypoints ended after 200 entries page by page, but one page of 201 entries did not hold exactly those entries in order`],
     ['the overview reports no router total', (cluster) => {
       cluster.overview = (totals) => ({ http: { routers: {} }, tcp: { routers: { total: totals.tcp } } });
     }, 'answered /api/overview in an unknown shape: http.routers.total Required'],
@@ -1138,11 +1163,26 @@ describe('publish-staging-edge', () => {
     ['more entry points than fit on a page exist', (cluster) => {
       cluster.entryPoints.push(...extraEntryPoints(98));
     }],
+    ['exactly one TCP router exists', (cluster) => {
+      cluster.tcpRouters = unrelatedTcpRouters(1);
+    }],
+    ['exactly 100 TCP routers exist', (cluster) => {
+      cluster.tcpRouters = unrelatedTcpRouters(100);
+    }],
+    ['exactly 200 TCP routers exist', (cluster) => {
+      cluster.tcpRouters = unrelatedTcpRouters(200);
+    }],
+    ['exactly 100 entry points exist', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(97));
+    }],
+    ['exactly 200 entry points exist', (cluster) => {
+      cluster.entryPoints.push(...extraEntryPoints(197));
+    }],
     ['the lists change between two walks once', (cluster) => {
       let reads = 0;
       cluster.beforeList = (path, query) => {
         const [first] = cluster.otherRouters;
-        reads += path === '/api/http/routers' && query.get('page') === '1' && query.get('per_page') === '100' ? 1 : 0;
+        reads += path === '/api/entrypoints' && query.get('page') === '1' && query.get('per_page') === '100' ? 1 : 0;
         if (reads === 2 && first !== undefined) cluster.otherRouters[0] = { ...first, name: 'dashboard-next@internal' };
       };
     }],
@@ -1151,7 +1191,9 @@ describe('publish-staging-edge', () => {
     const { calls, run } = harness(cluster);
     await run();
     expect(isPublished(cluster)).toBe(true);
-    expect(rawPaths(calls).filter((path) => path !== '/api/overview').every((path) => /\?page=[1-9]\d*&per_page=(?:100|1)$/u.test(path))).toBe(true);
+    expect(rawPaths(calls).filter((path) => path !== '/api/overview').every((path) => /\?page=[1-9]\d*&per_page=[1-9]\d*$/u.test(path))).toBe(true);
+    const ends = [cluster.entryPoints.length, routersOf(cluster).length + cluster.otherRouters.length, cluster.tcpRouters.length];
+    expect(ends.map((count, index) => rawPaths(calls).includes(`/api/${['entrypoints', 'http/routers', 'tcp/routers'][index] ?? ''}?page=1&per_page=${String(count + 1)}`))).toEqual([true, true, true]);
   });
 
   it('walks each list page by page until Traefik refuses the page past its end, between two overview reads', async () => {
@@ -1162,19 +1204,22 @@ describe('publish-staging-edge', () => {
     await run();
     const snapshot = snapshotPaths(3, 252, 0);
     expect(rawPaths(calls).slice(0, snapshot.length)).toEqual(snapshot);
-    expect(snapshot.slice(1, 13)).toEqual([
+    expect(snapshot.slice(1, 16)).toEqual([
       '/api/entrypoints?page=1&per_page=100',
       '/api/entrypoints?page=2&per_page=100',
+      '/api/entrypoints?page=1&per_page=4',
       '/api/entrypoints?page=3&per_page=1',
       '/api/entrypoints?page=4&per_page=1',
       '/api/http/routers?page=1&per_page=100',
       '/api/http/routers?page=2&per_page=100',
       '/api/http/routers?page=3&per_page=100',
       '/api/http/routers?page=4&per_page=100',
+      '/api/http/routers?page=1&per_page=253',
       '/api/http/routers?page=252&per_page=1',
       '/api/http/routers?page=253&per_page=1',
       '/api/tcp/routers?page=1&per_page=100',
       '/api/tcp/routers?page=2&per_page=100',
+      '/api/tcp/routers?page=1&per_page=1',
     ]);
   });
 
@@ -1189,6 +1234,7 @@ describe('publish-staging-edge', () => {
     expect(rawPaths(calls).slice(0, snapshot.length)).toEqual(snapshot);
     expect(listWalk('tcp/routers', 250)).toEqual([
       ...[1, 2, 3, 4].map((page) => `/api/tcp/routers?page=${String(page)}&per_page=100`),
+      '/api/tcp/routers?page=1&per_page=251',
       '/api/tcp/routers?page=250&per_page=1',
       '/api/tcp/routers?page=251&per_page=1',
     ]);
@@ -1207,9 +1253,53 @@ describe('publish-staging-edge', () => {
       value.overview = (totals, read) => ({ http: { routers: { total: totals.http + (read >= firstWaitRead ? 1 : 0) } }, tcp: { routers: { total: totals.tcp } } });
     });
     const { calls, refusal } = harness(lasts);
-    expect(await refusal()).toMatch(new RegExp(`${message}: traefik pod traefik-0 counts routers in /api/overview as \\{"http":\\d+,"tcp":0\\} before the lists and \\{"http":\\d+,"tcp":0\\} after, but listed \\{"http":\\d+,"tcp":0\\} in 3 reads, so the lists cannot be proven complete`, 'u'));
+    expect(await refusal()).toMatch(new RegExp(`${message}: ${UNPROVEN}/api/overview counted routers as \\{"http":\\d+,"tcp":0\\} before the lists and \\{"http":\\d+,"tcp":0\\} after, but the lists held \\{"http":\\d+,"tcp":0\\}\\. `, 'u'));
     expect(rawPaths(calls).filter((path) => path === '/api/overview')).toHaveLength(firstWaitRead - 1 + 24 * 6);
     expect(isPublished(lasts)).toBe(false);
+  });
+
+  const addRouterAtFirstSingleEntryPage = (cluster: Cluster, during: (cluster: Cluster) => boolean, persists: boolean) => {
+    const added: string[] = [];
+    cluster.beforeList = (path, query) => {
+      if (path !== '/api/http/routers' || query.get('per_page') !== '1' || !during(cluster) || (!persists && added.length > 0)) return;
+      const name = `added-${String(added.length)}@file`;
+      cluster.otherRouters.push({ name, provider: 'file', rule: `Host(\`added-${String(added.length)}.example.org\`)`, service: 'unrelated@file', entryPoints: ['websecure'], status: 'enabled' });
+      added.push(name);
+    };
+    return added;
+  };
+  const DURING_WAITS: [string, (cluster: Cluster) => boolean, string][] = [
+    ['the edge probe wait', (cluster) => isProbing(cluster) && !isPublished(cluster), 'traefik did not pick up the edge probe routers'],
+    ['the public Ingress wait', isPublished, 'traefik did not pick up the public Ingress'],
+  ];
+  const UNPROVEN_SINGLE_PAGE = String.raw`/api/http/routers ended after \d+ entries page by page, but at one entry a page, page \d+ did not hold only \S+ or page \d+ was not refused\. `;
+
+  it.each(DURING_WAITS)('publishes when a router is added at the first one-entry-a-page request during %s, once the list settles', async (_case, during) => {
+    const cluster = withCluster(() => undefined);
+    const added = addRouterAtFirstSingleEntryPage(cluster, during, false);
+    await harness(cluster).run();
+    expect(added).toEqual(['added-0@file']);
+    expect(isPublished(cluster)).toBe(true);
+  });
+
+  it.each(DURING_WAITS)('refuses and names why when a router is added at every one-entry-a-page request during %s until the deadline', async (_case, during, message) => {
+    const cluster = withCluster(() => undefined);
+    const added = addRouterAtFirstSingleEntryPage(cluster, during, true);
+    expect(await harness(cluster).refusal()).toMatch(new RegExp(`^${message}: ${UNPROVEN}${UNPROVEN_SINGLE_PAGE}`, 'u'));
+    expect(added.length).toBeGreaterThan(24);
+    expect(isPublished(cluster)).toBe(false);
+  });
+
+  it('refuses at once when a router is added at every one-entry-a-page request of the read before any change', async () => {
+    const cluster = withCluster(() => undefined);
+    const added = addRouterAtFirstSingleEntryPage(cluster, () => true, true);
+    const { calls, refusal } = harness(cluster);
+    const reason = await refusal();
+    expect(reason).toMatch(new RegExp(`^${UNPROVEN}${UNPROVEN_SINGLE_PAGE}`, 'u'));
+    expect(reason).toContain('No public Ingress exists.');
+    expect(added).toHaveLength(6);
+    expect(calls.filter(isProbeApply)).toEqual([]);
+    expect(rawPaths(calls).filter((path) => path === '/api/overview')).toHaveLength(6);
   });
 
   it('reads the lists again when the overview changed while they were read', async () => {
@@ -1257,6 +1347,20 @@ describe('publish-staging-edge', () => {
     expect(removals.map(preconditionUid)).not.toContain(ANOTHER_OBJECT);
     expect(removals.some((call) => call.args.some((arg) => arg.startsWith(`/api/v1/namespaces/${namespace}/${kind.toLowerCase()}s/`)))).toBe(false);
     expect(isPublished(cluster)).toBe(false);
+  });
+
+  it('says the outcome is unknown when creating the edge probe Service times out after the server created it, and the next run removes it', async () => {
+    const cluster = withCluster((value) => {
+      value.createTimesOut = (kind) => kind === 'Service';
+    });
+    const reason = await harness(cluster).refusal();
+    expect(reason).toContain(`could not tell whether the edge probe Service was created, and an object left behind is removed by the next run: ${CREATE_TIMEOUT}`);
+    expect(reason).not.toContain('left untouched');
+    expect(probesOf(cluster)).toEqual([expect.stringMatching(/^together\/service\/together-edge-probe-[0-9a-f]{12}$/u)]);
+    cluster.createTimesOut = () => false;
+    await harness(cluster).run();
+    expect(isPublished(cluster)).toBe(true);
+    expect(probesOf(cluster)).toEqual([]);
   });
 
   it('leaves a pod that replaced the reachability probe in place when the process is interrupted', async () => {

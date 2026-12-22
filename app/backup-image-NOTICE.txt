@@ -28,6 +28,22 @@ source archive at https://apt-archive.postgresql.org/pub/repos/apt/pool/main/;
 download it and every source file it lists from the same directory. Distributors
 must keep these exact sources obtainable for as long as the image is offered.
 
+/usr/share/licenses/IMAGE-LOCK.json records approved exact package versions,
+source identities, chosen licences, copyright checksums, binary checksums,
+and the complete embedded age build-module metadata.
+/usr/share/licenses/LICENSES.tsv lists the chosen licence and copyright SHA-256
+for each copied package and standalone binary. LicenseRef-Node-Bundled-Notices
+means the complete checksum-locked upstream Node LICENSE file, including its
+individually licensed bundled components.
+/usr/share/licenses/SOURCE-LOCK.json records every exact corresponding source
+file, HTTPS address, size and SHA-256 checksum. SOURCES.tsv also includes Node,
+age, its Go standard library, and its non-test Go modules. The build downloads
+and verifies these files and the complete Debian .dsc source file sets before
+the runtime is copied into the final image. Source-mirror artifacts can be
+prepared under the SHA-256 of SOURCE-LOCK.json; preparation does not publish
+them. Until a public mirror has been approved, published and verified, the
+exact upstream addresses in SOURCE-LOCK.json remain the download locations.
+
 base-files contributes only the standard licence texts, not program code.
 ca-certificates contributes only the unmodified certificate bundle (Mozilla
 certificate data, MPL-2.0), not its update scripts. Its copyright notice is in

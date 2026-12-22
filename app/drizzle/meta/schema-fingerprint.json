@@ -1,6 +1,6 @@
 {
-  "hash": "89c10c1362ba2822574e60381f270e3451985dbcba094b27349ff98dc8e8bd8e",
-  "shortId": "89c10c1362ba",
+  "hash": "a4bccf5fac8ce29a59eb239015df23fca0a8fa17058901279e3898aed1ad11d0",
+  "shortId": "a4bccf5fac8c",
   "schema": {
     "constraints": [
       {
@@ -639,6 +639,11 @@
         "table": "organizations"
       },
       {
+        "definition": "CHECK ((language = ANY (ARRAY['pl'::text, 'en'::text])))",
+        "name": "account_email_change_requests_language_check",
+        "table": "account_email_change_requests"
+      },
+      {
         "definition": "CHECK ((length(comment) <= 2000))",
         "name": "survey_responses_comment_check",
         "table": "survey_responses"
@@ -932,6 +937,11 @@
         "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "name": "account_email_change_requests_token_hash_check",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CHECK ((type = 'shipped'::text))",
@@ -1297,6 +1307,11 @@
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_subscriptions_space_id_spaces_id_fk",
         "table": "space_subscriptions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_tenant_id_fkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1800,6 +1815,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "push_devices_tenant_id_fkey",
+        "table": "push_devices"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "sales_link_events_tenant_id_fkey",
         "table": "sales_link_events"
       },
@@ -2300,6 +2320,11 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_user_id_fkey",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "account_user_id_user_id_fk",
         "table": "account"
       },
@@ -2312,6 +2337,11 @@
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "push_devices_user_id_fkey",
+        "table": "push_devices"
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
@@ -2367,6 +2397,11 @@
         "definition": "PRIMARY KEY (hostname)",
         "name": "sign_in_client_host_reservations_pkey",
         "table": "sign_in_client_host_reservations"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "account_email_change_requests_pkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3154,6 +3189,11 @@
         "table": "staff_list_layouts"
       },
       {
+        "definition": "PRIMARY KEY (token)",
+        "name": "push_devices_pkey",
+        "table": "push_devices"
+      },
+      {
         "definition": "PRIMARY KEY (transaction_id)",
         "name": "meta_capi_events_pkey",
         "table": "meta_capi_events"
@@ -3406,6 +3446,16 @@
         "definition": "CREATE INDEX \"two_factor_userId_idx\" ON two_factor USING btree (user_id)",
         "name": "two_factor_userId_idx",
         "table": "two_factor"
+      },
+      {
+        "definition": "CREATE INDEX account_email_change_requests_tenant_idx ON account_email_change_requests USING btree (tenant_id)",
+        "name": "account_email_change_requests_tenant_idx",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "CREATE INDEX account_email_change_requests_user_idx ON account_email_change_requests USING btree (user_id)",
+        "name": "account_email_change_requests_user_idx",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CREATE INDEX application_keys_tenant_created_id_idx ON application_keys USING btree (tenant_id, created_at, id)",
@@ -4093,6 +4143,16 @@
         "table": "purchase_smoke_checkouts"
       },
       {
+        "definition": "CREATE INDEX push_devices_tenant_idx ON push_devices USING btree (tenant_id)",
+        "name": "push_devices_tenant_idx",
+        "table": "push_devices"
+      },
+      {
+        "definition": "CREATE INDEX push_devices_user_tenant_idx ON push_devices USING btree (user_id, tenant_id)",
+        "name": "push_devices_user_tenant_idx",
+        "table": "push_devices"
+      },
+      {
         "definition": "CREATE INDEX rate_limit_buckets_expiry_idx ON rate_limit_buckets USING btree (expires_at)",
         "name": "rate_limit_buckets_expiry_idx",
         "table": "rate_limit_buckets"
@@ -4236,6 +4296,11 @@
         "definition": "CREATE INDEX verification_identifier_idx ON verification USING btree (identifier)",
         "name": "verification_identifier_idx",
         "table": "verification"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX account_email_change_requests_token_hash_uidx ON account_email_change_requests USING btree (token_hash)",
+        "name": "account_email_change_requests_token_hash_uidx",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CREATE UNIQUE INDEX application_keys_key_hash_uidx ON application_keys USING btree (key_hash)",
@@ -11762,6 +11827,75 @@
             "identity": "",
             "name": "created_at",
             "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "last_seen_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "bundle_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "platform",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "push_devices"
+      },
+      {
+        "columns": [
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
             "type": "timestamp without time zone"
           },
           {
@@ -19139,6 +19273,75 @@
           }
         ],
         "name": "suppressions"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "language",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "new_email",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "account_email_change_requests"
       },
       {
         "columns": [

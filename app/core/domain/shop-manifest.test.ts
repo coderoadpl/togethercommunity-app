@@ -101,6 +101,13 @@ describe('shop manifest v1', () => {
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'unchanged', price: 'unchanged', publication: 'unchanged' });
   });
 
+  it('plans a variant position change as managed product metadata', () => {
+    const desired = shopManifestProductSchema.parse({ ...productInput, variantPosition: 7 });
+    const currentWithPosition = { ...current, product: { ...current.product, variantPosition: 2 } };
+    expect(diffManifestProduct(desired, currentWithPosition)).toMatchObject({ product: 'update', fields: ['variantPosition'] });
+    expect(diffManifestProduct(shopManifestProductSchema.parse({ ...productInput, variantPosition: null }), currentWithPosition)).toMatchObject({ product: 'update', fields: ['variantPosition'] });
+  });
+
   it('diffs metadata, active prices, on-hand rather than available, cover and publication', () => {
     const desired = shopManifestProductSchema.parse({ ...productInput, title: 'New title', price: { amountCents: 5900, currency: 'EUR' }, stock: { onHand: 10 }, coverUrl: 'https://example.com/cover.png', published: false });
     expect(diffManifestProduct(desired, current)).toMatchObject({ product: 'update', fields: ['title'], price: 'add', deactivatePriceIds: ['price1'], stock: 'unchanged', cover: 'update', publication: 'unpublish' });

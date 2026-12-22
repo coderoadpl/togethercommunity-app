@@ -2871,7 +2871,93 @@ export const CheckoutDeliveryPrice = styled('span')(({ theme }) => ({
   fontWeight: 600,
 }));
 
-export const CheckoutFieldset = styled('fieldset')({ border: 0, margin: 0, padding: 0, minWidth: 0 });
+export const checkoutDesktopQuery = '(min-width: 56rem)';
+const checkoutDesktop = `@media ${checkoutDesktopQuery}`;
+
+export const CheckoutColumns = styled('fieldset')(({ theme }) => ({
+  '--gutter': 'clamp(1rem, 4vw, 3.5rem)',
+  '--cart-tint': theme.palette.mode === 'dark' ? '#202126' : '#f5f6f8',
+  display: 'grid',
+  gridTemplateAreas: '"brand" "summary" "buyer"',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  alignContent: 'start',
+  gap: '1.5rem',
+  minWidth: 0,
+  minHeight: '100dvh',
+  margin: 0,
+  border: 0,
+  padding: '1.25rem var(--gutter) 3rem',
+  background: theme.palette.background.paper,
+  overflowWrap: 'anywhere',
+  '& header img': { minWidth: 0, maxWidth: '45%' },
+  '& .MuiOutlinedInput-root, & .MuiButton-root, & .MuiPaper-outlined': { borderRadius: '0.5rem' },
+  '& .MuiOutlinedInput-root': { backgroundColor: theme.palette.background.paper },
+  '& .MuiOutlinedInput-input': { padding: '0.8125rem' },
+  '& .MuiButton-contained': { minHeight: '3.25rem', fontWeight: 650, fontSize: '1rem' },
+  '& #checkout-delivery-label, & .MuiTypography-h2': { color: theme.palette.text.primary, fontSize: '1.125rem', fontWeight: 650, letterSpacing: '-0.02em' },
+  '& h1': { fontSize: '1.125rem', lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em' },
+  [checkoutDesktop]: {
+    '--split': 'calc(50% + min(4vw, 3rem))',
+    gridTemplateAreas: '". brand summary ." ". buyer summary ."',
+    gridTemplateColumns: '1fr minmax(0, min(38rem, var(--split))) minmax(0, min(32rem, calc(100% - var(--split)))) 1fr',
+    gridTemplateRows: 'auto 1fr',
+    columnGap: 0,
+    padding: '0 var(--gutter)',
+    background: `linear-gradient(to right, ${theme.palette.background.paper} var(--split), var(--cart-tint) var(--split))`,
+    '& > header': { marginTop: '2.5rem', marginRight: 'var(--gutter)' },
+    '& > :last-child': { marginRight: 'var(--gutter)', paddingBottom: '3rem' },
+  },
+}));
+
+export const CheckoutRail = styled('aside')(({ theme }) => ({
+  gridArea: 'summary',
+  background: 'var(--cart-tint)',
+  marginInline: 'calc(-1 * var(--gutter))',
+  padding: '0.875rem var(--gutter)',
+  minWidth: 0,
+  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' },
+  [checkoutDesktop]: {
+    alignSelf: 'start',
+    position: 'sticky',
+    top: 0,
+    marginInline: 0,
+    padding: '2.75rem 0.5rem 2.75rem var(--gutter)',
+    maxHeight: '100dvh',
+    overflowY: 'auto',
+    scrollbarWidth: 'thin',
+  },
+}));
+
+export const CheckoutConsentLabel = styled('span')({
+  display: 'flex', flexDirection: 'column', gap: '0.2rem', paddingTop: '0.5625rem', lineHeight: '1.5rem',
+  '& a': { alignSelf: 'flex-start', textDecorationColor: 'currentColor', textUnderlineOffset: '0.15em' },
+});
+
+export const CheckoutLineTitle = styled(Typography)<AsElement>({
+  fontSize: '1rem', fontWeight: 650, lineHeight: 1.3, letterSpacing: '-0.02em', overflowWrap: 'anywhere',
+});
+
+export const CheckoutThumb = styled('div')(({ theme }) => ({
+  width: '3.75rem',
+  height: '3.75rem',
+  position: 'relative',
+  '& > :first-of-type:not(output)': {
+    aspectRatio: '1', height: '100%', width: '100%', padding: 0, border: `1px solid ${theme.palette.divider}`,
+    borderRadius: '0.5rem', overflow: 'hidden', objectFit: 'cover',
+  },
+  '& > div > :first-of-type': { fontSize: '1rem' },
+  '& > div > span:nth-of-type(2)': { display: 'none' },
+  '& > output': {
+    position: 'absolute', right: '-0.4rem', top: '-0.4rem', padding: '0 0.3rem',
+    minWidth: '1.25rem', textAlign: 'center', fontSize: '0.75rem', lineHeight: '1.25rem',
+    borderRadius: '1rem', background: theme.palette.text.primary, color: theme.palette.background.paper,
+  },
+}));
+
+export const CheckoutAddOn = styled(Paper)(({ theme }) => ({
+  display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gap: '0.875rem', alignItems: 'center', padding: '0.875rem',
+  '& p': { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', color: theme.palette.text.secondary },
+}));
 
 export const CheckoutLockerChosen = styled(Stack, {
   shouldForwardProp: (prop) => prop !== 'rejected',
@@ -2978,10 +3064,6 @@ export const OfferTaxList = styled('dl')(({ theme }) => ({
 
 export const CheckoutTitle = styled(CardTitle)({ wordSpacing: '0.12em' });
 
-export const CheckoutDisclosureButton = styled(Button)(({ theme }) => ({
-  color: theme.palette.text.primary,
-}));
-
 export const CheckoutStepList = styled('ol')(({ theme }) => ({
   display: 'flex',
   flexWrap: 'wrap',
@@ -3036,15 +3118,16 @@ export const CheckoutSummaryTotal = styled('span')(({ theme }) => ({
 export const CheckoutBreakdownList = styled('dl')(({ theme }) => ({
   display: 'grid',
   gridTemplateColumns: '1fr auto',
-  rowGap: '0.25rem',
+  rowGap: '0.625rem',
   margin: 0,
   fontSize: '0.875rem',
   '& dt': { margin: 0, color: theme.palette.text.secondary },
   '& dd': { margin: 0, paddingLeft: '1rem', textAlign: 'right', whiteSpace: 'nowrap', fontFamily: theme.numericFontFamily, fontVariantNumeric: 'tabular-nums' },
+  '& > [data-discount] > *': { color: theme.palette.success.main, fontWeight: 650 },
   '& > :last-of-type > *': {
-    paddingTop: '0.375rem',
+    paddingTop: '0.875rem',
     borderTop: `1px solid ${theme.palette.divider}`,
-    fontSize: '1rem',
+    fontSize: '1.25rem',
     fontWeight: 650,
     color: theme.palette.text.primary,
   },
@@ -5365,4 +5448,342 @@ export const RefundFieldset = styled('fieldset')(({ theme }) => ({
   padding: '0.75rem 1rem',
   border: `1px solid ${theme.palette.divider}`,
   borderRadius: theme.shape.borderRadius,
+}));
+
+export const StudioCourseGrid = styled(Box)(({ theme }) => ({
+  display: 'grid',
+  gap: 16,
+  padding: 16,
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  [theme.breakpoints.up('sm')]: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },
+  [theme.breakpoints.up('lg')]: { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' },
+  [theme.breakpoints.up('xl')]: { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
+}));
+
+export const StudioCourseCard = styled(Box)<AsElement>(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 0,
+  overflow: 'hidden',
+  borderRadius: 12,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  transition: 'border-color 120ms ease',
+  '&:hover': { borderColor: theme.borderStrong ?? theme.palette.divider },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export const StudioCourseCover = styled(Box)(({ theme }) => ({
+  position: 'relative',
+  aspectRatio: '16 / 9',
+  display: 'grid',
+  placeItems: 'center',
+  overflow: 'hidden',
+  backgroundColor: theme.palette.action.hover,
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  color: theme.palette.text.secondary,
+  fontSize: '2rem',
+  fontWeight: 600,
+  '& > img': { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+  '& > .CourseCard-status': { position: 'absolute', top: 10, left: 10 },
+}));
+
+export const StudioCourseBody = styled(Box)({
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 1 auto',
+  gap: 4,
+  minWidth: 0,
+  padding: '12px 16px 14px',
+});
+
+export const StudioCourseTitle = styled(Typography)<AsElement>(({ theme }) => ({
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  fontSize: '0.9375rem',
+  lineHeight: '1.375rem',
+  fontWeight: 600,
+  color: theme.palette.text.primary,
+  '& a': { color: 'inherit', textDecoration: 'none' },
+  '& a:hover': { textDecoration: 'underline' },
+  '& a:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2, borderRadius: 4 },
+}));
+
+export const StudioCourseFooter = styled(Box)({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 8,
+  marginTop: 'auto',
+  paddingTop: 8,
+});
+
+export const StudioNewCourseLink = styled(Box)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 8,
+  minHeight: 220,
+  padding: 24,
+  borderRadius: 12,
+  border: `1px dashed ${theme.borderStrong ?? theme.palette.divider}`,
+  color: theme.palette.text.secondary,
+  fontSize: '0.8125rem',
+  lineHeight: '1.125rem',
+  textAlign: 'center',
+  textDecoration: 'none',
+  transition: 'background-color 120ms ease',
+  '&:hover': { backgroundColor: theme.palette.action.hover },
+  '&:focus-visible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+  '& > .NewCourseCard-icon': {
+    display: 'grid',
+    placeItems: 'center',
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.paper,
+    color: theme.palette.text.primary,
+  },
+  '& > .NewCourseCard-title': { color: theme.palette.text.primary, fontSize: '0.875rem', fontWeight: 600 },
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+}));
+
+export type StatusTone = 'positive' | 'neutral' | 'warning' | 'negative' | 'info';
+
+export const StatusPill = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'tone',
+})<{ tone: StatusTone }>(({ theme, tone }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 11,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.primary,
+  fontSize: '0.75rem',
+  fontWeight: 500,
+  lineHeight: 1,
+  whiteSpace: 'nowrap',
+  verticalAlign: 'middle',
+  '&::before': {
+    content: '""',
+    width: 6,
+    height: 6,
+    flex: 'none',
+    borderRadius: '50%',
+    backgroundColor: {
+      positive: theme.palette.success.main,
+      neutral: theme.palette.text.disabled,
+      warning: theme.palette.warning.main,
+      negative: theme.palette.error.main,
+      info: theme.palette.info.main,
+    }[tone],
+  },
+}));
+export const ProductsTableFrame = styled(Box)(({ theme }) => ({
+  '& table': { tableLayout: 'fixed', width: '100%' },
+  '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500, whiteSpace: 'nowrap' },
+  '& .ProductsTable-select': { width: 52 },
+  '& .ProductsTable-type': { width: 132 },
+  '& .ProductsTable-price': { width: 128 },
+  '& .ProductsTable-sales': { width: 150 },
+  '& .ProductsTable-status': { width: 136 },
+  '& .ProductsTable-actions': { width: 56 },
+  '& .ProductsTable-narrow, & .ProductsTable-givesNarrow': { display: 'none' },
+  '& .ProductsTable-notice > td': { paddingTop: 0 },
+  [theme.breakpoints.down('lg')]: {
+    '& .ProductsTable-lg': { display: 'none' },
+    '& .ProductsTable-givesNarrow': { display: 'inline-block', marginTop: 4 },
+  },
+  [theme.breakpoints.down('md')]: {
+    '& .ProductsTable-md': { display: 'none' },
+    '& .ProductsTable-narrow': { display: 'block' },
+  },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
+    '& .ProductsTable-select': { width: 44 },
+    '& .ProductsTable-actions': { width: 48 },
+  },
+}));
+export const ProductsTableProduct = styled('div')({ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 });
+export const ProductsTableText = styled('div')({ minWidth: 0, flex: 1 });
+export const OfferTagList = styled('div')({ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 });
+export const OfferTag = styled('span', { shouldForwardProp: (prop) => prop !== 'warning' })<{ warning?: boolean }>(({ theme, warning }) => ({
+  ...ellipsis,
+  display: 'inline-block',
+  maxWidth: '100%',
+  height: 22,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: `1px solid ${warning ? theme.palette.warning.main : theme.palette.divider}`,
+  color: warning ? (theme.palette.mode === 'light' ? theme.palette.warning.dark : theme.palette.warning.light) : theme.palette.text.secondary,
+  fontSize: '0.75rem',
+  fontWeight: 500,
+  lineHeight: '20px',
+}));
+export const OfferMutedText = styled(Typography)<AsElement>(({ theme }) => ({ color: theme.palette.text.secondary, fontSize: '0.75rem' }));
+export const SalesListBody = styled('div')({
+  minWidth: 0,
+  '& .MuiDataGrid-root.MuiDataGrid-root, & .SalesList-flush.SalesList-flush': { border: 0, borderRadius: 0 },
+  '& > .SalesList-inset': { padding: '12px 12px 0' },
+});
+export const SalesProductCell = styled('div')({ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, width: '100%' });
+export const SalesProductText = styled('div')({ minWidth: 0, flex: 1 });
+export const SalesProductType = styled('span')(({ theme }) => ({ ...theme.typography.caption, ...ellipsis, display: 'block', color: theme.palette.text.secondary }));
+export const SalesCardLine = styled('div')({ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, minWidth: 0 });
+export const SalesCardSummary = styled('span')({ ...ellipsis, minWidth: 0, flex: 1 });
+export const SalesCardMember = styled(SalesCardControl)({ minWidth: 0, '& > span': { whiteSpace: 'nowrap', overflowWrap: 'normal' } });
+
+const AVATAR_HUES = ['#2563EB', '#16A34A', '#D97706', '#DB2777', '#7C3AED', '#0891B2'] as const;
+
+export const InitialsAvatar = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'hue' && prop !== 'large',
+})<{ hue: number; large?: boolean }>(({ theme, hue, large }) => {
+  const base = AVATAR_HUES[Math.abs(hue) % AVATAR_HUES.length] ?? AVATAR_HUES[0];
+  return {
+    display: 'inline-grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: large === true ? 48 : 32,
+    height: large === true ? 48 : 32,
+    borderRadius: '50%',
+    backgroundColor: alpha(base, theme.palette.mode === 'dark' ? 0.28 : 0.14),
+    color: theme.palette.mode === 'dark' ? lighten(base, 0.45) : darken(base, 0.2),
+    fontSize: large === true ? '1rem' : '0.75rem',
+    fontWeight: 600,
+    lineHeight: 1,
+    letterSpacing: '0.02em',
+    verticalAlign: 'middle',
+  };
+});
+
+export const MemberIdentity = styled(Box)({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 12,
+  minWidth: 0,
+  '& > .MemberIdentity-text': { display: 'flex', flexDirection: 'column', minWidth: 0 },
+});
+
+export const ProductChipRow = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  minWidth: 0,
+  flexWrap: 'nowrap',
+  overflow: 'hidden',
+  [theme.breakpoints.down('md')]: { overflowX: 'auto', scrollbarWidth: 'none' },
+}));
+
+export const ProductChip = styled('span')(({ theme }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  flex: 'none',
+  maxWidth: 180,
+  height: 24,
+  padding: '0 8px 0 3px',
+  borderRadius: 6,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  color: theme.palette.text.primary,
+  fontSize: '0.75rem',
+  lineHeight: 1,
+  '& > .ProductChip-cover': {
+    display: 'grid',
+    placeItems: 'center',
+    flex: 'none',
+    width: 18,
+    height: 18,
+    overflow: 'hidden',
+    borderRadius: 4,
+    backgroundColor: theme.palette.action.hover,
+    color: theme.palette.text.secondary,
+    fontSize: '0.625rem',
+    fontWeight: 600,
+  },
+  '& > .ProductChip-cover > img': { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+  '& > .ProductChip-label': { ...ellipsis, minWidth: 0 },
+  '&.ProductChip-overflow': { padding: '0 8px', color: theme.palette.text.secondary, fontWeight: 500 },
+}));
+
+export const MembersTableFrame = styled(Box)(({ theme }) => ({
+  '& .MembersTable-narrow': { display: 'none' },
+  [theme.breakpoints.down('md')]: {
+    '& .MembersTable-wide': { display: 'none' },
+    '& .MembersTable-narrow': { display: 'flex', marginTop: 6, minWidth: 0, overflow: 'hidden' },
+    '& table': { tableLayout: 'fixed', width: '100%' },
+    '& .MembersTable-status': { width: 112 },
+    '& .MembersTable-actions': { width: 52 },
+  },
+  '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500 },
+}));
+
+export const DetailTitle = styled('span')({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 14,
+  minWidth: 0,
+  maxWidth: '100%',
+  verticalAlign: 'middle',
+  '& > .DetailTitle-text': { minWidth: 0, overflowWrap: 'anywhere' },
+});
+
+export const DetailThumb = styled('span')(({ theme }) => ({
+  display: 'inline-grid',
+  placeItems: 'center',
+  flex: 'none',
+  width: 64,
+  height: 36,
+  overflow: 'hidden',
+  borderRadius: 6,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.action.hover,
+  color: theme.palette.text.secondary,
+  fontSize: '0.875rem',
+  fontWeight: 600,
+  '& > img': { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+}));
+
+export const DetailMeta = styled('span')(({ theme }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: 8,
+  rowGap: 4,
+  marginTop: 4,
+  color: theme.palette.text.secondary,
+  fontSize: '0.8125rem',
+  lineHeight: '1.25rem',
+  overflowWrap: 'anywhere',
+  '& > .DetailMeta-separator': { color: theme.palette.text.disabled },
+}));
+
+export const RailCard = styled(Box)<AsElement>(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+  padding: 16,
+  borderRadius: 12,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.background.paper,
+  '& > .RailCard-header': { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  '& > .RailCard-header > h2': { margin: 0, fontSize: '0.875rem', fontWeight: 600, color: theme.palette.text.primary },
+}));
+
+export const RailFact = styled(Box)<AsElement>(({ theme }) => ({
+  display: 'flex',
+  justifyContent: 'space-between',
+  gap: 12,
+  margin: 0,
+  fontSize: '0.8125rem',
+  lineHeight: '1.25rem',
+  '& > dt': { color: theme.palette.text.secondary },
+  '& > dd': { margin: 0, color: theme.palette.text.primary, textAlign: 'right' },
 }));

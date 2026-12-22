@@ -1232,6 +1232,7 @@ export interface Messages {
       personalization: string;
       variantGroup: string;
       variantLabel: string;
+      variantPosition: string;
       vatRate: string;
       vatExemptionBasis: string;
       accessItems: string;
@@ -1609,6 +1610,14 @@ export interface Messages {
     showMore: string;
     showLess: string;
   };
+  billingLookup: {
+    action: string;
+    loading: string;
+    found: string;
+    notFound: string;
+    rateLimited: string;
+    unavailable: string;
+  };
   billingCorrection: {
     action: string;
     edit: string;
@@ -1684,6 +1693,8 @@ export interface Messages {
     groupHint: string;
     label: string;
     labelHint: string;
+    position: string;
+    positionHint: string;
     offerLabel: string;
     soldOut: string;
   };
@@ -2070,6 +2081,7 @@ export interface Messages {
     invoiceRequestedLabelled: (params: { value: string }) => string;
     invoiceRequestedCaption: (params: { value: string }) => string;
     invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
+    viewsAria: string;
   };
   coupons: {
     title: string;
@@ -2786,6 +2798,20 @@ export interface Messages {
     checkoutConsentsSaving: string;
     checkoutConsentsSave: string;
     accessIssuesHeading: string;
+    pageDescription: string;
+    colProduct: string;
+    colType: string;
+    colGives: string;
+    colPrice: string;
+    colSales: string;
+    colStatus: string;
+    colActions: string;
+    salesChannelPublic: string;
+    givesNothing: string;
+    givesNothingYet: string;
+    typeFilterAll: string;
+    selectPage: string;
+    readyFileCount: (params: { count: number }) => string;
   };
   access: {
     loading: string;
@@ -2947,10 +2973,14 @@ export interface Messages {
     versionRestoreConfirm: string;
     versionRestoreDone: (params: { ordinal: number }) => string;
     versionClose: string;
-    structureFilterAria: string;
+    visibilityFilterAria: string;
     filterAll: string;
-    filterWithModules: string;
-    filterWithoutModules: string;
+    filterPublic: string;
+    filterNotPublic: string;
+    statusPublic: string;
+    statusNotPublic: string;
+    pageDescription: string;
+    newCourseHint: string;
     saveModule: string;
   };
   lessons: {
@@ -3081,6 +3111,12 @@ export interface Messages {
     filterAll: string;
     filterActive: string;
     filterExpired: string;
+    filterBanned: string;
+    headerSummary: (params: { total: number; active: number }) => string;
+    moreActions: string;
+    headerJoined: (params: { date: string }) => string;
+    headerLastActivity: (params: { time: string }) => string;
+    progressDetails: string;
     colEmail: string;
     colName: string;
     colProducts: string;
@@ -4108,6 +4144,14 @@ export interface Messages {
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;
+    contactTitle: string;
+    paymentTitle: string;
+    optionalEmail: string;
+    hostedEmailHint: string;
+    productsVat: string;
+    suggestions: string;
+    addItem: string;
+    addItemFor: (params: { title: string }) => string;
     cartTitle: string;
     cartInvalidTitle: string;
     cartInvalidBody: string;
@@ -4130,7 +4174,8 @@ export interface Messages {
     stepDetailsAndPayment: string;
     itemCount: (params: { count: number }) => string;
     summaryDetails: string;
-    summaryDetailsShort: string;
+    summaryShow: string;
+    summaryHide: string;
     breakdownProducts: string;
     breakdownDiscount: string;
     breakdownDelivery: string;
@@ -4140,6 +4185,7 @@ export interface Messages {
     emailHint: string;
     couponEmailHint: string;
     payBlockedDelivery: string;
+    payBlockedFurgonetkaPoint: string;
     payBlockedLockerPhone: string;
     payBlockedLocker: string;
     payBlockedLockerRejected: string;
@@ -4151,6 +4197,7 @@ export interface Messages {
     cartLineSoldOut: string;
     cartPayBlockedLines: string;
     cartDeliveryNotChosen: string;
+    deliveryDetailsPending: string;
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {

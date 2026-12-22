@@ -69,8 +69,9 @@ export const ProductSafetyInfo = ({ compliance, expanded, productTitle }: { comp
   );
 };
 
-export const ProductVariantChips = ({ productId, variants, label: navLabel, hrefFor, ariaCurrent = 'page', takenProductIds }: {
+export const ProductVariantChips = ({ productId, variants, label: navLabel, hrefFor, onSelect, ariaCurrent = 'page', takenProductIds }: {
   productId: string; variants: PublicProductVariant[]; label?: string;
+  onSelect?: (href: string, variant: PublicProductVariant) => void;
   hrefFor?: (variant: PublicProductVariant) => string; ariaCurrent?: 'page' | 'true'; takenProductIds?: ReadonlySet<string>;
 }) => {
   const t = useTranslations();
@@ -100,6 +101,11 @@ export const ProductVariantChips = ({ productId, variants, label: navLabel, href
             variant="outlined"
             component="a"
             href={hrefFor?.(variant) ?? `/checkout/${encodeURIComponent(variant.slug)}${attribution === '' ? '' : `?${attribution}`}`}
+            onClick={(event) => {
+              if (!onSelect || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              onSelect(event.currentTarget.href, variant);
+            }}
             clickable
             data-testid={`product-variant-${variant.productId}`}
           />

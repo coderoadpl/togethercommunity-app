@@ -45,6 +45,21 @@ it('lists variants in repository creation order with one stock read and suppress
   expect(h.deps.prices.listActiveByProducts).toHaveBeenCalledTimes(2);
 });
 
+it('orders line variants by position without changing saved line order or sold-out placement', async () => {
+  const h = setup();
+  const positions: Record<string, number> = { black: 2, white: 1, red: 0 };
+  for (const product of h.products) product.variantPosition = positions[product.id] ?? null;
+  const result = await getPublicSalesLink('workspace', h.link.slug, h.deps);
+  expect(result).toMatchObject({ ok: true, value: { totalCents: 2100, lines: [
+    { productId: 'black', baseProductId: 'black', variants: [
+      { productId: 'red', soldOut: false, available: null },
+      { productId: 'white', soldOut: false, available: 2 },
+      { productId: 'black', soldOut: true, available: 0 },
+    ] },
+    { productId: 'guide', baseProductId: 'guide', variants: [] },
+  ] } });
+});
+
 it('skips sibling and sibling-price lookups when no saved line has a variant group', async () => {
   const h = setup();
   h.black.variantGroup = null;

@@ -3844,6 +3844,14 @@ export interface IdGenerator {
   nextId(): string;
 }
 
+export interface VatRegister {
+  lookup(nip: string, date: string): Promise<Result<{
+    name: string;
+    residenceAddress?: string | null | undefined;
+    workingAddress?: string | null | undefined;
+  } | null, AppError>>;
+}
+
 export interface Clock {
   nowIso(): string;
 }

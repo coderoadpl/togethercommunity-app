@@ -41,9 +41,22 @@ export const OrderProductSummary = ({ order }: { order: OrderListItem }) => {
           {names.map((name, index) => <li key={`${index}-${name}`}>{name}</li>)}
         </SalesProductItems>
       )}
+      <OrderMarkers order={order} />
+    </>
+  );
+};
+
+const personalised = (order: OrderListItem) => order.lines?.some((line) => line.personalization !== undefined) === true;
+
+export const hasOrderMarkers = (order: OrderListItem) => Boolean(order.salesLinkId) || order.mode === 'test' || personalised(order);
+
+export const OrderMarkers = ({ order }: { order: OrderListItem }) => {
+  const t = useTranslations();
+  return (
+    <>
       {order.salesLinkId ? <Typography variant="caption" color="textSecondary" sx={{ display: 'block' }}>{t.salesLinks.salesLink}: {order.salesLinkTitle ?? order.salesLinkId}</Typography> : null}
-      {order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
-      {order.lines?.some((line) => line.personalization !== undefined) === true ? <Chip size="small" variant="outlined" color="info" label={t.personalization.marker} data-testid="sales-personalization-chip" sx={{ ml: '0.25rem' }} /> : null}
+      {order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} data-testid="sales-test-chip" /> : null}
+      {personalised(order) ? <Chip size="small" variant="outlined" color="info" label={t.personalization.marker} data-testid="sales-personalization-chip" sx={{ ml: '0.25rem' }} /> : null}
     </>
   );
 };

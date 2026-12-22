@@ -292,12 +292,41 @@ describe('CoursesPanel courses tab', () => {
 
     expect(await screen.findByText('Launch Kit')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('link', { name: `+ ${en.common.add}` }));
+    await userEvent.click(screen.getByRole('link', { name: en.courses.newCourse }));
     await userEvent.type(await screen.findByLabelText(en.common.name), 'Growth Course');
     await userEvent.type(screen.getByLabelText(en.common.description), 'Grow fast');
     await userEvent.click(screen.getByRole('button', { name: en.courses.create }));
 
     expect(await screen.findByText('Growth Course')).toBeInTheDocument();
+  });
+
+  it('filters courses by public visibility and counts each option', async () => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [
+        course(),
+        course({ id: 'course-2', name: 'Open Course', publiclyVisible: true, createdAt: '2026-07-13T10:00:00.000Z' }),
+        course({ id: 'course-3', name: 'Second Open Course', publiclyVisible: true, createdAt: '2026-07-14T10:00:00.000Z' }),
+      ] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+
+    await renderCoursesPanel();
+    await screen.findByText('Open Course');
+
+    const filters = within(screen.getByRole('group', { name: en.courses.visibilityFilterAria }));
+    const chip = (label: string) => filters.getByRole('button', { name: new RegExp(`^${label}`) });
+    expect(chip(en.courses.filterAll)).toHaveTextContent('3');
+    expect(chip(en.courses.filterPublic)).toHaveTextContent('2');
+    expect(chip(en.courses.filterNotPublic)).toHaveTextContent('1');
+
+    await userEvent.click(chip(en.courses.filterPublic));
+    await waitFor(() => expect(screen.getAllByTestId('course-row')).toHaveLength(2));
+    expect(screen.queryByText('Launch Kit')).toBeNull();
+
+    await userEvent.click(chip(en.courses.filterNotPublic));
+    await waitFor(() => expect(screen.getAllByTestId('course-row')).toHaveLength(1));
+    expect(screen.getByTestId('course-row')).toHaveTextContent('Launch Kit');
   });
 
   it('surfaces validation details from an AppError', async () => {

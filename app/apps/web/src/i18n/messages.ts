@@ -3906,6 +3906,7 @@ export interface Messages {
     remove: string;
     removeConfirmTitle: string;
     removeConfirm: (params: { domain: string }) => string;
+    removeConfirmCurrentAddress: string;
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;

@@ -4627,6 +4627,8 @@ export const en: Messages = {
     removeConfirmTitle: 'Remove custom domain?',
     removeConfirm: ({ domain }) =>
       format('Remove {domain}? The address will stop reaching this workspace.', { domain }),
+    removeConfirmCurrentAddress:
+      'You are using this address right now. After the removal, the same page opens at the workspace address that remains, and you may need to sign in again.',
     removing: 'Removing…',
     removedRedirect: 'This domain was removed. Continue at:',
     lastChecked: ({ at }) => format('Last checked: {at}', { at }),

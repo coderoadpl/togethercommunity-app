@@ -881,7 +881,7 @@ An installation that never enables the flag sees these changes:
 
 - the Stripe origins in the policy of checkout form documents; Stripe.js is
   never requested;
-- migration 0204 adds the `checkout_inline_attempts` table. With the flag off,
+- migration 0206 adds the `checkout_inline_attempts` table. With the flag off,
   a buyer page names an attempt only after it received an inline session while
   the flag was on (a rollback or a flag switched off), and any other caller of
   the public checkout route can add an attempt id by hand. Such a hosted request

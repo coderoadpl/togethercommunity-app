@@ -180,7 +180,7 @@ const runInvitationJourney = async (
   assert(ownerOnly.status() === 403, 'Administrator received owner-only team access');
 
   await ownerPage.reload({ waitUntil: 'networkidle' });
-  await invitedRow.getByText(en.tenantTeam.administrator, { exact: true }).waitFor({
+  await invitedRow.getByRole('cell', { name: en.tenantTeam.administrator, exact: true }).waitFor({
     state: 'visible', timeout: 15000,
   });
 
@@ -208,8 +208,9 @@ const runInvitationJourney = async (
       connectUrl, email, [webBaseUrl, platformBaseUrl], AUTH_EMAIL_VERIFICATION_PATH,
     );
 
-    await team.getByLabel(en.auth.emailLabel, { exact: true }).fill(email);
-    await team.getByRole('button', { name: en.common.add, exact: true }).click();
+    await team.getByRole('button', { name: en.tenantTeam.invite, exact: true }).click();
+    await inviteDialog.getByLabel(en.auth.emailLabel, { exact: true }).fill(email);
+    await inviteDialog.getByRole('button', { name: en.common.add, exact: true }).click();
     const passwordInvitedRow = team.getByRole('row').filter({ hasText: email });
     await passwordInvitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).waitFor({
       state: 'visible', timeout: 15000,
@@ -366,9 +367,9 @@ const runInvitationJourney = async (
       assert(twoFactorOwnerOnly.status() === 403, 'Two-factor administrator received owner-only team access');
     }
     await ownerPage.reload({ waitUntil: 'networkidle' });
-    await passwordInvitedRow.getByText(
-      en.tenantTeam.administrator,
-      { exact: true },
+    await passwordInvitedRow.getByRole(
+      'cell',
+      { name: en.tenantTeam.administrator, exact: true },
     ).waitFor({ state: 'visible', timeout: 15000 });
   }
   for (const context of contexts) await context.close();

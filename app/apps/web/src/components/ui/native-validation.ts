@@ -1,4 +1,5 @@
 import type { Messages } from '../../i18n/index.js';
+import { formatDate, formatDateTime, formatMonth, formatNumber, formatTime } from '../../lib/format.js';
 
 export type ValidityFlags = Pick<
   ValidityState,
@@ -19,7 +20,15 @@ export interface ValidatedControl {
 
 type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
-const TEMPORAL_TYPES = new Set(['date', 'datetime-local', 'month', 'week', 'time']);
+type LimitFormatter = (limit: string, language: string) => string;
+
+const TEMPORAL_LIMIT_FORMATTERS: Partial<Record<string, LimitFormatter>> = {
+  date: (limit, language) => formatDate(limit, language, 'UTC'),
+  month: (limit, language) => formatMonth(limit, language, 'UTC'),
+  'datetime-local': (limit, language) => formatDateTime(limit, language),
+  time: (limit, language) => formatTime(`1970-01-01T${limit}`, language),
+  week: (limit) => limit,
+};
 
 const decimalsOf = (value: number): number => String(value).split('.')[1]?.length ?? 0;
 
@@ -27,6 +36,11 @@ const numberAttribute = (value: string): number | null => {
   if (value.trim() === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+};
+
+const formatNumericLimit: LimitFormatter = (limit, language) => {
+  const parsed = numberAttribute(limit);
+  return parsed === null ? limit : formatNumber(parsed, language);
 };
 
 const valueMissingMessage = (type: string, t: Messages): string => {
@@ -42,7 +56,7 @@ const typeMismatchMessage = (type: string, t: Messages): string => {
   return t.nativeValidation.invalidValue;
 };
 
-const stepMismatchMessage = (control: ValidatedControl, t: Messages): string => {
+const stepMismatchMessage = (control: ValidatedControl, t: Messages, language: string): string => {
   const step = numberAttribute(control.step === '' ? '1' : control.step);
   const value = numberAttribute(control.value);
   if ((control.type !== 'number' && control.type !== 'range') || step === null || step <= 0 || value === null) {
@@ -53,13 +67,13 @@ const stepMismatchMessage = (control: ValidatedControl, t: Messages): string => 
   const lower = Number((base + Math.floor((value - base) / step) * step).toFixed(decimals));
   const upper = Number((lower + step).toFixed(decimals));
   const max = numberAttribute(control.max);
-  if (max !== null && upper > max) return t.nativeValidation.stepMismatchNearest({ value: String(lower) });
-  return t.nativeValidation.stepMismatch({ lower: String(lower), upper: String(upper) });
+  if (max !== null && upper > max) return t.nativeValidation.stepMismatchNearest({ value: formatNumber(lower, language) });
+  return t.nativeValidation.stepMismatch({ lower: formatNumber(lower, language), upper: formatNumber(upper, language) });
 };
 
-export const nativeValidationMessage = (control: ValidatedControl, t: Messages): string | null => {
+export const nativeValidationMessage = (control: ValidatedControl, t: Messages, language: string): string | null => {
   const { validity, type } = control;
-  const temporal = TEMPORAL_TYPES.has(type);
+  const formatTemporalLimit = TEMPORAL_LIMIT_FORMATTERS[type];
   if (validity.badInput) return type === 'number' ? t.nativeValidation.number : t.nativeValidation.invalidValue;
   if (validity.valueMissing) return valueMissingMessage(type, t);
   if (validity.typeMismatch) return typeMismatchMessage(type, t);
@@ -70,12 +84,16 @@ export const nativeValidationMessage = (control: ValidatedControl, t: Messages):
   if (validity.tooLong) return t.nativeValidation.tooLong({ max: control.maxLength, length: control.value.length });
   if (validity.tooShort) return t.nativeValidation.tooShort({ min: control.minLength, length: control.value.length });
   if (validity.rangeUnderflow) {
-    return temporal ? t.nativeValidation.dateUnderflow({ min: control.min }) : t.nativeValidation.rangeUnderflow({ min: control.min });
+    return formatTemporalLimit === undefined
+      ? t.nativeValidation.rangeUnderflow({ min: formatNumericLimit(control.min, language) })
+      : t.nativeValidation.dateUnderflow({ min: formatTemporalLimit(control.min, language) });
   }
   if (validity.rangeOverflow) {
-    return temporal ? t.nativeValidation.dateOverflow({ max: control.max }) : t.nativeValidation.rangeOverflow({ max: control.max });
+    return formatTemporalLimit === undefined
+      ? t.nativeValidation.rangeOverflow({ max: formatNumericLimit(control.max, language) })
+      : t.nativeValidation.dateOverflow({ max: formatTemporalLimit(control.max, language) });
   }
-  if (validity.stepMismatch) return stepMismatchMessage(control, t);
+  if (validity.stepMismatch) return stepMismatchMessage(control, t, language);
   return null;
 };
 
@@ -98,13 +116,19 @@ const describeControl = (element: FormControl): ValidatedControl => {
 const isFormControl = (target: EventTarget | null): target is FormControl =>
   target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement;
 
-export interface NativeValidationLocalizer {
-  attach: (target: Document) => () => void;
-  setMessages: (messages: Messages) => void;
+export interface ValidationCopy {
+  readonly messages: Messages;
+  readonly language: string;
 }
 
-export const createNativeValidationLocalizer = (initialMessages: Messages): NativeValidationLocalizer => {
-  let messages = initialMessages;
+export interface NativeValidationLocalizer {
+  attach: (target: Document) => () => void;
+  setCopy: (copy: ValidationCopy) => void;
+}
+
+export const createNativeValidationLocalizer = (initialCopy: ValidationCopy): NativeValidationLocalizer => {
+  let copy = initialCopy;
+  const messageFor = (element: FormControl) => nativeValidationMessage(describeControl(element), copy.messages, copy.language);
   const owned = new Map<FormControl, string>();
 
   const apply = (element: FormControl, message: string | null) => {
@@ -122,7 +146,7 @@ export const createNativeValidationLocalizer = (initialMessages: Messages): Nati
       owned.delete(element);
       return;
     }
-    apply(element, element.isConnected ? nativeValidationMessage(describeControl(element), messages) : null);
+    apply(element, element.isConnected ? messageFor(element) : null);
   };
 
   const syncAll = () => {
@@ -136,7 +160,7 @@ export const createNativeValidationLocalizer = (initialMessages: Messages): Nati
       owned.delete(target);
       return;
     }
-    apply(target, nativeValidationMessage(describeControl(target), messages));
+    apply(target, messageFor(target));
   };
 
   const onEdit = (event: Event) => {
@@ -166,8 +190,8 @@ export const createNativeValidationLocalizer = (initialMessages: Messages): Nati
         owned.clear();
       };
     },
-    setMessages: (next) => {
-      messages = next;
+    setCopy: (next) => {
+      copy = next;
       syncAll();
     },
   };

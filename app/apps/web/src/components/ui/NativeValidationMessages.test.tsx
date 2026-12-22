@@ -13,12 +13,13 @@ interface HarnessProps {
   onSubmit: () => void;
   onReady?: (correct: (value: string) => void) => void;
   type?: string;
+  max?: string;
   noValidate?: boolean;
   featureMessage?: string;
   submitButton?: boolean;
 }
 
-const Harness = ({ onSubmit, onReady, type = 'text', noValidate = false, featureMessage, submitButton = true }: HarnessProps) => {
+const Harness = ({ onSubmit, onReady, type = 'text', max, noValidate = false, featureMessage, submitButton = true }: HarnessProps) => {
   const [value, setValue] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const { setLanguage } = useLanguage();
@@ -29,7 +30,7 @@ const Harness = ({ onSubmit, onReady, type = 'text', noValidate = false, feature
   return (
     <form noValidate={noValidate} onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
       <label htmlFor="field">Field</label>
-      <input id="field" ref={inputRef} type={type} required value={value} onChange={(event) => setValue(event.target.value)} />
+      <input id="field" ref={inputRef} type={type} max={max} required value={value} onChange={(event) => setValue(event.target.value)} />
       {submitButton ? <button type="submit">Send</button> : null}
       <button type="button" onClick={() => setLanguage('pl')}>Polish</button>
     </form>
@@ -87,6 +88,19 @@ describe('NativeValidationMessages', () => {
 
     await user.click(screen.getByRole('button', { name: 'Polish' }));
     expect(input.validationMessage).toBe(pl.common.requiredField);
+  });
+
+  it('formats a limit for the app language and reformats it when the language changes', async () => {
+    const { input, user } = renderHarness({ type: 'date', max: '2027-03-22' });
+
+    fireEvent.change(input, { target: { value: '2027-03-23' } });
+    await user.click(send());
+    expect(input.validity.rangeOverflow).toBe(true);
+    expect(input.validationMessage).toBe('The value must be 22 Mar 2027 or earlier.');
+
+    await user.click(screen.getByRole('button', { name: 'Polish' }));
+    const polishLimit = new Intl.DateTimeFormat('pl-PL', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date('2027-03-22'));
+    expect(input.validationMessage).toBe(pl.nativeValidation.dateOverflow({ max: polishLimit }));
   });
 
   it.each([

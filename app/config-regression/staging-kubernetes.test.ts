@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -32,8 +32,12 @@ const EDGE_PREREQUISITES = [
   ['HOSTS_RESOLVE_TO_TRAEFIK', 'hosts-resolve-to-traefik'],
   ['APP_PORT_REACHABLE_ONLY_FROM_TRAEFIK', 'app-port-reachable-only-from-traefik'],
   ['CLUSTER_ISSUER_READY', 'cluster-issuer-ready'],
+  ['CERTIFICATE_READY', 'certificate-ready'],
+  ['RECORDED_CLUSTER', 'recorded-cluster'],
+  ['RECORDED_BASE_DOMAIN', 'recorded-base-domain'],
 ] as const;
 const evidence = (keys: readonly string[]) => keys.map((key) => `${key}=verified 2026-12-22T00:00:00Z\n`).join('');
+const hosts = [baseDomain, `acme.${baseDomain}`, `start.${baseDomain}`];
 const read = (file: string) => readFileSync(join(repo, file), 'utf8');
 const manifestSchema = z.object({
   kind: z.string(),
@@ -47,6 +51,7 @@ const workloads = render(overlay);
 const migration = render(join(overlay, 'migrate'));
 writeFileSync(join(publicOverlay, '.env.edge-prerequisites'), evidence(EDGE_PREREQUISITES.map(([key]) => key)));
 const published = render(publicOverlay);
+const tls = render(join(publicOverlay, 'tls'));
 const find = (kind: string, name: string) => {
   const resource = [...workloads, ...migration].find((item) => item.kind === kind && item.metadata.name === name);
   if (resource === undefined) throw new Error(`Missing ${kind}/${name}`);
@@ -292,44 +297,6 @@ describe('offline staging-1 preparation', () => {
   });
 });
 
-const recordScript = join(publicOverlay, 'record-edge-prerequisites.sh');
-const recordedEvidence = join(publicOverlay, '.env.edge-prerequisites');
-const healthyCluster: Record<string, string> = {
-  STUB_TRAEFIK_CONFIG: '["--entryPoints.web.address=:8000/tcp","--entryPoints.websecure.address=:8443/tcp","--providers.kubernetesingress"] [{"name":"POD_NAME"}]',
-  STUB_TRAEFIK_SERVICE: 'LoadBalancer/Local',
-  STUB_TRAEFIK_ADDRESSES: '192.0.2.10',
-  STUB_RESOLVED: '192.0.2.10',
-  STUB_POLICIES: 'staging-default-deny staging-dns staging-database-client staging-database-ingress staging-mail-client staging-mail-sink-ingress staging-app-ingress',
-  STUB_TRAEFIK_PODS: 'pod/traefik-0',
-  STUB_PROBE_EXIT: '0',
-  STUB_ISSUER: 'True',
-};
-const stubBin = join(testRoot, 'stub-bin');
-mkdirSync(stubBin);
-writeFileSync(join(stubBin, 'kubectl'), `#!/usr/bin/env bash
-case "$*" in
-  *"get deployment traefik"*) printf '%s' "$STUB_TRAEFIK_CONFIG" ;;
-  *"get service traefik"*"loadBalancer"*) printf '%s' "$STUB_TRAEFIK_ADDRESSES" ;;
-  *"get service traefik"*) printf '%s' "$STUB_TRAEFIK_SERVICE" ;;
-  *"get networkpolicy"*) printf '%s' "$STUB_POLICIES" ;;
-  *"get pods"*) printf '%s' "$STUB_TRAEFIK_PODS" ;;
-  *"get deployment together-app"*) printf 'ghcr.io/example/app@sha256:%064d' 0 ;;
-  *" run "*) printf '%s\\n' "$*" >> "$STUB_PROBE_LOG"; exit "$STUB_PROBE_EXIT" ;;
-  *"get clusterissuer letsencrypt"*) printf '%s' "$STUB_ISSUER" ;;
-  *) printf 'unexpected kubectl %s\\n' "$*" >&2; exit 97 ;;
-esac
-`, { mode: 0o755 });
-writeFileSync(join(stubBin, 'dig'), '#!/usr/bin/env bash\nprintf \'%s\\n\' $STUB_RESOLVED\n', { mode: 0o755 });
-const runRecord = (overrides: Record<string, string> = {}) => {
-  const probeLog = join(testRoot, `probe-${String(Date.now())}-${Math.random().toString(36).slice(2)}.log`);
-  writeFileSync(probeLog, '');
-  const result = spawnSync('bash', [recordScript], {
-    encoding: 'utf8',
-    env: { ...process.env, ...healthyCluster, ...overrides, STUB_PROBE_LOG: probeLog, PATH: `${stubBin}:${process.env['PATH'] ?? ''}` },
-  });
-  return { ...result, probes: readFileSync(probeLog, 'utf8') };
-};
-
 describe('opt-in public staging edge', () => {
   it('publishes nothing from the plain staging overlay', () => {
     expect(workloads.filter((item) => item.kind === 'Ingress')).toEqual([]);
@@ -351,15 +318,37 @@ describe('opt-in public staging edge', () => {
     }
   });
 
-  it('adds only the Ingress and its evidence record to the staging overlay', () => {
+  it('adds the certificate and its solver policy without evidence, and the Ingress only with it', () => {
     const key = (item: z.infer<typeof manifestSchema>) => `${item.kind}/${item.metadata.name}`;
-    const added = published.filter((item) => !workloads.some((base) => key(base) === key(item))).map(key);
-    expect(added.sort()).toEqual(['ConfigMap/together-edge-prerequisites', 'Ingress/together-app']);
+    const added = (items: z.infer<typeof manifestSchema>[]) => items.filter((item) => !workloads.some((base) => key(base) === key(item))).map(key).sort();
+    expect(added(tls)).toEqual(['Certificate/together-app-tls', 'NetworkPolicy/staging-acme-solver-ingress']);
+    expect(added(published)).toEqual(['Certificate/together-app-tls', 'ConfigMap/together-edge-prerequisites', 'Ingress/together-app', 'NetworkPolicy/staging-acme-solver-ingress']);
     expect(published.every((item) => item.metadata.namespace === 'together')).toBe(true);
   });
 
-  it('publishes only the app HTTP port on the three exact hosts under one certificate, carrying the recorded prerequisites', () => {
-    const hosts = [baseDomain, `acme.${baseDomain}`, `start.${baseDomain}`];
+  it('issues one certificate for the three exact hosts from the letsencrypt ClusterIssuer', () => {
+    expect(tls.find((item) => item.kind === 'Certificate')?.spec).toEqual({
+      secretName: 'together-app-tls',
+      issuerRef: { group: 'cert-manager.io', kind: 'ClusterIssuer', name: 'letsencrypt' },
+      dnsNames: hosts,
+    });
+  });
+
+  it('admits only the ingress controller to the HTTP-01 solver, and only on the solver port', () => {
+    expect(tls.find((item) => item.metadata.name === 'staging-acme-solver-ingress')?.spec).toEqual({
+      podSelector: { matchLabels: { 'acme.cert-manager.io/http01-solver': 'true' } },
+      policyTypes: ['Ingress'],
+      ingress: [{
+        from: [{
+          namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
+          podSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } },
+        }],
+        ports: [{ protocol: 'TCP', port: 8089 }],
+      }],
+    });
+  });
+
+  it('publishes only the app HTTP port, over TLS only, on the three exact hosts, carrying the recorded prerequisites', () => {
     const ingress = z.object({
       metadata: z.object({ annotations: z.record(z.string()) }),
       spec: z.object({
@@ -372,7 +361,8 @@ describe('opt-in public staging edge', () => {
       }),
     }).parse(published.find((item) => item.kind === 'Ingress'));
     expect(ingress.metadata.annotations).toEqual({
-      'cert-manager.io/cluster-issuer': 'letsencrypt',
+      'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
+      'traefik.ingress.kubernetes.io/router.tls': 'true',
       ...Object.fromEntries(EDGE_PREREQUISITES.map(([, annotation]) => [`togethercommunity.app/${annotation}`, 'verified 2026-12-22T00:00:00Z'])),
     });
     expect(ingress.spec.ingressClassName).toBe('traefik');
@@ -382,35 +372,6 @@ describe('opt-in public staging edge', () => {
       expect(rule.http.paths).toEqual([{ path: '/', pathType: 'Prefix', backend: { service: { name: 'together-app', port: { name: 'http' } } } }]);
     }
     expect(find('Service', 'together-app').spec).toMatchObject({ ports: [{ name: 'http', port: 48730, targetPort: 'http' }] });
-  });
-
-  it('records every prerequisite only when each check passes on the cluster', () => {
-    rmSync(recordedEvidence, { force: true });
-    const result = runRecord();
-    expect(result.status, result.stderr).toBe(0);
-    const recorded = readFileSync(recordedEvidence, 'utf8');
-    for (const [key] of EDGE_PREREQUISITES) expect(recorded).toMatch(new RegExp(`^${key}=verified \\d{4}-\\d{2}-\\d{2}T`, 'mu'));
-    expect(result.probes).toContain('-n default run');
-  });
-
-  it.each([
-    ['traefik trusts forwarded headers', { STUB_TRAEFIK_CONFIG: '["--entryPoints.websecure.forwardedHeaders.trustedIPs=0.0.0.0/0"]' }, 'forwarded headers'],
-    ['traefik accepts the PROXY protocol', { STUB_TRAEFIK_CONFIG: '["--entryPoints.websecure.proxyProtocol.insecure"]' }, 'forwarded headers'],
-    ['traefik reads a configuration file', { STUB_TRAEFIK_CONFIG: '["--configFile=/config/traefik.yaml"]' }, 'configuration file'],
-    ['traefik sees node addresses', { STUB_TRAEFIK_SERVICE: 'LoadBalancer/Cluster' }, 'LoadBalancer/Local'],
-    ['a host resolves elsewhere', { STUB_RESOLVED: '192.0.2.10 198.51.100.4' }, 'not a traefik load-balancer address'],
-    ['a host does not resolve', { STUB_RESOLVED: '' }, 'does not resolve'],
-    ['a foreign policy admits more clients', { STUB_POLICIES: `${healthyCluster['STUB_POLICIES'] ?? ''} allow-same-namespace` }, 'allow-same-namespace'],
-    ['the app ingress policy is not applied', { STUB_POLICIES: 'staging-default-deny staging-dns' }, 'staging-app-ingress'],
-    ['no traefik pod carries the admitted label', { STUB_TRAEFIK_PODS: '' }, 'admit nobody'],
-    ['another namespace reaches the app port', { STUB_PROBE_EXIT: '1' }, 'reached the app port'],
-    ['the issuer is not ready', { STUB_ISSUER: 'False' }, 'not Ready'],
-  ])('records nothing when %s', (_case, overrides, message) => {
-    writeFileSync(recordedEvidence, evidence(EDGE_PREREQUISITES.map(([key]) => key)));
-    const result = runRecord(overrides);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain(message);
-    expect(existsSync(recordedEvidence)).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: together
 resources:
-  - ../staging
+  - tls
   - ingress.yaml
 configMapGenerator:
   - name: together-edge-prerequisites
@@ -83,3 +83,33 @@ replacements:
           name: together-app
         fieldPaths:
           - metadata.annotations.[togethercommunity.app/cluster-issuer-ready]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.CERTIFICATE_READY
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/certificate-ready]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.RECORDED_CLUSTER
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/recorded-cluster]
+  - source:
+      kind: ConfigMap
+      name: together-edge-prerequisites
+      fieldPath: data.RECORDED_BASE_DOMAIN
+    targets:
+      - select:
+          kind: Ingress
+          name: together-app
+        fieldPaths:
+          - metadata.annotations.[togethercommunity.app/recorded-base-domain]

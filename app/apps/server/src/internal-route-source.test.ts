@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
 import { INTERNAL_ROUTE_PATTERN, selectInternalRoutesProxyHeader, unproxiedInternalRoutes } from './internal-route-source.js';
 import { SELF_AUTHENTICATING_ROUTE_MANIFEST } from './self-authenticating-route-manifest.js';
@@ -34,6 +35,22 @@ describe('selectInternalRoutesProxyHeader', () => {
     }))).toBe('x-forwarded-for');
   });
 
+  it('reaches the app dependencies built from the environment', async () => {
+    const environment = {
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://unused:unused@127.0.0.1:9/unused',
+      REALTIME_TRANSPORT: 'in-process',
+      APP_BASE_URL: 'http://localhost:48730',
+      BETTER_AUTH_SECRET: 'internal-route-source-secret-of-32-chars',
+      AUTH_TRUSTED_PROXY_HEADER: 'x-forwarded-for',
+    };
+    for (const [internalRoutes, expected] of [['unproxied-only', 'x-forwarded-for'], ['any-source', null]] as const) {
+      const deps = createDeps(envSchema.parse({ ...environment, INTERNAL_ROUTES: internalRoutes }));
+      expect(deps.internalRoutesProxyHeader).toBe(expected);
+      await deps.close();
+    }
+  });
+
   it.each([
     ['without a proxy header', {}],
     ['with direct client addresses', { AUTH_TRUSTED_PROXY_HEADER: 'direct' }],
@@ -49,19 +66,24 @@ describe('selectInternalRoutesProxyHeader', () => {
 });
 
 describe('unproxiedInternalRoutes', () => {
+  const warn = vi.fn<(message: string) => void>();
   const app = (proxyHeader: string | null) => {
     const hono = new Hono();
-    hono.use(INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes(proxyHeader));
+    hono.use(INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes(proxyHeader, { warn }));
     hono.get('/api/internal/readiness', (c) => c.text('ok'));
     hono.get('/api/public/page', (c) => c.text('ok'));
     return hono;
   };
 
-  it('answers not found when the proxy header is present, whatever its value', async () => {
+  it('answers not found when the proxy header is present, whatever its value, and logs the refusal without it', async () => {
+    warn.mockClear();
     for (const value of ['203.0.113.7', '', 'unknown']) {
       const response = await app('x-forwarded-for').request('/api/internal/readiness', { headers: { 'x-forwarded-for': value } });
       expect(response.status).toBe(404);
     }
+    expect(warn.mock.calls).toEqual(Array.from({ length: 3 }, () => [
+      'Refused GET /api/internal/readiness: internal routes are not served through the proxy',
+    ]));
   });
 
   it('serves a request without the proxy header, as a port-forward sends it', async () => {

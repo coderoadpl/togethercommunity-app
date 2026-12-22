@@ -7,12 +7,16 @@ metadata:
     app.kubernetes.io/name: together-app
     app.kubernetes.io/part-of: together
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
     togethercommunity.app/traefik-ignores-client-forwarded-headers: unrecorded
     togethercommunity.app/traefik-receives-client-address: unrecorded
     togethercommunity.app/hosts-resolve-to-traefik: unrecorded
     togethercommunity.app/app-port-reachable-only-from-traefik: unrecorded
     togethercommunity.app/cluster-issuer-ready: unrecorded
+    togethercommunity.app/certificate-ready: unrecorded
+    togethercommunity.app/recorded-cluster: unrecorded
+    togethercommunity.app/recorded-base-domain: unrecorded
 spec:
   ingressClassName: traefik
   tls:

@@ -151,7 +151,7 @@ export const buildApp = (deps: AppDeps) => {
       onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || c.req.path.startsWith(SHIPX_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
-  app.use(INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes(deps.internalRoutesProxyHeader ?? null));
+  app.use(INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes(deps.internalRoutesProxyHeader, deps.logger));
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));
   app.use('*', publicRateLimitMiddleware(deps));
   app.use('/api/*', async (c, next) => {

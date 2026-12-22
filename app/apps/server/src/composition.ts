@@ -824,7 +824,7 @@ export interface AppDeps extends SignInClientDeps {
   platformReset?: PlatformResetAppDeps;
   authConfig: AuthConfig;
   authTrustedProxyHeader: string | null;
-  internalRoutesProxyHeader?: string | null;
+  internalRoutesProxyHeader: string | null;
   marketing?: MarketingAppDeps;
   marketingContacts?: MarketingContactDeps;
   surveys?: SurveyDeps;

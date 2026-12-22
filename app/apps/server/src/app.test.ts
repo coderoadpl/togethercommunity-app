@@ -1188,6 +1188,7 @@ const deps = (input: {
     devEndpoints: { simulatedPayments: false, exposeMagicLinks: false },
     authConfig: { googleEnabled: false },
     authTrustedProxyHeader: null,
+    internalRoutesProxyHeader: null,
   };
   return appDeps;
 };
@@ -12431,13 +12432,20 @@ describe('operator provisioning public-surface regression', () => {
     expect((await app.request(API_PATHS.secretFingerprints)).status).toBe(401);
   });
 
-  it('hides every operator route from a request that came through the proxy when internal routes are unproxied-only', async () => {
-    const app = buildApp({ ...deps(), internalRoutesProxyHeader: 'x-forwarded-for' });
+  it('hides every internal route from a request that came through the proxy when internal routes are unproxied-only', async () => {
+    const warn = vi.fn<(message: string) => void>();
+    const app = buildApp({ ...deps({ logger: { error: () => undefined, warn } }), internalRoutesProxyHeader: 'x-forwarded-for' });
+    const internalRoutes = app.routes.filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/internal/'));
+    expect(internalRoutes.length).toBeGreaterThan(10);
+    for (const route of internalRoutes) {
+      const response = await app.request(route.path.replace(/:[^/]+/gu, 'x').replace(/\*/gu, 'x'), {
+        method: route.method, headers: { 'x-forwarded-for': '203.0.113.7' },
+      });
+      expect(response.status, `${route.method} ${route.path}`).toBe(404);
+    }
+    expect(warn).toHaveBeenCalledWith('Refused POST /api/internal/reseed-acme: internal routes are not served through the proxy');
+    expect(warn.mock.calls.flat().join('\n')).not.toContain('203.0.113.7');
     const operator = { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' };
-    const proxied = await app.request(API_PATHS.operatorErasureBackfill, {
-      method: 'POST', body: '{}', headers: { ...operator, 'x-forwarded-for': '203.0.113.7' },
-    });
-    expect(proxied.status).toBe(404);
     expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}', headers: operator }))
       .toHaveProperty('status', 200);
     expect(await app.request(API_PATHS.health, { headers: { 'x-forwarded-for': '203.0.113.7' } }))

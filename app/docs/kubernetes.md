@@ -509,8 +509,9 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
 
-The staging-1 overlay meets these with the cluster's Traefik as the one proxy
-and records each condition before it publishes anything; see
+The staging-1 overlay meets these with the cluster's Traefik as the one proxy,
+and its publication command observes each condition through the real edge
+before it publishes anything; see
 [Client address](../../deploy/k8s/overlays/staging/README.md#client-address)
 there.
 

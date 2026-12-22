@@ -19,9 +19,13 @@ export const selectInternalRoutesProxyHeader = (
  * port-forward reaches the pod without it, so its presence marks a request
  * that came through the public hosts.
  */
-export const unproxiedInternalRoutes = (proxyHeader: string | null): MiddlewareHandler =>
+export const unproxiedInternalRoutes = (
+  proxyHeader: string | null,
+  logger: { warn(message: string): void },
+): MiddlewareHandler =>
   async (c, next) => {
     if (proxyHeader !== null && c.req.header(proxyHeader) !== undefined) {
+      logger.warn(`Refused ${c.req.method} ${c.req.path}: internal routes are not served through the proxy`);
       return respond(err(notFound()));
     }
     await next();

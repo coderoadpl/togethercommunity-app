@@ -6,9 +6,9 @@ existing staging links and existing staging smoke remain unchanged. Do not point
 `STAGING_HOST` at these hosts yet. First deployment remains owner-only.
 
 A plain apply of this overlay publishes nothing. The sibling overlay
-[`../staging-public`](../staging-public) adds the one Ingress, and it renders
-only after the cluster prerequisites in [Publishing](#publishing) have been
-checked and recorded on the applying machine.
+[`../staging-public`](../staging-public) adds the TLS certificate and the one
+Ingress. The only supported way to apply it is the publication command in
+[Publishing](#publishing); a plain render of it fails.
 
 ## What the slice contains
 
@@ -30,8 +30,8 @@ checked and recorded on the applying machine.
   and only on the app HTTP port; the internal domain-check port stays
   cluster-only. NetworkPolicies add up, so a policy from outside this overlay
   that admits this namespace or all of `kube-system` widens that allowance; the
-  publishing check refuses to record its prerequisites while such a policy
-  exists.
+  publication command refuses while the applied policies differ from the
+  rendered ones in name or spec.
 - An in-namespace mail sink (Mailpit, digest-pinned, non-root, read-only root
   filesystem, no egress) on SMTP port 1025. Only the app may send to it.
 - An opt-in build-only workflow, `build-staging-image.yml`, restricted to the
@@ -75,6 +75,9 @@ currently requested.
 The solver reservation is arithmetic, not a cert-manager configuration. Its
 actual resources must be explicitly configured and checked before public TLS;
 LimitRange defaults are not evidence of cert-manager's effective resources.
+During publication the edge probe pod (10m / 100m, 32 / 64 MiB) runs in
+`together` after the certificate is issued and uses the migration reservation,
+so do not run a migration while publishing.
 There is no capacity for a second app replica or simultaneous migration jobs.
 These are scheduling envelopes, not measured safe runtime limits. Migration
 memory, application startup and PostgreSQL load must be tested before exposure.
@@ -139,8 +142,9 @@ balancer. That holds only when:
   proxy in front;
 - nothing but Traefik reaches the app port.
 
-These are cluster settings outside this overlay, so they are checked and
-recorded rather than assumed; see [Publishing](#publishing).
+These are cluster settings outside this overlay, so the publication command
+observes them through the real edge rather than assuming them; see
+[Publishing](#publishing).
 
 ## Operator routes
 
@@ -152,42 +156,51 @@ reach the reseed and other operator routes.
 
 ## Publishing
 
-`../staging-public` renders the staging overlay plus one Ingress, `together-app`,
-for exactly `${APP_BASE_DOMAIN}`, `acme.${APP_BASE_DOMAIN}` and
-`start.${APP_BASE_DOMAIN}`, all on the app HTTP port, with one certificate
-`together-app-tls` from the `letsencrypt` ClusterIssuer over HTTP-01. HTTP-01
-gives no wildcard certificate, so a new tenant host needs its own rule and TLS
-entry.
+`../staging-public` adds to the staging overlay one Certificate,
+`together-app-tls`, for exactly `${APP_BASE_DOMAIN}`, `acme.${APP_BASE_DOMAIN}`
+and `start.${APP_BASE_DOMAIN}` from the `letsencrypt` ClusterIssuer over
+HTTP-01; `staging-acme-solver-ingress`, which admits only the Traefik pods to
+the solver pods on TCP 8089; and one Ingress, `together-app`, for the same three
+hosts on the app HTTP port, served only on Traefik's `websecure` entrypoint.
+HTTP-01 gives no wildcard certificate, so a new tenant host needs its own name
+in the certificate and its own Ingress rule.
 
-The render reads the ignored file `../staging-public/.env.edge-prerequisites`.
-Without it, or with any of its five entries missing, `kubectl kustomize` fails,
-so the Ingress cannot be applied by accident. Only
-`../staging-public/record-edge-prerequisites.sh` writes the file: it first
-deletes any earlier copy, checks each prerequisite against the current cluster
-context and writes the file only when all of them pass. The recorded time is
-copied onto the Ingress annotations. Run it again before every apply of the
-public overlay.
-
-| Prerequisite | Verified by |
-| --- | --- |
-| `TRAEFIK_IGNORES_CLIENT_FORWARDED_HEADERS` | `kubectl -n kube-system get deployment traefik -o jsonpath='{.spec.template.spec.containers[*].args} {.spec.template.spec.containers[*].env}'` shows no `forwardedHeaders`, `proxyProtocol` or `configFile` |
-| `TRAEFIK_RECEIVES_CLIENT_ADDRESS` | `kubectl -n kube-system get service traefik -o jsonpath='{.spec.type}/{.spec.externalTrafficPolicy}'` prints `LoadBalancer/Local` |
-| `HOSTS_RESOLVE_TO_TRAEFIK` | `dig +short A <host>` for each of the three hosts returns only addresses from `kubectl -n kube-system get service traefik -o jsonpath='{.status.loadBalancer.ingress[*].ip}'` |
-| `APP_PORT_REACHABLE_ONLY_FROM_TRAEFIK` | `kubectl -n together get networkpolicy` lists only this overlay's policies, including `staging-app-ingress`; `kubectl -n kube-system get pods -l app.kubernetes.io/name=traefik` finds Traefik; a one-off pod in `default`, run from the app image, reaches cluster DNS but not `together-app.together:48730` |
-| `CLUSTER_ISSUER_READY` | `kubectl get clusterissuer letsencrypt -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'` prints `True` |
-
-The one-off probe pod needs to pull the app image in `default` and reach cluster
-DNS from there; when it cannot, the check fails rather than passes.
-
-With the site addresses prepared (below) and the staging overlay applied:
+The only supported path is one command, run from the repository root with the
+site addresses prepared (below) and the staging overlay applied:
 
 ```sh
-deploy/k8s/overlays/staging-public/record-edge-prerequisites.sh
-kubectl kustomize deploy/k8s/overlays/staging-public
+pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging-1 kube context> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
 ```
 
+Every cluster call uses the given context. The command stops at the first
+failed step and publishes nothing:
+
+| Step | Refuses when |
+| --- | --- |
+| Inspect the Traefik Deployment | an argument or variable names `forwardedHeaders`, `proxyProtocol` or `configFile`; a variable comes from a Secret or ConfigMap, or `envFrom` is used; a volume other than `/data` and `/tmp` is mounted; `workingDir`, `HOME` or `XDG_CONFIG_HOME` is set; there is no `websecure` entrypoint |
+| Inspect the Traefik Service | it is not `LoadBalancer` with `externalTrafficPolicy: Local`, or has no address |
+| Resolve the three hosts | a host has no A record, an A or AAAA record is not a Traefik address, or an AAAA record exists without `--client-ipv6` |
+| Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
+| Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes |
+| Positive control | the app Service has no ready endpoint on 48730, or the app does not answer its own health check |
+| Edge probe | a short-lived echo backend behind its own Ingress on the same entrypoint and certificate, requested over verified TLS through every resolved Traefik address, without `X-Forwarded-For`, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address each time |
+| Negative control | a one-off pod in `default`, run from the app image, cannot reach cluster DNS, or reaches the app Service or any app pod on 48730 |
+| Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, `kubectl diff` reports a spec difference, or no pod carries `app.kubernetes.io/name=traefik` |
+| Record | the evidence it wrote, bound to the cluster (the `kube-system` namespace UID) and the base domain, is not fresh (fifteen minutes) or not bound to both |
+| Apply the Ingress, then check | a host does not answer `/api/health` with 200 over verified TLS, plain HTTP answers 200, or `/api/internal/secret-fingerprints` does not answer 404; the command then deletes the Ingress |
+
+The evidence lives in the ignored file `../staging-public/.env.edge-prerequisites`,
+written in one rename; the render of `../staging-public` fails while it is
+missing or any entry is absent. The command deletes it, and both probe pods,
+when it ends, including on an interrupt, so `kubectl kustomize
+deploy/k8s/overlays/staging-public` fails outside a run. The recorded time,
+cluster and base domain are copied onto the Ingress annotations. The command
+needs `kubectl` and `curl` on the applying machine, and the probe pods need to
+pull the app image in `together` and `default`.
+
 Rollback: delete `ingress/together-app` and `configmap/together-edge-prerequisites`
-in `together`; the workloads keep running cluster-only.
+in `together`; the workloads keep running cluster-only. The Certificate and
+the solver policy may stay.
 
 ## Smoke is a separate step
 
@@ -225,13 +238,17 @@ kubectl kustomize deploy/k8s/overlays/staging
 kubectl kustomize deploy/k8s/overlays/staging/migrate
 ```
 
-The public overlay renders only with recorded prerequisites, see
-[Publishing](#publishing).
+The public overlay renders only during a run of the publication command, see
+[Publishing](#publishing). Its certificate part renders without evidence:
+
+```bash
+kubectl kustomize deploy/k8s/overlays/staging-public/tls
+```
 
 Targeted contracts require local `kubectl` (Kustomize only) and `jq`:
 
 ```sh
-pnpm --dir app exec vitest run config-regression/staging-kubernetes.test.ts config-regression/staging-smoke-workflow.test.ts config-regression/kubernetes-environment.test.ts config-regression/k3s-release.test.ts --maxWorkers=1
+pnpm --dir app exec vitest run config-regression/staging-kubernetes.test.ts config-regression/staging-smoke-workflow.test.ts config-regression/kubernetes-environment.test.ts config-regression/k3s-release.test.ts scripts/publish-staging-edge.test.ts --maxWorkers=1
 ```
 
 After a deployment, check `/api/health` on each public host: HTTP 200 over a

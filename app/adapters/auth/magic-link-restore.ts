@@ -20,7 +20,7 @@ const isMagicLinkIdentifier = (identifier: string): boolean => identifier.starts
  * creates the user and issues the session, so an infrastructure failure in any
  * of those steps would otherwise burn the buyer's only link.
  */
-export const restorableMagicLinkAdapter = (adapter: InternalAdapter, warn: (message: string) => void): InternalAdapter => {
+const restorableMagicLinkAdapter = (adapter: InternalAdapter, warn: (message: string) => void): InternalAdapter => {
   let consumed: ConsumedMagicLink | null = null;
   let sessionCreated = false;
 

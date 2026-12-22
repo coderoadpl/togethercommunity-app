@@ -67,10 +67,11 @@ bun app/scripts/oss-hygiene.ts --tree HEAD --json
 
 `--pr-file <file>` accepts a JSON object with string `title` and string or null
 `body`. Only committed changes are scanned. Text output masks public evidence to its
-first four characters. Exit codes are 0 for no finding, 1 for findings and 2 for
-usage or internal failure. JSON output contains public findings, counts and skipped
-paths. CI also requires an explicit completion marker and counts, preceded by exact
-runtime-version verification and known-bad/known-good scanner canaries.
+first four characters. Exit codes are 0 for no finding, 1 for findings or a path
+that is not valid UTF-8 and 2 for usage or internal failure. JSON output contains
+public findings, counts and skipped paths. CI also requires an explicit completion
+marker and counts, preceded by exact runtime-version verification and
+known-bad/known-good scanner canaries.
 
 UTF-8 text including embedded NULs and UTF-16 text with BOM or recognizable NUL
 patterns are scanned together with their raw printable byte runs, so a BOM cannot
@@ -129,8 +130,19 @@ advance to the next slot.
 
 Verdicts are read from the action's execution file, never logged step environments.
 Public summaries contain fixed messages, enumerated categories and validated change
-paths only, never model prose. A non-image binary or a lockfile without its manifest
-in the skipped inventory requires the model to block.
+paths only, never model prose. A block also prints each validated change path to the
+job log as a quoted string of printable ASCII: `"` and `\` are written as `\"` and
+`\\`, and `#` and every other UTF-16 code unit outside U+0020 to U+007E as `\uXXXX`.
+The deterministic job prints its finding paths the same way. Fixed labels such as
+`<pull-request>` are printed unquoted, so a file literally named `<pull-request>`
+appears quoted in the log while the summary cannot tell the two apart. When a
+blocked file name is itself sensitive, cleanup includes deleting the affected
+workflow runs and their logs. Git paths are read as bytes. A scanned tree or change
+that holds a path that is not valid UTF-8 fails both checks closed with a fixed
+message naming the path by its exact bytes, quoted, with `"` and `\` written as `\"`
+and `\\`, and `#` and every byte outside printable ASCII as `\xHH`; rename the path.
+A non-image binary or a lockfile without its manifest in the skipped inventory
+requires the model to block.
 
 At least one Actions secret named `CLAUDE_CODE_OAUTH_TOKEN_1` through
 `CLAUDE_CODE_OAUTH_TOKEN_7` must be available; later slots are optional. No hosting

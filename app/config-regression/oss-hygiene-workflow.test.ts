@@ -52,7 +52,7 @@ const runShell = (script: string, env: Record<string, string>) => {
 const classifyRuntime = (raw: string, manifest: unknown, outcome: string, withSummary: boolean) =>
   classifyWithManifestFile(raw, JSON.stringify(manifest), outcome, withSummary);
 
-const classifyWithManifestFile = (raw: string, manifestFile: string | undefined, outcome: string, withSummary: boolean) => {
+const classifyWithManifestFile = (raw: string, manifestFile: string | Buffer | undefined, outcome: string, withSummary: boolean) => {
   const directory = mkdtempSync(join(tmpdir(), 'hygiene-output-'));
   try {
     const execution = join(directory, 'execution.json');
@@ -350,19 +350,40 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     ].join('\n') + '\n');
   });
 
+  it('quotes a change path named like a fixed label and prints the label itself unquoted', () => {
+    const raw = JSON.stringify({ verdict: 'block', findings: [{ path: '<pull-request>', line: 1, kind: 'deployment', reason: 'x' }] });
+    const named = classifyRuntime(raw, ['<pull-request>'], 'success', true);
+    const label = classifyRuntime(raw, ['docs/guide.md'], 'success', true);
+    expect(named.result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: deployment: "<pull-request>"\n');
+    expect(label.result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: deployment: <pull-request>\n');
+    expect(named.summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>deployment: &lt;pull-request&gt;</pre>\n');
+    expect(label.summary).toBe(named.summary);
+  });
+
   const encodedPaths: [string, string, string][] = [
-    ['a carriage return before an error command', '\r::error title=Forged::x', String.raw`"\r::error title=Forged::x"`],
-    ['a carriage return before a mask command', '\r::add-mask::x', String.raw`"\r::add-mask::x"`],
+    ['a carriage return before an error command', '\r::error title=Forged::x', String.raw`"\u000d::error title=Forged::x"`],
+    ['a carriage return before a mask command', '\r::add-mask::x', String.raw`"\u000d::add-mask::x"`],
     ['an ANSI escape sequence', 'ansi\x1b[2Kclear', String.raw`"ansi\u001b[2Kclear"`],
     ['a legacy command marker inside the name', 'docs/name##[error]x.txt', String.raw`"docs/name\u0023\u0023[error]x.txt"`],
-    ['a line feed', 'first\nsecond', String.raw`"first\nsecond"`],
+    ['a line feed and a tab', 'first\nsecond\tthird', String.raw`"first\u000asecond\u0009third"`],
     ['DEL', 'del\x7fname', String.raw`"del\u007fname"`],
     ['a C1 control sequence introducer', 'csi\x9b2Jname', String.raw`"csi\u009b2Jname"`],
     ['Unicode line and paragraph separators', 'line\u2028para\u2029end', String.raw`"line\u2028para\u2029end"`],
     ['a bidirectional override', 'bidi\u202etxt.exe', String.raw`"bidi\u202etxt.exe"`],
     ['an astral format character', 'tag\u{e0041}name', String.raw`"tag\udb40\udc41name"`],
     ['an unpaired surrogate', 'lone\ud800name', String.raw`"lone\ud800name"`],
+    ['a variation selector', 'emoji\u{fe0f}.txt', String.raw`"emoji\ufe0f.txt"`],
+    ['a combining grapheme joiner', 'cgj\u034fname', String.raw`"cgj\u034fname"`],
+    ['a no-break space', 'nbsp\u00a0name', String.raw`"nbsp\u00a0name"`],
+    ['an ideographic space', 'wide\u3000name', String.raw`"wide\u3000name"`],
+    ['a replacement character', 'replaced\ufffdname', String.raw`"replaced\ufffdname"`],
+    ['a private-use character', 'private\ue000name', String.raw`"private\ue000name"`],
+    ['an unassigned code point', 'unassigned\u0378name', String.raw`"unassigned\u0378name"`],
+    ['an astral character', 'face\u{1f600}name', String.raw`"face\ud83d\ude00name"`],
+    ['non-ASCII letters', 'za\u017c\u00f3\u0142\u0107.md', String.raw`"za\u017c\u00f3\u0142\u0107.md"`],
+    ['a number sign', 'issue#1', String.raw`"issue\u00231"`],
     ['a literal escape sequence', 'literal\\u0023name', String.raw`"literal\\u0023name"`],
+    ['backslashes', 'back\\\\slash\\', String.raw`"back\\\\slash\\"`],
     ['a double quote', 'quote"name', String.raw`"quote\"name"`],
   ];
 
@@ -372,7 +393,7 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe('');
     expect(result.stdout).toBe(`OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: ${log}\n`);
-    expect(result.stdout.replaceAll('\n', '')).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ufffd]/u);
+    expect(result.stdout).toMatch(/^[\x20-\x7e\n]*$/);
     expect(result.stdout).not.toContain('##[');
     expect(JSON.parse(log)).toBe(path);
     expect(summary).toBe(Buffer.from(`OSS hygiene AI blocked operator-specific content.\n<pre>${safeVerdictReport(raw, [path])}</pre>\n`).toString('utf8'));
@@ -395,6 +416,7 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     ['a mixed array', '["example.txt",1,null]'],
     ['a non-array value', '{"0":"example.txt"}'],
     ['a null value', 'null'],
+    ['invalid UTF-8 bytes', Buffer.from([0x5b, 0x22, 0x61, 0xc0, 0x22, 0x5d])],
   ])('fails closed on %s without printing findings', (_, manifestFile) => {
     for (const withSummary of [true, false]) {
       const { result, summary, output } = classifyWithManifestFile(block, manifestFile, 'success', withSummary);

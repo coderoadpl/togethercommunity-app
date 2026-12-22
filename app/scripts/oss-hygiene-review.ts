@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { collectDiff, detectors, parsePolicy } from './oss-hygiene.js';
+import { collectDiff, detectors, InvalidPathError, isUtf8, logPath, parsePolicy } from './oss-hygiene.js';
 import type { Change, Patch } from './oss-hygiene.js';
 
 export const INPUT_BYTE_CAP = 150_000;
@@ -227,12 +227,6 @@ export function safeVerdictReport(raw: string, manifest: readonly string[]): str
   return reportedFindings(raw, manifest).map(({ kind, path }) => `${escape(kind)}: ${escape(path)}`).join('\n');
 }
 
-const unicodeEscape = (text: string) => Array.from({ length: text.length }, (_, index) => `\\u${text.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
-
-function logPath(path: string): string {
-  return JSON.stringify(path).replace(/[#\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, unicodeEscape);
-}
-
 function safeVerdictLog(raw: string, manifest: readonly string[]): string[] {
   return reportedFindings(raw, manifest).map(({ kind, path, changePath }) => `OSS hygiene AI blocked finding: ${kind}: ${changePath ? logPath(path) : path}`);
 }
@@ -257,7 +251,9 @@ function classify(): void {
   output('outcome', outcome);
   console.log(`OSS hygiene AI outcome: ${outcome}`);
   if (outcome === 'block') {
-    const manifest: unknown = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-manifest.json'), 'utf8'));
+    const manifestBytes = readFileSync(join(process.env.RUNNER_TEMP ?? '', 'oss-hygiene-manifest.json'));
+    if (!isUtf8(manifestBytes)) throw new Error('Invalid manifest');
+    const manifest: unknown = JSON.parse(manifestBytes.toString('utf8'));
     if (!Array.isArray(manifest) || !manifest.every((path: unknown): path is string => typeof path === 'string')) throw new Error('Invalid manifest');
     const report = safeVerdictReport(raw, manifest);
     for (const line of safeVerdictLog(raw, manifest)) console.log(line);
@@ -281,7 +277,7 @@ export function main(mode: string | undefined): number {
     } else throw new Error('Invalid review command');
     return 0;
   } catch (error) {
-    console.error(error instanceof Error && error.message === 'OSS hygiene AI input exceeds eight parts; maintainer review is required.' ? error.message : 'OSS hygiene review preparation or classification failed.');
+    console.error(error instanceof InvalidPathError || (error instanceof Error && error.message === 'OSS hygiene AI input exceeds eight parts; maintainer review is required.') ? error.message : 'OSS hygiene review preparation or classification failed.');
     return 1;
   }
 }

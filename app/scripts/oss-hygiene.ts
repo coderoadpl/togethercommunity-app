@@ -224,6 +224,45 @@ export function commit(root: string, ref: string): string {
   return git(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).toString().trim();
 }
 
+const hex = (value: number, width: number) => value.toString(16).padStart(width, '0');
+
+function quotedAscii(units: Iterable<number>, escape: (unit: number) => string): string {
+  let text = '"';
+  for (const unit of units) {
+    if (unit === 0x22 || unit === 0x5c) text += `\\${String.fromCharCode(unit)}`;
+    else if (unit >= 0x20 && unit <= 0x7e && unit !== 0x23) text += String.fromCharCode(unit);
+    else text += escape(unit);
+  }
+  return `${text}"`;
+}
+
+export const logPath = (path: string): string =>
+  quotedAscii(Array.from({ length: path.length }, (_, index) => path.charCodeAt(index)), (unit) => `\\u${hex(unit, 4)}`);
+
+const logBytes = (bytes: Uint8Array): string => quotedAscii(bytes, (unit) => `\\x${hex(unit, 2)}`);
+
+export class InvalidPathError extends Error {}
+
+export const isUtf8 = (bytes: Buffer): boolean => Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes);
+
+function utf8Path(bytes: Buffer): string {
+  if (!isUtf8(bytes)) {
+    throw new InvalidPathError(`OSS hygiene: a changed path is not valid UTF-8; rename it. Path bytes: ${logBytes(bytes)}`);
+  }
+  return bytes.toString('utf8');
+}
+
+function nulRecords(data: Buffer): Buffer[] {
+  const records: Buffer[] = [];
+  for (let start = 0; start < data.length;) {
+    const end = data.indexOf(0, start);
+    const stop = end === -1 ? data.length : end;
+    if (stop > start) records.push(data.subarray(start, stop));
+    start = stop + 1;
+  }
+  return records;
+}
+
 export function decodeText(data: Buffer): { text: string; utf16: boolean } | undefined {
   const le = data[0] === 255 && data[1] === 254;
   const be = data[0] === 254 && data[1] === 255;
@@ -256,10 +295,10 @@ function treeEntries(root: string, sha: string) {
   const key = `${root}:${sha}`;
   const cached = treeCache.get(key);
   if (cached !== undefined) return cached;
-  const entries = git(root, ['ls-tree', '-r', '-z', sha]).toString().split('\0').filter(Boolean).map((entry) => {
+  const entries = nulRecords(git(root, ['ls-tree', '-r', '-z', sha])).map((entry) => {
     const separator = entry.indexOf('\t');
-    const header = entry.slice(0, separator).split(' ');
-    return { kind: header[1], oid: header[2] ?? '', path: entry.slice(separator + 1) };
+    const header = entry.subarray(0, separator).toString().split(' ');
+    return { kind: header[1], oid: header[2] ?? '', path: utf8Path(entry.subarray(separator + 1)) };
   });
   treeCache.set(key, entries);
   return entries;
@@ -350,7 +389,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
     if (!seen.has(key)) { seen.add(key); change.lines.push(line); }
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
-    const changed = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to, '--']).toString().split('\0').filter(Boolean);
+    const changed = nulRecords(git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to, '--'])).map(utf8Path);
     const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
     const currentObjects = new Map(netDiff ? [] : treeEntries(root, to).map((entry) => [entry.path, entry.oid]));
     const knownObjects = revisions.map((revision) => new Map(treeEntries(root, revision).map((entry) => [entry.path, entry.oid])));
@@ -473,13 +512,17 @@ export function main(argv: readonly string[]): number {
     if (json) console.log(JSON.stringify({ ...report, summary, skipped: change.skipped }));
     else {
       console.log(`OSS_HYGIENE_PRIVATE_TERMS: ${privateTerms}`);
-      for (const finding of report.findings) console.log(`${JSON.stringify(finding.path)}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
+      for (const finding of report.findings) console.log(`${logPath(finding.path)}:${String(finding.line)} ${finding.detector}${finding.evidence ? ` ${finding.evidence}` : ''}`);
       if (report.privateTermCount) console.log(`Private-term matches: ${String(report.privateTermCount)}. Maintainers must run the scanner locally with the terms file.`);
       console.log(`Summary: ${String(findings.length)} findings; ${String(change.lines.length)} lines; ${String(change.skipped.length)} skipped`);
     }
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `completed=true\nfindings=${String(findings.length)}\nlines=${String(change.lines.length)}\nskipped=${String(change.skipped.length)}\n`);
     return findings.length > 0 ? 1 : 0;
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidPathError) {
+      console.error(error.message);
+      return 1;
+    }
     console.error('OSS hygiene usage or internal error; check arguments, policy, refs and private-term expressions.');
     return 2;
   }

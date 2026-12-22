@@ -344,6 +344,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/sign-in-clients/:id/rotate-secret` | authenticated | mutating | sign in client rotate secret |
 | `POST /api/sign-in-clients/:id/disable` | authenticated | mutating | sign in client disable |
 | `GET /api/orders/changes` | authenticated | read | order changes |
+| `GET /api/sales/oss-threshold` | authenticated | read | oss threshold counter |
+| `GET /api/orders/:orderId/vat-decision` | authenticated | read | order vat decision |
 | `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |
 | `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | Staff session: buyer timeline (order:read and marketing:contact:read) |
 | `POST /api/orders/:orderId/timeline/notes` | authenticated | mutating | Staff session: add internal note (order:write) |

@@ -122,6 +122,18 @@ export const ossThresholdExceeded = (input: {
   input.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS ||
   input.currentYearNetPlnCents + input.saleNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
 
+export const ossThresholdCounterSchema = z.object({
+  enabled: z.boolean(),
+  ossOptIn: z.boolean(),
+  taxYear: z.number().int(),
+  currentYearNetPlnCents: z.number().int(),
+  previousYearNetPlnCents: z.number().int(),
+  thresholdPlnCents: z.number().int(),
+  exceeded: z.boolean(),
+  unconvertedOrders: z.number().int().nonnegative(),
+});
+export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
+
 export const splitGrossByTreatment = (grossCents: number, treatment: LineVatTreatment): { netCents: number; vatCents: number } => {
   if (treatment.kind === 'oss') {
     const netCents = Math.round(grossCents * 10_000 / (10_000 + treatment.basisPoints));

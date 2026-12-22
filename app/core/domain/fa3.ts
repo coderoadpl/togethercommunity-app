@@ -241,7 +241,9 @@ const fiscalTotalXml = ({ vatRate, netCents, vatCents, vatPlnCents }: Fa3Invoice
     case 'export': return `<P_13_6_3>${money(netCents)}</P_13_6_3>`;
     case 'np_i': return `<P_13_8>${money(netCents)}</P_13_8>`;
     case 'np_ii': return `<P_13_9>${money(netCents)}</P_13_9>`;
-    default: {
+    case 23:
+    case 8:
+    case 5: {
       const suffix = vatSummarySuffix(vatRate);
       const pln = vatPlnCents === undefined ? '' : `<P_14_${suffix}W>${money(vatPlnCents)}</P_14_${suffix}W>`;
       return `<P_13_${suffix}>${money(netCents)}</P_13_${suffix}><P_14_${suffix}>${money(vatCents)}</P_14_${suffix}>${pln}`;

@@ -21,7 +21,7 @@ import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutput
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
 import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
-import { consumerSalesSummarySchema } from '#core/contract/index.js';
+import { consumerSalesSummarySchema, crossBorderVatContracts } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
 import { operatorTenantReadinessSchema, provisionTenantOutputSchema, secretFingerprintsOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
@@ -882,6 +882,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (result.ok || result.error.code !== 'feed_cursor_reset' || orderChangeContracts.orderChanges.resetDetails.safeParse(result.error.details).success) return result;
     return err(internal(`Response from ${API_ROUTES.orderChanges.path} does not match the contract`));
   },
+  ossThresholdCounter: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.ossThresholdCounter.method, API_ROUTES.ossThresholdCounter.path, crossBorderVatContracts.ossThresholdCounter.output, undefined, signal),
+  orderVatDecision: (orderId: string, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderVatDecision.method, API_ROUTES.orderVatDecision.path.replace(':orderId', encodeURIComponent(orderId)), crossBorderVatContracts.orderVatDecision.output, undefined, signal),
   issueOrderLine: (input: z.input<typeof orderVerificationContracts.issueOrderLine.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.issueOrderLine.path.replace(':orderId', encodeURIComponent(input.orderId)).replace(':productId', encodeURIComponent(input.productId)), orderVerificationContracts.issueOrderLine.output, input, signal),
   operatorErasureBackfillChunk: (input: ErasureBackfillInput, secret: string) =>
     request(options, API_ROUTES.operatorErasureBackfill.method, API_ROUTES.operatorErasureBackfill.path,

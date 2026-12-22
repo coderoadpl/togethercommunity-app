@@ -980,6 +980,19 @@ export const orderQuery = (api: ApiClient, id: string) =>
     call: ({ signal }) => api.getOrder(id, signal),
   });
 
+export const orderVatDecisionQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.order(orderId), 'vat-decision'],
+    call: ({ signal }) => api.orderVatDecision(orderId, signal),
+  });
+
+export const ossThresholdCounterQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'oss-threshold'],
+    staleTime: 0,
+    call: ({ signal }) => api.ossThresholdCounter(signal),
+  });
+
 export const orderRefundPreviewQuery = (api: ApiClient, orderId: string) =>
   defineQuery({
     queryKey: salesScopes.refundPreview(orderId),

@@ -12,6 +12,7 @@ import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
 import { BUYER_TIMELINE_ROUTES } from './buyer-timeline.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
+import { CROSS_BORDER_VAT_ROUTES } from './cross-border-vat.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
 import { SHIPX_ROUTES } from './shipx.js';
@@ -2130,6 +2131,7 @@ export const API_ROUTES = {
   ...ORDER_FULFILMENT_ROUTES,
   ...STAFF_REFUND_ROUTES,
   ...ORDER_CHANGE_ROUTES,
+  ...CROSS_BORDER_VAT_ROUTES,
   ...BUYER_TIMELINE_ROUTES,
   ...SHIPX_ROUTES,
   ...FURGONETKA_ROUTES,
@@ -2500,6 +2502,8 @@ export const API_PATHS = {
   orderRefundCreate: API_ROUTES.orderRefundCreate.path,
   orderShipAnyway: API_ROUTES.orderShipAnyway.path,
   orderChanges: API_ROUTES.orderChanges.path,
+  ossThresholdCounter: API_ROUTES.ossThresholdCounter.path,
+  orderVatDecision: API_ROUTES.orderVatDecision.path,
   orderTimeline: API_ROUTES.orderTimeline.path,
   contactTimeline: API_ROUTES.contactTimeline.path,
   orderNoteAdd: API_ROUTES.orderNoteAdd.path,

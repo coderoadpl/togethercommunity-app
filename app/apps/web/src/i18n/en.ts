@@ -1,3 +1,4 @@
+import { crossBorderEn } from './cross-border.en.js';
 import { furgonetkaEn } from './furgonetka.en.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
@@ -1818,6 +1819,7 @@ export const en: Messages = {
     memberBeingPrepared: 'Being prepared for shipping',
   },
   furgonetka: furgonetkaEn,
+  crossBorder: crossBorderEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',

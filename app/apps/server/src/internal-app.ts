@@ -10,6 +10,7 @@ import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
+import { registerCrossBorderVatRoutes } from './cross-border-vat-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
 import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
@@ -1555,6 +1556,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerChangeProposalRoutes(app, deps);
   registerSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerCrossBorderVatRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerShipxWebhookSettings(app, deps.shipxWebhook);

@@ -90,9 +90,9 @@ Further rules that every row shares:
 
 - **Blocked combinations.** Rows E2, E4 and E5 need a destination rate. A product
   whose Polish rate is not 23% (5%, 8% or exempt) has no entry in the
-  destination table, so checkout rejects it with
-  `cross_border_rate_missing` and a staff-facing message naming the country
-  and product. The workspace must handle that sale outside the automatic path
+  destination table, so the decision taken when the payment is recorded fails
+  with `cross_border_rate_missing` and a staff-facing message naming the
+  country and product, and no invoice is issued. The workspace must handle that sale outside the automatic path
   until a reduced-rate entry is maintained. A buyer country without a
   destination entry is rejected the same way.
 - **Export evidence.** Row N2 applies 0% at invoice time. Art. 41 ust. 6 makes
@@ -175,9 +175,10 @@ art. 24b(d) with art. 24f requires two non-contradictory items of evidence of
 the buyer's location. Together stores, on the order decision snapshot:
 
 1. the billing country the buyer declared at checkout (art. 24f(a));
-2. the country of the buyer's IP address supplied by the hosting edge
-   (art. 24f(b)) when present, otherwise the country of the payment card or
-   payment account reported by Stripe (art. 24f(c)).
+2. the country of the payment card or payment account reported by Stripe
+   (art. 24f(c)). The decision model also accepts the country of the buyer's
+   IP address (art. 24f(b)) and prefers it, but checkout does not collect it
+   yet, so today the second item is always the card country.
 
 When the two disagree, the billing country still decides the treatment and the
 order is flagged `location_evidence_conflict` for staff (Regulation art. 24d
@@ -236,6 +237,34 @@ EUR 100 000) is not applied.
 
 Each shape has a fixture validated by the packaged FA(3) validator in
 `adapters/invoicing/fa3-cross-border.test.ts`.
+
+## How Together applies the rules
+
+- **Switch.** A workspace turns the rules on in Studio (Settings, Invoices, shown
+  for the KSeF provider) or with
+  `tenant settings-set --cross-border-vat '<json>'`; an empty value turns them
+  off. The setting also holds the OSS opt-in, the VAT-UE registration and the
+  course classification. A workspace without the setting keeps the domestic
+  path and its invoices are unchanged.
+- **When the decision is taken.** The decision is computed once, when the
+  automatic invoice job handles the recorded payment, and stored on the order.
+  It is not taken at checkout, so a blocked combination stops the invoice
+  after the buyer paid; staff see the failed invoice event and handle the sale
+  manually. An unavailable exchange rate leaves the job to retry.
+- **Reading it.** `GET /api/orders/:orderId/vat-decision` (`order:read`,
+  CLI `orders vat-decision <orderId>`) returns the stored decision; the order
+  page in Studio shows its rows, VIES result, evidence and flags.
+  `GET /api/sales/oss-threshold` (`tenant:settings:read`, CLI
+  `orders oss-threshold`) returns the current and previous year totals against
+  the threshold, also shown under the setting.
+- **Card country.** The second item of location evidence is read from the
+  order's Stripe payment. A restricted Stripe key needs read access to
+  PaymentIntents and Charges for it; without that access the order is flagged
+  `location_evidence_incomplete`.
+- **Tax authority adapters.** The NBP and VIES adapters call the live services
+  only in deployed environments with a real payment provider. Local
+  development, tests and the fake payment provider use in-process fakes; the
+  fake VIES treats `DE123456789` as the only valid number.
 
 ## Needs accountant confirmation
 

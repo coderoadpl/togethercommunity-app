@@ -1,3 +1,4 @@
+import { crossBorderPl } from './cross-border.pl.js';
 import { furgonetkaPl } from './furgonetka.pl.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
@@ -1860,6 +1861,7 @@ export const pl: Messages = {
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
   furgonetka: furgonetkaPl,
+  crossBorder: crossBorderPl,
   furgonetkaOrder: {
     invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
     name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',

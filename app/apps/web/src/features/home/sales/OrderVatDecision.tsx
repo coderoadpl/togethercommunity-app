@@ -1,0 +1,39 @@
+import { Alert, Chip, Stack, Typography } from '@mui/material';
+import { useQuery } from '@tanstack/react-query';
+
+import { SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
+
+import { actions } from '../../../api.js';
+import { useLanguage, useTranslations } from '../../../i18n/index.js';
+import { formatDateTime, formatPrice } from '../../../lib/format.js';
+
+export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
+  const t = useTranslations();
+  const copy = t.crossBorder;
+  const { language } = useLanguage();
+  const decision = useQuery(actions.orderVatDecision(orderId));
+  if (decision.data == null) return null;
+  const value = decision.data;
+  const thresholdValue = value.thresholdNetPlnCents === null ? null : formatPrice(value.thresholdNetPlnCents, 'PLN', language);
+  return (
+    <Stack useFlexGap spacing="0.35rem" data-testid="order-vat-decision">
+      <Typography variant="subtitle1" component="h3">{copy.decisionHeading}</Typography>
+      <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
+        {[...new Set(value.lines.map((line) => line.row))].map((row) => <Chip key={row} size="small" label={`${row} · ${copy.rows[row]}`} />)}
+      </Stack>
+      <Typography variant="body2">{copy.buyerCountry}: {value.buyerCountry} · {copy.taxYear}: {String(value.taxYear)}</Typography>
+      {thresholdValue === null ? null : <Typography variant="body2">{copy.thresholdValue}: {thresholdValue}</Typography>}
+      <Typography variant="body2">
+        {copy.vies}: {copy.viesStatuses[value.vies.status]}
+        {value.vies.requestIdentifier === null ? '' : ` · ${copy.viesReference}: ${value.vies.requestIdentifier}`}
+        {value.vies.checkedAt === null ? '' : ` · ${formatDateTime(value.vies.checkedAt, language, SALES_LINK_TIME_ZONE)}`}
+      </Typography>
+      {value.evidence.length === 0 ? null : (
+        <Typography variant="body2">
+          {copy.evidence}: {value.evidence.map((item) => `${copy.evidenceKinds[item.kind]} ${item.country}`).join(', ')}
+        </Typography>
+      )}
+      {value.flags.map((flag) => <Alert key={flag} severity="warning" data-testid={`vat-flag-${flag}`}>{copy.flags[flag]}</Alert>)}
+    </Stack>
+  );
+};

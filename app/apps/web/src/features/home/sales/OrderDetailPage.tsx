@@ -40,6 +40,7 @@ import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderBillingCorrection } from './OrderBillingCorrection.js';
 import { OrderKsefInvoicePreview } from './OrderKsefInvoicePreview.js';
+import { OrderVatDecisionSummary } from './OrderVatDecision.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
@@ -444,6 +445,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                   {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
                     <OrderKsefInvoicePreview orderId={order.id} />
                   ) : null}
+                  {invoiceSettings.data?.settings.crossBorderVat?.enabled === true ? <OrderVatDecisionSummary orderId={order.id} /> : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => setInvoiceConfirmation('send')}>

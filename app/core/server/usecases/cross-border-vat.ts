@@ -23,6 +23,7 @@ import {
   type OrderDecisionLineInput,
   type OrderListItem,
   type OrderVatDecision,
+  type OssThresholdCounter,
   type Result,
   type TenantSettings,
   type ViesConsultation,
@@ -172,17 +173,6 @@ export const decideStoredOrderVat = async (
   };
   return ok(await deps.decisions.record(tenantId, decision));
 };
-
-export interface OssThresholdCounter {
-  enabled: boolean;
-  ossOptIn: boolean;
-  taxYear: number;
-  currentYearNetPlnCents: number;
-  previousYearNetPlnCents: number;
-  thresholdPlnCents: number;
-  exceeded: boolean;
-  unconvertedOrders: number;
-}
 
 export const getOssThresholdCounter = async (
   ctx: Ctx,

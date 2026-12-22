@@ -22,6 +22,7 @@ import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { CrossBorderVatSettingsSection } from './CrossBorderVatSettings.js';
 
 const isExemptionBasisKind = (value: unknown): value is ExemptionBasisKind =>
   value === 'art_113_1' ||
@@ -263,6 +264,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}
+      {provider === 'ksef' && settings.data !== undefined ? <CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} /> : null}
     </SectionCard>
   );
 };

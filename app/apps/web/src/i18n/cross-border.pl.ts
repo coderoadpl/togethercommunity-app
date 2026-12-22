@@ -1,0 +1,50 @@
+import type { crossBorderEn } from './cross-border.en.js';
+
+type Copy<T> = { readonly [K in keyof T]: T[K] extends (...args: infer A) => string ? (...args: A) => string : T[K] extends string ? string : Copy<T[K]> };
+
+export const crossBorderPl: Copy<typeof crossBorderEn> = {
+  heading: 'Sprzedaż poza Polskę',
+  intro: 'Ustalaj VAT dla kupujących spoza Polski i wystawiaj ich faktury w walucie zamówienia przez bezpośredni KSeF.',
+  enabled: 'Ustalaj VAT transgraniczny dla zamówień kupujących spoza Polski',
+  ossOptIn: 'Opodatkowuj konsumentów z UE w ich kraju od pierwszej sprzedaży (wybór OSS)',
+  courseSupply: 'Kursy są sprzedawane jako',
+  courseSupplyOptions: {
+    electronic_service: 'Usługi elektroniczne (nagrane materiały)',
+    virtual_education: 'Edukacja wirtualna na żywo (wymaga potwierdzenia księgowego)',
+  },
+  vatUeRegistered: 'Zarejestrowany do transakcji wewnątrzwspólnotowych (VAT-UE)',
+  counterHeading: 'Limit sprzedaży na odległość w UE',
+  counterIntro: 'Wartość netto sprzedaży usług elektronicznych i towarów konsumentom z UE w tym i poprzednim roku podatkowym, przeliczona na PLN po kursie NBP każdej sprzedaży.',
+  currentYear: (year: number) => `Rok podatkowy ${String(year)}`,
+  previousYear: (year: number) => `Rok podatkowy ${String(year)}`,
+  threshold: 'Limit',
+  exceeded: 'Limit został przekroczony: nowa sprzedaż konsumentom z UE jest opodatkowana w kraju kupującego w procedurze OSS.',
+  notExceeded: 'Poniżej limitu: sprzedaż konsumentom z UE jest opodatkowana w Polsce, chyba że wybierzesz OSS.',
+  unconverted: (count: number) => `Zamówienia bez przeliczenia na PLN, nieuwzględnione w limicie: ${String(count)}.`,
+  counterUnavailable: 'Nie udało się wczytać licznika limitu.',
+  decisionHeading: 'VAT transgraniczny',
+  buyerCountry: 'Kraj kupującego',
+  taxYear: 'Rok podatkowy',
+  thresholdValue: 'Wliczone do limitu UE',
+  vies: 'Sprawdzenie w VIES',
+  viesStatuses: { not_given: 'Nie podano numeru VAT UE', valid: 'Prawidłowy', invalid: 'Nieprawidłowy', unavailable: 'VIES nie odpowiedział' },
+  viesReference: 'Numer konsultacji',
+  evidence: 'Dowody miejsca zamieszkania',
+  evidenceKinds: { billing_address: 'Adres rozliczeniowy', ip_address: 'Adres IP', payment_card: 'Karta płatnicza' },
+  rows: {
+    D1: 'Krajowy VAT', E1: 'Polski VAT, konsument z UE poniżej limitu', E2: 'VAT kraju kupującego (OSS), usługa elektroniczna',
+    E3: 'Polski VAT, sprzedaż towarów na odległość poniżej limitu', E4: 'VAT kraju kupującego (OSS), towary', E5: 'VAT kraju kupującego (OSS), edukacja wirtualna',
+    B1: 'Odwrotne obciążenie, firma z UE', B2: '0% wewnątrzwspólnotowa dostawa towarów (WDT)', B3: 'Polski VAT, firma z UE (brak rejestracji VAT-UE)',
+    B4: 'Firma z UE bez prawidłowego numeru VAT, opodatkowana jak konsument', B5: 'VIES niedostępny, opodatkowane jak konsument',
+    N1: 'Poza zakresem polskiego VAT', N2: '0% eksport',
+  },
+  flags: {
+    vies_unavailable: 'VIES nie odpowiedział. Zamówienie opodatkowano jak sprzedaż konsumentowi; sprawdź numer VAT i skoryguj fakturę, jeśli jest prawidłowy.',
+    export_evidence_required: 'Zachowaj dowód wywozu towarów poza UE (potwierdzenie wywozu), aby zastosować stawkę 0% w eksporcie.',
+    wdt_transport_evidence_required: 'Zachowaj dokumenty transportowe potwierdzające dostarczenie towarów do kupującego w innym kraju UE, aby zastosować stawkę 0% WDT.',
+    location_evidence_conflict: 'Kraj adresu rozliczeniowego i kraj karty płatniczej się różnią. Sprawdź, gdzie mieszka kupujący, zanim wystawisz fakturę.',
+    location_evidence_incomplete: 'Jest tylko jeden dowód miejsca zamieszkania. Zbierz drugi, zanim wystawisz fakturę.',
+    threshold_value_unconverted: 'Tej sprzedaży nie udało się przeliczyć na PLN do licznika limitu.',
+    destination_rate_missing: 'Brak stawki VAT kraju kupującego dla tej sprzedaży. Wystaw fakturę ręcznie.',
+  },
+};

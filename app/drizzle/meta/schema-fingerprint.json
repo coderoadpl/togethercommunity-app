@@ -1,6 +1,6 @@
 {
-  "hash": "791fd24d3aab73eec551d226f99dab2ab2c5f8b8b47d1dff69449e4bb6bf255e",
-  "shortId": "791fd24d3aab",
+  "hash": "cdb0093cce7ff7bc452d51c641533d60bcef2b76322795119d57362c29f677b3",
+  "shortId": "cdb0093cce7f",
   "schema": {
     "constraints": [
       {
@@ -324,6 +324,11 @@
         "table": "change_proposal_download_uploads"
       },
       {
+        "definition": "CHECK (((threshold_net_pln_cents IS NULL) OR (threshold_net_pln_cents >= 0)))",
+        "name": "order_vat_decisions_threshold_check",
+        "table": "order_vat_decisions"
+      },
+      {
         "definition": "CHECK (((valid_from IS NULL) OR (valid_to IS NULL) OR (valid_from < valid_to)))",
         "name": "sales_links_window_check",
         "table": "sales_links"
@@ -577,6 +582,11 @@
         "definition": "CHECK ((invoicing_provider = ANY (ARRAY['ifirma'::text, 'ksef'::text])))",
         "name": "organizations_invoicing_provider_check",
         "table": "organizations"
+      },
+      {
+        "definition": "CHECK ((jsonb_typeof(decision) = 'object'::text))",
+        "name": "order_vat_decisions_decision_object_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK ((jsonb_typeof(effect) = 'object'::text))",
@@ -1174,6 +1184,11 @@
         "table": "ksef_number_allocations"
       },
       {
+        "definition": "FOREIGN KEY (order_id) REFERENCES orders(id)",
+        "name": "order_vat_decisions_order_id_fkey",
+        "table": "order_vat_decisions"
+      },
+      {
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
         "name": "organization_audit_events_organization_id_fkey",
         "table": "organization_audit_events"
@@ -1717,6 +1732,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "order_staff_refunds_tenant_id_fkey",
         "table": "order_staff_refunds"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "order_vat_decisions_tenant_id_fkey",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2899,6 +2919,11 @@
         "table": "meta_capi_outbox"
       },
       {
+        "definition": "PRIMARY KEY (order_id)",
+        "name": "order_vat_decisions_pkey",
+        "table": "order_vat_decisions"
+      },
+      {
         "definition": "PRIMARY KEY (organization_id, mode)",
         "name": "organization_stripe_endpoints_organization_id_mode_pk",
         "table": "organization_stripe_endpoints"
@@ -3971,6 +3996,11 @@
         "definition": "CREATE INDEX order_staff_refunds_tenant_order_idx ON order_staff_refunds USING btree (tenant_id, order_id, created_at)",
         "name": "order_staff_refunds_tenant_order_idx",
         "table": "order_staff_refunds"
+      },
+      {
+        "definition": "CREATE INDEX order_vat_decisions_tenant_year_idx ON order_vat_decisions USING btree (tenant_id, tax_year)",
+        "name": "order_vat_decisions_tenant_year_idx",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CREATE INDEX orders_tenant_coupon_created_idx ON orders USING btree (tenant_id, coupon_id, created_at DESC NULLS LAST)",
@@ -5737,6 +5767,14 @@
             "name": "created_at",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "cross_border_vat",
+            "notNull": false,
+            "type": "jsonb"
           },
           {
             "default": null,
@@ -19442,6 +19480,59 @@
           }
         ],
         "name": "application_keys"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decided_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decision",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tax_year",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "threshold_net_pln_cents",
+            "notNull": false,
+            "type": "bigint"
+          }
+        ],
+        "name": "order_vat_decisions"
       },
       {
         "columns": [

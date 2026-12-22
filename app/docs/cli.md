@@ -299,6 +299,15 @@ Plain `shop orders list` keeps its existing fulfilment column. Both show
 `--fulfilment to_pack` to include these orders; the stored status is still
 `to_pack`.
 
+`orders vat-decision <orderId>` prints the cross-border VAT decision stored
+for a paid order (decision rows, VIES result, location evidence and staff
+flags), or reports that none was taken; the session needs `order:read`.
+`orders oss-threshold` prints the workspace's EU distance-sales totals for the
+current and previous year against the 42 000 PLN threshold and needs
+`tenant:settings:read`. `tenant settings-set --cross-border-vat '<json>'`
+stores the cross-border VAT setting and an empty value removes it; see
+[Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).
+
 `orders tracking <orderId>` shows the chronological InPost ShipX or Furgonetka
 history, including the source, raw and normalized status, tracking number and
 which observation marked the order shipped or queued its e-mail. Use `--json`

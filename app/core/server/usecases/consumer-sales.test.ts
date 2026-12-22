@@ -45,6 +45,8 @@ describe('summarizeUninvoicedConsumerSales', () => {
       details: expect.any(Array),
       refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] },
       foreignOrders: [],
+      refundsToReconcile: [],
+      ordersNeedingManualHandling: [],
     } });
   });
 
@@ -57,14 +59,18 @@ describe('summarizeUninvoicedConsumerSales', () => {
     expect(csv[5]).toContain('"summary","TOTAL","2","5","28000","3250","31250","order-a|order-b"');
     expect(csv).toContain('"details","order_number","paid_date","paid_date_source","refund_date","product","quantity","vat_rate","net_cents","vat_cents","gross_cents","currency","kind"');
     expect(csv).toContain('"refunds_needing_manual_allocation","order_number","refund_date","refunded_gross_cents","rates"');
-    expect(csv).toContain('"foreign_currency_or_non_polish_vat","order_number","paid_date","paid_date_source","gross_cents","currency","reasons"');
+    expect(csv).toContain('"foreign_currency_or_billing_outside_poland","order_number","paid_date","paid_date_source","gross_cents","currency","reasons"');
+    expect(csv).toContain('"refunds_to_reconcile_with_payment_provider","order_number","paid_date","paid_date_source","status","paid_gross_cents","recorded_refund_cents","unrecorded_refund_cents","currency","reason"');
+    expect(csv).toContain('"orders_needing_manual_handling","order_number","paid_date","paid_date_source","paid_gross_cents","line_gross_cents","refunded_in_period_cents","reason"');
     expect(consumerSalesToCsv({ ...result.value, orderIds: ['=formula'] })).toContain('"\'=formula"');
   });
 
-  it('matches the four-section CSV snapshot with manual and foreign records', async () => {
-    const manual = { ...order('manual', [line(5, 100, 5), line(23, 100, 23)]), refunds: [{ id: 'manual-part', amountCents: 50, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+  it('matches the six-section CSV snapshot with manual, foreign, reconciliation and manual-handling records', async () => {
+    const manual = { ...order('manual', [line(5, 100, 5), line(23, 100, 23)]), status: 'partially_refunded' as const, refunds: [{ id: 'manual-part', amountCents: 50, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
     const foreign = { ...order('euro', [line(5, 100, 5)]), currency: 'EUR' };
-    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [manual, foreign] } });
+    const unrecorded = { ...order('refunded-elsewhere', [line(8, 100, 8)]), status: 'refunded' as const };
+    const shipping = { ...order('short-paid', [line(23, 1220, 280)].map((item) => ({ ...item, productType: 'shipping' as const, productId: 'shipping', name: 'Delivery' }))), amountCents: 1000 };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [manual, foreign, unrecorded, shipping] } });
     if (!result.ok) throw new Error('Summary failed');
     await expect(consumerSalesToCsv({ ...result.value, generatedAt: '2026-10-01T10:00:00.000Z' })).toMatchFileSnapshot('__snapshots__/consumer-sales.csv');
   });
@@ -96,7 +102,7 @@ describe('summarizeUninvoicedConsumerSales', () => {
 
   it('refuses positive payments whose stored line gross cannot provide allocation weights', async () => {
     const paid = { ...order('unallocatable', [line(5, 0, 0)]), amountCents: 105 };
-    expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } })).toMatchObject({ ok: false, error: { code: 'validation', details: { orderIds: ['unallocatable'] } } });
+    expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } })).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'no_line_gross', orderIds: ['unallocatable'] } } });
   });
 
   it('requires order:export before reading the repository', async () => {
@@ -181,14 +187,115 @@ describe('summarizeUninvoicedConsumerSales', () => {
     expect(result.value.totals).toMatchObject({ netCents: 0, vatCents: 0, grossCents: 0 });
   });
 
-  it.each(['refunded', 'partially_refunded'] as const)('refuses %s orders without a dated refund ledger rather than inventing a refund date', async (status) => {
-    const paid = { ...order('missing-ledger', [line(23, 100, 23)]), status };
-    expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } })).toMatchObject({ ok: false, error: { code: 'validation', details: { orderIds: ['missing-ledger'] } } });
+  it('lists a refunded order without refund records for reconciliation and still exports the rest of the period', async () => {
+    const refunded = { ...order('refunded-elsewhere', [line(23, 100, 23)]), status: 'refunded' as const };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [...rows, refunded] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.totals).toEqual({ orderCount: 3, lineCount: 6, netCents: 28100, vatCents: 3273, grossCents: 31373 });
+    expect(result.value.details.some((detail) => detail.kind === 'refund')).toBe(false);
+    expect(result.value.refundsToReconcile).toEqual([{
+      orderId: 'refunded-elsewhere', paidDate: '2026-09-02', paidDateSource: 'createdAt', status: 'refunded', currency: 'PLN',
+      paidGrossCents: 123, recordedRefundCents: 0, unrecordedRefundCents: 123, reason: 'full_refund_not_recorded',
+    }]);
+  });
+
+  it('lists a partially refunded order without refund records with an unknown refunded amount', async () => {
+    const partial = { ...order('partial-elsewhere', [line(23, 100, 23)]), status: 'partially_refunded' as const };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [partial] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.totals.grossCents).toBe(123);
+    expect(result.value.refundsToReconcile).toMatchObject([{ orderId: 'partial-elsewhere', recordedRefundCents: 0, unrecordedRefundCents: null, reason: 'partial_refund_not_recorded' }]);
+    expect(consumerSalesToCsv(result.value)).toContain('"refunds_to_reconcile_with_payment_provider","partial-elsewhere","2026-09-02","createdAt","partially_refunded","123","0","unknown","PLN","partial_refund_not_recorded"');
+  });
+
+  it('flags a partial refund recorded on the platform when further refunds may exist only at the payment provider', async () => {
+    const paid = { ...order('mixed-refunds', [line(8, 9259, 741), line(23, 8130, 1870)]), status: 'partially_refunded' as const, refunds: [{ id: 'platform', amountCents: 2000, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.details.map((detail) => [detail.kind, detail.rate, detail.grossCents])).toEqual([['sale', 8, 10000], ['sale', 23, 10000]]);
+    expect(result.value.refundsNeedingManualAllocation).toEqual({ count: 1, grossCents: 2000, rows: [{ orderId: 'mixed-refunds', refundDate: '2026-09-10', refundedGrossCents: 2000, rates: [8, 23] }] });
+    expect(result.value.refundsToReconcile).toEqual([{
+      orderId: 'mixed-refunds', paidDate: '2026-09-02', paidDateSource: 'createdAt', status: 'partially_refunded', currency: 'PLN',
+      paidGrossCents: 20000, recordedRefundCents: 2000, unrecordedRefundCents: null, reason: 'provider_refunds_unverified',
+    }]);
+  });
+
+  it('states the refund amount missing from platform records when a refunded order has only some of its refunds recorded', async () => {
+    const paid = { ...order('mixed-full', [line(8, 9259, 741), line(23, 8130, 1870)]), status: 'refunded' as const, refunds: [{ id: 'platform', amountCents: 2000, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.totals.grossCents).toBe(20000);
+    expect(result.value.refundsToReconcile).toMatchObject([{ orderId: 'mixed-full', recordedRefundCents: 2000, unrecordedRefundCents: 18000, reason: 'full_refund_not_recorded' }]);
+  });
+
+  it('does not list a partially refunded order whose recorded refunds already cover the payment', async () => {
+    const paid = { ...order('covered', [line(23, 100, 23)]), status: 'partially_refunded' as const, refunds: [{ id: 'all', amountCents: 123, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.refundsToReconcile).toEqual([]);
+  });
+
+  it('keeps an order whose line total differs from the amount paid out of the rate totals and lists it for manual handling', async () => {
+    const shippingLine = { ...line(23, 1220, 280), productType: 'shipping' as const, productId: 'shipping', name: 'Delivery' };
+    const shortPaid = { ...order('short-paid', [line(23, 4065, 935), shippingLine]), amountCents: 1000, refunds: [{ id: 'part', amountCents: 300, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [...rows, shortPaid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.totals).toEqual({ orderCount: 2, lineCount: 5, netCents: 28000, vatCents: 3250, grossCents: 31250 });
+    expect(result.value.details.some((detail) => detail.orderId === 'short-paid')).toBe(false);
+    expect(result.value.ordersNeedingManualHandling).toEqual([{
+      orderId: 'short-paid', paidDate: '2026-09-02', paidDateSource: 'createdAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 300, reason: 'line_total_differs_from_payment',
+    }]);
+    expect(consumerSalesToCsv(result.value)).toContain('"orders_needing_manual_handling","short-paid","2026-09-02","createdAt","1000","1500","300","line_total_differs_from_payment"');
+  });
+
+  it('does not mirror a same-day full refund recorded after the requested period', async () => {
+    const paid = { ...order('later-full-refund', [line(5, 100, 5), line(23, 100, 23)]), status: 'refunded' as const, refunds: [{ id: 'october', amountCents: 228, currency: 'PLN', recordedAt: '2026-10-05T12:00:00.000Z' }] };
+    const september = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!september.ok) throw new Error('Summary failed');
+    expect(september.value.details.map((detail) => detail.kind)).toEqual(['sale', 'sale']);
+    expect(september.value.totals.grossCents).toBe(228);
+    const october = await summarizeUninvoicedConsumerSales({ identity }, { from: '2026-10-01', to: '2026-10-31' }, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!october.ok) throw new Error('Summary failed');
+    expect(october.value.details.map((detail) => [detail.kind, detail.refundDate, detail.grossCents])).toEqual([['refund', '2026-10-05', -105], ['refund', '2026-10-05', -123]]);
+  });
+
+  it('counts a foreign order refund only in the period in which it was recorded', async () => {
+    const foreign = { ...order('euro-refund', [line(5, 100, 5)]), currency: 'EUR', status: 'partially_refunded' as const, refunds: [{ id: 'october', amountCents: 50, currency: 'EUR', recordedAt: '2026-10-05T12:00:00.000Z' }] };
+    const september = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [foreign] } });
+    const october = await summarizeUninvoicedConsumerSales({ identity }, { from: '2026-10-01', to: '2026-10-31' }, { consumerSales: { listUninvoicedConsumers: async () => [foreign] } });
+    if (!september.ok || !october.ok) throw new Error('Summary failed');
+    expect(september.value.foreignOrders).toMatchObject([{ orderId: 'euro-refund', grossCents: 105 }]);
+    expect(october.value.foreignOrders).toMatchObject([{ orderId: 'euro-refund', grossCents: -50 }]);
+  });
+
+  it('emits literal negative rows for single-rate partial refunds on two days', async () => {
+    const paid = { ...order('two-day-refunds', [line(23, 8130, 1870)]), status: 'partially_refunded' as const, refunds: [
+      { id: 'first', amountCents: 1000, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' },
+      { id: 'second', amountCents: 1500, currency: 'PLN', recordedAt: '2026-09-11T12:00:00.000Z' },
+    ] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    expect(result.value.details.filter((detail) => detail.kind === 'refund')).toMatchObject([
+      { refundDate: '2026-09-10', rate: 23, grossCents: -1000, netCents: -813, vatCents: -187 },
+      { refundDate: '2026-09-11', rate: 23, grossCents: -1500, netCents: -1220, vatCents: -280 },
+    ]);
+    expect(result.value.rates[2]).toMatchObject({ rate: 23, lineCount: 3, grossCents: 7500, netCents: 6097, vatCents: 1403 });
+    expect(result.value.refundsNeedingManualAllocation.count).toBe(0);
+  });
+
+  it.each(['=cmd', '+cmd', '-cmd', '@cmd', '\tcmd', '\rcmd'])('prefixes a product name starting with %j so spreadsheets read it as text', async (name) => {
+    const paid = { ...order('injection', [{ ...line(23, 100, 23), name }]), status: 'partially_refunded' as const, refunds: [{ id: 'refund', amountCents: 50, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+    if (!result.ok) throw new Error('Summary failed');
+    const csv = consumerSalesToCsv(result.value);
+    expect(csv).toContain(`"'${name}"`);
+    expect(csv).toContain('"-50","PLN","refund"');
+    expect(csv).not.toMatch(/"'-\d/);
   });
 
   it.each([{ amountCents: 200, currency: 'PLN' }, { amountCents: 50, currency: 'EUR' }, { amountCents: 0, currency: 'PLN' }])('refuses inconsistent refund ledger data: %j', async (refund) => {
     const paid = { ...order('invalid-refund', [line(23, 100, 23)]), refunds: [{ id: 'invalid', ...refund, recordedAt: '2026-09-10T12:00:00.000Z' }] };
-    expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [paid] } })).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'invalid_refund_records', orderIds: ['invalid-refund'] } } });
   });
 
   it('assigns a refund to its recording period even when the sale was earlier', async () => {
@@ -225,7 +332,7 @@ describe('summarizeUninvoicedConsumerSales', () => {
     const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [foreign] } });
     if (!result.ok) throw new Error('Summary failed');
     expect(result.value.totals.grossCents).toBe(0);
-    expect(result.value.foreignOrders).toMatchObject([{ orderId: 'non-polish', currency: 'PLN', grossCents: 105, reasons: ['non_polish_vat'] }]);
+    expect(result.value.foreignOrders).toMatchObject([{ orderId: 'non-polish', currency: 'PLN', grossCents: 105, reasons: ['billing_country_outside_poland'] }]);
   });
 
   it('prefers paidAt and exposes historical createdAt fallback in details and CSV', async () => {
@@ -239,7 +346,7 @@ describe('summarizeUninvoicedConsumerSales', () => {
 
   it('refuses unresolved stored rates and missing lines', async () => {
     for (const invalid of [[order('missing-rate', [line(null, 100, 0)])], [{ ...order('missing-lines', []), amountCents: 105 }]]) {
-      expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => invalid } })).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => invalid } })).toMatchObject({ ok: false, error: { code: 'validation', details: { reason: 'missing_lines_or_rates', orderIds: [invalid[0]?.id] } } });
     }
   });
 });

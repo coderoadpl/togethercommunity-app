@@ -3,9 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LanguageProvider } from '../../../i18n/index.js';
 import { en } from '../../../i18n/en.js';
+import { pl } from '../../../i18n/pl.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
+import { languagePreference } from '../../../theme-mode.js';
 import { ConsumerSalesCard } from './ConsumerSalesCard.js';
 
 const amounts = { orderCount: 1, lineCount: 2, netCents: 100, vatCents: 5, grossCents: 105 };
@@ -23,6 +26,8 @@ const summary = (from: string, to: string, overrides: Record<string, unknown> = 
   details: [],
   refundsNeedingManualAllocation: { count: 1, grossCents: 25, rows: [{ orderId: 'order-2', refundDate: from, refundedGrossCents: 25, rates: [5, 23] }] },
   foreignOrders: [{ orderId: 'order-3', paidDate: from, paidDateSource: 'paidAt', currency: 'EUR', grossCents: 500, reasons: ['foreign_currency'] }],
+  refundsToReconcile: [],
+  ordersNeedingManualHandling: [],
   ...overrides,
 });
 
@@ -116,7 +121,7 @@ describe('ConsumerSalesCard', () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       queries.push(new URL(request.url).search);
       return fail ? HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Orders have missing stored VAT rates or lines' } }, { status: 400 })
-        : HttpResponse.json({ ok: true, data: summary('2026-11-01', '2026-11-30', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] }) });
+        : HttpResponse.json({ ok: true, data: summary('2026-11-01', '2026-11-30', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] }) });
     }));
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
@@ -128,5 +133,58 @@ describe('ConsumerSalesCard', () => {
     await userEvent.click(retry);
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeEnabled());
     expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30', '?from=2026-11-01&to=2026-11-30']);
+  });
+
+  it.each([
+    ['en', en],
+    ['pl', pl],
+  ] as const)('shows a refusal reason and the refused orders in %s', async (language, messages) => {
+    languagePreference.save(language);
+    server.use(http.get('/api/orders/consumer-sales-summary', () => HttpResponse.json({
+      ok: false,
+      error: { code: 'validation', message: 'Orders have missing stored VAT rates or lines', details: { reason: 'missing_lines_or_rates', orderIds: ['order-7', 'order-9'] } },
+    }, { status: 400 })));
+    renderWithProviders(<LanguageProvider><ConsumerSalesCard /></LanguageProvider>);
+    expect(await screen.findByText(`${messages.sales.consumerSalesRefusals.missing_lines_or_rates} ${messages.sales.consumerSalesRefusalOrders({ orderIds: 'order-7, order-9' })}`)).toBeInTheDocument();
+    expect(screen.queryByText(/missing stored VAT rates/)).not.toBeInTheDocument();
+  });
+
+  it('shows an empty state for a period without sales, refunds or listed orders', async () => {
+    server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] }) });
+    }));
+    renderWithProviders(<ConsumerSalesCard />);
+    expect(await screen.findByText(en.sales.consumerSalesEmpty)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: en.sales.consumerSalesForeignTitle })).not.toBeInTheDocument();
+  });
+
+  it('lists manual-allocation refunds, refunds to reconcile, orders needing manual handling and foreign orders', async () => {
+    server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', {
+        foreignOrders: [{ orderId: 'order-3', paidDate: '2026-09-04', paidDateSource: 'paidAt', currency: 'PLN', grossCents: 500, reasons: ['billing_country_outside_poland'] }],
+        refundsToReconcile: [
+          { orderId: 'order-4', paidDate: '2026-09-05', paidDateSource: 'paidAt', status: 'partially_refunded', currency: 'PLN', paidGrossCents: 20000, recordedRefundCents: 2000, unrecordedRefundCents: null, reason: 'provider_refunds_unverified' },
+          { orderId: 'order-5', paidDate: '2026-09-06', paidDateSource: 'paidAt', status: 'refunded', currency: 'PLN', paidGrossCents: 3000, recordedRefundCents: 0, unrecordedRefundCents: 3000, reason: 'full_refund_not_recorded' },
+        ],
+        ordersNeedingManualHandling: [{ orderId: 'order-6', paidDate: '2026-09-07', paidDateSource: 'paidAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 300, reason: 'line_total_differs_from_payment' }],
+      }) });
+    }));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-02T10:00:00Z'));
+    renderWithProviders(<ConsumerSalesCard />);
+    const manual = await screen.findByRole('table', { name: en.sales.consumerSalesManualRefunds });
+    expect(within(manual).getByRole('link', { name: 'order-2' }).closest('tr')).toHaveTextContent(/2026-09-01.*PLN 0\.25.*5%, 23%/);
+    const reconcile = screen.getByRole('table', { name: en.sales.consumerSalesReconcileTitle });
+    expect(within(reconcile).getByRole('link', { name: 'order-4' }).closest('tr')).toHaveTextContent(`2026-09-05PLN 200.00PLN 20.00${en.sales.consumerSalesUnknownAmount}${en.sales.consumerSalesReconcileReasons.provider_refunds_unverified}`);
+    expect(within(reconcile).getByRole('link', { name: 'order-5' }).closest('tr')).toHaveTextContent(`PLN 30.00${en.sales.consumerSalesReconcileReasons.full_refund_not_recorded}`);
+    const handling = screen.getByRole('table', { name: en.sales.consumerSalesManualHandlingTitle });
+    expect(within(handling).getByRole('link', { name: 'order-6' }).closest('tr')).toHaveTextContent('2026-09-07PLN 10.00PLN 15.00PLN 3.00');
+    const foreign = screen.getByRole('table', { name: en.sales.consumerSalesForeignTitle });
+    expect(within(foreign).getByRole('columnheader', { name: en.sales.consumerSalesPaidDate })).toBeInTheDocument();
+    expect(within(foreign).queryByRole('columnheader', { name: en.sales.consumerSalesFrom })).not.toBeInTheDocument();
+    expect(within(foreign).getByRole('link', { name: 'order-3' }).closest('tr')).toHaveTextContent(en.sales.consumerSalesForeignReasons.billing_country_outside_poland);
+    expect(screen.queryByText(en.sales.consumerSalesEmpty)).not.toBeInTheDocument();
   });
 });

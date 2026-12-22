@@ -116,6 +116,20 @@ describe('consumer sales selection through the use case and local database', () 
   it('isolates the workspace even for invoice joins', async () => {
     expect(await summarize('2026-09-01', '2026-09-30', { ...identity, tenantId: 'other' })).toMatchObject({ ok: true, value: { orderIds: ['other'] } });
   });
+  it('isolates the workspace for refund records', async () => {
+    await database.db.insert(orders).values(order('other-refunded', { tenantId: 'other', memberId: 'other-member', productId: 'other-product', status: 'partially_refunded', createdAt: '2026-08-10T12:00:00.000Z' }));
+    await database.db.insert(orderStaffRefunds).values({ id: 'other-staff-refund', tenantId: 'other', orderId: 'other-refunded', paymentIntentId: 'payment-other', amountCents: 30, currency: 'PLN', kind: 'amount', requestKey: 'other-staff-refund', idempotencyKey: 'other-staff-refund', status: 'succeeded', providerRefundId: 'provider-other-staff', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: '2026-12-10T12:00:00.000Z', updatedAt: '2026-12-10T12:00:00.000Z' });
+    await database.db.insert(orderRefundJobs).values({ id: 'other-refund-job', tenantId: 'other', orderId: 'other-refunded', paymentIntentId: 'payment-other', amountCents: 20, currency: 'PLN', reason: 'out_of_stock', idempotencyKey: 'other-refund-job', status: 'succeeded', providerRefundId: 'provider-other-job', createdAt: '2026-12-10T13:00:00.000Z', updatedAt: '2026-12-10T13:00:00.000Z' });
+    expect(await summarize('2026-12-10', '2026-12-10')).toMatchObject({ ok: true, value: { orderIds: [], details: [], refundsToReconcile: [], totals: { grossCents: 0 } } });
+    expect(await summarize('2026-12-10', '2026-12-10', { ...identity, tenantId: 'other' })).toMatchObject({ ok: true, value: {
+      orderIds: ['other-refunded'],
+      totals: { grossCents: -50 },
+      refundsToReconcile: [{ orderId: 'other-refunded', recordedRefundCents: 50, unrecordedRefundCents: null, reason: 'provider_refunds_unverified' }],
+    } });
+    const september = await summarize();
+    if (!september.ok) throw new Error('Summary failed');
+    expect(september.value.refundsToReconcile).toEqual([expect.objectContaining({ orderId: 'partial', recordedRefundCents: 50, reason: 'provider_refunds_unverified' })]);
+  });
   it('includes both calendar endpoints at summer midnight and uses winter offset', async () => {
     const result = await summarize();
     if (!result.ok) throw new Error('Summary failed');

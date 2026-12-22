@@ -1,16 +1,24 @@
 "summary","rate","order_count","line_count","net_cents","vat_cents","gross_cents","order_numbers","currency","from","to","timezone","generated_at"
 "summary","5","1","1","100","5","105","manual","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
-"summary","8","0","0","0","0","0","","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
+"summary","8","1","1","100","8","108","refunded-elsewhere","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
 "summary","23","1","1","100","23","123","manual","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
 "summary","exempt","0","0","0","0","0","","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
-"summary","TOTAL","1","2","200","28","228","manual","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
+"summary","TOTAL","2","3","300","36","336","manual|refunded-elsewhere","PLN","2026-09-01","2026-09-30","Europe/Warsaw","2026-10-01T10:00:00.000Z"
 
 "details","order_number","paid_date","paid_date_source","refund_date","product","quantity","vat_rate","net_cents","vat_cents","gross_cents","currency","kind"
 "details","manual","2026-09-02","createdAt","","Material","1","5","100","5","105","PLN","sale"
 "details","manual","2026-09-02","createdAt","","Material","1","23","100","23","123","PLN","sale"
+"details","refunded-elsewhere","2026-09-02","createdAt","","Material","1","8","100","8","108","PLN","sale"
 
 "refunds_needing_manual_allocation","order_number","refund_date","refunded_gross_cents","rates"
 "refunds_needing_manual_allocation","manual","2026-09-10","50","5|23"
 
-"foreign_currency_or_non_polish_vat","order_number","paid_date","paid_date_source","gross_cents","currency","reasons"
-"foreign_currency_or_non_polish_vat","euro","2026-09-02","createdAt","105","EUR","foreign_currency"
+"foreign_currency_or_billing_outside_poland","order_number","paid_date","paid_date_source","gross_cents","currency","reasons"
+"foreign_currency_or_billing_outside_poland","euro","2026-09-02","createdAt","105","EUR","foreign_currency"
+
+"refunds_to_reconcile_with_payment_provider","order_number","paid_date","paid_date_source","status","paid_gross_cents","recorded_refund_cents","unrecorded_refund_cents","currency","reason"
+"refunds_to_reconcile_with_payment_provider","manual","2026-09-02","createdAt","partially_refunded","228","50","unknown","PLN","provider_refunds_unverified"
+"refunds_to_reconcile_with_payment_provider","refunded-elsewhere","2026-09-02","createdAt","refunded","108","0","108","PLN","full_refund_not_recorded"
+
+"orders_needing_manual_handling","order_number","paid_date","paid_date_source","paid_gross_cents","line_gross_cents","refunded_in_period_cents","reason"
+"orders_needing_manual_handling","short-paid","2026-09-02","createdAt","1000","1500","0","line_total_differs_from_payment"

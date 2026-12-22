@@ -49,7 +49,7 @@ add it here before using it in either dictionary.
 | Price | cena | price | One-time or recurring; recurring prices have a billing interval. |
 | Recurring purchase | subskrypcja | subscription | Statuses: active, payment past due, canceled. Do not use abonament. |
 | Internal bookkeeping document | dokument wewnętrzny (WEW) | internal document (WEW) | Prepared by the accountant from the sales summary; the summary is not a tax document. |
-| Consumer sales with no issued invoice | sprzedaż konsumencka bez faktury | uninvoiced consumer sales | Paid consumer orders without a NIP; refunds are applied by recording period, while issued or excluded invoices, zero-value orders, test-mode orders, foreign currencies, and non-Polish VAT stay outside the PLN totals. |
+| Consumer sales with no issued invoice | sprzedaż konsumencka bez faktury | uninvoiced consumer sales | Paid consumer orders without a NIP; refunds are applied by recording period, while issued or excluded invoices, zero-value orders, test-mode orders, foreign currencies, and billing countries outside Poland stay outside the PLN totals. |
 | Sales ledger entry | zamówienie | order | Statuses: paid, pending, failed, refunded; lowercase in tables. |
 | Money returned to the buyer by staff | zwrot | refund | Staff refund from Studio or the CLI; distinct from the automatic refund of a sold-out order. Verb: zwrócić pieniądze / refund. |
 | Refund of part of the paid amount | zwrot częściowy | partial refund | Below the remainder it changes no stock, packing list or access. |

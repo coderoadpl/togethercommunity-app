@@ -10,7 +10,7 @@ describe('consumer sales client contracts', () => {
     const client = createApiClient({ baseUrl: 'http://localhost', fetchImpl: async (input, init) => {
       expect(input).toBe('http://localhost/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30');
       expect(init).toMatchObject({ method: 'GET', credentials: 'include' });
-      return Response.json({ ok: true, data: { ...query, generatedAt: '2026-09-30T22:00:00.000Z', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] } });
+      return Response.json({ ok: true, data: { ...query, generatedAt: '2026-09-30T22:00:00.000Z', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } });
     } });
     expect(await client.consumerSalesSummary(query)).toMatchObject({ ok: true, value: { ...query, orderIds: [] } });
   });

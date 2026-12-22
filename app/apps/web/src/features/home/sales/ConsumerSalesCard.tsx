@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Alert, Button, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { consumerSalesQuerySchema, SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
+import { consumerSalesQuerySchema, consumerSalesRefusalSchema, SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
 import type { ConsumerSalesQuery, ConsumerSalesSummary } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
-import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { errorDetailsOf, localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 
 type PeriodPreset = 'previous' | 'current' | 'custom';
@@ -53,12 +53,92 @@ const periodRange = (preset: PeriodPreset, from: string, to: string): ConsumerSa
   return customRange(from, to);
 };
 
-const emptySummary = (summary: ConsumerSalesSummary): boolean => summary.rates.length === 0 && summary.foreignOrders.length === 0;
+const emptySummary = (summary: ConsumerSalesSummary): boolean => summary.totals.lineCount === 0
+  && summary.refundsNeedingManualAllocation.rows.length === 0
+  && summary.foreignOrders.length === 0
+  && summary.refundsToReconcile.length === 0
+  && summary.ordersNeedingManualHandling.length === 0;
+
+const localizeConsumerSalesError = (error: unknown, t: Messages): string => {
+  const refusal = consumerSalesRefusalSchema.safeParse(errorDetailsOf(error));
+  if (!refusal.success) return localizePanelError(error, t);
+  return `${t.sales.consumerSalesRefusals[refusal.data.reason]} ${t.sales.consumerSalesRefusalOrders({ orderIds: refusal.data.orderIds.join(', ') })}`;
+};
+
+const OrderLink = ({ id }: { id: string }) => <a href={`/panel/sales/${encodeURIComponent(id)}`}>{id}</a>;
+
+const SectionTable = ({ title, hint, headers, rows }: {
+  title: string;
+  hint: string;
+  headers: string[];
+  rows: { key: string; cells: ReactNode[] }[];
+}) => rows.length === 0 ? null : <Stack spacing={1}>
+  <Typography variant="h6">{title}</Typography>
+  <Typography variant="body2">{hint}</Typography>
+  <ResponsiveTable><Table aria-label={title}>
+    <TableHead><TableRow>{headers.map((header) => <TableCell key={header}>{header}</TableCell>)}</TableRow></TableHead>
+    <TableBody>{rows.map((row) => <TableRow key={row.key}>{row.cells.map((cell, index) => <TableCell key={headers[index] ?? index}>{cell}</TableCell>)}</TableRow>)}</TableBody>
+  </Table></ResponsiveTable>
+</Stack>;
+
+const vatRateLabel = (rate: ConsumerSalesSummary['rates'][number]['rate'], exemptLabel: string): string => rate === 'exempt' ? exemptLabel : `${rate}%`;
+
+const SummarySections = ({ data, language, t }: { data: ConsumerSalesSummary; language: string; t: Messages }) => <>
+  <SectionTable
+    title={t.sales.consumerSalesManualRefunds}
+    hint={t.sales.consumerSalesManualRefundsRowsHint}
+    headers={[t.sales.consumerSalesOrders, t.sales.consumerSalesRefundDate, t.sales.consumerSalesGross, t.sales.consumerSalesPossibleRates]}
+    rows={data.refundsNeedingManualAllocation.rows.map((row, index) => ({
+      key: `${row.orderId}-${row.refundDate}-${index}`,
+      cells: [<OrderLink key="order" id={row.orderId} />, row.refundDate, formatPrice(row.refundedGrossCents, data.currency, language), row.rates.map((rate) => vatRateLabel(rate, t.sales.consumerSalesExempt)).join(', ')],
+    }))}
+  />
+  <SectionTable
+    title={t.sales.consumerSalesReconcileTitle}
+    hint={t.sales.consumerSalesReconcileHint}
+    headers={[t.sales.consumerSalesOrders, t.sales.consumerSalesPaidDate, t.sales.consumerSalesAmountPaid, t.sales.consumerSalesRecordedRefunds, t.sales.consumerSalesUnrecordedRefunds, t.sales.consumerSalesForeignReason]}
+    rows={data.refundsToReconcile.map((row) => ({
+      key: row.orderId,
+      cells: [
+        <OrderLink key="order" id={row.orderId} />,
+        row.paidDate,
+        formatPrice(row.paidGrossCents, row.currency, language),
+        formatPrice(row.recordedRefundCents, row.currency, language),
+        row.unrecordedRefundCents === null ? t.sales.consumerSalesUnknownAmount : formatPrice(row.unrecordedRefundCents, row.currency, language),
+        t.sales.consumerSalesReconcileReasons[row.reason],
+      ],
+    }))}
+  />
+  <SectionTable
+    title={t.sales.consumerSalesManualHandlingTitle}
+    hint={t.sales.consumerSalesManualHandlingHint}
+    headers={[t.sales.consumerSalesOrders, t.sales.consumerSalesPaidDate, t.sales.consumerSalesAmountPaid, t.sales.consumerSalesLineTotal, t.sales.consumerSalesRefundedInPeriod]}
+    rows={data.ordersNeedingManualHandling.map((row) => ({
+      key: row.orderId,
+      cells: [
+        <OrderLink key="order" id={row.orderId} />,
+        row.paidDate,
+        formatPrice(row.paidGrossCents, data.currency, language),
+        formatPrice(row.lineGrossCents, data.currency, language),
+        formatPrice(row.refundedInPeriodCents, data.currency, language),
+      ],
+    }))}
+  />
+  <SectionTable
+    title={t.sales.consumerSalesForeignTitle}
+    hint={t.sales.consumerSalesForeignHint}
+    headers={[t.sales.consumerSalesOrders, t.sales.consumerSalesPaidDate, t.sales.consumerSalesGross, t.sales.consumerSalesForeignReason]}
+    rows={data.foreignOrders.map((order) => ({
+      key: order.orderId,
+      cells: [<OrderLink key="order" id={order.orderId} />, order.paidDate, formatPrice(order.grossCents, order.currency, language), order.reasons.map((reason) => t.sales.consumerSalesForeignReasons[reason]).join(', ')],
+    }))}
+  />
+</>;
 
 const OrderNumbers = ({ ids, label }: { ids: string[]; label: string }) => ids.length === 0 ? null : <Stack spacing={0.25}>
   <Typography variant="caption" color="text.secondary">{label}</Typography>
   <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-    {ids.map((id) => <a key={id} href={`/panel/sales/${encodeURIComponent(id)}`}>{id}</a>)}
+    {ids.map((id) => <OrderLink key={id} id={id} />)}
   </Stack>
 </Stack>;
 
@@ -78,7 +158,7 @@ const SummaryTable = ({ data, language, manualLabel, manualHint, exemptLabel, to
   orderNumbersLabel: string;
 }) => <ResponsiveTable><Table aria-label={totalLabel}>
   <TableHead><TableRow>{[rateLabel, ordersLabel, linesLabel, netLabel, vatLabel, grossLabel].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
-  <TableBody>{[...data.rates.map((row) => ({ ...row, label: row.rate === 'exempt' ? exemptLabel : `${row.rate}%`, isTotal: false })), { ...data.totals, label: totalLabel, orderIds: [], isTotal: true }].map((row) => <TableRow key={row.label}>
+  <TableBody>{[...data.rates.map((row) => ({ ...row, label: vatRateLabel(row.rate, exemptLabel), isTotal: false })), { ...data.totals, label: totalLabel, orderIds: [], isTotal: true }].map((row) => <TableRow key={row.label}>
     <TableCell>{row.label}</TableCell>
     <TableCell>{row.orderCount}{row.isTotal ? null : <OrderNumbers ids={row.orderIds} label={orderNumbersLabel} />}</TableCell>
     <TableCell>{row.lineCount}</TableCell>
@@ -114,7 +194,7 @@ export const ConsumerSalesCard = () => {
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      setExportError(localizePanelError(error, t));
+      setExportError(localizeConsumerSalesError(error, t));
     } finally {
       setDownloading(false);
     }
@@ -154,17 +234,13 @@ export const ConsumerSalesCard = () => {
       </Stack>
       {submittedRange === null ? <Typography color="text.secondary">{t.sales.consumerSalesChooseMonth}</Typography> : <>
         <Typography data-testid="consumer-sales-range">{t.sales.consumerSalesRange({ from: submittedRange.from, to: submittedRange.to })}</Typography>
-        {summary.isPending ? <StatusView state={{ kind: 'loading', label: t.sales.loading }} /> : summary.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(summary.error, t), retry: { label: t.common.retry, onRetry: () => void summary.refetch() } }} /> : null}
+        {summary.isPending ? <StatusView state={{ kind: 'loading', label: t.sales.loading }} /> : summary.isError ? <StatusView state={{ kind: 'error', message: localizeConsumerSalesError(summary.error, t), retry: { label: t.common.retry, onRetry: () => void summary.refetch() } }} /> : null}
       </>}
       {submittedRange !== null && data !== undefined ? <>
         <Typography variant="caption">{t.sales.consumerSalesGeneratedAt}: {formatDateTime(data.generatedAt, language, data.timezone)}</Typography>
-        {emptySummary(data) ? <Typography color="text.secondary">{t.sales.consumerSalesNoRows}</Typography> : null}
+        {emptySummary(data) ? <Typography color="text.secondary">{t.sales.consumerSalesEmpty}</Typography> : null}
         <SummaryTable data={data} language={language} manualLabel={t.sales.consumerSalesManualRefunds} manualHint={manualHint} exemptLabel={t.sales.consumerSalesExempt} totalLabel={t.sales.consumerSalesTotal} rateLabel={t.sales.consumerSalesRate} ordersLabel={t.sales.consumerSalesOrders} linesLabel={t.sales.consumerSalesLines} netLabel={t.sales.consumerSalesNet} vatLabel={t.sales.consumerSalesVat} grossLabel={t.sales.consumerSalesGross} orderNumbersLabel={t.sales.consumerSalesOrderNumbers} />
-        {data.foreignOrders.length === 0 ? null : <Stack spacing={1}>
-          <Typography variant="h6">{t.sales.consumerSalesForeignTitle}</Typography>
-          <Typography variant="body2">{t.sales.consumerSalesForeignHint}</Typography>
-          <ResponsiveTable><Table aria-label={t.sales.consumerSalesForeignTitle}><TableHead><TableRow><TableCell>{t.sales.consumerSalesOrders}</TableCell><TableCell>{t.sales.consumerSalesFrom}</TableCell><TableCell>{t.sales.consumerSalesGross}</TableCell><TableCell>{t.sales.consumerSalesForeignReason}</TableCell></TableRow></TableHead><TableBody>{data.foreignOrders.map((order) => <TableRow key={order.orderId}><TableCell><a href={`/panel/sales/${encodeURIComponent(order.orderId)}`}>{order.orderId}</a></TableCell><TableCell>{order.paidDate}</TableCell><TableCell>{formatPrice(order.grossCents, order.currency, language)}</TableCell><TableCell>{order.reasons.join(', ')}</TableCell></TableRow>)}</TableBody></Table></ResponsiveTable>
-        </Stack>}
+        <SummarySections data={data} language={language} t={t} />
       </> : null}
       {exportError === null ? null : <Alert severity="error">{exportError}</Alert>}
     </Stack>

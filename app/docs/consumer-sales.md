@@ -8,7 +8,15 @@ The Studio card defaults to the previous calendar month in `Europe/Warsaw`, the 
 
 An order belongs to the payment day from `paidAt`. Historical orders without `paidAt` use `createdAt` as the fallback. The JSON and CSV output identify the source as `paidAt` or `createdAt`, so the fallback remains visible to the accountant.
 
-Refunds use the `createdAt` timestamp of the observed refund ledger record. A refund reduces the period in which that record was created, not the original sale period. The export reads observed refunds from both staff refund and out-of-stock refund ledgers. Only `submitted`, `succeeded`, and `unconfirmed` rows with a provider refund ID are included. A refund status without a dated ledger is insufficient: a partially refunded order with no observed records, or a fully refunded order whose observed records do not reconcile to the payment, fails validation. External-provider refunds without these records cannot be assigned a truthful recording date by this export.
+Refunds use the `createdAt` timestamp of the observed refund ledger record. A refund reduces the period in which that record was created, not the original sale period. The export reads observed refunds from both staff refund and out-of-stock refund ledgers. Only `submitted`, `succeeded`, and `unconfirmed` rows with a provider refund ID are included.
+
+Refunds made directly at the payment provider leave no platform refund record, and the platform does not store the refunded total reported by the provider. The export therefore cannot date or even always measure them. It keeps the dated, recorded refunds in the VAT-rate totals and lists the order under **Refunds to reconcile with the payment provider** with its paid amount, recorded refund total and a reason:
+
+- `full_refund_not_recorded`: the order is fully refunded but its records cover less than the payment; the difference is shown as the unrecorded amount;
+- `partial_refund_not_recorded`: the order is partially refunded and has no refund record; the unrecorded amount is unknown;
+- `provider_refunds_unverified`: the order is partially refunded and has refund records below the payment; further refunds may exist only at the payment provider, so the unrecorded amount is unknown.
+
+These amounts are not in any VAT-rate total. Reconcile each listed order at the payment provider and state any further refund manually. An order is listed in every period in which it is selected.
 
 ## Included and excluded orders
 
@@ -25,19 +33,21 @@ An order with a later-issued invoice leaves subsequent runs, including a re-run 
 
 All amounts are integer minor units. Stored VAT rates on order lines are used; current product or workspace settings are never consulted. Product, bundle, and shipping lines remain separate, and shipping keeps its own stored VAT rate. Paid gross is allocated with the existing cumulative ledger rounding behavior and then split into net and VAT with `splitProductGross` and the stored rate. Rate totals sum the rounded line amounts. An accountant calculating VAT from summed gross can obtain a different rounding result; this export does not introduce a second calculation.
 
-Orders in a currency other than PLN, or with a billing country other than `PL`, are shown in a separate foreign/non-Polish VAT section and CSV section. They do not contribute to PLN totals and are not converted.
+A domestic order whose allocated line amounts do not add up to the amount paid (for example a shipping line above the payment) is not allocated. Its sale and its refunds in the period stay out of the VAT-rate totals and are listed under **Orders needing manual handling** with the amount paid, the line total and the amount refunded in the period.
 
-If an eligible order has missing lines or a missing stored VAT rate, the entire period fails validation rather than guessing a historical tax treatment.
+Orders in a currency other than PLN, or with a stored billing country other than `PL`, are listed under **Orders in a foreign currency or billed outside Poland** with their gross amount net of refunds recorded in the period. They do not contribute to PLN totals and are not converted. The billing country is the one stored with the order; the export does not determine the VAT treatment. JSON `currency` is always `PLN`: foreign-currency orders appear only in that section.
+
+The whole period fails validation instead of guessing when an eligible order has missing lines or a missing stored VAT rate (`missing_lines_or_rates`), has refund records with a non-positive amount, another currency or a total above the payment (`invalid_refund_records`), or has a positive payment and no stored line amount (`no_line_gross`). The error carries the reason and the IDs of the affected orders, and Studio shows both in the user's language.
 
 ## Refund rules
 
 - A full refund emits negative rows mirroring every stored line and its stored VAT rate.
-- A partial refund for a one-rate order emits one negative row at that rate using the existing gross-to-net/VAT calculation.
+- A partial refund for a one-rate order emits one negative row at that rate using the existing gross-to-net/VAT calculation. Each refund is split on its own, so several partial refunds on different days can differ by ±0.01 in net or VAT from a split of their sum.
 - A partial refund for a multi-rate order is never split. It is listed under **Refunds needing manual allocation** with its amount, date, and possible rates.
 - Several refunds are treated as a full refund only when their amounts exactly sum to the paid amount and every record has the same `Europe/Warsaw` calendar day. They emit one exact reversal of every paid line on that day. Multi-rate partial refunds spanning different days remain manual even if their eventual sum is the full payment: the ledger does not identify which rate was refunded on each day.
 - Refund ledger amounts must be positive integers, use the order currency, and not exceed the payment in total. Inconsistent records fail validation instead of being clipped or converted.
 
-The grand-total row shows the count and gross amount of refunds that still need manual VAT allocation. Those refunds are not silently deducted from a VAT-rate total.
+Refunds that still need manual VAT allocation are not deducted from any VAT-rate total. In Studio the total row shows their count and gross amount and a table lists each one; the CSV lists them in their own section.
 
 ## Output
 
@@ -45,15 +55,22 @@ JSON contains:
 
 - one row for each VAT rate, including order IDs behind the rate;
 - integer net, VAT, and gross totals;
+- `orders`, one entry per order with a row in the period, including refund-only orders whose sale date is outside the range;
 - line-level sale and refund details;
-- refunds requiring manual allocation; and
-- foreign-currency or non-Polish-VAT orders.
+- refunds requiring manual allocation;
+- orders in a foreign currency or billed outside Poland;
+- refunds to reconcile with the payment provider; and
+- orders needing manual handling.
 
-CSV contains four labelled sections in this order:
+CSV contains six labelled sections in this order:
 
-1. summary rows per VAT rate and a total row;
-2. detail rows per sale or refund line;
-3. refunds requiring manual allocation; and
-4. foreign-currency or non-Polish-VAT orders.
+1. `summary`: rows per VAT rate and a `TOTAL` row with order IDs;
+2. `details`: rows per sale or refund line;
+3. `refunds_needing_manual_allocation`;
+4. `foreign_currency_or_billing_outside_poland`;
+5. `refunds_to_reconcile_with_payment_provider`, with `unknown` where the unrecorded amount is unknown; and
+6. `orders_needing_manual_handling`.
 
-Keep the generated CSV with the accounting records because the summary is computed from current stored order and invoice state.
+Text cells starting with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with `'` so spreadsheets do not run them as formulas; numeric cells, including negative amounts, are not prefixed.
+
+Keep the generated CSV with the accounting records because the summary is computed from current stored order and invoice state. An export of the current month can change between two runs on the same day as orders are paid, refunded or invoiced.

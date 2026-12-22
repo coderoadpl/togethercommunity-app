@@ -1,6 +1,7 @@
 import {
   allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, SALES_LINK_TIME_ZONE, splitProductGross, validation,
-  type AppError, type ConsumerSalesDetail, type ConsumerSalesRate, type ConsumerSalesSummary, type Order, type OrderLine, type Result,
+  type AppError, type ConsumerSalesDetail, type ConsumerSalesForeignReason, type ConsumerSalesRate, type ConsumerSalesReconciliationReason,
+  type ConsumerSalesRefusalReason, type ConsumerSalesSummary, type Order, type OrderLine, type Result,
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
@@ -104,12 +105,41 @@ const refundDetail = (
   kind: 'refund',
 });
 
-const foreignReasons = (order: Order): ('foreign_currency' | 'non_polish_vat')[] => [
+const foreignReasons = (order: Order): ConsumerSalesForeignReason[] => [
   ...(order.currency === 'PLN' ? [] : ['foreign_currency' as const]),
-  ...(order.billing?.country === undefined || order.billing.country === 'PL' ? [] : ['non_polish_vat' as const]),
+  ...(order.billing?.country === undefined || order.billing.country === 'PL' ? [] : ['billing_country_outside_poland' as const]),
 ];
 
 const isForeign = (order: Order): boolean => foreignReasons(order).length > 0;
+
+const recordedRefundCents = (order: ConsumerSalesOrder): number => (order.refunds ?? []).reduce((total, refund) => total + refund.amountCents, 0);
+
+const paymentDay = (order: Order): { paidDate: string; paidDateSource: 'paidAt' | 'createdAt' } => ({
+  paidDate: calendarDay(order.paidAt ?? order.createdAt),
+  paidDateSource: order.paidAt == null ? 'createdAt' : 'paidAt',
+});
+
+const reconciliationReason = (status: 'partially_refunded' | 'refunded', recordedCents: number): ConsumerSalesReconciliationReason => {
+  if (status === 'refunded') return 'full_refund_not_recorded';
+  return recordedCents === 0 ? 'partial_refund_not_recorded' : 'provider_refunds_unverified';
+};
+
+const refundToReconcile = (order: ConsumerSalesOrder): ConsumerSalesSummary['refundsToReconcile'][number] | null => {
+  if (order.status !== 'refunded' && order.status !== 'partially_refunded') return null;
+  const recordedCents = recordedRefundCents(order);
+  const unrecordedCents = order.amountCents - recordedCents;
+  if (unrecordedCents <= 0) return null;
+  return {
+    orderId: order.id,
+    ...paymentDay(order),
+    status: order.status,
+    currency: order.currency,
+    paidGrossCents: order.amountCents,
+    recordedRefundCents: recordedCents,
+    unrecordedRefundCents: order.status === 'refunded' ? unrecordedCents : null,
+    reason: reconciliationReason(order.status, recordedCents),
+  };
+};
 
 const manualRefundRows = (
   order: ConsumerSalesOrder,
@@ -141,23 +171,37 @@ const manualRefundRows = (
   return { details, rows };
 };
 
-const orderDetails = (order: ConsumerSalesOrder, query: { from: string; to: string }): {
+type OrderRecord = {
   details: ConsumerSalesDetail[];
   manual: ConsumerSalesSummary['refundsNeedingManualAllocation']['rows'];
   foreign: ConsumerSalesSummary['foreignOrders'][number] | null;
-} => {
-  const paidDateSource = order.paidAt == null ? 'createdAt' : 'paidAt';
-  const paidDate = calendarDay(order.paidAt ?? order.createdAt);
-  const lines = effectiveLines(order);
+  manualHandling: ConsumerSalesSummary['ordersNeedingManualHandling'][number] | null;
+};
+
+const refundsInRange = (refunds: readonly ConsumerSalesRefund[], range: { from: string; to: string }): ConsumerSalesRefund[] =>
+  refunds.filter((refund) => dateInRange(calendarDay(refund.recordedAt), range));
+
+const orderDetails = (order: ConsumerSalesOrder, query: { from: string; to: string }): OrderRecord => {
+  const { paidDate, paidDateSource } = paymentDay(order);
   const refunds = order.refunds ?? [];
-  const foreign = isForeign(order);
-  if (foreign) {
+  const refundedInPeriodCents = refundsInRange(refunds, query).reduce((total, refund) => total + refund.amountCents, 0);
+  if (isForeign(order)) {
     const saleGross = dateInRange(paidDate, query) ? order.amountCents : 0;
-    const refundGross = refunds.filter((refund) => dateInRange(calendarDay(refund.recordedAt), query)).reduce((total, refund) => total - refund.amountCents, 0);
     return {
       details: [],
       manual: [],
-      foreign: { orderId: order.id, paidDate, paidDateSource, currency: order.currency, grossCents: saleGross + refundGross, reasons: foreignReasons(order) },
+      foreign: { orderId: order.id, paidDate, paidDateSource, currency: order.currency, grossCents: saleGross - refundedInPeriodCents, reasons: foreignReasons(order) },
+      manualHandling: null,
+    };
+  }
+  const lines = effectiveLines(order);
+  const lineGrossCents = lines.reduce((total, line) => total + line.grossCents, 0);
+  if (lineGrossCents !== order.amountCents) {
+    return {
+      details: [],
+      manual: [],
+      foreign: null,
+      manualHandling: { orderId: order.id, paidDate, paidDateSource, paidGrossCents: order.amountCents, lineGrossCents, refundedInPeriodCents, reason: 'line_total_differs_from_payment' },
     };
   }
   const details: ConsumerSalesDetail[] = dateInRange(paidDate, query)
@@ -177,16 +221,20 @@ const orderDetails = (order: ConsumerSalesOrder, query: { from: string; to: stri
     }])
     : [];
   const refundsResult = manualRefundRows(order, lines, refunds, paidDate, paidDateSource, query);
-  return { details: [...details, ...refundsResult.details], manual: refundsResult.rows, foreign: null };
+  return { details: [...details, ...refundsResult.details], manual: refundsResult.rows, foreign: null, manualHandling: null };
 };
 
-const orderSummary = (details: readonly ConsumerSalesDetail[], order: ConsumerSalesOrder, paidDate: string, paidDateSource: 'paidAt' | 'createdAt') => ({
-  id: order.id,
-  date: paidDate,
-  paidDateSource,
-  grossCents: sum(details).grossCents,
-  rates: rateRows(details.filter((detail) => detail.orderId === order.id)),
-});
+const orderSummary = (details: readonly ConsumerSalesDetail[], order: ConsumerSalesOrder) => {
+  const { paidDate, paidDateSource } = paymentDay(order);
+  return { id: order.id, date: paidDate, paidDateSource, grossCents: sum(details).grossCents, rates: rateRows(details) };
+};
+
+const refusal = (message: string, reason: ConsumerSalesRefusalReason, orders: readonly Order[]): Result<never, AppError> =>
+  err(validation(message, { reason, orderIds: orders.map((order) => order.id) }));
+
+const hasInvalidRefundRecords = (order: ConsumerSalesOrder): boolean =>
+  (order.refunds ?? []).some((refund) => refund.currency !== order.currency || !Number.isSafeInteger(refund.amountCents) || refund.amountCents <= 0)
+  || recordedRefundCents(order) > order.amountCents;
 
 export const summarizeUninvoicedConsumerSales = async (
   ctx: Ctx,
@@ -199,18 +247,11 @@ export const summarizeUninvoicedConsumerSales = async (
   if (!parsed.success) return err(validation('Invalid consumer sales date range', parsed.error.flatten()));
   const selected = (await deps.consumerSales.listUninvoicedConsumers(tenant.value, parsed.data)).filter((order) => order.amountCents > 0);
   const incomplete = selected.filter((order) => !isForeign(order) && (!order.lines?.length || order.lines.some((line) => line.vatRate === null)));
-  if (incomplete.length > 0) return err(validation('Orders have missing stored VAT rates or lines', { orderIds: incomplete.map((order) => order.id) }));
-  const invalidRefunds = selected.filter((order) => {
-    const refunds = order.refunds ?? [];
-    const refundedCents = refunds.reduce((total, refund) => total + refund.amountCents, 0);
-    return refunds.some((refund) => refund.currency !== order.currency || !Number.isSafeInteger(refund.amountCents) || refund.amountCents <= 0)
-      || refundedCents > order.amountCents
-      || (order.status === 'refunded' && refundedCents !== order.amountCents)
-      || (order.status === 'partially_refunded' && refunds.length === 0);
-  });
-  if (invalidRefunds.length > 0) return err(validation('Refund ledger amounts or currencies do not reconcile with the order', { orderIds: invalidRefunds.map((order) => order.id) }));
+  if (incomplete.length > 0) return refusal('Orders have missing stored VAT rates or lines', 'missing_lines_or_rates', incomplete);
+  const invalidRefunds = selected.filter(hasInvalidRefundRecords);
+  if (invalidRefunds.length > 0) return refusal('Refund records have invalid amounts or currencies, or exceed the payment', 'invalid_refund_records', invalidRefunds);
   const unallocatable = selected.filter((order) => !isForeign(order) && order.lines?.every((line) => line.grossCents === 0));
-  if (unallocatable.length > 0) return err(validation('Orders have no stored gross amount to allocate', { orderIds: unallocatable.map((order) => order.id) }));
+  if (unallocatable.length > 0) return refusal('Orders have no stored gross amount to allocate', 'no_line_gross', unallocatable);
   const generatedAt = new Date().toISOString();
   const records = selected.map((order) => ({ order, ...orderDetails(order, parsed.data) }));
   const details = records.flatMap((record) => record.details);
@@ -220,9 +261,8 @@ export const summarizeUninvoicedConsumerSales = async (
     lineCount: details.length,
     ...sum(details),
   };
-  const orders = records.filter((record) => record.details.length > 0).map((record) => orderSummary(record.details, record.order, calendarDay(record.order.paidAt ?? record.order.createdAt), record.order.paidAt == null ? 'createdAt' : 'paidAt'));
+  const orders = records.filter((record) => record.details.length > 0).map((record) => orderSummary(record.details, record.order));
   const manualRows = records.flatMap((record) => record.manual);
-  const foreignOrders = records.flatMap((record) => record.foreign === null ? [] : [record.foreign]);
   return ok({
     ...parsed.data,
     generatedAt,
@@ -238,14 +278,16 @@ export const summarizeUninvoicedConsumerSales = async (
       grossCents: manualRows.reduce((total, row) => total + row.refundedGrossCents, 0),
       rows: manualRows,
     },
-    foreignOrders,
+    foreignOrders: records.flatMap((record) => record.foreign === null ? [] : [record.foreign]),
+    refundsToReconcile: selected.flatMap((order) => refundToReconcile(order) ?? []),
+    ordersNeedingManualHandling: records.flatMap((record) => record.manualHandling === null ? [] : [record.manualHandling]),
   });
 };
 
 export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
   const quote = (value: string | number) => {
     const text = String(value);
-    const safe = typeof value === 'string' && /^[=+\-@]/.test(text) ? `'${text}` : text;
+    const safe = typeof value === 'string' && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
     return `"${safe.replaceAll('"', '""')}"`;
   };
   const row = (values: Array<string | number>) => values.map(quote).join(',');
@@ -259,7 +301,13 @@ export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
     row(['refunds_needing_manual_allocation', 'order_number', 'refund_date', 'refunded_gross_cents', 'rates']),
     ...summary.refundsNeedingManualAllocation.rows.map((refund) => row(['refunds_needing_manual_allocation', refund.orderId, refund.refundDate, refund.refundedGrossCents, refund.rates.join('|')])),
     '',
-    row(['foreign_currency_or_non_polish_vat', 'order_number', 'paid_date', 'paid_date_source', 'gross_cents', 'currency', 'reasons']),
-    ...summary.foreignOrders.map((order) => row(['foreign_currency_or_non_polish_vat', order.orderId, order.paidDate, order.paidDateSource, order.grossCents, order.currency, order.reasons.join('|')])),
+    row(['foreign_currency_or_billing_outside_poland', 'order_number', 'paid_date', 'paid_date_source', 'gross_cents', 'currency', 'reasons']),
+    ...summary.foreignOrders.map((order) => row(['foreign_currency_or_billing_outside_poland', order.orderId, order.paidDate, order.paidDateSource, order.grossCents, order.currency, order.reasons.join('|')])),
+    '',
+    row(['refunds_to_reconcile_with_payment_provider', 'order_number', 'paid_date', 'paid_date_source', 'status', 'paid_gross_cents', 'recorded_refund_cents', 'unrecorded_refund_cents', 'currency', 'reason']),
+    ...summary.refundsToReconcile.map((refund) => row(['refunds_to_reconcile_with_payment_provider', refund.orderId, refund.paidDate, refund.paidDateSource, refund.status, refund.paidGrossCents, refund.recordedRefundCents, refund.unrecordedRefundCents ?? 'unknown', refund.currency, refund.reason])),
+    '',
+    row(['orders_needing_manual_handling', 'order_number', 'paid_date', 'paid_date_source', 'paid_gross_cents', 'line_gross_cents', 'refunded_in_period_cents', 'reason']),
+    ...summary.ordersNeedingManualHandling.map((order) => row(['orders_needing_manual_handling', order.orderId, order.paidDate, order.paidDateSource, order.paidGrossCents, order.lineGrossCents, order.refundedInPeriodCents, order.reason])),
   ].join('\n');
 };

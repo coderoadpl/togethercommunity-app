@@ -509,10 +509,13 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
 
-The staging-1 overlay meets these with the cluster's Traefik as the one proxy,
-and its publication command observes each condition through the real edge
-before it publishes anything; see
+The staging-1 overlay meets these with the cluster's Traefik as the one proxy.
+Its publication command reads Traefik's effective configuration, observes the
+client address an echo backend receives through each public address, and
+probes the app port from one pod outside the namespace before it publishes
+anything; it does not observe the address the app itself sees. See
 [Client address](../../deploy/k8s/overlays/staging/README.md#client-address)
+and [What a run observes](../../deploy/k8s/overlays/staging/README.md#what-a-run-observes)
 there.
 
 ## Scheduled endpoints

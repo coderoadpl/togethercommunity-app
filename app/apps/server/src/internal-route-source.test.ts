@@ -82,8 +82,15 @@ describe('unproxiedInternalRoutes', () => {
       expect(response.status).toBe(404);
     }
     expect(warn.mock.calls).toEqual(Array.from({ length: 3 }, () => [
-      'Refused GET /api/internal/readiness: internal routes are not served through the proxy',
+      'Refused GET "/api/internal/readiness": internal routes are not served through the proxy',
     ]));
+  });
+
+  it('logs a refused path containing an encoded line break on one line', async () => {
+    warn.mockClear();
+    const response = await app('x-forwarded-for').request('/api/internal/readiness%0AForged%20entry', { headers: { 'x-forwarded-for': '203.0.113.7' } });
+    expect(response.status).toBe(404);
+    expect(warn.mock.calls).toEqual([['Refused GET "/api/internal/readiness\\nForged entry": internal routes are not served through the proxy']]);
   });
 
   it('serves a request without the proxy header, as a port-forward sends it', async () => {

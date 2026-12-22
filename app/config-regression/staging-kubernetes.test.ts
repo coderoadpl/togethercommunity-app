@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -12,13 +12,14 @@ import type { Tenant } from '../core/domain/index.js';
 import type { TenantRepository } from '../core/server/ports.js';
 import { tenantDomainRepositoryStub } from '../core/server/testing/tenant-domain-fakes.js';
 import { authLinkBaseUrl, resolveTenant } from '../core/server/usecases/resolve-tenant.js';
+import { publicHosts, publicIngress } from '../scripts/publish-staging-edge.js';
 
 const repo = join(import.meta.dirname, '../..');
 const testRoot = mkdtempSync(join(tmpdir(), 'together-staging-'));
 afterAll(() => rmSync(testRoot, { recursive: true, force: true }));
 const copyDeploy = (target: string) => cpSync(join(repo, 'deploy'), join(target, 'deploy'), {
   recursive: true,
-  filter: (source) => !['.env.site-addresses', '.env.edge-prerequisites'].includes(basename(source)),
+  filter: (source) => basename(source) !== '.env.site-addresses',
 });
 copyDeploy(testRoot);
 const overlay = join(testRoot, 'deploy/k8s/overlays/staging');
@@ -26,17 +27,6 @@ const publicOverlay = join(testRoot, 'deploy/k8s/overlays/staging-public');
 const baseDomain = 'staging.example.test';
 const siteAddresses = `APP_BASE_URL=https://${baseDomain}\nAPP_BASE_DOMAIN=${baseDomain}\nAPP_CUSTOM_DOMAIN_TARGET=${baseDomain}\n`;
 writeFileSync(join(overlay, 'app/.env.site-addresses'), siteAddresses);
-const EDGE_PREREQUISITES = [
-  ['TRAEFIK_IGNORES_CLIENT_FORWARDED_HEADERS', 'traefik-ignores-client-forwarded-headers'],
-  ['TRAEFIK_RECEIVES_CLIENT_ADDRESS', 'traefik-receives-client-address'],
-  ['HOSTS_RESOLVE_TO_TRAEFIK', 'hosts-resolve-to-traefik'],
-  ['APP_PORT_REACHABLE_ONLY_FROM_TRAEFIK', 'app-port-reachable-only-from-traefik'],
-  ['CLUSTER_ISSUER_READY', 'cluster-issuer-ready'],
-  ['CERTIFICATE_READY', 'certificate-ready'],
-  ['RECORDED_CLUSTER', 'recorded-cluster'],
-  ['RECORDED_BASE_DOMAIN', 'recorded-base-domain'],
-] as const;
-const evidence = (keys: readonly string[]) => keys.map((key) => `${key}=verified 2026-12-22T00:00:00Z\n`).join('');
 const hosts = [baseDomain, `acme.${baseDomain}`, `start.${baseDomain}`];
 const read = (file: string) => readFileSync(join(repo, file), 'utf8');
 const manifestSchema = z.object({
@@ -49,9 +39,7 @@ const render = (directory: string) => parseAllDocuments(execFileSync('kubectl', 
   .map((document) => manifestSchema.parse(document.toJSON()));
 const workloads = render(overlay);
 const migration = render(join(overlay, 'migrate'));
-writeFileSync(join(publicOverlay, '.env.edge-prerequisites'), evidence(EDGE_PREREQUISITES.map(([key]) => key)));
-const published = render(publicOverlay);
-const tls = render(join(publicOverlay, 'tls'));
+const publicVariant = render(publicOverlay);
 const find = (kind: string, name: string) => {
   const resource = [...workloads, ...migration].find((item) => item.kind === kind && item.metadata.name === name);
   if (resource === undefined) throw new Error(`Missing ${kind}/${name}`);
@@ -302,32 +290,25 @@ describe('opt-in public staging edge', () => {
     expect(workloads.filter((item) => item.kind === 'Ingress')).toEqual([]);
   });
 
-  it('refuses to render the public variant until the edge prerequisites are recorded', () => {
-    const missingRoot = join(testRoot, 'missing-edge-evidence');
-    copyDeploy(missingRoot);
-    writeFileSync(join(missingRoot, 'deploy/k8s/overlays/staging/app/.env.site-addresses'), siteAddresses);
-    const target = join(missingRoot, 'deploy/k8s/overlays/staging-public');
-    const missingFile = spawnSync('kubectl', ['kustomize', target], { encoding: 'utf8' });
-    expect(missingFile.status).not.toBe(0);
-    expect(missingFile.stderr).toContain('.env.edge-prerequisites');
-    for (const [omitted] of EDGE_PREREQUISITES) {
-      writeFileSync(join(target, '.env.edge-prerequisites'), evidence(EDGE_PREREQUISITES.map(([key]) => key).filter((key) => key !== omitted)));
-      const incomplete = spawnSync('kubectl', ['kustomize', target], { encoding: 'utf8' });
-      expect(incomplete.status, omitted).not.toBe(0);
-      expect(incomplete.stderr).toContain(omitted);
-    }
+  it('cannot render a public Ingress from any staging directory without the publishing command', () => {
+    expect(publicVariant.filter((item) => item.kind === 'Ingress')).toEqual([]);
+    const sources = ['deploy/k8s/overlays/staging', 'deploy/k8s/overlays/staging-public', 'deploy/k8s/base/together', 'deploy/k8s/components']
+      .flatMap((directory) => readdirSync(join(repo, directory), { recursive: true, encoding: 'utf8' })
+        .filter((file) => /\.ya?ml$/u.test(file))
+        .map((file) => join(directory, file)));
+    expect(sources.length).toBeGreaterThan(10);
+    expect(sources.filter((file) => /^kind:\s*Ingress\s*$/mu.test(read(file)))).toEqual([]);
   });
 
-  it('adds the certificate and its solver policy without evidence, and the Ingress only with it', () => {
+  it('adds only the certificate and its solver policy to the staging overlay', () => {
     const key = (item: z.infer<typeof manifestSchema>) => `${item.kind}/${item.metadata.name}`;
-    const added = (items: z.infer<typeof manifestSchema>[]) => items.filter((item) => !workloads.some((base) => key(base) === key(item))).map(key).sort();
-    expect(added(tls)).toEqual(['Certificate/together-app-tls', 'NetworkPolicy/staging-acme-solver-ingress']);
-    expect(added(published)).toEqual(['Certificate/together-app-tls', 'ConfigMap/together-edge-prerequisites', 'Ingress/together-app', 'NetworkPolicy/staging-acme-solver-ingress']);
-    expect(published.every((item) => item.metadata.namespace === 'together')).toBe(true);
+    expect(publicVariant.filter((item) => !workloads.some((base) => key(base) === key(item))).map(key).sort())
+      .toEqual(['Certificate/together-app-tls', 'NetworkPolicy/staging-acme-solver-ingress']);
+    expect(publicVariant.every((item) => item.metadata.namespace === 'together')).toBe(true);
   });
 
   it('issues one certificate for the three exact hosts from the letsencrypt ClusterIssuer', () => {
-    expect(tls.find((item) => item.kind === 'Certificate')?.spec).toEqual({
+    expect(publicVariant.find((item) => item.kind === 'Certificate')?.spec).toEqual({
       secretName: 'together-app-tls',
       issuerRef: { group: 'cert-manager.io', kind: 'ClusterIssuer', name: 'letsencrypt' },
       dnsNames: hosts,
@@ -335,7 +316,7 @@ describe('opt-in public staging edge', () => {
   });
 
   it('admits only the ingress controller to the HTTP-01 solver, and only on the solver port', () => {
-    expect(tls.find((item) => item.metadata.name === 'staging-acme-solver-ingress')?.spec).toEqual({
+    expect(publicVariant.find((item) => item.metadata.name === 'staging-acme-solver-ingress')?.spec).toEqual({
       podSelector: { matchLabels: { 'acme.cert-manager.io/http01-solver': 'true' } },
       policyTypes: ['Ingress'],
       ingress: [{
@@ -348,7 +329,7 @@ describe('opt-in public staging edge', () => {
     });
   });
 
-  it('publishes only the app HTTP port, over TLS only, on the three exact hosts, carrying the recorded prerequisites', () => {
+  it('lets the publishing command build only an Ingress for the app HTTP port, over TLS only, on the three exact hosts', () => {
     const ingress = z.object({
       metadata: z.object({ annotations: z.record(z.string()) }),
       spec: z.object({
@@ -359,11 +340,12 @@ describe('opt-in public staging edge', () => {
           backend: z.object({ service: z.object({ name: z.string(), port: z.object({ name: z.string() }) }) }),
         })) }) })),
       }),
-    }).parse(published.find((item) => item.kind === 'Ingress'));
+    }).parse(publicIngress(publicHosts(baseDomain), { cluster: 'cluster-uid-1', verifiedAt: new Date('2026-12-22T10:00:00.500Z') }));
     expect(ingress.metadata.annotations).toEqual({
       'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure',
       'traefik.ingress.kubernetes.io/router.tls': 'true',
-      ...Object.fromEntries(EDGE_PREREQUISITES.map(([, annotation]) => [`togethercommunity.app/${annotation}`, 'verified 2026-12-22T00:00:00Z'])),
+      'togethercommunity.app/edge-verified-at': '2026-12-22T10:00:00Z',
+      'togethercommunity.app/edge-verified-cluster': 'cluster-uid-1',
     });
     expect(ingress.spec.ingressClassName).toBe('traefik');
     expect(ingress.spec.tls).toEqual([{ hosts, secretName: 'together-app-tls' }]);

@@ -6,9 +6,10 @@ existing staging links and existing staging smoke remain unchanged. Do not point
 `STAGING_HOST` at these hosts yet. First deployment remains owner-only.
 
 A plain apply of this overlay publishes nothing. The sibling overlay
-[`../staging-public`](../staging-public) adds the TLS certificate and the one
-Ingress. The only supported way to apply it is the publication command in
-[Publishing](#publishing); a plain render of it fails.
+[`../staging-public`](../staging-public) adds only the TLS certificate and its
+solver policy. No file in the repository declares an Ingress: the publication
+command in [Publishing](#publishing) builds the one public Ingress in memory and
+applies it only after its checks pass.
 
 ## What the slice contains
 
@@ -142,9 +143,11 @@ balancer. That holds only when:
   proxy in front;
 - nothing but Traefik reaches the app port.
 
-These are cluster settings outside this overlay, so the publication command
-observes them through the real edge rather than assuming them; see
-[Publishing](#publishing).
+These are cluster settings outside this overlay. The publication command reads
+the first two from Traefik's own API and the Service, checks the third against
+DNS as seen from the applying machine, and probes the fourth from one pod in
+`default`; [What a run observes](#what-a-run-observes) lists exactly what that
+covers and what it does not.
 
 ## Operator routes
 
@@ -159,48 +162,98 @@ reach the reseed and other operator routes.
 `../staging-public` adds to the staging overlay one Certificate,
 `together-app-tls`, for exactly `${APP_BASE_DOMAIN}`, `acme.${APP_BASE_DOMAIN}`
 and `start.${APP_BASE_DOMAIN}` from the `letsencrypt` ClusterIssuer over
-HTTP-01; `staging-acme-solver-ingress`, which admits only the Traefik pods to
-the solver pods on TCP 8089; and one Ingress, `together-app`, for the same three
-hosts on the app HTTP port, served only on Traefik's `websecure` entrypoint.
-HTTP-01 gives no wildcard certificate, so a new tenant host needs its own name
-in the certificate and its own Ingress rule.
+HTTP-01, and `staging-acme-solver-ingress`, which admits only the Traefik pods
+to the solver pods on TCP 8089. It renders and applies without an Ingress and
+publishes nothing. The one Ingress, `together-app`, for the same three hosts on
+the app HTTP port, served only on Traefik's `websecure` entrypoint, exists only
+in the publication command, which builds it in memory and sends it to
+`kubectl apply -f -`. HTTP-01 gives no wildcard certificate, so a new tenant
+host needs its own name in the certificate and in the command.
+An operator who writes an Ingress by hand bypasses every check below; that is
+outside what this overlay and the command can prevent.
 
-The only supported path is one command, run from the repository root with the
-site addresses prepared (below) and the staging overlay applied:
+### First run: operator preconditions
+
+The command cannot establish these. The operator confirms them before the
+first run; they are preconditions, not facts the command has proven:
+
+- the kube context names the intended staging-1 cluster;
+- no other Ingress, IngressRoute or TLSStore exists for the three hosts (the
+  command refuses on any other Traefik router it can see for them, but a
+  TLSStore default certificate is not inspected);
+- the issuer's HTTP-01 solver is served on Traefik's plain-HTTP entrypoint;
+- the command runs from a machine outside the cluster, whose public addresses
+  are the ones passed as `--client-ipv4` and `--client-ipv6`;
+- no migration and no second run of the command happen at the same time; the
+  command takes no lock.
+
+Traefik must serve its API on its internal `traefik` entrypoint (`api.insecure`
+or the dashboard enabled); without it the command refuses, because it cannot
+read the effective configuration. Enabling it is a change to the cluster-wide
+Traefik installation, outside this overlay.
+
+### Run
+
+Run from the repository root with the site addresses prepared (below) and the
+staging overlay applied:
 
 ```sh
 pnpm --dir app exec tsx scripts/publish-staging-edge.ts --context <staging-1 kube context> --client-ipv4 <this machine's public IPv4> [--client-ipv6 <its public IPv6>]
 ```
 
-Every cluster call uses the given context. The command stops at the first
-failed step and publishes nothing:
+Every cluster call uses the given context. The command needs `kubectl` and
+`curl` on the applying machine, and the probe pods need to pull the app image
+in `together` and `default`. It stops at the first failed step:
 
 | Step | Refuses when |
 | --- | --- |
-| Inspect the Traefik Deployment | an argument or variable names `forwardedHeaders`, `proxyProtocol` or `configFile`; a variable comes from a Secret or ConfigMap, or `envFrom` is used; a volume other than `/data` and `/tmp` is mounted; `workingDir`, `HOME` or `XDG_CONFIG_HOME` is set; there is no `websecure` entrypoint |
+| Unpublish and sweep | an Ingress `together-app` left by an earlier run cannot be removed in three attempts, or objects labelled `togethercommunity.app/edge-probe` left by an earlier run cannot be removed; what it removed is printed |
 | Inspect the Traefik Service | it is not `LoadBalancer` with `externalTrafficPolicy: Local`, or has no address |
+| Check the client addresses | `--client-ipv4` or `--client-ipv6` equals a node or load-balancer address |
 | Resolve the three hosts | a host has no A record, an A or AAAA record is not a Traefik address, or an AAAA record exists without `--client-ipv6` |
+| Read Traefik's effective configuration | for any running Traefik pod, through the API-server pod proxy: the API does not answer; `websecure` is missing, is not what Service port 443 reaches, or trusts `forwardedHeaders` or `proxyProtocol` from any address; a Service port maps to no entrypoint; an HTTP or TCP router on a public entrypoint serves one of the three hosts, other than the command's own probe and cert-manager's HTTP-01 solver |
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
-| Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes |
-| Positive control | the app Service has no ready endpoint on 48730, or the app does not answer its own health check |
-| Edge probe | a short-lived echo backend behind its own Ingress on the same entrypoint and certificate, requested over verified TLS through every resolved Traefik address, without `X-Forwarded-For`, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address each time |
+| Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
+| Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
+| Edge probe | an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
 | Negative control | a one-off pod in `default`, run from the app image, cannot reach cluster DNS, or reaches the app Service or any app pod on 48730 |
-| Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, `kubectl diff` reports a spec difference, or no pod carries `app.kubernetes.io/name=traefik` |
-| Record | the evidence it wrote, bound to the cluster (the `kube-system` namespace UID) and the base domain, is not fresh (fifteen minutes) or not bound to both |
-| Apply the Ingress, then check | a host does not answer `/api/health` with 200 over verified TLS, plain HTTP answers 200, or `/api/internal/secret-fingerprints` does not answer 404; the command then deletes the Ingress |
+| Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |
+| Apply the Ingress, then check | Traefik does not show the app routers within two minutes, or they differ from the probe router; another router for the hosts appears; for any host at any resolved address, `/api/health` does not answer 200 over HTTPS with exactly the leaf certificate in Secret `together-app-tls`, plain HTTP answers 2xx, or `/api/internal/secret-fingerprints` does not answer 404 for each of the four header cases |
 
-The evidence lives in the ignored file `../staging-public/.env.edge-prerequisites`,
-written in one rename; the render of `../staging-public` fails while it is
-missing or any entry is absent. The command deletes it, and both probe pods,
-when it ends, including on an interrupt, so `kubectl kustomize
-deploy/k8s/overlays/staging-public` fails outside a run. The recorded time,
-cluster and base domain are copied onto the Ingress annotations. The command
-needs `kubectl` and `curl` on the applying machine, and the probe pods need to
-pull the app image in `together` and `default`.
+The time of the run and the cluster (the `kube-system` namespace UID) are
+written onto the Ingress annotations. The probe pods carry
+`activeDeadlineSeconds` (600 for the echo, 300 for the negative control), and
+the echo backend is removed as soon as its last request has been checked.
 
-Rollback: delete `ingress/together-app` and `configmap/together-edge-prerequisites`
-in `together`; the workloads keep running cluster-only. The Certificate and
-the solver policy may stay.
+### On refusal and interruption
+
+The command registers the removal of the public Ingress before it applies it
+and drops that registration only after every check after the apply has passed.
+Any refusal, unexpected error, SIGINT, SIGTERM or SIGHUP therefore removes the
+Ingress, retrying three times, and the message says which of these is true: the
+Ingress was removed, none exists, or it could not be removed, with the command
+that removes it by hand. A run that found an Ingress from an earlier run and
+then refuses leaves none. A run that is killed with SIGKILL, or whose machine
+loses power, leaves whatever it had applied; the next run removes it first.
+
+Rollback: delete `ingress/together-app` in `together`; the workloads keep
+running cluster-only. The Certificate and the solver policy may stay.
+
+### What a run observes
+
+Observed directly: Traefik's effective entrypoints and routers as its own API
+reports them for each running pod at the time of reading; the client address
+the echo backend receives through each resolved address; the leaf certificate
+served at each address; the plain-HTTP and internal-route answers of the
+published app at each address; the environment of the app process; NetworkPolicy
+names and specs; one pod in `default` reaching the app port.
+
+Not observed: the app's own view of the client address (no endpoint reports it,
+and none is added; the internal-route 404 with forged headers is the only check
+against the published app); DNS as other resolvers see it; clients on other
+networks; pods in namespaces other than `default`; a TLSStore default
+certificate; Traefik's state between reads or after the run; any change made
+after the run ends.
 
 ## Smoke is a separate step
 
@@ -238,11 +291,11 @@ kubectl kustomize deploy/k8s/overlays/staging
 kubectl kustomize deploy/k8s/overlays/staging/migrate
 ```
 
-The public overlay renders only during a run of the publication command, see
-[Publishing](#publishing). Its certificate part renders without evidence:
+The public overlay renders the certificate and its solver policy and no
+Ingress; publishing is described in [Publishing](#publishing):
 
 ```bash
-kubectl kustomize deploy/k8s/overlays/staging-public/tls
+kubectl kustomize deploy/k8s/overlays/staging-public
 ```
 
 Targeted contracts require local `kubectl` (Kustomize only) and `jq`:

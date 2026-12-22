@@ -25,7 +25,7 @@ export const unproxiedInternalRoutes = (
 ): MiddlewareHandler =>
   async (c, next) => {
     if (proxyHeader !== null && c.req.header(proxyHeader) !== undefined) {
-      logger.warn(`Refused ${c.req.method} ${c.req.path}: internal routes are not served through the proxy`);
+      logger.warn(`Refused ${c.req.method} ${JSON.stringify(c.req.path)}: internal routes are not served through the proxy`);
       return respond(err(notFound()));
     }
     await next();

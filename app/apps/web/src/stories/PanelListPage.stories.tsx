@@ -1,9 +1,14 @@
+import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Box, Button, Chip, OutlinedInput, Paper, Stack, Typography } from '@mui/material';
+import { Box, Button, Chip, Typography } from '@mui/material';
 
-import { ListSection } from '../components/layout/ListSection.js';
+import { PanelListSection } from '../components/layout/PanelListSection.js';
 import { PanelPage } from '../components/layout/PanelPage.js';
-import { DataValue, EntryDate, PublishedStatus } from '../theme.js';
+import { FilterChips } from '../components/ui/FilterChips.js';
+import { ListCover, ListRow } from '../components/ui/ListRow.js';
+import { RowActionsMenu } from '../features/home/RowActionsMenu.js';
+import { SearchField } from '../components/ui/SearchField.js';
+import { PublishedStatus } from '../theme.js';
 
 const meta = {
   title: 'Composites/Panel list page',
@@ -21,64 +26,102 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+type StatusFilter = 'all' | 'published' | 'draft';
+
 const products = [
-  { title: 'Together Course 101', published: true, access: 3, created: 'June 2, 2026', sales: 12 },
-  { title: 'Advanced package', published: false, access: 5, created: 'June 18, 2026', sales: 0 },
-  { title: 'Mentoring 1:1', published: true, access: 1, created: 'June 30, 2026', sales: 4 },
+  { title: 'Together Course 101', published: true, access: 3, created: 'June 2, 2026' },
+  { title: 'Advanced package with a long title that wraps on narrow screens', published: false, access: 5, created: 'June 18, 2026' },
+  { title: 'Mentoring 1:1', published: true, access: 1, created: 'June 30, 2026' },
 ];
+
+const filterOptions = (counts: boolean) =>
+  (['all', 'published', 'draft'] as const).map((value) => ({
+    value,
+    label: value === 'all' ? 'All' : value === 'published' ? 'Published' : 'Drafts',
+    ...(counts
+      ? {
+          count:
+            value === 'all'
+              ? products.length
+              : products.filter((product) => product.published === (value === 'published')).length,
+        }
+      : {}),
+  }));
+
+const useProductToolbar = (counts: boolean) => {
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<StatusFilter>('all');
+  return {
+    search: (
+      <SearchField
+        fullWidth
+        value={query}
+        onChange={setQuery}
+        label="Search product"
+        placeholder="Search product…"
+        testId="story-product-search"
+      />
+    ),
+    filters: <FilterChips label="Status filter" options={filterOptions(counts)} value={filter} onChange={setFilter} />,
+    actions: <Button variant="contained">+ Add</Button>,
+  };
+};
+
+const ProductList = () => {
+  const toolbar = useProductToolbar(true);
+  return (
+    <PanelListSection toolbar={toolbar} isEmpty={false} empty={null}>
+      {products.map((product) => (
+        <ListRow
+          key={product.title}
+          cover={<ListCover src={null} name={product.title} />}
+          title={product.title}
+          secondary={`${product.access} access items · ${product.created}`}
+          status={product.published ? <PublishedStatus>Published</PublishedStatus> : <Chip size="small" variant="outlined" label="Draft" />}
+          actions={
+            <>
+              <Button size="small" variant="text">
+                Manage
+              </Button>
+              <RowActionsMenu
+                label={`More: ${product.title}`}
+                actions={[
+                  product.published ? { label: 'Unpublish', onSelect: () => undefined } : null,
+                  product.published ? null : { label: 'Delete draft', destructive: true, onSelect: () => undefined },
+                ]}
+              />
+            </>
+          }
+        />
+      ))}
+    </PanelListSection>
+  );
+};
+
+const EmptyProductList = () => {
+  const toolbar = useProductToolbar(false);
+  return (
+    <PanelListSection
+      toolbar={toolbar}
+      isEmpty
+      empty={<Typography variant="body1">No products yet. Add the first one to start selling.</Typography>}
+    />
+  );
+};
 
 export const Products: Story = {
   name: 'Product list',
   args: {
     title: 'Products',
-    action: <Button variant="contained">+ Add</Button>,
-    children: (
-      <ListSection
-        toolbar={{
-          search: (
-            <OutlinedInput fullWidth size="small" placeholder="Search product…" aria-label="Search product" />
-          ),
-          filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label="Status filter">
-              <Chip size="small" label="All" variant="filled" color="primary" />
-              <Chip size="small" label="Published" variant="outlined" />
-              <Chip size="small" label="Drafts" variant="outlined" />
-            </Stack>
-          ),
-        }}
-        isEmpty={false}
-        empty={null}
-      >
-        <Stack useFlexGap spacing="1rem">
-          {products.map((product) => (
-            <Paper key={product.title} elevation={1} sx={{ p: '1rem', display: 'grid', gap: '0.75rem' }}>
-              <Stack direction="row" useFlexGap spacing="1rem" sx={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
-                <Typography variant="h2" component="h3">
-                  {product.title}
-                </Typography>
-                {product.published ? null : (
-                  <Chip size="small" color="warning" variant="outlined" label="Draft" />
-                )}
-                <Box sx={{ flex: 1 }} />
-                {product.published ? null : <Button variant="text">Publish</Button>}
-              </Stack>
-              <Stack useFlexGap spacing="0.2rem">
-                <span>
-                  {product.published ? <PublishedStatus>Published</PublishedStatus> : 'Draft'} ·{' '}
-                  <DataValue>{product.access}</DataValue> access items · <DataValue>{product.sales}</DataValue>{' '}
-                  sales
-                </span>
-                <EntryDate component="span">{product.created}</EntryDate>
-              </Stack>
-              <Box>
-                <Button size="small" variant="text">
-                  Manage
-                </Button>
-              </Box>
-            </Paper>
-          ))}
-        </Stack>
-      </ListSection>
-    ),
+    description: 'Offers, checkout links and the access they grant.',
+    children: <ProductList />,
+  },
+};
+
+export const Empty: Story = {
+  name: 'Empty list keeps the toolbar',
+  args: {
+    title: 'Products',
+    children: <EmptyProductList />,
   },
 };

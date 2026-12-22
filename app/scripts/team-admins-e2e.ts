@@ -148,8 +148,10 @@ const runInvitationJourney = async (
   await ownerPage.goto(`${webBaseUrl}/panel/settings#team`, { waitUntil: 'networkidle' });
   const team = ownerPage.getByTestId('team-settings');
   await team.waitFor({ state: 'visible', timeout: 15000 });
-  await team.getByLabel(en.auth.emailLabel, { exact: true }).fill(inviteeEmail);
-  await team.getByRole('button', { name: en.common.add, exact: true }).click();
+  await team.getByRole('button', { name: en.tenantTeam.invite, exact: true }).click();
+  const inviteDialog = ownerPage.getByRole('dialog', { name: en.tenantTeam.addAdministrator });
+  await inviteDialog.getByLabel(en.auth.emailLabel, { exact: true }).fill(inviteeEmail);
+  await inviteDialog.getByRole('button', { name: en.common.add, exact: true }).click();
   const invitedRow = team.getByRole('row').filter({ hasText: inviteeEmail });
   await invitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).waitFor({
     state: 'visible', timeout: 15000,
@@ -178,9 +180,11 @@ const runInvitationJourney = async (
   assert(ownerOnly.status() === 403, 'Administrator received owner-only team access');
 
   await ownerPage.reload({ waitUntil: 'networkidle' });
-  await invitedRow.getByText(en.tenantTeam.administrator, { exact: true }).waitFor({
-    state: 'visible', timeout: 15000,
-  });
+  await invitedRow.getByText(en.tenantTeam.active, { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+  assert(
+    await invitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).count() === 0,
+    'Owner team list still shows the accepted invitation as sent',
+  );
 
   for (const [email, mode, passwordContext, mailboxContext] of [
     [passwordInviteeEmail, 'magic-link', passwordInvitee, mailboxOwner],
@@ -206,8 +210,9 @@ const runInvitationJourney = async (
       connectUrl, email, [webBaseUrl, platformBaseUrl], AUTH_EMAIL_VERIFICATION_PATH,
     );
 
-    await team.getByLabel(en.auth.emailLabel, { exact: true }).fill(email);
-    await team.getByRole('button', { name: en.common.add, exact: true }).click();
+    await team.getByRole('button', { name: en.tenantTeam.invite, exact: true }).click();
+    await inviteDialog.getByLabel(en.auth.emailLabel, { exact: true }).fill(email);
+    await inviteDialog.getByRole('button', { name: en.common.add, exact: true }).click();
     const passwordInvitedRow = team.getByRole('row').filter({ hasText: email });
     await passwordInvitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).waitFor({
       state: 'visible', timeout: 15000,
@@ -364,10 +369,11 @@ const runInvitationJourney = async (
       assert(twoFactorOwnerOnly.status() === 403, 'Two-factor administrator received owner-only team access');
     }
     await ownerPage.reload({ waitUntil: 'networkidle' });
-    await passwordInvitedRow.getByText(
-      en.tenantTeam.administrator,
-      { exact: true },
-    ).waitFor({ state: 'visible', timeout: 15000 });
+    await passwordInvitedRow.getByText(en.tenantTeam.active, { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+    assert(
+      await passwordInvitedRow.getByText(en.tenantTeam.invitationSent, { exact: true }).count() === 0,
+      'Owner team list still shows the accepted invitation as sent',
+    );
   }
   for (const context of contexts) await context.close();
   console.log('team-admins-e2e: magic-link invitation activation, pre-proof passkey and held two-factor challenge revocation, verified two-factor activation and Studio access OK');

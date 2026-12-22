@@ -187,7 +187,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/image-assets/product-cover/upload' || path === '/api/image-assets/product-cover/complete') return 'product:write';
   if (path === '/api/image-assets/product-image/upload' || path === '/api/image-assets/product-image/complete') return 'product:write';
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
-  if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
+  if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/checkout/billing-lookup' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
   if (path === '/api/public/checkout/session' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
   if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
@@ -243,7 +243,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/marketing/scheduler-runs')) return 'scheduler:read';
   if (path.startsWith('/api/marketing/campaigns')) {
     if (method === 'GET') return 'marketing:campaign:read';
-    return path.endsWith('/schedule') || path.endsWith('/action') || path.endsWith('/test')
+    return path.endsWith('/schedule') || path.endsWith('/action') || path.endsWith('/test') || path.endsWith('/uncertain/retry')
       ? 'marketing:campaign:send'
       : 'marketing:campaign:write';
   }
@@ -337,7 +337,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/:orderId/ship') return 'order:write';
   if (path === '/api/orders/:orderId/personalization') return 'order:write';
   if (path === '/api/orders/:orderId/delivery-details') return 'order:write';
-  if (path === '/api/orders/:orderId/billing-details' && method === 'POST') return 'invoice:write';
+  if (method === 'POST' && ['/api/orders/:orderId/billing-details', '/api/orders/:orderId/billing-details/lookup'].includes(path)) return 'invoice:write';
   if (path === '/api/orders/packing-list') return 'order:export';
   if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
   if (path === '/api/orders/:orderId/timeline/notes') return 'order:write';

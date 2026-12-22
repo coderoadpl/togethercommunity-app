@@ -1,1 +1,2 @@
-export { StudioChecklistPanel } from './StudioChecklistDock.js';
+export { OnboardingChecklist } from './OnboardingChecklist.js';
+export { TenantSetupChecklist } from './TenantSetupChecklist.js';

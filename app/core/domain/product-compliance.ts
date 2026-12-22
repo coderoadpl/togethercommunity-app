@@ -64,6 +64,9 @@ export const shownResponsiblePerson = (compliance: Pick<ProductCompliance, 'manu
 };
 
 export const VARIANT_FIELD_MAX_LENGTH = 60;
+export const VARIANT_POSITION_MAX = 9_999;
+
+export const variantPositionSchema = z.number().int().nonnegative().max(VARIANT_POSITION_MAX, `Variant position must not exceed ${String(VARIANT_POSITION_MAX)}`);
 
 export const variantGroupSchema = z
   .string()
@@ -95,6 +98,7 @@ export const productVariants = <T extends {
   published: boolean;
   variantGroup?: string | null | undefined;
   variantLabel?: string | null | undefined;
+  variantPosition?: number | null | undefined;
 }>(
   product: Pick<T, 'id' | 'variantGroup'>,
   candidates: readonly T[],
@@ -104,7 +108,18 @@ export const productVariants = <T extends {
   if (group === null) return [];
   const siblings = candidates.filter((candidate) => candidate.published && candidate.variantGroup === group);
   if (siblings.length < 2 || !siblings.some((sibling) => sibling.id === product.id)) return [];
-  return siblings.map((sibling) => {
+  const orderedSiblings = siblings
+    .map((sibling, index) => ({ sibling, index }))
+    .sort((left, right) => {
+      const leftPosition = left.sibling.variantPosition;
+      const rightPosition = right.sibling.variantPosition;
+      if ((leftPosition === null || leftPosition === undefined) && (rightPosition === null || rightPosition === undefined)) return left.index - right.index;
+      if (leftPosition === null || leftPosition === undefined) return 1;
+      if (rightPosition === null || rightPosition === undefined) return -1;
+      return leftPosition - rightPosition;
+    })
+    .map(({ sibling }) => sibling);
+  return orderedSiblings.map((sibling) => {
     const { soldOut, available } = stockOf(sibling.id);
     return { productId: sibling.id, slug: sibling.slug, label: sibling.variantLabel ?? sibling.title, soldOut, available };
   });

@@ -590,7 +590,7 @@ describe('controlled KSeF submission', () => {
     expect(screen.queryByTestId('sales-bulk-bar')).not.toBeInTheDocument();
   });
 
-  it('keeps the campaign source in the product cell of a table row while the source column is hidden below the widest screens', async () => {
+  it('keeps the campaign source in the product cell of a table row while the source column is hidden', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query.includes('max-width') && !query.includes('599'), media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined,
       addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false,

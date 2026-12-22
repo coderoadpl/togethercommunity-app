@@ -26,6 +26,7 @@ import {
   API_PATHS,
   authResolveRequestSchema,
   checkoutCartSessionRequestSchema,
+  checkoutBillingLookupInputSchema,
   checkoutSessionRequestSchema,
   couponCartCheckoutValidationRequestSchema,
   isCheckoutCartRequest,
@@ -98,6 +99,7 @@ import {
   resolveIdentity,
   resolveSignInMethods,
   resolveTenant,
+  lookupCheckoutBilling,
   startCheckoutSession,
   hasStripeTestSession,
   ensureMember,
@@ -115,6 +117,7 @@ import type { AppDeps } from './composition.js';
 import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
 import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
+import { claimPublicBillingLookup } from './public-rate-limit.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
@@ -130,6 +133,7 @@ import {
   PUBLIC_REVALIDATED_CACHE_CONTROL,
   respond,
   respondNotModified,
+  retryAfterHeaders,
 } from './respond.js';
 import { registerTenantScopedCors } from './tenant-cors.js';
 
@@ -788,6 +792,20 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration,
       ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }) }) : result;
   };
+
+  app.post(API_PATHS.checkoutBillingLookup, async (c) => {
+    const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+    if (!tenant.ok) return respondPublic(tenant);
+    if (tenant.value === null) return respondPublic(err(tenantNotFound()));
+    const parsed = checkoutBillingLookupInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respondPublic(err(validation('Invalid billing lookup request')));
+    const limit = await claimPublicBillingLookup(c, deps);
+    const result = limit.ok ? await lookupCheckoutBilling({ ...parsed.data, tenantId: tenant.value.tenant.id, clientAddress: limit.value }, deps.billingLookup) : limit;
+    if (result.ok) return respondPublic(result);
+    const headers = publicHeaders();
+    new Headers(retryAfterHeaders(result.error)).forEach((value, key) => headers.set(key, value));
+    return respond(result, { cacheControl: 'no-store', headers });
+  });
 
   app.post(API_PATHS.couponCheckoutValidation, async (c) => {
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { en } from '../../i18n/en.js';
@@ -95,14 +95,29 @@ describe('checkout step one', () => {
     expect(screen.queryByTestId('terms-consent')).not.toBeInTheDocument();
     expect(screen.getByTestId('checkout-next-step')).toHaveTextContent(exact(en.checkout.nextStep({ email: true, address: false, terms: true })));
     expect(pay).toHaveAccessibleDescription(en.checkout.nextStep({ email: true, address: false, terms: true }));
-    const steps = screen.getByRole('list', { name: en.checkout.stepsLabel });
-    expect(within(steps).getAllByRole('listitem').map((item) => item.textContent)).toEqual([`1${en.checkout.stepOrder}`, `2${en.checkout.stepDetailsAndPayment}`]);
-    expect(within(steps).getAllByRole('listitem')[0]).toHaveAttribute('aria-current', 'step');
+    const rail = screen.getByRole('complementary', { name: en.checkout.cartTitle });
+    expect(within(rail).getByTestId('checkout-price-breakdown')).toBeVisible();
+    expect(screen.getByLabelText(en.checkout.optionalEmail)).not.toBeRequired();
+    expect(screen.getByRole('heading', { name: en.checkout.paymentTitle })).toBeVisible();
+    expect(pay.closest('form')).toBe(rail.closest('form'));
+    await userEvent.click(screen.getByRole('button', { name: en.checkout.cartTitle }));
+    expect(rail).toHaveFocus();
 
     await userEvent.click(pay);
     await waitFor(() => expect(sessions).toHaveLength(1));
     expect(sessions[0]).toMatchObject({ productId: 'course-1', language: 'en' });
     expect(sessions[0]).not.toHaveProperty('email');
+    expect(sessions[0]).not.toHaveProperty('termsAccepted');
+  });
+
+  it('prefills a hosted payment with an optional contact without accepting hosted terms on the page', async () => {
+    const sessions: unknown[] = [];
+    serve({ sessions });
+    renderCheckout();
+    await userEvent.type(await screen.findByLabelText(en.checkout.optionalEmail), 'buyer@example.org');
+    expect(screen.getByTestId('checkout-next-step')).toHaveTextContent(exact(en.checkout.nextStep({ email: false, address: false, terms: true })));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(sessions[0]).toMatchObject({ email: 'buyer@example.org' }));
     expect(sessions[0]).not.toHaveProperty('termsAccepted');
   });
 
@@ -166,6 +181,35 @@ describe('checkout step one', () => {
     await waitFor(() => expect(sessions).toHaveLength(1));
     expect(sessions[0]).toMatchObject({ email: 'member@example.com' });
     expect(sessions[0]).not.toHaveProperty('termsAccepted');
+  });
+
+  it('reveals a per-person coupon error and reopens the mobile summary for a hidden invalid email', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: media.startsWith('not all and'), media,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      window.history.replaceState(null, '', '/checkout/course-1?code=SAVE');
+      const sessions: unknown[] = [];
+      serve({ sessions, coupon: perPersonCoupon([]) });
+      renderCheckout();
+      const email = await screen.findByLabelText(en.checkout.emailLabel);
+      expect(email).toBeVisible();
+      await userEvent.type(email, 'buyer@');
+      const toggle = screen.getByTestId('checkout-summary-toggle');
+      await userEvent.click(toggle);
+      expect(email).not.toBeVisible();
+      await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+      expect(sessions).toHaveLength(0);
+      expect(email).toBeVisible();
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await userEvent.type(email, 'example.org');
+      await screen.findByTestId('checkout-coupon-final');
+      await userEvent.click(toggle);
+      expect(screen.getByTestId('checkout-mobile-summary-total')).toHaveTextContent(exact(pln(3920)));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('asks for the email inside the code row only when the coupon has a per-person limit', async () => {
@@ -435,27 +479,28 @@ describe('checkout step one', () => {
     renderCheckout();
 
     const summary = await screen.findByTestId('checkout-summary');
-    expect(within(summary).getByText(exact(pln(4900)))).toBeVisible();
-    expect(within(summary).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(summary).getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(4900)));
+    expect(within(summary).queryByRole('button', { name: en.checkout.summaryDetails })).not.toBeInTheDocument();
   });
 
-  it('places delivery with the locker picker under its option before the invoice and code rows and names the step after it', async () => {
+  it('keeps the code in the summary, then delivery with its locker picker before the invoice', async () => {
     const sessions: unknown[] = [];
     serve({ sessions, product: { type: 'physical', deliveryMethod: 'shipping' }, payment: { shippingRates } });
     renderCheckout();
 
     const delivery = await screen.findByTestId('checkout-delivery');
     expect(following(delivery, screen.getByRole('button', { name: en.checkout.invoiceReveal }))).toBe(true);
-    expect(following(delivery, screen.getByRole('button', { name: en.checkout.couponReveal }))).toBe(true);
+    expect(following(screen.getByRole('button', { name: en.checkout.couponReveal }), delivery)).toBe(true);
     expect(following(screen.getByTestId('checkout-summary'), delivery)).toBe(true);
-    const steps = screen.getByRole('list', { name: en.checkout.stepsLabel });
-    expect(within(steps).getAllByRole('listitem')[0]).toHaveTextContent(en.checkout.stepDelivery);
+    expect(screen.getByRole('complementary')).not.toContainElement(delivery);
 
     const pay = screen.getByTestId('checkout-pay-cta');
     expect(pay).toBeDisabled();
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(exact(en.checkout.payBlockedDelivery));
     const locker = screen.getByRole('radio', { name: new RegExp(`^Parcel locker — ${pln(1499).replace('.', '\\.')}`, 'u') });
     await userEvent.click(locker);
+    const deliveryAmount = within(screen.getByTestId('checkout-breakdown-delivery')).getByRole('definition');
+    expect(deliveryAmount).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(exact(en.checkout.payBlockedLocker));
     const code = screen.getByLabelText(en.shipping.lockerCodeLabel);
     expect(locker.closest('.MuiPaper-root')?.nextElementSibling?.contains(code)).toBe(true);
@@ -463,7 +508,9 @@ describe('checkout step one', () => {
     await userEvent.type(code, 'waw01m');
     expect(pay).toBeDisabled();
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.payBlockedLockerPhone);
+    expect(deliveryAmount).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
     await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+    expect(deliveryAmount).toHaveTextContent(exact(pln(1499)));
     expect(pay).toBeEnabled();
     expect(screen.getByTestId('checkout-pay-reason')).toBeEmptyDOMElement();
     expect(pay).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(6399) })));
@@ -502,7 +549,8 @@ describe('sales-link checkout step one', () => {
 
     expect(await screen.findByRole('heading', { name: 'Stand bundle' })).toBeVisible();
     const summary = screen.getByTestId('checkout-summary');
-    expect(within(summary).getByText(en.checkout.itemCount({ count: 2 }), { exact: false })).toHaveTextContent(exact(`${en.checkout.itemCount({ count: 2 })} · ${pln(6150)}`));
+    expect(within(summary).getByText(en.checkout.itemCount({ count: 2 }))).toBeVisible();
+    expect(within(summary).getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(6150)));
     const lines = within(summary).getByTestId('offer-lines');
     expect(lines).not.toBeVisible();
     await userEvent.click(within(summary).getByRole('button', { name: en.checkout.summaryDetails }));

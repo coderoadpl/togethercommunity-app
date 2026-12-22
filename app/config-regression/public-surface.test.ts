@@ -48,6 +48,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'hasStripeTestSession',
   'listLessonEditions',
   'listPublicSalesLinks',
+  'lookupCheckoutBilling',
   'resolveCheckoutInvoiceRequest',
   'resolveIdentity',
   'resolveSignInMethods',

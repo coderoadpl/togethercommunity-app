@@ -1,13 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import {
-  Avatar,
   Button,
-  Chip,
-  Divider,
   FormControl,
   FormLabel,
   OutlinedInput,
-  Paper,
   Stack,
   Typography,
 } from '@mui/material';
@@ -17,11 +13,23 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import type { Course } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
+import { FilterChip, FilterChips } from '../../../components/ui/FilterChips.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
-import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
-import { formatDate } from '../../../lib/format.js';
+import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import {
+  StudioCourseBody,
+  StudioCourseCover,
+  StudioCourseFooter,
+  StudioCourseGrid,
+  StudioCourseCard,
+  StudioCourseTitle,
+  ListRowSecondary,
+  StudioNewCourseLink,
+  StatusPill,
+} from '../../../theme.js';
 import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { MutationError } from './feedback.js';
@@ -94,9 +102,10 @@ const CreateCourseForm = ({ onCreated }: { onCreated: (courseId: string) => void
   );
 };
 
+type VisibilityFilter = 'all' | 'public' | 'not-public';
+
 export const CoursesListPanel = () => {
   const t = useTranslations();
-  const { language } = useLanguage();
   const [archived, setArchived] = useState(false);
   const courses = useQuery(actions.coursesByStatus(archived));
   const queryClient = useQueryClient();
@@ -114,123 +123,113 @@ export const CoursesListPanel = () => {
   });
   const modules = useQuery(actions.modules);
   const [search, setSearch] = useState('');
-  const [structureFilter, setStructureFilter] = useState<'all' | 'with-modules' | 'without-modules'>('all');
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('all');
   const query = useDebouncedValue(search);
 
-  const moduleCount = (course: Course): number =>
-    modules.data ? modules.data.modules.filter((module) => module.courseIds.includes(course.id)).length : 0;
+  const courseModules = (course: Course) => (modules.data?.modules ?? []).filter((module) => module.courseIds.includes(course.id));
+  const lessonCount = (course: Course) => new Set(courseModules(course).flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
+  const matchesVisibility = (course: Course, value: VisibilityFilter) => value === 'all' || (value === 'public') === course.publiclyVisible;
 
-  const lessonCount = (course: Course) => new Set((modules.data?.modules ?? []).filter((module) => module.courseIds.includes(course.id)).flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
-
-  const visibleCourses = (courses.data?.courses ?? [])
+  const loadedCourses = courses.data?.courses ?? [];
+  const visibleCourses = loadedCourses
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((course) => matchesQuery(query, course.name))
-    .filter((course) => {
-      if (structureFilter === 'all') return true;
-      return structureFilter === 'with-modules' ? moduleCount(course) > 0 : moduleCount(course) === 0;
-    });
-  const paged = usePagedList(visibleCourses, `${query}|${structureFilter}|${archived}`);
-  const filterLabels = {
-    all: t.courses.filterAll,
-    'with-modules': t.courses.filterWithModules,
-    'without-modules': t.courses.filterWithoutModules,
-  } as const;
-  const archivedToggle = (
-    <Chip
-      size="small"
-      clickable
-      variant={archived ? 'filled' : 'outlined'}
-      color={archived ? 'primary' : 'default'}
-      label={t.courses.archived}
-      aria-pressed={archived}
-      onClick={() => setArchived(!archived)}
-    />
-  );
+    .filter((course) => matchesVisibility(course, visibilityFilter));
+  const paged = usePagedList(visibleCourses, `${query}|${visibilityFilter}|${archived}`);
+  const visibilityCount = (value: VisibilityFilter) => loadedCourses.filter((course) => matchesVisibility(course, value)).length;
 
   return (
     <PanelPage
       width="studio"
       title={t.sections.courses}
-      action={<Button component={Link} to="/panel/courses/new" variant="contained">+ {t.common.add}</Button>}
+      description={t.courses.pageDescription}
+      action={(
+        <Stack direction="row" useFlexGap sx={{ gap: 1, flexWrap: 'wrap' }}>
+          <Button component={Link} to="/panel/lessons/new" variant="outlined">{t.lessons.createLesson}</Button>
+          <Button component={Link} to="/panel/courses/new" variant="contained">{t.courses.newCourse}</Button>
+        </Stack>
+      )}
     >
       {modules.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(modules.error, t), retry: { label: t.common.retry, onRetry: () => void modules.refetch() } }} /> : null}
       {restoreCourse.isError ? <MutationError error={restoreCourse.error} /> : null}
-      <ListSection
+      <PanelListSection
         toolbar={{
           search: (
-          <SearchField
-            value={search}
-            onChange={setSearch}
-            label={t.courses.searchPlaceholder}
-            placeholder={t.courses.searchPlaceholder}
-            testId="courses-search"
-          />
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              label={t.courses.searchPlaceholder}
+              placeholder={t.courses.searchPlaceholder}
+              testId="courses-search"
+            />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-              <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.courses.structureFilterAria}>
-                {(['all', 'with-modules', 'without-modules'] as const).map((value) => (
-                  <Chip
-                    key={value}
-                    size="small"
-                    clickable
-                    variant={structureFilter === value ? 'filled' : 'outlined'}
-                    color={structureFilter === value ? 'primary' : 'default'}
-                    label={filterLabels[value]}
-                    aria-pressed={structureFilter === value}
-                    onClick={() => setStructureFilter(value)}
-                  />
-                ))}
-              </Stack>
-              <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', sm: 'block' } }} />
-              {archivedToggle}
-            </Stack>
+            <>
+              <FilterChips
+                label={t.courses.visibilityFilterAria}
+                value={visibilityFilter}
+                onChange={setVisibilityFilter}
+                options={[
+                  { value: 'all', label: t.courses.filterAll, count: visibilityCount('all') },
+                  { value: 'public', label: t.courses.filterPublic, count: visibilityCount('public') },
+                  { value: 'not-public', label: t.courses.filterNotPublic, count: visibilityCount('not-public') },
+                ]}
+              />
+              <FilterChip pressed={archived} label={t.courses.archived} onClick={() => setArchived(!archived)} />
+            </>
           ),
         }}
-        pagination={courses.isSuccess && visibleCourses.length > 0 ? <ListPagination paged={paged} testId="courses-pagination" /> : undefined}
-        isEmpty={false}
-        empty={null}
-        noMatches={!courses.isSuccess || visibleCourses.length > 0 ? undefined : courses.data.courses.length === 0
-          ? <StatusView state={{ kind: 'empty', title: archived ? t.courses.emptyArchived : t.courses.empty, action: archived ? undefined : <Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button> }} />
-          : <Typography variant="body1">{t.courses.noMatches}</Typography>}
+        status={courses.isPending
+          ? { kind: 'loading', label: t.courses.loading }
+          : courses.isError
+            ? { kind: 'error', message: localizePanelError(courses.error, t), retry: { label: t.common.retry, onRetry: () => void courses.refetch() } }
+            : undefined}
+        pagination={visibleCourses.length > 0 ? <ListPagination paged={paged} testId="courses-pagination" /> : undefined}
+        isEmpty={courses.isSuccess && loadedCourses.length === 0}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: archived ? t.courses.emptyArchived : t.courses.empty }} />}
+        noMatches={visibleCourses.length > 0 ? undefined : <Typography variant="body1">{t.courses.noMatches}</Typography>}
       >
-        {courses.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.courses.loading }} />
-        ) : courses.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(courses.error, t), retry: { label: t.common.retry, onRetry: () => void courses.refetch() } }} />
-        ) : (
-          <Stack useFlexGap spacing="1rem">
-            {paged.pageItems.map((course) => (
-              <Paper key={course.id} variant="outlined" data-testid="course-row" sx={{ px: 1, py: 0.75 }}>
-                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, minHeight: 48 }}>
-                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}>
-                    <Avatar variant="rounded" src={course.imageUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{course.name.slice(0, 1)}</Avatar>
-                    <Stack sx={{ minWidth: 0, flex: 1 }}>
-                      <Typography component="h2" variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>{archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }} variant="subtitle2">{course.name}</PanelTextLink>}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {moduleCount(course)} {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'} ·{' '}
-                        <time dateTime={course.createdAt}>{formatDate(course.createdAt, language)}</time>
-                      </Typography>
-                    </Stack>
-                  </Stack>
-                  <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, pl: { xs: 6, md: 0 } }}>
-                    <Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />
-                    {archived ? (
-                      <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
-                        {t.courses.restore}
-                      </Button>
-                    ) : (
-                      <Button size="small" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
-                        {t.courses.manage}
-                      </Button>
-                    )}
-                  </Stack>
-                </Stack>
-              </Paper>
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+        <StudioCourseGrid>
+          {paged.pageItems.map((course) => (
+            <StudioCourseCard component="article" key={course.id} data-testid="course-row">
+              <StudioCourseCover>
+                {course.imageUrl === null
+                  ? <span aria-hidden>{course.name.trim().charAt(0).toLocaleUpperCase()}</span>
+                  : <img src={course.imageUrl} alt="" loading="lazy" />}
+                <StatusPill className="CourseCard-status" tone={!archived && course.publiclyVisible ? 'positive' : 'neutral'}>
+                  {archived ? t.courses.archived : course.publiclyVisible ? t.courses.statusPublic : t.courses.statusNotPublic}
+                </StatusPill>
+              </StudioCourseCover>
+              <StudioCourseBody>
+                <StudioCourseTitle component="h2">
+                  {archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</PanelTextLink>}
+                </StudioCourseTitle>
+                <StudioCourseFooter>
+                  <ListRowSecondary component="p">
+                    {courseModules(course).length} {t.courses.moduleNoun({ count: courseModules(course).length })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'}
+                  </ListRowSecondary>
+                  {archived ? (
+                    <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
+                      {t.courses.restore}
+                    </Button>
+                  ) : (
+                    <Button size="small" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
+                      {t.courses.manage}
+                    </Button>
+                  )}
+                </StudioCourseFooter>
+              </StudioCourseBody>
+            </StudioCourseCard>
+          ))}
+          {archived ? null : (
+            <StudioNewCourseLink component={Link} to="/panel/courses/new">
+              <span className="NewCourseCard-icon" aria-hidden>+</span>
+              <span className="NewCourseCard-title">{t.courses.newCourse}</span>
+              <span>{t.courses.newCourseHint}</span>
+            </StudioNewCourseLink>
+          )}
+        </StudioCourseGrid>
+      </PanelListSection>
     </PanelPage>
   );
 };

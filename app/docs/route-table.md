@@ -59,6 +59,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/public/checkout/session-status` | public | read | Rate-limited checkout payment confirmation with opt-in purchase analytics and, for Meta conversions, the order consent state with locale-resolved consent copy; no buyer name, email or address |
 | `GET /api/public/payment-config` | public | read | Checkout capability discovery |
 | `GET /api/public/parcel-lockers/:code` | public | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
+| `POST /api/public/checkout/billing-lookup` | public | read | Rate-limited public JSON lookup of VAT register billing fields; no request-origin check and no changes to checkout |
 | `POST /api/public/checkout/coupon` | public | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | mutating | Checkout session start |
 | `GET /api/public/auth-config` | public | read | Login capability discovery |
@@ -421,6 +422,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/marketing/campaigns` | authenticated | mutating | marketing campaigns create |
 | `POST /api/marketing/campaigns/schedule` | authenticated | mutating | marketing campaign schedule |
 | `GET /api/marketing/campaigns/:id` | authenticated | read | marketing campaign |
+| `GET /api/marketing/campaigns/:id/uncertain` | authenticated | read | marketing campaign uncertain |
+| `POST /api/marketing/campaigns/:id/uncertain` | authenticated | mutating | marketing campaign uncertain resolve |
+| `POST /api/marketing/campaigns/:id/uncertain/retry` | authenticated | mutating | marketing campaign uncertain retry |
 | `POST /api/marketing/campaigns/update` | authenticated | mutating | marketing campaign update |
 | `POST /api/marketing/campaigns/action` | authenticated | mutating | marketing campaign action |
 | `POST /api/marketing/campaigns/test` | authenticated | mutating | marketing campaign test |
@@ -568,6 +572,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/orders/consumer-sales-summary` | authenticated | read | consumer sales summary |
 | `GET /api/orders/export` | authenticated | read | orders export |
 | `GET /api/orders/:orderId` | authenticated | read | order |
+| `POST /api/orders/:orderId/billing-details/lookup` | authenticated | mutating | order billing lookup |
 | `POST /api/orders/:orderId/billing-details` | authenticated | mutating | order billing correction |
 | `POST /api/orders/:orderId/invoice` | authenticated | mutating | invoice issue |
 | `POST /api/orders/:orderId/invoice/send` | authenticated | mutating | invoice send |

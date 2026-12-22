@@ -1419,8 +1419,22 @@
     {
       "idx": 202,
       "version": "7",
-      "when": 1797937710438,
-      "tag": "0202_free_checkout_fulfilments",
+      "when": 1797937610439,
+      "tag": "0202_marketing_outbox_uncertain_resolution",
+      "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "7",
+      "when": 1797937610440,
+      "tag": "0203_product_variant_position",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "7",
+      "when": 1797937610441,
+      "tag": "0210_free_checkout_fulfilments",
       "breakpoints": true
     }
   ]

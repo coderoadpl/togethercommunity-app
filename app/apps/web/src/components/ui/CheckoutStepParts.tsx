@@ -15,7 +15,6 @@ import {
   CheckoutSummaryTotal,
   EmberCtaButton,
   FinePrint,
-  FOCUS_CARD_INLINE_PADDING,
 } from '../../theme.js';
 import { ChevronDownIcon, MinusIcon, PlusIcon } from './account-icons.js';
 
@@ -33,20 +32,19 @@ export const CheckoutSteps = ({ label, steps, current }: { label: string; steps:
   </CheckoutStepList>
 );
 
-export const CheckoutSummaryRow = ({ items, total, detailsLabel, detailsShortLabel, children }: {
+export const CheckoutSummaryRow = ({ items, total, detailsLabel, children }: {
   items: string;
-  total: string;
+  total?: string;
   detailsLabel: string;
-  detailsShortLabel: string;
   children?: ReactNode;
 }) => {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   return (
-    <CheckoutSummarySurface data-testid="checkout-summary" {...closesOnEscape} sx={{ px: '0.875rem' }}>
+    <CheckoutSummarySurface data-testid="checkout-details" {...closesOnEscape} sx={{ px: '0.875rem' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', columnGap: '0.75rem' }}>
         <CheckoutSummaryText component="p" sx={{ py: '0.625rem' }}>
-          {items}{' · '}<CheckoutSummaryTotal aria-live="polite" aria-atomic="true" data-testid="checkout-summary-total">{total}</CheckoutSummaryTotal>
+          {items}{total === undefined ? null : <CheckoutSummaryTotal> · {total}</CheckoutSummaryTotal>}
         </CheckoutSummaryText>
         {children == null ? null : (
           <CheckoutInlineToggle
@@ -56,8 +54,7 @@ export const CheckoutSummaryRow = ({ items, total, detailsLabel, detailsShortLab
             aria-label={detailsLabel}
             onClick={() => setOpen((current) => !current)}
           >
-            <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>{detailsShortLabel}</Box>
-            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{detailsLabel}</Box>
+            {detailsLabel}
             <ChevronDownIcon />
           </CheckoutInlineToggle>
         )}
@@ -71,14 +68,14 @@ export const CheckoutSummaryRow = ({ items, total, detailsLabel, detailsShortLab
   );
 };
 
-export type CheckoutPriceLine = { label: string; amount: string; testId: string };
+export type CheckoutPriceLine = { label: string; amount: string; testId: string; discount?: boolean };
 
 export const CheckoutPriceBreakdown = ({ lines, total }: { lines: readonly CheckoutPriceLine[]; total: CheckoutPriceLine }) => (
   <CheckoutBreakdownList data-testid="checkout-price-breakdown">
     {[...lines, total].map((line) => (
-      <Box key={line.testId} sx={{ display: 'contents' }} data-testid={line.testId}>
+      <Box key={line.testId} sx={{ display: 'contents' }} data-testid={line.testId} data-discount={line.discount}>
         <dt>{line.label}</dt>
-        <dd>{line.amount}</dd>
+        <dd>{line === total ? <span data-testid="checkout-summary-total" aria-live="polite" aria-atomic="true">{line.amount}</span> : line.amount}</dd>
       </Box>
     ))}
   </CheckoutBreakdownList>
@@ -131,7 +128,7 @@ export const CheckoutPayBar = ({ label, disabled, reason, note, messages, testId
     <CheckoutPayBarSurface
       className={CHECKOUT_PAY_BAR_CLASS}
       data-testid="checkout-pay-bar"
-      sx={{ position: 'sticky', bottom: 0, zIndex: 2, mx: `calc(-1 * ${FOCUS_CARD_INLINE_PADDING})`, px: FOCUS_CARD_INLINE_PADDING, pt: '0.875rem', pb: '0.875rem' }}
+      sx={{ pt: '1rem' }}
     >
       <Stack useFlexGap spacing="0.5rem">
         {messages}

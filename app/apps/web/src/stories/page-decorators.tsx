@@ -12,7 +12,9 @@ import { ForgotPasswordRoute } from '../routes/forgot-password.js';
 import { ResetPasswordRoute } from '../routes/reset-password.js';
 import { CartCheckoutRoute, CheckoutRoute, SalesLinkOfferRoute } from '../routes/checkout.js';
 import { HomeRoute } from '../routes/home.js';
-import { CommunityRoute, CourseRoute, CourseStructureRoute, LessonPlayerRoute, MemberAccountRoute, MemberShellRoute, MyCoursesRoute, MyProductsRoute, SearchRoute, SpaceFeedRoute, StartRoute, validateAccountSearch, validateLessonSearch } from '../routes/member.js';
+import { CommunityRoute, CourseRoute, CourseStructureRoute, LessonPlayerRoute, MemberAccountRoute, MemberShellRoute, MyCoursesRoute, MyProductsRoute, SearchRoute, SpaceFeedRoute, StartRoute } from '../routes/member.js';
+import { validateAccountSearch } from '../routes/member-search.js';
+import { validateLessonSearch } from '../features/member/lesson-search.js';
 import { TenantBrandingBoundary } from '../branding.js';
 import { ToastProvider } from '../components/ui/Toast.js';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher.js';
@@ -28,19 +30,20 @@ import { fixtureSchema } from './fixture-key.js';
 import { PanelLayout } from '../features/home/PanelLayout.js';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
-import { StudioChecklistPanel } from '../features/onboarding/index.js';
+import { OnboardingChecklist, TenantSetupChecklist } from '../features/onboarding/index.js';
 import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelCoursesRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelMembersRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelProposalsRoute, PanelRedirectsRoute, PanelSalesRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
 import { CampaignsPanel, CampaignCreatePage, CampaignDetailPage } from '../features/home/marketing/CampaignsPanel.js';
 import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
 import { DocumentsPanel } from '../features/home/marketing/DocumentsPanel.js';
 import { LayoutsPanel } from '../features/home/marketing/LayoutsPanel.js';
 import { SchedulerActivityPanel, SchedulerActivityDetailPage } from '../features/home/marketing/SchedulerActivityPanel.js';
-import { SendsPanel, SendDetailPage, validateSendDetailSearch, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
-import { ContactsPanel, ContactDetailPanel, ContactImportWizard, validateContactImportSearch, SignupFormsPanel, ListsPanel, ListCreatePanel, ListDetailPanel } from '../routes/panel.js';
+import { SendsPanel, SendDetailPage } from '../features/home/marketing/SendsPanel.js';
+import { validateContactImportSearch, validateSendDetailSearch, validateSendsSearch } from '../features/home/marketing/marketing-search.js';
+import { ContactsPanel, ContactDetailPanel, ContactImportWizard, SignupFormsPanel, ListsPanel, ListCreatePanel, ListDetailPanel } from '../routes/panel-marketing.js';
 
 const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
 
-const PanelDashboard = () => { const { tenant, email } = usePanelContext(); return <DashboardPanel aside={<StudioChecklistPanel scope={`${tenant.id}:${email}`} />} />; };
+const PanelDashboard = () => { const { tenant, email } = usePanelContext(); const scope = `${tenant.id}:${email}`; return <DashboardPanel setup={<TenantSetupChecklist key={scope} />} gettingStarted={<OnboardingChecklist key={scope} />} />; };
 
 const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional() });
 const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> }) => {

@@ -1,6 +1,9 @@
 {
-  "0202_free_checkout_fulfilments.sql": {
+  "0210_free_checkout_fulfilments.sql": {
     "class": "alone"
+  },
+  "0203_product_variant_position.sql": {
+    "class": "unknown-needs-review"
   },
   "0201_organization_storage.sql": {
     "class": "window"
@@ -721,6 +724,9 @@
     "class": "alone"
   },
   "0198_organization_furgonetka.sql": {
+    "class": "window"
+  },
+  "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
   }
 }

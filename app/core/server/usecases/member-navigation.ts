@@ -82,7 +82,7 @@ export const getMemberNavigation = async (
     deps.spaces.list(tenantId),
     deps.courses.list(tenantId),
     deps.modules.list(tenantId),
-    deps.lessons.list(tenantId),
+    deps.lessons.listOutlines(tenantId),
     deps.products.listPublishedByTenant(tenantId),
     deps.tenants.findSettings(tenantId),
   ]);

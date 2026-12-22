@@ -3,6 +3,7 @@ import { forbidden } from '#core/domain/index.js';
 import { shopManifestSchema } from '#core/domain/shop-manifest.js';
 import { applyManifest } from './apply.js';
 import { planManifest } from './plan.js';
+import { driftManifest } from './drift.js';
 import { createManifestFake, existingPrice, existingProduct, existingStock, manifestFixture } from './fake-client.js';
 
 const writes = (requests: string[]) => requests.filter((request) => request.startsWith('POST '));
@@ -12,6 +13,33 @@ const creationWrites = [
 ];
 
 describe('shop apply', () => {
+  it('creates, preserves, updates and clears variant positions through plan, apply and drift', async () => {
+    const { api, state } = createManifestFake();
+    const manifest = (variantPosition?: number | null) => ({ version: 1, shops: [{ workspace: 'acme', products: [{
+      slug: 'paperback', title: 'Paperback', price: { amountCents: 4900, currency: 'PLN' }, published: false,
+      variantGroup: 'books', variantLabel: 'Paperback', ...(variantPosition === undefined ? {} : { variantPosition }),
+    }] }] });
+    expect(await planManifest(manifest(7), () => api)).toMatchObject({ ok: true, value: { shops: [{ products: [{ product: 'create', managedFields: expect.arrayContaining(['variantPosition']) }] }] } });
+    expect(state.requests.every((request) => request.startsWith('GET '))).toBe(true);
+    expect(await applyManifest(manifest(7), () => api)).toMatchObject({ ok: true });
+    expect(state.products[0]).toMatchObject({ variantPosition: 7 });
+    state.requests.length = 0;
+    expect(await applyManifest(manifest(), () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(state.products[0]?.variantPosition).toBe(7);
+    expect(writes(state.requests)).toEqual([]);
+    expect(await driftManifest(manifest(0), () => api)).toMatchObject({ ok: true, value: { drifted: true, shops: [{ products: [{ fields: ['variantPosition'] }] }] } });
+    expect(writes(state.requests)).toEqual([]);
+    expect(await applyManifest(manifest(0), () => api)).toMatchObject({ ok: true });
+    expect(state.products[0]?.variantPosition).toBe(0);
+    expect(await driftManifest(manifest(0), () => api)).toMatchObject({ ok: true, value: { drifted: false } });
+    state.requests.length = 0;
+    expect(await applyManifest(manifest(0), () => api)).toMatchObject({ ok: true, value: { applied: [] } });
+    expect(writes(state.requests)).toEqual([]);
+    expect(await applyManifest(manifest(null), () => api)).toMatchObject({ ok: true });
+    expect(state.products[0]).toMatchObject({ variantGroup: 'books', variantLabel: 'Paperback', variantPosition: null });
+    expect(await driftManifest(manifest(null), () => api)).toMatchObject({ ok: true, value: { drifted: false } });
+  });
+
   it('round-trips coupon-gated rates through manifest apply, staff reads and an idempotent second apply', async () => {
     const { api, state } = createManifestFake();
     const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true, unlockedByCouponIds: ['coupon-1'] };

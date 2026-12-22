@@ -86,6 +86,7 @@ export * from './usecases/smoke-tenant-reseed.js';
 export * from './usecases/sanitize-staging-secrets.js';
 export * from './usecases/invoices.js';
 export { createEffectiveKsefCredentialResolver } from './invoicing-settings.js';
+export * from './usecases/billing-lookup.js';
 export * from './usecases/ksef-submissions.js';
 export * from './usecases/dispatch-ksef-job.js';
 export * from './usecases/public-rate-limit.js';
@@ -142,10 +143,11 @@ export * from './usecases/marketing-contact-imports.js';
 
 export type { HtmlToText, MarketingWaiter } from './marketing-delivery-ports.js';
 
-export type { MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingDeliveryRepos, MarketingDeliveryTransaction } from './marketing-delivery-ports.js';
+export type { MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingUncertainAction, MarketingUncertainOutcome, MarketingUncertainScope, MarketingUncertainSummary } from './marketing-delivery-ports.js';
 
 export { enqueueMarketingMessages } from './usecases/marketing-outbox.js';
-export { dispatchMarketingOutbox } from './usecases/marketing-dispatch.js';
+export { dispatchMarketingOutbox, uncertainCutoff, type MarketingDispatchPolicy } from './usecases/marketing-dispatch.js';
+export * from './usecases/marketing-uncertain.js';
 
 export { recordVerifiedMarketingSnsEnvelope, processMarketingSnsInbox, retryMarketingSnsInbox, listMarketingSnsInbox } from './usecases/marketing-sns-inbox.js';
 

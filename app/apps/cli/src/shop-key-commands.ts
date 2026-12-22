@@ -56,6 +56,7 @@ import {
   shopCourseCatalogIdSchema,
   stripeModeSchema,
   validation,
+  variantPositionSchema,
   visibleUntrustedText,
   type AccessItem,
   type AppError,
@@ -114,6 +115,7 @@ const productFieldsSchema = z.object({
   imagesFile: z.string().min(1).optional(),
   variantGroup: z.string().optional(),
   variantLabel: z.string().optional(),
+  variantPosition: countSchema.pipe(variantPositionSchema).optional(),
 });
 const productCreateSchema = productFieldsSchema.extend({
   title: z.string(),
@@ -479,6 +481,7 @@ const sharedProductFields = (options: z.output<typeof productFieldsSchema>, comp
   compliance,
   variantGroup: options.variantGroup,
   variantLabel: options.variantLabel,
+  variantPosition: options.variantPosition,
 });
 
 const shopProductCreateInput = async (options: z.output<typeof productCreateSchema>) => {
@@ -507,8 +510,8 @@ const shopProductCreateInput = async (options: z.output<typeof productCreateSche
 
 const shopProductUpdateInput = async (id: string, options: z.output<typeof productUpdateSchema>) => {
   if (options.coverUrl !== undefined && options.clearCover) return err(validation('Provide only one of --cover-url and --clear-cover'));
-  if (options.clearVariant && (options.variantGroup !== undefined || options.variantLabel !== undefined)) {
-    return err(validation('Provide only one of --clear-variant and --variant-group/--variant-label'));
+  if (options.clearVariant && (options.variantGroup !== undefined || options.variantLabel !== undefined || options.variantPosition !== undefined)) {
+    return err(validation('Provide only one of --clear-variant and --variant-group/--variant-label/--variant-position'));
   }
   const compliance = inlineJson(options.compliance, 'product safety information');
   if (!compliance.ok) return compliance;
@@ -523,7 +526,7 @@ const shopProductUpdateInput = async (id: string, options: z.output<typeof produ
     id,
     title: options.title,
     ...(options.clearCover ? { coverUrl: null } : {}),
-    ...(options.clearVariant ? { variantGroup: null, variantLabel: null } : {}),
+    ...(options.clearVariant ? { variantGroup: null, variantLabel: null, variantPosition: null } : {}),
   }, 'Invalid product update');
 };
 
@@ -822,7 +825,8 @@ export const registerShopKeyCommands = (
     .option('--personalization-file <path>', 'JSON file with the buyer personalisation the product offers at checkout')
     .option('--no-personalization', 'offer no buyer personalisation')
     .option('--variant-group <slug>', 'products sharing a variant group are offered as variants of each other')
-    .option('--variant-label <label>', 'label of this product in its variant group');
+    .option('--variant-label <label>', 'label of this product in its variant group')
+    .option('--variant-position <number>', 'non-negative position within its variant group (0-9999)');
 
   const products = shop.command('products').description('Products of the key\'s workspace');
   keyed(products.command('list').description('List products with their stock'))
@@ -848,7 +852,7 @@ export const registerShopKeyCommands = (
   proposableKeyed(withProductFields(products.command('update <id>').description('Update product fields')
     .option('--title <title>')
     .option('--clear-cover', 'remove the current cover image')
-    .option('--clear-variant', 'remove the variant group and label')))
+    .option('--clear-variant', 'remove the variant group, label and position')))
     .action(runProposable(z.tuple([idSchema, productUpdateSchema]), async (client, [id, options], proposal) => {
       const input = await shopProductUpdateInput(id, options);
       return input.ok ? client.updateProduct(input.value, undefined, proposal) : input;

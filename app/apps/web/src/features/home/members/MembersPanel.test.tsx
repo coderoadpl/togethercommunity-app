@@ -76,6 +76,10 @@ const products = ['Guide', 'Course'].map((title, index) => ({
   deliveryMethod: 'pickup', published: true, accessItems: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z',
 }));
 
+beforeEach(() => {
+  server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })));
+});
+
 const newMember: MemberWithProductIds = {
   id: 'new-member', email: 'new@example.test', displayName: 'New Member', tags: [],
   marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-07-12T13:00:00.000Z',
@@ -386,7 +390,7 @@ describe('MembersPanel', () => {
       http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
     );
     const panel = await renderPanel();
-    expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#security');
+    expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#team-activity');
     expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
     await submitNewMember();
     await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
@@ -471,7 +475,7 @@ describe('MembersPanel', () => {
     expect(router.state.location.pathname).toBe('/panel/members');
   });
 
-  it('renders the members table newest-first with emails and product counts', async () => {
+  it('renders the members table newest-first with emails and names', async () => {
     useMembers();
 
     await renderPanel();
@@ -519,6 +523,94 @@ describe('MembersPanel', () => {
 
     await userEvent.click(screen.getByTestId('members-grant-filter-all'));
     await waitFor(() => expect(screen.getAllByTestId('member-row')).toHaveLength(3));
+  });
+
+  it('counts every grant filter and lists banned members, including those with active grants', async () => {
+    const bannedWithAccess: MemberWithProductIds = {
+      ...newMember, id: 'member-4', email: 'banned@together.dev', displayName: null,
+      createdAt: '2026-07-12T13:00:00.000Z', bannedAt: '2026-07-19T09:00:00.000Z', bannedReason: 'Repeated abuse',
+    };
+    server.use(http.get('/api/members', () => listResponse([...members, bannedWithAccess])));
+
+    await renderPanel();
+    await screen.findByText('banned@together.dev');
+
+    const countOf = (filter: string) => within(screen.getByTestId(`members-grant-filter-${filter}`)).getByText(/^\d+$/).textContent;
+    expect(countOf('all')).toBe('4');
+    expect(countOf('active')).toBe('2');
+    expect(countOf('expired')).toBe('1');
+    expect(countOf('banned')).toBe('1');
+
+    await userEvent.click(screen.getByTestId('members-grant-filter-banned'));
+    await waitFor(() => expect(screen.getAllByTestId('member-row')).toHaveLength(1));
+    expect(screen.getByTestId('member-row')).toHaveTextContent('banned@together.dev');
+  });
+
+  it('exports members from the more-actions menu and disables both formats while one runs', async () => {
+    const user = userEvent.setup();
+    const formats: string[] = [];
+    const hold = holdResponse();
+    useMembers();
+    server.use(http.get('/api/members/export', async ({ request }) => {
+      formats.push(new URL(request.url).searchParams.get('format') ?? '');
+      await hold.pending;
+      return HttpResponse.json({ ok: true, data: { filename: 'members.csv', mimeType: 'text/csv', content: 'email' } });
+    }));
+    const { createObjectURL, revokeObjectURL } = URL;
+    const objectUrl = vi.fn(() => 'blob:members');
+    URL.createObjectURL = objectUrl;
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      await renderPanel();
+      await screen.findByText('student1@together.dev');
+
+      await user.click(screen.getByTestId('members-more-actions'));
+      await user.click(screen.getByTestId('export-csv'));
+      await waitFor(() => expect(formats).toEqual(['csv']));
+
+      await user.click(screen.getByTestId('members-more-actions'));
+      expect(screen.getByTestId('export-csv')).toHaveTextContent(en.members.exporting);
+      expect(screen.getByTestId('export-csv')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByTestId('export-json')).toHaveAttribute('aria-disabled', 'true');
+
+      hold.release();
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+      expect(click.mock.contexts[0]).toHaveProperty('download', 'members.csv');
+      expect(objectUrl).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.getByTestId('export-json')).not.toHaveAttribute('aria-disabled', 'true'));
+      expect(screen.getByTestId('export-csv')).toHaveTextContent(en.members.exportCsv);
+    } finally {
+      click.mockRestore();
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+    }
+  });
+
+  it('shows two active product chips with an overflow count that includes unknown products', async () => {
+    server.use(http.get('/api/members', () => listResponse([{
+      ...newMember, productIds: ['product-0', 'product-1', 'gone'], activeProductIds: ['product-0', 'product-1', 'gone'],
+    }])));
+
+    await renderPanel();
+    const row = await screen.findByTestId('member-row');
+
+    await waitFor(() => expect(within(row).getAllByTitle('Guide').length).toBeGreaterThan(0));
+    expect(within(row).getAllByTitle('Course').length).toBeGreaterThan(0);
+    expect(within(row).getAllByText('+1').length).toBeGreaterThan(0);
+  });
+
+  it('falls back to the active product count when products cannot be loaded', async () => {
+    server.use(
+      http.get('/api/products', () => HttpResponse.error()),
+      http.get('/api/members', () => listResponse([{ ...newMember, activeProductIds: ['product-0', 'product-1', 'gone'] }])),
+    );
+
+    await renderPanel();
+    const row = await screen.findByTestId('member-row');
+
+    expect(within(row).getAllByText('3').length).toBeGreaterThan(0);
+    expect(within(row).queryByTitle('Guide')).toBeNull();
   });
 
   it('confirms member removal and warns about failed provider cancellations', async () => {

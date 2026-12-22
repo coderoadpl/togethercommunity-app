@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { Alert, Button, FormControl, FormLabel, OutlinedInput, Stack } from '@mui/material';
+import { Alert, Button, FormControl, FormLabel, OutlinedInput } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from '@tanstack/react-router';
 
 import type { EmailLayout } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { PanelBackLink } from '../PanelBackLink.js';
@@ -50,16 +51,15 @@ export const LayoutsPanel = () => {
   const layouts = useQuery(actions.marketingLayouts);
   const navigate = useNavigate();
   return (
-    <PanelPage width="studio" title={t.marketing.layoutsTitle} description={t.marketing.layoutsDescription} action={<Button component={Link} to="/panel/marketing/layouts/new" variant="contained">+ {t.common.add}</Button>}>
-      <ListSection isEmpty={layouts.isSuccess && layouts.data.layouts.length === 0} empty={<StatusView state={{ kind: 'empty', title: t.marketing.layoutsEmpty, action: <Button component={Link} to="/panel/marketing/layouts/new">+ {t.common.add}</Button> }} />}>
-        {layouts.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.layoutsLoading }} /> : layouts.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(layouts.error, t), retry: { label: t.common.retry, onRetry: () => void layouts.refetch() } }} /> : (
-          <Stack spacing="1rem">
-            {layouts.data.layouts.map((layout) => (
-              <MarketingSummaryRow key={layout.id} title={layout.name} summary={t.marketing.layoutSlotHint} date={formatDateTime(layout.updatedAt, language)} actions={<Button onClick={() => void navigate({ to: '/panel/marketing/layouts/$layoutId', params: { layoutId: layout.id } })}>{t.marketing.layoutEditor}</Button>} testId="marketing-layout-row" />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+    <PanelPage width="studio" title={t.marketing.layoutsTitle} description={t.marketing.layoutsDescription}>
+      <PanelListSection
+        toolbar={{ actions: <Button component={Link} to="/panel/marketing/layouts/new" variant="contained">+ {t.common.add}</Button> }}
+        status={layouts.isPending ? { kind: 'loading', label: t.marketing.layoutsLoading } : layouts.isError ? { kind: 'error', message: localizePanelError(layouts.error, t), retry: { label: t.common.retry, onRetry: () => void layouts.refetch() } } : undefined}
+        isEmpty={layouts.isSuccess && layouts.data.layouts.length === 0} empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.layoutsEmpty, action: <Button component={Link} to="/panel/marketing/layouts/new">+ {t.common.add}</Button> }} />}>
+        {layouts.data?.layouts.map((layout) => (
+          <MarketingSummaryRow key={layout.id} title={layout.name} summary={t.marketing.layoutSlotHint} date={formatDateTime(layout.updatedAt, language)} actions={<Button onClick={() => void navigate({ to: '/panel/marketing/layouts/$layoutId', params: { layoutId: layout.id } })}>{t.marketing.layoutEditor}</Button>} testId="marketing-layout-row" />
+        ))}
+      </PanelListSection>
     </PanelPage>
   );
 };

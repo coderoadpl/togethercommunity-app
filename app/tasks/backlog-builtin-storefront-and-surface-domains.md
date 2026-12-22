@@ -33,7 +33,7 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
 
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
-| T-01 | Decision record `docs/decisions/<date>-surface-domains-and-storefront.md` with D1–D11 | The record is merged and linked from `CLAUDE.md`; no behaviour changes | — | Owner: approve the record on its pull request |
+| T-01 | Decision record [`docs/decisions/2026-12-22-surface-domains-and-storefront.md`](../docs/decisions/2026-12-22-surface-domains-and-storefront.md) with D1–D11 | The record is merged and linked from `CLAUDE.md`; no behaviour changes | — | Owner: approve the record on the pull request that promotes it to `main` |
 | T-02 | `Cross-Origin-Resource-Policy: cross-origin` on `GET /api/public/assets/:kind/:file` (US-011, FR-22) | A test asserts the header on the asset route and the default on two other routes; the storefront integration doc says that a page on another origin can embed images from the public asset route | — | — |
 | T-03 | Cache and limit `/internal/domain-check` (US-010, FR-30) | Positive answers cached 60 s, negative 30 s; unknown-name lookups limited globally; a removed domain stops passing within 60 s; tests cover the cached window after a removal and an exhausted global limit, under which configured hosts and cached positive answers still pass; the known limit in the Kubernetes doc is rewritten | — | — |
 
@@ -101,6 +101,15 @@ storefront integration (built-in and external side by side), sales links.
 | T-30 | Runbook in the docs for section 9.2 of the PRD, with checks and rollback per step (US-020, FR-35) | The runbook is linked from the Kubernetes and storefront integration docs | T-29 | — |
 | T-31 | Rehearsal of the runbook in a test installation with a fixture workspace and a stand-in external storefront | Steps 1–7 of the runbook pass with zero failed requests on the shop address; every address recorded before the switch answers with the same product after it; the result is recorded in the runbook | T-30 | — |
 | T-32 | Runbook and comparison script follow-up after the rehearsal: every gap found in T-31 is closed | The runbook has a check and a rollback for each step that failed or was unclear in T-31; the comparison script handles every kind of answer the rehearsal met (direct page, redirect row, missing) | T-31 | — |
+
+**Phase 6 closure gate.** After T-32, Phase 6 closes only when every separately
+deployed storefront workload and its deployment definitions are removed from
+the installation, the edge runs the Caddy configuration shipped with the
+application release with no route to a separately deployed storefront, and live
+sales on every migrated shop continued without interruption during its switch
+([owner decision of 2026-12-22](../docs/decisions/2026-12-22-surface-domains-and-storefront.md#owner-decisions-of-2026-12-22-separately-deployed-storefronts)).
+The switch and the retirement of each shop are operator steps outside
+T-29–T-32 and need the installation owner's explicit go-ahead for each shop.
 
 ## Phase 7: later
 

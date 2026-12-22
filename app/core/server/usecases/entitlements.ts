@@ -8,6 +8,7 @@ import {
   type AppError,
   type Course,
   type CourseLesson,
+  type CourseLessonOutline,
   type CourseStructureWithAccess,
   type NextLesson,
   type Product,
@@ -120,7 +121,7 @@ export const resolveMemberAccessLookup = async (
   return buildAccessLookup(aggregateAccessItems(activeProducts));
 };
 
-const lessonMap = (lessons: CourseLesson[]): Map<string, CourseLesson> =>
+const lessonMap = (lessons: CourseLessonOutline[]): Map<string, CourseLessonOutline> =>
   new Map(lessons.map((lesson) => [lesson.id, lesson]));
 
 export const isLessonAccessible = async (
@@ -188,7 +189,7 @@ export const getCourseStructureWithAccess = async (
 
   const [modules, lessons] = await Promise.all([
     deps.modules.list(tenant.value),
-    deps.lessons.list(tenant.value),
+    deps.lessons.listOutlines(tenant.value),
   ]);
 
   let lookup: AccessLookup;
@@ -234,7 +235,7 @@ export const listMyCourses = async (
 
   const [modules, lessons] = await Promise.all([
     deps.modules.list(tenant.value),
-    deps.lessons.list(tenant.value),
+    deps.lessons.listOutlines(tenant.value),
   ]);
   const lookup = await resolveMemberAccessLookup(
     { tenantId: tenant.value, memberId: ctx.identity.memberId },
@@ -263,7 +264,7 @@ export const getNextLesson = async (
   const [courses, modules, lessons] = await Promise.all([
     deps.courses.list(tenant.value),
     deps.modules.list(tenant.value),
-    deps.lessons.list(tenant.value),
+    deps.lessons.listOutlines(tenant.value),
   ]);
   const first = locateLesson(lessonId, courses, modules);
   if (!first) return err(notFound(`No lesson "${lessonId}" in this tenant`));

@@ -6,7 +6,7 @@ import { classifySesEvent } from './marketing-email.js';
 import { marketingSnsJsonValue, parseMarketingSesEvents, sesFeedbackRecipient, storedSnsEnvelopeSchema, type VerifiedSesEvent } from './marketing-sns-inbox.js';
 
 const erasedEventSchema = z.object({
-  kind: z.enum(['delivery', 'bounce', 'complaint', 'open', 'click']),
+  kind: z.enum(['send', 'delivery', 'bounce', 'complaint', 'open', 'click']),
   messageId: z.string().min(1), campaignSendId: z.string().optional(), occurredAt: z.string().datetime(),
   recipientHmac: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   raw: z.unknown(), linkUrl: z.string().optional(), classification: z.enum(['hard', 'soft', 'unresolved']).optional(),

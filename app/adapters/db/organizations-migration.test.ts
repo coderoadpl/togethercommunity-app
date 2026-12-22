@@ -14,6 +14,8 @@ describe('0161 organizations core migration', () => {
     const database = await createTestDatabase('together_organizations_migration', databaseUrl);
     try {
       await database.db.execute(sql.raw(`
+        DROP TABLE organization_furgonetka_oauth_states;
+        DROP TABLE organization_furgonetka_slots;
         DROP TABLE tenant_config_sources;
         DROP TABLE organization_secrets;
         DROP TABLE provider_customer_owners;
@@ -50,6 +52,8 @@ describe('0157 organization settings, secrets and sources migration', () => {
     const database = await createTestDatabase('together_organization_settings_migration', databaseUrl);
     try {
       await database.db.execute(sql.raw(`
+        DROP TABLE organization_furgonetka_oauth_states;
+        DROP TABLE organization_furgonetka_slots;
         DROP TABLE tenant_config_sources;
         DROP TABLE organization_secrets;
         ALTER TABLE organizations
@@ -76,7 +80,7 @@ describe('0157 organization settings, secrets and sources migration', () => {
         { legalName: null, invoicingProvider: null, ksefSubmissionMode: 'automatic', shipxEnvironment: 'sandbox', shipxSender: null },
       ]);
       expect(await database.db.select().from(organizationSecrets)).toEqual([]);
-      expect(await database.db.select().from(tenantConfigSources)).toEqual([]);
+      expect(await database.db.select({ tenantId: tenantConfigSources.tenantId }).from(tenantConfigSources)).toEqual([]);
     } finally {
       await database.close();
     }

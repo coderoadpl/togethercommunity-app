@@ -33,9 +33,9 @@ beforeAll(async () => {
     { id: 'other-snapshot', tenantId: 'other', providerSessionId: 'cs-attributed' },
   ].map((snapshot) => ({ ...snapshot, attribution, lines: [], currency: 'PLN', createdAt: now })));
   const snapshots = createCheckoutSnapshotRepository(database.db);
-  await snapshots.attachProviderSession('other', 'spa-snapshot', 'cs-wrong-tenant');
+  await expect(snapshots.attachProviderSession('other', 'spa-snapshot', 'cs-wrong-tenant')).rejects.toThrow('Checkout snapshot could not be attached to the provider session');
   await snapshots.attachProviderSession('workspace', 'spa-snapshot', 'cs-duplicate-source');
-  await snapshots.attachProviderSession('workspace', 'spa-snapshot', 'cs-rebound');
+  await expect(snapshots.attachProviderSession('workspace', 'spa-snapshot', 'cs-rebound')).rejects.toThrow('Checkout snapshot could not be attached to the provider session');
 });
 afterAll(async () => { await database?.close(); });
 

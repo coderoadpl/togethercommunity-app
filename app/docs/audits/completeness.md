@@ -25,10 +25,9 @@ not authorize new product scope.
 
 ## Sources of truth
 
-Completeness is measured against Together's own post-convergence product
-backlog (maintained in the owner's private archive) and the
-[go-live checklist](../go-live-checklist.md). An upstream product requirements
-document is not an input and cannot create Together scope.
+Completeness is measured against Together's product backlog and the
+[go-live checklist](../go-live-checklist.md). External requirements documents
+are not inputs and cannot create Together scope.
 
 ## Tool-performed checks
 
@@ -76,7 +75,7 @@ document is not an input and cannot create Together scope.
 
 This is an absence-search lens, not a new acceptance contract or feature plan.
 Keep Together's backlog and go-live references alongside it, and do not import
-an upstream PRD or demo status ledger.
+external requirements documents or demo status ledgers.
 
 | Capability area | Questions to reconcile with evidence and owner decisions |
 | --- | --- |

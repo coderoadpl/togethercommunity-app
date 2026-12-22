@@ -60,7 +60,7 @@ export const applyChrome = async (context: BrowserContext): Promise<void> => {
   );
 };
 
-export const waitForPaint = async (page: Page | Frame): Promise<void> => {
+export const waitForPaint = async (page: Pick<Page, 'evaluate'> | Pick<Frame, 'evaluate'>): Promise<void> => {
   await page.evaluate(() => new Promise<void>((resolve) => {
     window.addEventListener('visual:paint-ready', () => resolve(), { once: true });
     window.dispatchEvent(new Event('visual:paint-request'));

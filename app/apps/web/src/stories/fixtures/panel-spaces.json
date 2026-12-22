@@ -76,7 +76,334 @@
         "reports": []
       }
     },
+    "listProducts:[]": {
+      "ok": true,
+      "value": {
+        "products": [
+          {
+            "accessItems": [],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:31.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "",
+            "id": "product-studio-course-101",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 19900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "course-together-101",
+            "tenantId": "tenant-studio",
+            "title": "Together 101 Course",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:32.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "",
+            "id": "product-studio-workshop",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 49900,
+            "published": false,
+            "salesChannel": "any",
+            "slug": "workshop-scenario",
+            "tenantId": "tenant-studio",
+            "title": "Scenario Workshop",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [
+              {
+                "courseId": "course-js",
+                "level": "course"
+              }
+            ],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:33.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Full access to every module in JavaScript from Scratch.",
+            "id": "product-js-full",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 39900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "js-full",
+            "tenantId": "tenant-studio",
+            "title": "JavaScript Course - full access",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [
+              {
+                "courseId": "course-react",
+                "level": "course"
+              }
+            ],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:34.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Full access to React in Practice.",
+            "id": "product-react-full",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 49900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "react-full",
+            "tenantId": "tenant-studio",
+            "title": "React in Practice - full access",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [
+              {
+                "courseId": "course-js",
+                "level": "modules",
+                "moduleIds": [
+                  "module-js-dom"
+                ]
+              }
+            ],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:35.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Access to the DOM module of the JavaScript course.",
+            "id": "product-js-dom-module",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 9900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "js-dom-module",
+            "tenantId": "tenant-studio",
+            "title": "DOM Module Pack",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [
+              {
+                "courseId": "course-js",
+                "lessonIds": [
+                  "lesson-js-demo-video",
+                  "lesson-js-variables-1",
+                  "lesson-js-dom-1",
+                  "lesson-js-project-1"
+                ],
+                "level": "lessons"
+              },
+              {
+                "courseId": "course-react",
+                "lessonIds": [
+                  "lesson-react-jsx-1",
+                  "lesson-react-hooks-1"
+                ],
+                "level": "lessons"
+              }
+            ],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:36.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Free sample lessons from every module in both courses, plus the video demo.",
+            "id": "product-free-preview",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 0,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "free-preview",
+            "tenantId": "tenant-studio",
+            "title": "Free preview",
+            "type": "course",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [
+              {
+                "courseId": "course-js",
+                "level": "course"
+              },
+              {
+                "courseId": "course-react",
+                "level": "course"
+              }
+            ],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:38.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
+            "id": "product-club",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 4900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "club",
+            "tenantId": "tenant-studio",
+            "title": "Studio Club - subscription",
+            "type": "membership",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          },
+          {
+            "accessItems": [],
+            "checkoutConsentDefinitionIds": [],
+            "compliance": null,
+            "coverUrl": null,
+            "createdAt": "2026-07-01T12:00:39.000Z",
+            "currency": "PLN",
+            "deliveryMethod": "pickup",
+            "description": "Exercises and checklists for independent practice after purchase.",
+            "id": "product-download-workbook",
+            "images": [],
+            "legacyId": null,
+            "parcelTemplate": "medium",
+            "personalization": null,
+            "priceCents": 7900,
+            "published": true,
+            "salesChannel": "any",
+            "slug": "download-workbook",
+            "tenantId": "tenant-studio",
+            "title": "Creator Workbook",
+            "type": "digital_download",
+            "variantGroup": null,
+            "variantLabel": null,
+            "variantPosition": null,
+            "vatExemptionBasis": null,
+            "vatRate": null,
+            "visibility": "listed"
+          }
+        ],
+        "stock": []
+      }
+    },
     "listReports:[{\"limit\":1,\"status\":\"open\"}]": {
+      "ok": true,
+      "value": {
+        "items": [
+          {
+            "openReportsForPost": 1,
+            "post": {
+              "authorAvatarUrl": null,
+              "authorDisplay": "Free Account",
+              "authorIsStaff": false,
+              "body": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyFormat": "plain",
+              "bodyHtml": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "bodyPlainText": "A resource recommendation: javascript.info complements the course lessons really well. What other learning resources do you enjoy?",
+              "contextId": "space-studio-community",
+              "contextKind": "space",
+              "createdAt": "2026-06-25T12:00:00.000Z",
+              "deletedAt": null,
+              "deletedBy": null,
+              "editedAt": null,
+              "id": "post-community-resources",
+              "isOwn": false,
+              "parentPostId": null,
+              "pinnedAt": null,
+              "rootPostId": "post-community-resources",
+              "tenantId": "tenant-studio"
+            },
+            "report": {
+              "createdAt": "2026-06-26T12:00:00.000Z",
+              "id": "report-studio-resources",
+              "note": "This post looks like an advertisement for an external service.",
+              "postId": "post-community-resources",
+              "reason": "off-topic",
+              "reporterDisplay": "Active Student",
+              "reporterUserId": "user-student-active",
+              "resolvedAt": null,
+              "resolvedByUserId": null,
+              "signals": null,
+              "source": "member",
+              "status": "open",
+              "tenantId": "tenant-studio"
+            },
+            "spaceName": "Community"
+          }
+        ],
+        "nextCursor": null,
+        "openCount": 1
+      }
+    },
+    "listReports:[{\"status\":\"open\"}]": {
       "ok": true,
       "value": {
         "items": [
@@ -223,6 +550,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "",
@@ -257,6 +587,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to every module in JavaScript from Scratch.",
@@ -291,6 +624,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to React in Practice.",
@@ -325,6 +661,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Access to the DOM module of the JavaScript course.",
@@ -359,6 +698,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Free sample lessons from every module in both courses, plus the video demo.",
@@ -393,6 +735,7 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
@@ -434,6 +777,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Exercises and checklists for independent practice after purchase.",

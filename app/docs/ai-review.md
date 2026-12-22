@@ -31,7 +31,7 @@ Each model/slot pair receives one immediate retry only when the execution log pr
 
 The post and gate steps receive the attempt ids in this execution order as `AI_REVIEW_ATTEMPTS` and read each attempt's outcome from it. A missing or malformed list produces no verdict, so the check stays red.
 
-The workflow uses a read-only GitHub token for preparation and a pull-request-write token only for its deterministic sticky comment. The model receives one OAuth credential at a time, no GitHub token, no shell, no network tools, no write tools, no plugins, and no repository or user configuration. Its reads are confined to the prepared runner-temporary input directory.
+The single `ai-review` job's `github.token` holds `contents: read` and `pull-requests: write` (used read-only during preparation and to post the deterministic sticky comment) and is never passed to model steps. The model receives one OAuth credential at a time, no GitHub token, no shell, no network tools, no write tools, no plugins, and no repository or user configuration. Its reads are confined to the prepared runner-temporary input directory.
 
 ## Failure Reasons
 

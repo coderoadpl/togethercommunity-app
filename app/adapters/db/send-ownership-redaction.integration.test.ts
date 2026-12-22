@@ -1,3 +1,4 @@
+import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { and, eq, exists, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -151,7 +152,7 @@ it('marks a marketing send with an owner supplied by its consent', async () => {
   await addMember('marketing-erase', email);
   await fixture.db.insert(marketingContacts).values({ id: 'marketing-owned-contact', tenantId, email, memberId: 'marketing-erase', emailHmac: fixture.deps.hmac.compute(tenantId, email), createdAt: at, updatedAt: at });
   await fixture.consent(email, 'marketing-erase');
-  expect(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private marketing subject', bodyHtml: '<p>Message</p>', data: {} }], fixture.deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+  expect(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private marketing subject', bodyHtml: '<p>Message</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps))).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
   const row = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
   expect(row).toMatchObject({ memberId: null, ownerMemberId: 'marketing-erase', ownerContactId: 'marketing-owned-contact' });
   await erase('marketing-erase');
@@ -182,7 +183,7 @@ it('keeps a new and a legacy consent-only send masked when its evidence expires'
   const [consent] = await fixture.db.select().from(marketingConsents).where(eq(marketingConsents.memberId, memberId));
   if (consent === undefined) throw new Error('Missing consent fixture');
   const [result] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null,
-    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], fixture.deps));
+    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps)));
   if (result?.sendId == null) throw new Error('Missing send fixture');
   const ids = [result.sendId, 'legacy-evidence'] as const;
   await fixture.db.insert(campaignSends).values({ id: ids[1], tenantId, email, subject, source: 'api', status: 'sent', createdAt: at, consentRowId: consent.id });
@@ -282,7 +283,7 @@ it('keeps the current owner’s subject when a separate manual suppression skips
   await fixture.deps.suppressions.record(tenantId, { id: 'independent-manual-suppression', tenantId, email, emailHmac, reason: 'manual',
     sourceRef: null, meta: null, createdAt: at, liftedAt: null, liftedBy: null });
   const [result] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null,
-    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], fixture.deps));
+    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], withWorkspaceEmailTransport(fixture.deps)));
   if (result?.sendId == null) throw new Error('Missing skipped send');
   expect(result).toMatchObject({ status: 'skipped', reason: 'suppressed' });
   const [row] = await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, result.sendId));

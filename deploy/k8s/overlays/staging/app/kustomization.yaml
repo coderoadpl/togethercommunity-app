@@ -11,11 +11,10 @@ images:
 configMapGenerator:
   - name: together-site-config
     namespace: together
+    envs:
+      - .env.site-addresses
     literals:
       - APP_ENV=staging
-      - APP_BASE_URL=https://together.51-91-58-195.sslip.io
-      - APP_BASE_DOMAIN=together.51-91-58-195.sslip.io
-      - APP_CUSTOM_DOMAIN_TARGET=together.51-91-58-195.sslip.io
       - TENANT_CREATION=closed
       - PAYMENT_PROVIDER=stripe
       - KSEF_ENVIRONMENT=test

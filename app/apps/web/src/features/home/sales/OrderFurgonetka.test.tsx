@@ -1,16 +1,21 @@
-import { act, screen } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { FurgonetkaShipmentView } from '#core/domain/furgonetka-fulfilment.js';
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 
 const fake = vi.hoisted(() => ({ shipment: vi.fn<() => Promise<FurgonetkaShipmentView>>(), quote: vi.fn(), refresh: vi.fn(), buy: vi.fn(), accept: vi.fn(), sendingCode: vi.fn(), label: vi.fn() }));
-vi.mock('../../../api.js', () => ({ actions: { furgonetka: { ...fake,
-  shipment: (orderId: string) => ({ queryKey: ['furgonetka-order', orderId], queryFn: fake.shipment }),
-} } }));
+vi.mock('../../../api.js', async (importOriginal) => {
+  const actual = await importOriginal<{ actions: typeof actions }>();
+  return { actions: { ...actual.actions, furgonetka: {
+    ...fake,
+    shipment: (orderId: string) => ({ ...actual.actions.furgonetka.shipment(orderId), queryFn: fake.shipment }),
+  } } };
+});
 
 const messages = en.furgonetkaOrder;
 const order = { ...sampleBundleOrder, status: 'paid', fulfilmentStatus: 'to_pack' } as const;
@@ -19,7 +24,10 @@ const handle = `1893456000000.1549.${'a'.repeat(64)}`;
 const consent = 'b'.repeat(64);
 
 const requestQuote = async () => userEvent.click(await screen.findByRole('button', { name: messages.quote }));
-const buy = async () => userEvent.click(await screen.findByRole('button', { name: messages.buy }));
+const buy = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: messages.buy }));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: messages.buy }));
+};
 
 describe('OrderFurgonetka', () => {
   it('requires a fresh quote after consent and shows a sending code instead of a file', async () => {
@@ -39,7 +47,7 @@ describe('OrderFurgonetka', () => {
     expect(await screen.findByText(/Example carrier terms/u)).toBeVisible();
     expect(fake.buy).toHaveBeenCalledExactlyOnceWith({ orderId: order.id, parcel: {}, confirmation: handle });
     expect(fake.accept).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: messages.accept }));
+    await userEvent.click(await screen.findByRole('button', { name: messages.accept }));
     expect(await screen.findByText(messages.accepted)).toBeVisible();
     expect(fake.accept).toHaveBeenCalledExactlyOnceWith({ orderId: order.id, consent });
     expect(screen.queryByRole('button', { name: messages.buy })).not.toBeInTheDocument();
@@ -65,10 +73,19 @@ it('refreshes the localized carrier status without requesting dispatch', async (
   const bought = { state: 'bought', packageId: '47001', format: 'pdf_a6', trackingNumber: 'TRACK001' } as const;
   fake.shipment.mockResolvedValue(bought);
   fake.refresh.mockResolvedValue({ ...bought, trackingState: 'delivered', trackingObservedAt: '2026-11-28T10:00:00.000Z' });
-  renderWithProviders(<OrderFurgonetka order={order} canWrite canAccept />);
+  const { queryClient } = renderWithProviders(<OrderFurgonetka order={order} canWrite canAccept />);
+  const detail = actions.order(order.id).queryKey;
+  const history = actions.shipmentTrackingHistory(order.id).queryKey;
+  queryClient.setQueryDefaults(detail, { gcTime: Infinity });
+  queryClient.setQueryDefaults(history, { gcTime: Infinity });
+  queryClient.setQueryData(detail, { order });
+  queryClient.setQueryData(history, { events: [] });
   await userEvent.click(await screen.findByRole('button', { name: messages.refresh }));
   expect(fake.refresh).toHaveBeenCalledWith({ orderId: order.id, markShipped: false });
   expect(await screen.findByText('Carrier status: Delivered')).toBeInTheDocument();
+  expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(history)?.isInvalidated).toBe(true);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
 it.each(['pdf_a6', 'digital'] as const)('shows newer tracking after a local refresh and hides canceled %s shipment actions', async (format) => {
@@ -80,7 +97,7 @@ it.each(['pdf_a6', 'digital'] as const)('shows newer tracking after a local refr
   expect(await screen.findByText('Carrier status: In transit')).toBeVisible();
   expect(screen.getByRole('button', { name: messages.markShipped })).toBeVisible();
   fake.shipment.mockResolvedValue({ ...bought, trackingState: 'canceled', trackingObservedAt: '2026-11-29T09:00:00.000Z' });
-  await act(() => queryClient.invalidateQueries({ queryKey: ['furgonetka-order', order.id] }));
+  await act(() => queryClient.invalidateQueries({ queryKey: actions.furgonetka.shipment(order.id).queryKey }));
   expect(await screen.findByText('Carrier status: Canceled by carrier')).toBeVisible();
   expect(screen.queryByRole('button', { name: messages.markShipped })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: format === 'digital' ? messages.showCode : messages.label })).not.toBeInTheDocument();

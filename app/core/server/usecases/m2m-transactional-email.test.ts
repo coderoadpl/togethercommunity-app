@@ -1,3 +1,4 @@
+import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -83,13 +84,13 @@ const harness = (options: { transport?: boolean; perMinute?: number; perDay?: nu
     idempotency: new InMemoryAutomationIdempotencyRepository(),
     rateLimits,
     limits: { perMinute: options.perMinute ?? 60, perDay: options.perDay ?? 5000 },
-    transports: {
+    transports: orderedEmailTransports({
       resolve: async () => options.transport === false ? null : {
         send: async () => ok({ messageId: 'provider-1' }),
         healthcheck: async () => ok({ healthy: true }),
         test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
       },
-    },
+    }),
     suppressions,
     hmac: new FakeEmailHmac(),
     outbox,
@@ -102,6 +103,14 @@ const harness = (options: { transport?: boolean; perMinute?: number; perDay?: nu
 };
 
 describe('transactional M2M e-mail', () => {
+  it('refuses blocked inherited mail before enqueueing', async () => {
+    const h = harness();
+    h.deps.transports.resolveFirst = async () => ({ outcome: 'blocked' });
+    const key = apiKey();
+    expect(await sendM2mTransactionalMessage(ctx(key), key, input(), h.deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    expect(h.outbox.items).toHaveLength(0);
+  });
+
   it('enqueues a tenant-transport-only message with source attribution', async () => {
     const h = harness();
     const key = apiKey();

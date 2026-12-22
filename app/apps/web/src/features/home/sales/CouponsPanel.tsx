@@ -27,6 +27,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import type {
   CouponAppliesTo,
   CouponKind,
+  CouponDiscountMode,
   CouponRecurringDuration,
   CouponStatsCursor,
   CouponStatsItem,
@@ -35,12 +36,12 @@ import { SUPPORTED_CURRENCIES } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import {
-  ListSection,
   PanelPage,
   ResponsiveTable,
   SectionCard,
   StatusView,
 } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
@@ -111,15 +112,13 @@ export const CouponsPanel = () => {
   };
 
   return (
-    <PanelPage
-      title={t.coupons.title}
-      action={<Button component={Link} to="/panel/sales/coupons/new" variant="contained">{t.coupons.create}</Button>}
-      data-testid="coupons-page"
-    >
-      <ListSection
+    <PanelPage width="studio" title={t.coupons.title} data-testid="coupons-page">
+      <PanelListSection
+        status={coupons.isPending ? { kind: 'loading', label: t.coupons.loading } : coupons.isError ? { kind: 'error', message: localizePanelError(coupons.error, t), retry: { label: t.common.retry, onRetry: () => void coupons.refetch() } } : undefined}
         isEmpty={coupons.isSuccess && coupons.data.items.length === 0 && partnerFilter === ''}
         empty={(
           <StatusView
+            surface={false}
             state={{
               kind: 'empty',
               title: t.coupons.empty,
@@ -165,69 +164,11 @@ export const CouponsPanel = () => {
               >
                 {exporting === 'json' ? t.coupons.exporting : t.coupons.exportJson}
               </Button>
+              <Button component={Link} to="/panel/sales/coupons/new" variant="contained">{t.coupons.create}</Button>
             </Stack>
           ),
         }}
-      >
-        {coupons.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.coupons.loading }} />
-        ) : coupons.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(coupons.error, t), retry: { label: t.common.retry, onRetry: () => void coupons.refetch() } }} />
-        ) : (
-          <ResponsiveTable>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t.coupons.code}</TableCell>
-                  <TableCell>{t.coupons.kindValue}</TableCell>
-                  <TableCell>{t.coupons.scope}</TableCell>
-                  <TableCell>{t.coupons.partner}</TableCell>
-                  <TableCell>{t.coupons.status}</TableCell>
-                  <TableCell>{t.coupons.redemptions}</TableCell>
-                  <TableCell>{t.coupons.gross}</TableCell>
-                  <TableCell>{t.coupons.discount}</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {coupons.data.items.map((item) => (
-                  <TableRow
-                    key={item.coupon.id}
-                    hover
-                    data-testid="coupon-row"
-                  >
-                    <TableCell>
-                      <MuiLink component={Link} to={`/panel/sales/coupons/${encodeURIComponent(item.coupon.id)}`}>
-                        {item.coupon.code}
-                      </MuiLink>
-                    </TableCell>
-                    <TableCell>{couponValue(item.coupon, language)}</TableCell>
-                    <TableCell>
-                      {item.coupon.scope.kind === 'all'
-                        ? t.coupons.allProducts
-                        : t.coupons.selectedProducts}
-                    </TableCell>
-                    <TableCell>{item.coupon.partnerLabel ?? '—'}</TableCell>
-                    <TableCell>
-                      <Chip
-                        size="small"
-                        color={item.coupon.status === 'active' ? 'success' : 'default'}
-                        label={
-                          item.coupon.status === 'active'
-                            ? t.coupons.active
-                            : t.coupons.archived
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>{item.redemptions}</TableCell>
-                    <TableCell>{totals(item.grossAttributed, language)}</TableCell>
-                    <TableCell>{totals(item.discountGiven, language)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </ResponsiveTable>
-        )}
-        {coupons.isSuccess ? (
+        pagination={coupons.isSuccess ? (
           <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ justifyContent: 'flex-end' }}>
             <Button
               disabled={previousCursors.length === 0}
@@ -250,8 +191,64 @@ export const CouponsPanel = () => {
               {t.coupons.nextPage}
             </Button>
           </Stack>
-        ) : null}
-      </ListSection>
+        ) : undefined}
+      >
+        <ResponsiveTable>
+          <Table>
+            <TableHead>
+              <TableRow>
+                <TableCell>{t.coupons.code}</TableCell>
+                <TableCell>{t.coupons.kindValue}</TableCell>
+                <TableCell>{t.coupons.scope}</TableCell>
+                <TableCell>{t.coupons.partner}</TableCell>
+                <TableCell>{t.coupons.status}</TableCell>
+                <TableCell>{t.coupons.redemptions}</TableCell>
+                <TableCell>{t.coupons.gross}</TableCell>
+                <TableCell>{t.coupons.discount}</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {coupons.data?.items.map((item) => (
+                <TableRow
+                  key={item.coupon.id}
+                  hover
+                  data-testid="coupon-row"
+                >
+                  <TableCell>
+                    <MuiLink component={Link} to={`/panel/sales/coupons/${encodeURIComponent(item.coupon.id)}`}>
+                      {item.coupon.code}
+                    </MuiLink>
+                  </TableCell>
+                  <TableCell title={item.coupon.kind === 'amount' ? (item.coupon.scope.mode === 'per_unit' ? t.coupons.everyUnit : t.coupons.wholeOrder) : undefined}>
+                    {couponValue(item.coupon, language)}
+                    {item.coupon.scope.mode === 'per_unit' ? ` · ${t.coupons.everyUnit}` : null}
+                  </TableCell>
+                  <TableCell>
+                    {item.coupon.scope.kind === 'all'
+                      ? t.coupons.allProducts
+                      : t.coupons.selectedProducts}
+                  </TableCell>
+                  <TableCell>{item.coupon.partnerLabel ?? '—'}</TableCell>
+                  <TableCell>
+                    <Chip
+                      size="small"
+                      color={item.coupon.status === 'active' ? 'success' : 'default'}
+                      label={
+                        item.coupon.status === 'active'
+                          ? t.coupons.active
+                          : t.coupons.archived
+                      }
+                    />
+                  </TableCell>
+                  <TableCell>{item.redemptions}</TableCell>
+                  <TableCell>{totals(item.grossAttributed, language)}</TableCell>
+                  <TableCell>{totals(item.discountGiven, language)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </ResponsiveTable>
+      </PanelListSection>
       {exportError === null ? null : <Alert severity="error">{exportError}</Alert>}
     </PanelPage>
   );
@@ -264,6 +261,7 @@ export const CouponCreatePage = () => {
   const products = useQuery(actions.products);
   const [code, setCode] = useState('');
   const [kind, setKind] = useState<CouponKind>('percent');
+  const [mode, setMode] = useState<CouponDiscountMode>('whole_order');
   const [value, setValue] = useState('');
   const [currency, setCurrency] = useState<(typeof SUPPORTED_CURRENCIES)[number]>('PLN');
   const [scopeKind, setScopeKind] = useState<'all' | 'products'>('all');
@@ -299,9 +297,12 @@ export const CouponCreatePage = () => {
       kind,
       value: parsedValue,
       currency: kind === 'amount' ? currency : null,
-      scope: scopeKind === 'all' ? { kind: 'all' } : { kind: 'products', productIds },
-      appliesTo,
-      recurringDuration,
+      scope: {
+        ...(scopeKind === 'all' ? { kind: 'all' as const } : { kind: 'products' as const, productIds }),
+        ...(kind === 'amount' && mode === 'per_unit' ? { mode } : {}),
+      },
+      appliesTo: kind === 'amount' && mode === 'per_unit' ? 'one_time' : appliesTo,
+      recurringDuration: kind === 'amount' && mode === 'per_unit' ? 'first_invoice' : recurringDuration,
       startsAt: optionalDate(startsAt),
       endsAt: optionalDate(endsAt),
       maxRedemptions: optionalPositiveInteger(maxRedemptions),
@@ -354,6 +355,16 @@ export const CouponCreatePage = () => {
           </FormControl>
         </Stack>
         {kind === 'amount' ? (
+          <Stack useFlexGap spacing="1rem">
+            <FormControl fullWidth>
+              <InputLabel id="coupon-mode-label">{t.coupons.mode}</InputLabel>
+              <Select labelId="coupon-mode-label" label={t.coupons.mode} value={mode}
+                onChange={(event) => setMode(event.target.value === 'per_unit' ? 'per_unit' : 'whole_order')}>
+                <MenuItem value="whole_order">{t.coupons.wholeOrder}</MenuItem>
+                <MenuItem value="per_unit">{t.coupons.everyUnit}</MenuItem>
+              </Select>
+            </FormControl>
+            {mode === 'per_unit' ? <Alert severity="info">{t.coupons.perUnitHelp} {t.coupons.perUnitExample}</Alert> : null}
           <FormControl fullWidth>
             <InputLabel id="coupon-currency-label">{t.coupons.currency}</InputLabel>
             <Select
@@ -371,6 +382,7 @@ export const CouponCreatePage = () => {
               ))}
             </Select>
           </FormControl>
+          </Stack>
         ) : null}
         <FormControl fullWidth>
           <InputLabel id="coupon-scope-label">{t.coupons.scope}</InputLabel>
@@ -408,7 +420,8 @@ export const CouponCreatePage = () => {
           <Select
             labelId="coupon-applies-label"
             label={t.coupons.appliesTo}
-            value={appliesTo}
+            value={kind === 'amount' && mode === 'per_unit' ? 'one_time' : appliesTo}
+            disabled={kind === 'amount' && mode === 'per_unit'}
             onChange={(event) => {
               const next = event.target.value;
               setAppliesTo(next === 'one_time' || next === 'recurring' ? next : 'both');
@@ -424,7 +437,8 @@ export const CouponCreatePage = () => {
           <Select
             labelId="coupon-duration-label"
             label={t.coupons.recurringDuration}
-            value={recurringDuration}
+            value={kind === 'amount' && mode === 'per_unit' ? 'first_invoice' : recurringDuration}
+            disabled={kind === 'amount' && mode === 'per_unit'}
             onChange={(event) =>
               setRecurringDuration(event.target.value === 'forever' ? 'forever' : 'first_invoice')}
           >
@@ -566,6 +580,7 @@ export const CouponDetailPage = ({ couponId }: { couponId: string }) => {
           </Paper>
         ))}
       </Stack>
+      {item.coupon.scope.mode === 'per_unit' ? <Alert severity="info">{t.coupons.everyUnit}: {couponValue(item.coupon, language)}. {t.coupons.perUnitHelp}</Alert> : null}
       <SectionCard title={t.coupons.timeSeries}>
         {item.timeSeries.length === 0 ? (
           <Typography>{t.coupons.noActivity}</Typography>

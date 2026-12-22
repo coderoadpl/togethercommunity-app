@@ -11,8 +11,14 @@ const senderFields = ['name', 'company', 'email', 'phone', 'street', 'city', 'po
 const dimensions = ['lengthCm', 'widthCm', 'heightCm', 'weightKg'] as const;
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
-const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
-  slot: FurgonetkaSlot; view: FurgonetkaSlotView; canEdit: boolean; redirectUri: string; refresh(): Promise<unknown>;
+const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, redirectUri, refresh }: {
+  slot: FurgonetkaSlot;
+  view: FurgonetkaSlotView;
+  canEdit: boolean;
+  inherited: boolean;
+  organizationSuspended: boolean;
+  redirectUri: string;
+  refresh(): Promise<unknown>;
 }) => {
   const t = useTranslations();
   const m = t.furgonetka;
@@ -22,7 +28,7 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   const origin = new URL(redirectUri).origin;
   const canonical = window.location.origin === origin;
   const [confirmRotation, setConfirmRotation] = useState(false);
-  const showWebhook = canEdit && canonical && view.status === 'connected';
+  const showWebhook = canEdit && !inherited && canonical && view.status === 'connected';
   const webhook = useQuery({ ...actions.furgonetka.webhook(slot), enabled: showWebhook, retry: false, gcTime: 0 });
   const rerun = async (action: () => Promise<unknown>, warning?: string) => {
     setBusy(true);
@@ -51,31 +57,38 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
     window.location.assign(url);
   };
   const disabled = !canEdit || busy;
+  const connectionDisabled = disabled || inherited;
+  const mapDisabled = disabled || organizationSuspended || (inherited && view.companyId === null);
   return (
     <Stack spacing={2}>
-      <Typography>{m[view.status]}</Typography>
+      <Typography data-testid={`furgonetka-${slot}-status`}>{m[view.status]}</Typography>
+      {view.companyId === null ? null : (
+        <Typography variant="body2" color="text.secondary" data-testid={`furgonetka-${slot}-company-id`}>
+          {`${m.companyIdLabel}: ${String(view.companyId)}`}
+        </Typography>
+      )}
       {notice === null ? null : <Alert severity={notice.severity}>{notice.text}</Alert>}
       {!canEdit ? null : <>
         <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, app: { clientId: text(form, 'clientId'), clientSecret: text(form, 'clientSecret') } }))}>
           <Stack spacing={1.5}>
-            <TextField name="clientId" label={m.clientId} helperText={view.clientId ?? undefined} required disabled={disabled} />
-            <TextField name="clientSecret" label={m.clientSecret} helperText={view.clientSecret ?? undefined} required type="password" autoComplete="new-password" disabled={disabled} />
-            <Button type="submit" disabled={disabled}>{m.saveApp}</Button>
+            <TextField name="clientId" label={m.clientId} helperText={view.clientId ?? undefined} required disabled={connectionDisabled} />
+            <TextField name="clientSecret" label={m.clientSecret} helperText={view.clientSecret ?? undefined} required type="password" autoComplete="new-password" disabled={connectionDisabled} />
+            <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} type="submit" disabled={connectionDisabled}>{m.saveApp}</Button>
           </Stack>
         </form>
-        {canonical ? <Stack spacing={1} direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button onClick={() => void rerun(connect)} disabled={disabled || view.status === 'not_configured'}>{m.connect}</Button>
-          {view.companyId === null ? null : <FormControlLabel control={<Checkbox checked={replaceCompany} onChange={(_, checked) => setReplaceCompany(checked)} disabled={disabled} />} label={m.replaceCompany} />}
-          {view.status !== 'connected' && view.status !== 'reconnect_required' ? null : <Button onClick={() => void rerun(() => actions.furgonetka.disconnect({ slot }), m.disconnectUnconfirmed)} disabled={disabled}>{m.disconnect}</Button>}
-        </Stack> : <Link href={`${origin}/panel/settings#shipping`}>{m.openCanonical}</Link>}
+        {inherited ? null : canonical ? <Stack spacing={1} direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void rerun(connect)} disabled={connectionDisabled || view.status === 'not_configured'}>{m.connect}</Button>
+          {view.companyId === null ? null : <FormControlLabel control={<Checkbox checked={replaceCompany} onChange={(_, checked) => setReplaceCompany(checked)} disabled={connectionDisabled} />} label={m.replaceCompany} />}
+          {view.status !== 'connected' && view.status !== 'reconnect_required' ? null : <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void rerun(() => actions.furgonetka.disconnect({ slot }), m.disconnectUnconfirmed)} disabled={connectionDisabled}>{m.disconnect}</Button>}
+        </Stack> : <Link href={`${origin}/panel/integrations#carriers`}>{m.openCanonical}</Link>}
         <Divider />
         <Typography variant="subtitle1">{m.mapHeading}</Typography>
         {view.map === null ? null : <Typography>{m[view.map.status]}</Typography>}
-        {canonical && origin.startsWith('https://') ? <Button onClick={() => void rerun(() => actions.furgonetka.createMapClient({ slot }))} disabled={disabled || view.status !== 'connected' || view.map?.status === 'configured'}>{m.createMap}</Button> : null}
+        {canonical && origin.startsWith('https://') ? <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void rerun(() => actions.furgonetka.createMapClient({ slot }))} disabled={mapDisabled || view.status !== 'connected' || view.map?.status === 'configured'}>{m.createMap}</Button> : null}
         <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, map: { apiKey: text(form, 'apiKey'), origin } }))}>
           <Stack spacing={1.5}>
-            <TextField name="apiKey" label={m.mapKey} type="password" autoComplete="new-password" required disabled={disabled} />
-            <Button type="submit" disabled={disabled}>{m.saveMap}</Button>
+            <TextField name="apiKey" label={m.mapKey} type="password" autoComplete="new-password" required disabled={mapDisabled} />
+            <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} type="submit" disabled={mapDisabled}>{m.saveMap}</Button>
           </Stack>
         </form>
         <Divider />
@@ -84,8 +97,8 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
           <Typography variant="body2">{m.webhookHelp}</Typography>
           {webhook.isError ? <Alert severity="error">{localizePanelError(webhook.error, t)}</Alert> : null}
           {webhook.data?.url == null ? null : <TextField label={m.webhookUrl} value={webhook.data.url} slotProps={{ htmlInput: { readOnly: true } }} />}
-          {webhook.data?.url == null ? null : <Button onClick={() => void navigator.clipboard?.writeText(webhook.data?.url ?? '')}>{m.copyWebhook}</Button>}
-          {webhook.data === undefined ? null : <Button disabled={disabled} onClick={() => {
+          {webhook.data?.url == null ? null : <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void navigator.clipboard?.writeText(webhook.data?.url ?? '')}>{m.copyWebhook}</Button>}
+          {webhook.data === undefined ? null : <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} disabled={disabled} onClick={() => {
             if (webhook.data.url !== null) { setConfirmRotation(true); return; }
             void rerun(async () => { await actions.furgonetka.rotateWebhook(slot); await webhook.refetch(); });
           }}>{webhook.data.url === null ? m.generateWebhook : m.rotateWebhook}</Button>}
@@ -97,6 +110,7 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
           <Divider />
         </> : null}
         <Typography variant="subtitle1">{m.defaultsHeading}</Typography>
+        <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityFurgonetka}</Typography>
         <form method="post" onSubmit={(event) => submit(event, (form) => {
           const company = text(form, 'company');
           const sendingPoints = Object.fromEntries(text(form, 'sendingPoints').split('\n').filter(Boolean).map((line) => {
@@ -113,19 +127,19 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
           } });
         })}>
           <Stack key={JSON.stringify(defaults)} spacing={1.5}>
-            {senderFields.map((field) => <TextField key={field} name={field} label={senderLabels[field]} defaultValue={defaults?.sender[field] ?? ''} required={field !== 'company'} disabled={disabled} />)}
-            <TextField name="sendingPoints" label={m.sendingPoints} helperText={m.sendingPointsHint} defaultValue={Object.entries(defaults?.sendingPoints ?? {}).map(([carrier, point]) => `${carrier}=${point ?? ''}`).join('\n')} multiline disabled={disabled} />
+            {senderFields.map((field) => <TextField key={field} name={field} label={senderLabels[field]} defaultValue={defaults?.sender[field] ?? ''} required={field !== 'company'} disabled={connectionDisabled} />)}
+            <TextField name="sendingPoints" label={m.sendingPoints} helperText={m.sendingPointsHint} defaultValue={Object.entries(defaults?.sendingPoints ?? {}).map(([carrier, point]) => `${carrier}=${point ?? ''}`).join('\n')} multiline disabled={connectionDisabled} />
             <Stack spacing={1} direction={{ xs: 'column', sm: 'row' }}>
-              {dimensions.map((field) => <TextField key={field} name={field} label={m[field]} defaultValue={defaults?.parcel[field] ?? ''} type="number" slotProps={{ htmlInput: { step: 'any', min: '0.01' } }} required disabled={disabled} />)}
+              {dimensions.map((field) => <TextField key={field} name={field} label={m[field]} defaultValue={defaults?.parcel[field] ?? ''} type="number" slotProps={{ htmlInput: { step: 'any', min: '0.01' } }} required disabled={connectionDisabled} />)}
             </Stack>
-            <TextField name="contents" label={m.contents} defaultValue={defaults?.parcel.contents ?? ''} disabled={disabled} />
-            <TextField select name="labelMode" label={m.labelMode} defaultValue={defaults?.labelMode ?? 'printed'} disabled={disabled}>
+            <TextField name="contents" label={m.contents} defaultValue={defaults?.parcel.contents ?? ''} disabled={connectionDisabled} />
+            <TextField select name="labelMode" label={m.labelMode} defaultValue={defaults?.labelMode ?? 'printed'} disabled={connectionDisabled}>
               <MenuItem value="printed">{m.printed}</MenuItem><MenuItem value="digital">{m.digital}</MenuItem>
             </TextField>
-            <TextField select name="printFormat" label={m.printFormat} defaultValue={defaults?.printFormat ?? 'pdf_a6'} disabled={disabled}>
+            <TextField select name="printFormat" label={m.printFormat} defaultValue={defaults?.printFormat ?? 'pdf_a6'} disabled={connectionDisabled}>
               <MenuItem value="pdf_a6">{m.pdf}</MenuItem><MenuItem value="zpl">{m.zpl}</MenuItem>
             </TextField>
-            <Button type="submit" disabled={disabled}>{m.saveDefaults}</Button>
+            <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} type="submit" disabled={connectionDisabled}>{m.saveDefaults}</Button>
           </Stack>
         </form>
       </>}
@@ -133,10 +147,10 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   );
 };
 
-export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
+export const FurgonetkaSettingsCard = ({ canEdit, initialSlot = 'production' }: { canEdit: boolean; initialSlot?: FurgonetkaSlot }) => {
   const t = useTranslations();
   const m = t.furgonetka;
-  const [slot, setSlot] = useState<FurgonetkaSlot>('production');
+  const [slot, setSlot] = useState<FurgonetkaSlot>(initialSlot);
   const queryClient = useQueryClient();
   const settings = useQuery({ ...actions.furgonetka.settings, retry: false });
   const refresh = () => Promise.all([
@@ -145,16 +159,33 @@ export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   ]);
   const result = new URLSearchParams(window.location.search).get('furgonetka');
   if (settings.isError && errorCodeOf(settings.error) === 'integration_not_configured') return null;
-  return <SectionCard title={m.name} description={m.description}>
+  const inherited = settings.data?.source === 'organization';
+  const organizationSuspended = inherited && settings.data?.organizationStatus === 'suspended';
+  return <SectionCard title={m.name} description={m.description} data-testid="furgonetka-settings">
     {settings.isError ? <Alert severity="error">{localizePanelError(settings.error, t)}</Alert> : null}
     {settings.data === undefined ? null : <Stack spacing={2}>
       {result === 'failed' ? <Alert severity="warning">{m.connectFailed}</Alert> : result === 'denied' ? <Alert severity="info">{m.connectDenied}</Alert> : result === 'connected' ? <Alert severity="success">{m.connected}</Alert> : null}
-      <TextField label={m.redirectUri} value={settings.data.redirectUri} slotProps={{ htmlInput: { readOnly: true } }} />
-      <Button onClick={() => void navigator.clipboard?.writeText(settings.data?.redirectUri ?? '')}>{m.copyUri}</Button>
+      {inherited ? (
+        <Alert severity={organizationSuspended ? 'warning' : 'info'} data-testid="furgonetka-inherited-notice">
+          {organizationSuspended ? m.inheritedSuspendedNotice : m.inheritedNotice}
+        </Alert>
+      ) : <>
+        <TextField label={m.redirectUri} value={settings.data.redirectUri} slotProps={{ htmlInput: { readOnly: true } }} />
+        <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void navigator.clipboard?.writeText(settings.data?.redirectUri ?? '')}>{m.copyUri}</Button>
+      </>}
       <TextField select label={m.connection} value={slot} onChange={(event) => setSlot(furgonetkaSlotSchema.parse(event.target.value))}>
         <MenuItem value="production">{m.production}</MenuItem><MenuItem value="sandbox">{m.sandbox}</MenuItem>
       </TextField>
-      <SlotSettings key={slot} slot={slot} view={settings.data.slots[slot]} canEdit={canEdit} redirectUri={settings.data.redirectUri} refresh={refresh} />
+      <SlotSettings
+        key={slot}
+        slot={slot}
+        view={settings.data.slots[slot]}
+        canEdit={canEdit}
+        inherited={inherited}
+        organizationSuspended={organizationSuspended}
+        redirectUri={settings.data.redirectUri}
+        refresh={refresh}
+      />
     </Stack>}
   </SectionCard>;
 };

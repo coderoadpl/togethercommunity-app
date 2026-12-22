@@ -186,8 +186,7 @@ const captureCreatorPanel = async (context: BrowserContext, studioBaseUrl: strin
   await shoot(page, '02-creator-panel-products.png');
 
   await page.getByTestId('section-members').click();
-  await page.getByTestId('export-csv').waitFor({ state: 'visible', timeout: 20000 });
-  await page.getByTestId('export-json').waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('members-more-actions').waitFor({ state: 'visible', timeout: 20000 });
   await page.getByText('student1@together.dev').first().waitFor({ state: 'visible', timeout: 20000 });
   await shoot(page, '03-creator-panel-members.png');
 
@@ -202,7 +201,7 @@ const captureBuyerJourney = async (
   const page = await context.newPage();
 
   await page.goto(`${studioBaseUrl}/checkout/${productId}`, { waitUntil: 'load' });
-  await page.getByText('Together 101 Course').first().waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('checkout-summary').getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor({ state: 'visible', timeout: 20000 });
   const simulateButton = page.locator('button[type="submit"]', { hasText: /Pay|Simulate/ });
   await simulateButton.waitFor({ state: 'visible', timeout: 20000 });
   await shoot(page, '04-checkout.png');

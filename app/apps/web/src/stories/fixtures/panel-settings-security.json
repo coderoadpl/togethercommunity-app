@@ -210,6 +210,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "",
@@ -244,6 +247,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to every module in JavaScript from Scratch.",
@@ -278,6 +284,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Full access to React in Practice.",
@@ -312,6 +321,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Access to the DOM module of the JavaScript course.",
@@ -346,6 +358,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Free sample lessons from every module in both courses, plus the video demo.",
@@ -380,6 +395,7 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
@@ -421,6 +437,9 @@
           {
             "compliance": null,
             "coverUrl": null,
+            "currencies": [
+              "PLN"
+            ],
             "currency": "PLN",
             "deliveryMethod": "pickup",
             "description": "Exercises and checklists for independent practice after purchase.",
@@ -479,6 +498,13 @@
             "url": null
           }
         }
+      }
+    },
+    "tenantAuditEvents:[{}]": {
+      "ok": true,
+      "value": {
+        "events": [],
+        "nextCursor": null
       }
     },
     "unreadNotificationCount:[]": {

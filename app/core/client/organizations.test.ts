@@ -130,4 +130,19 @@ describe('organization client', () => {
     ]);
     expect(set.calls[0]?.url).not.toContain('hidden');
   });
+
+  it('switches and restores workspace shipping_carrier source on the config-source routes', async () => {
+    const switchOrg = recordingClient({ changed: true });
+    expect(await switchOrg.api.switchOrganizationWorkspaceShippingSource({
+      organizationId: 'org/1', tenantId: 'acme/x', group: 'shipping_carrier', source: 'organization',
+    })).toEqual({ ok: true, value: { changed: true } });
+    const restore = recordingClient({ changed: false });
+    expect(await restore.api.restoreWorkspaceShippingSource({
+      group: 'shipping_carrier', source: 'workspace',
+    })).toEqual({ ok: true, value: { changed: false } });
+    expect([switchOrg, restore].map(({ calls }) => [calls[0]?.init?.method, calls[0]?.url, calls[0]?.init?.body])).toEqual([
+      ['POST', 'http://localhost:48730/api/organizations/org%2F1/workspaces/acme%2Fx/sources', JSON.stringify({ group: 'shipping_carrier', source: 'organization' })],
+      ['POST', 'http://localhost:48730/api/tenant/config-sources', JSON.stringify({ group: 'shipping_carrier', source: 'workspace' })],
+    ]);
+  });
 });

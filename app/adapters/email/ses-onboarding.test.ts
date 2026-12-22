@@ -9,6 +9,8 @@ import {
 import { CreateTopicCommand, SetTopicAttributesCommand, SNSClient } from '@aws-sdk/client-sns';
 import { describe, expect, it, vi } from 'vitest';
 
+import { sanitizeSesProviderError } from '#core/domain/index.js';
+
 import { createSesOnboardingControlPlane } from './ses-onboarding.js';
 
 const credentials = {
@@ -349,5 +351,44 @@ describe('SES onboarding AWS adapter', () => {
       ok: true,
       value: { identities: [], accessDeniedAction: 'ses:GetIdentityDkimAttributes' },
     });
+  });
+
+  it('sanitizes AWS control-plane errors while preserving allow-listed AWS error codes', async () => {
+    const ses = new SESClient(credentials);
+    vi.spyOn(ses, 'send').mockImplementation(() => {
+      throw Object.assign(
+        new Error('User: arn:aws:iam::123456789012:user/org-mailer is not authorized on arn:aws:ses:eu-central-1:123456789012:identity/example.test'),
+        { name: 'AccessDeniedException' },
+      );
+    });
+    const controlPlane = createSesOnboardingControlPlane(() => ({ ses, sns: new SNSClient(credentials) }));
+    const result = await controlPlane.readIdentity(credentials, 'example.test');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).toContain('AccessDeniedException:');
+      expect(result.error.message).not.toContain('123456789012');
+      expect(result.error.message).not.toContain('arn:aws:');
+      expect(result.error.message).not.toContain('org-mailer');
+      expect(sanitizeSesProviderError(result.error.message)).toBe(result.error.message);
+    }
+  });
+
+  it('drops non-allow-listed AWS error names and raw SDK details from control-plane errors', async () => {
+    const ses = new SESClient(credentials);
+    vi.spyOn(ses, 'send').mockImplementation(() => {
+      throw Object.assign(
+        new Error('Account 123456789012 rejected arn:aws:ses:eu-central-1:123456789012:identity/example.test'),
+        { name: 'CustomInternalFailure' },
+      );
+    });
+    const controlPlane = createSesOnboardingControlPlane(() => ({ ses, sns: new SNSClient(credentials) }));
+    const result = await controlPlane.readIdentity(credentials, 'example.test');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).not.toContain('CustomInternalFailure');
+      expect(result.error.message).not.toContain('123456789012');
+      expect(result.error.message).not.toContain('arn:aws:');
+      expect(sanitizeSesProviderError(result.error.message)).toBe(result.error.message);
+    }
   });
 });

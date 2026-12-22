@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import {
   Box,
   Button,
@@ -37,16 +37,22 @@ import {
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListRow } from '../../../components/ui/ListRow.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
-import { HtmlEditor } from '../../../components/ui/HtmlEditor.js';
+import { LessonTextEditor } from './LessonTextEditor.js';
+import { EditorSaveBar } from './EditorSaveBar.js';
+import { lessonUsage, useSharedEdit } from './use-shared-edit.js';
 import { LessonLinkList, LessonSandboxEmbed } from '../../../components/ui/LessonLinks.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
 import { useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
-import { useUnsavedChanges } from '../use-unsaved-changes.js';
-import { PanelBackLink } from '../PanelBackLink.js';
+import { useEditorNavigation } from '../use-unsaved-changes.js';
+import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import {
   Eyebrow,
   FinePrint,
@@ -317,7 +323,7 @@ const EmbedBlockFields = ({
         }
         label={t.lessons.embedCollapsedLabel}
       />
-      <MemberLinkPreview block={{ type: 'embed', embedUrl: draft.embedUrl, collapsed: draft.collapsed }} />
+      {draft.embedUrl.trim() === '' ? <Typography>{t.studioEditor.embedEmpty}</Typography> : <MemberLinkPreview block={{ type: 'embed', embedUrl: draft.embedUrl, collapsed: draft.collapsed }} />}
       {inspection.kind === 'supported' ? (
         <LessonMediaFrame sx={{ aspectRatio: '16 / 9' }}>
           <LessonMediaClip>
@@ -352,8 +358,7 @@ const BlockFields = ({
   showBunnyPrivacyNote: boolean;
 }) => {
   const t = useTranslations();
-  const field: BlockFieldRenderer = (label, key, value, update, technicalName) => {
-    const hintId = `block-${index}-${key}-hint`;
+  const field: BlockFieldRenderer = (label, key, value, update) => {
     return (
       <FormControl fullWidth size="small">
         <FormLabel htmlFor={`block-${index}-${key}`}>{label}</FormLabel>
@@ -362,13 +367,7 @@ const BlockFields = ({
           size="small"
           value={value}
           onChange={(event) => update(event.target.value)}
-          aria-describedby={technicalName === undefined ? undefined : hintId}
         />
-        {technicalName === undefined ? null : (
-          <FormHelperText id={hintId}>
-            <code>{t.lessons.technicalFieldHint({ field: technicalName })}</code>
-          </FormHelperText>
-        )}
       </FormControl>
     );
   };
@@ -410,13 +409,7 @@ const BlockFields = ({
     case 'html':
       return (
         <Stack useFlexGap spacing="0.6rem">
-          <HtmlEditor
-            id={`block-${index}-html`}
-            value={draft.html}
-            onChange={(html) => onChange({ ...draft, html })}
-            fieldLabel={t.lessons.htmlLabel}
-            size="small"
-          />
+          <LessonTextEditor id={`block-${index}-html`} value={draft.html} onChange={(html) => onChange({ ...draft, html })} />
         </Stack>
       );
   }
@@ -522,7 +515,9 @@ const LessonAttachmentsEditor = ({ lessonId }: { lessonId: string }) => {
   );
 };
 
-const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved: (lessonId: string) => void }) => {
+export type AttachOutcome = { ok: true } | { ok: false; message: string };
+
+export const LessonForm = ({ lesson, onSaved, target }: { lesson: CourseLesson | null; onSaved: (lessonId: string) => void; target?: { module: string; chapter: string; attach: (lessonId: string, name: string) => Promise<AttachOutcome> } }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const tenantSecrets = useQuery(actions.tenantSecrets);
@@ -547,16 +542,23 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
   const [addType, setAddType] = useState<BlockType>('video');
   const [validationError, setValidationError] = useState<string | null>(null);
   const errorId = 'lesson-form-error';
-  const initialSnapshot = JSON.stringify([
-    lesson?.name ?? '',
-    lesson?.durationMinutes === undefined ? '' : String(lesson.durationMinutes),
-    lesson?.isPreview ?? false,
-    lesson ? lesson.contents.map(toDraft) : [],
-  ]);
-  const currentSnapshot = JSON.stringify([name, duration, isPreview, blocks]);
-  const dirty = currentSnapshot !== initialSnapshot;
-  const allowNavigation = useUnsavedChanges(dirty, t.common.unsavedChangesConfirm);
+  const [baseline, setBaseline] = useState({ name, duration, isPreview, blocks });
+  const currentSnapshot = JSON.stringify({ name, duration, isPreview, blocks });
+  const latestSnapshot = useRef(currentSnapshot);
+  useLayoutEffect(() => { latestSnapshot.current = currentSnapshot; }, [currentSnapshot]);
+  const dirty = currentSnapshot !== JSON.stringify(baseline);
+  const modules = useQuery(actions.modules);
+  const usage = lessonUsage(lesson?.id ?? '', modules.data?.modules ?? []);
+  const shared = useSharedEdit('lesson', lesson?.id ?? '', [...new Set([...usage.courseIds, ...(references.data?.references.courses.map((course) => course.courseId) ?? [])])]);
+  const [created, setCreated] = useState<CourseLesson | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [attached, setAttached] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const durationInputRef = useRef<HTMLInputElement | null>(null);
   const showBunnyPrivacyNote =
     tenantSecrets.isSuccess && !tenantSecrets.data.secrets.some((secret) => secret.key === 'bunny.securityKey');
   const inPublicCourse =
@@ -567,24 +569,10 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
     await queryClient.invalidateQueries(actions.lessonsInvalidates());
   };
 
-  const createLesson = useMutation({
-    ...actions.createLesson,
-    onSuccess: async ({ lesson: created }) => {
-      allowNavigation();
-      await invalidate();
-      onSaved(created.id);
-    },
-  });
-  const updateLesson = useMutation({
-    ...actions.updateLesson,
-    onSuccess: async ({ lesson: updated }) => {
-      allowNavigation();
-      await invalidate();
-      onSaved(updated.id);
-    },
-  });
+  const createLesson = useMutation(actions.createLesson);
+  const updateLesson = useMutation(actions.updateLesson);
 
-  const pending = createLesson.isPending || updateLesson.isPending;
+  const pending = createLesson.isPending || updateLesson.isPending || attaching || saving;
   const mutationError = createLesson.error ?? updateLesson.error;
 
   const changeBlock = (index: number, next: BlockDraft) =>
@@ -602,30 +590,50 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
     setBlocks(next);
   };
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const attachSaved = async (saved: CourseLesson): Promise<boolean> => {
+    if (target === undefined || attached) return true;
+    setAttaching(true); setAttachError(null);
+    try {
+      const outcome = await target.attach(saved.id, saved.name);
+      if (!outcome.ok) { setAttachError(outcome.message); return false; }
+      setAttached(true); return true;
+    }
+    catch (error) { setAttachError(errorMessage(error, t)); return false; }
+    finally { setAttaching(false); }
+  };
+  const save = async (navigateAfter = true): Promise<boolean> => {
+    if (pending) return false;
+    if (name.trim().length === 0) { setValidationError(t.common.requiredField); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
+    if (lesson !== null && (!modules.isSuccess || !references.isSuccess)) { setValidationError(t.studioEditor.usageUnavailable); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
     setValidationError(null);
     const parsed = parseBlocks(blocks, t);
-    if (!parsed.ok) {
-      setValidationError(parsed.message);
-      return;
-    }
-    const minutes = Number.parseInt(duration, 10);
-    const durationMinutes = Number.isInteger(minutes) && minutes > 0 ? minutes : null;
-    if (lesson) {
-      updateLesson.mutate({ id: lesson.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes });
-    } else {
-      createLesson.mutate({
-        name: name.trim(),
-        isPreview,
-        contents: parsed.blocks,
-        ...(durationMinutes === null ? {} : { durationMinutes }),
-      });
-    }
+    if (!parsed.ok) { setValidationError(parsed.message); navigation.cancel(); requestAnimationFrame(() => nameInputRef.current?.focus()); return false; }
+    const durationMinutes = duration === '' ? null : Number(duration);
+    if (durationMinutes !== null && (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0)) { setValidationError(t.lessons.durationInvalid); navigation.cancel(); requestAnimationFrame(() => durationInputRef.current?.focus()); return false; }
+    if (!await shared.confirm()) return false;
+    setSaving(true);
+    try {
+      const existing = created ?? lesson;
+      const saved = created !== null && !dirty ? created : (existing ? await updateLesson.mutateAsync({ id: existing.id, name: name.trim(), isPreview, contents: parsed.blocks, durationMinutes }) : await createLesson.mutateAsync({ name: name.trim(), isPreview, contents: parsed.blocks, ...(durationMinutes === null ? {} : { durationMinutes }) })).lesson;
+      setBaseline({ name, duration, isPreview, blocks });
+      setAttachError(null);
+      if (lesson === null) setCreated(saved);
+      await invalidate();
+      if (!await attachSaved(saved) || !mounted.current) return false;
+      if (latestSnapshot.current !== currentSnapshot) return false;
+      if (navigateAfter) { navigation.allow(); onSaved(saved.id); }
+      return true;
+    } catch { navigation.cancel(); return false; }
+    finally { if (mounted.current) setSaving(false); }
   };
+  const discard = () => { setName(baseline.name); setDuration(baseline.duration); setIsPreview(baseline.isPreview); setBlocks(baseline.blocks); setValidationError(null); };
+  const navigation = useEditorNavigation({ dirty, pending, save: () => save(false), discard });
+  if (created !== null && attachError !== null && !dirty) return <SectionCard title={t.lessons.detailsHeading}><Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>{mutationError ? <MutationError error={mutationError} /> : null}<Button disabled={pending} onClick={() => { void save(); }}>{t.studioEditor.retryAttach}</Button><Button disabled={pending} onClick={() => { navigation.allow(); onSaved(created.id); }}>{t.studioEditor.leaveLibrary}</Button>{navigation.dialog}</SectionCard>;
 
-  return (
-    <SectionCard title={t.lessons.detailsHeading} onSubmit={submit}>
+  return <>
+    <SectionCard title={t.lessons.detailsHeading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      {target === undefined ? null : <Typography>{t.studioEditor.target(target)}</Typography>}
+      {usage.courseIds.length > 1 ? <Chip size="small" label={t.studioEditor.shared({ count: usage.courseIds.length })} /> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="lesson-name">{t.common.name}</FormLabel>
         <OutlinedInput
@@ -641,6 +649,7 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
         <FormLabel htmlFor="lesson-duration">{t.lessons.durationLabel}</FormLabel>
         <OutlinedInput
           id="lesson-duration"
+          inputRef={durationInputRef}
           size="small"
           type="number"
           value={duration}
@@ -756,6 +765,7 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
           <Divider />
           <LessonAttachmentsEditor lessonId={lesson.id} />
           <Divider />
+          {dirty ? <Typography>{t.studioEditor.saveFirst}</Typography> : null}
           <LessonEditionEditor
             key={lesson.id}
             lessonId={lesson.id}
@@ -765,12 +775,9 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
         </>
       )}
 
-      <Stack direction="row" useFlexGap spacing="0.75rem">
-        <Button type="submit" variant="contained" disabled={pending || name.trim().length === 0}>
-          {pending ? t.lessons.saving : lesson ? t.lessons.saveLesson : t.lessons.createLesson}
-        </Button>
-      </Stack>
+      {lesson === null ? <Button type="submit" variant="contained" disabled={pending || name.trim().length === 0}>{pending ? t.lessons.saving : target === undefined ? t.lessons.createLesson : t.studioEditor.saveAttach}</Button> : null}
 
+      {attachError === null ? null : <Typography role="alert">{t.studioEditor.attachFailed({ error: attachError })}</Typography>}
       {validationError ? <Typography variant="caption" role="alert">{validationError}</Typography> : null}
       {mutationError ? (
         <MutationError
@@ -784,9 +791,10 @@ const LessonForm = ({ lesson, onSaved }: { lesson: CourseLesson | null; onSaved:
         />
       ) : null}
       {tenantSecrets.isError ? <StatusView surface={false} state={{ kind: 'error', message: errorMessage(tenantSecrets.error, t), retry: { label: t.common.retry, onRetry: () => void tenantSecrets.refetch() } }} /> : null}
-      {dirty ? <Typography variant="caption" color="warning.main">{t.common.unsavedChanges}</Typography> : null}
     </SectionCard>
-  );
+    {lesson === null ? null : <EditorSaveBar dirty={dirty} pending={pending} disabled={name.trim().length === 0} onSave={() => void save()} onDiscard={discard} />}
+    {navigation.dialog}{shared.dialog}
+  </>;
 };
 
 const LessonDeleteDialog = ({ lesson, onClose }: { lesson: CourseLesson; onClose: () => void }) => {
@@ -847,8 +855,8 @@ const LessonDeleteDialog = ({ lesson, onClose }: { lesson: CourseLesson; onClose
 export const LessonsSection = () => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const navigate = useNavigate();
   const lessons = useQuery(actions.lessons);
+  const modules = useQuery(actions.modules);
   const [deleting, setDeleting] = useState<CourseLesson | null>(null);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<BlockType | 'all'>('all');
@@ -859,89 +867,77 @@ export const LessonsSection = () => {
     .filter((lesson) => matchesQuery(query, lesson.name))
     .filter((lesson) => typeFilter === 'all' || lesson.contents.some((block) => block.type === typeFilter));
   const paged = usePagedList(visibleLessons, `${query}|${typeFilter}`);
+  const loadedLessons = lessons.data?.lessons ?? [];
+  const typeCount = (value: BlockType | 'all') =>
+    value === 'all' ? loadedLessons.length : loadedLessons.filter((lesson) => lesson.contents.some((block) => block.type === value)).length;
 
   return (
-    <PanelPage
-      title={t.sections.lessons}
-      action={<Button component={Link} to="/panel/lessons/new" variant="contained">+ {t.common.add}</Button>}
-    >
-      <ListSection
+    <PanelPage width="studio" title={t.sections.lessons}>
+      <PanelListSection
+        status={lessons.isPending ? { kind: 'loading', label: t.lessons.loading } : lessons.isError ? { kind: 'error', message: errorMessage(lessons.error, t), retry: { label: t.common.retry, onRetry: () => void lessons.refetch() } } : undefined}
         toolbar={{
           search: (
-          <SearchField
-            value={search}
-            onChange={setSearch}
-            label={t.lessons.searchPlaceholder}
-            placeholder={t.lessons.searchPlaceholder}
-            testId="lessons-search"
-          />
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              label={t.lessons.searchPlaceholder}
+              placeholder={t.lessons.searchPlaceholder}
+              testId="lessons-search"
+            />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.lessons.typeFilterAria}>
-              {TYPE_FILTERS.map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={typeFilter === value ? 'filled' : 'outlined'}
-                  color={typeFilter === value ? 'primary' : 'default'}
-                  label={value === 'all' ? t.lessons.typeFilterAll : blockTypeLabel(t, value)}
-                  aria-pressed={typeFilter === value}
-                  data-testid={`lessons-type-filter-${value}`}
-                  onClick={() => setTypeFilter(value)}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.lessons.typeFilterAria}
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={TYPE_FILTERS.map((value) => ({
+                value,
+                label: value === 'all' ? t.lessons.typeFilterAll : blockTypeLabel(t, value),
+                ...(lessons.isSuccess ? { count: typeCount(value) } : {}),
+                'data-testid': `lessons-type-filter-${value}`,
+              }))}
+            />
           ),
+          actions: <Button component={Link} to="/panel/lessons/new" variant="contained">+ {t.common.add}</Button>,
         }}
         pagination={lessons.isSuccess && visibleLessons.length > 0 ? <ListPagination paged={paged} testId="lessons-pagination" /> : undefined}
         isEmpty={lessons.isSuccess && lessons.data.lessons.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.lessons.empty, action: <Button component={Link} to="/panel/lessons/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.lessons.empty, action: <Button component={Link} to="/panel/lessons/new">+ {t.common.add}</Button> }} />}
         noMatches={lessons.isSuccess && lessons.data.lessons.length > 0 && visibleLessons.length === 0 ? <Typography variant="body1">{t.lessons.noMatches}</Typography> : undefined}
       >
-        {lessons.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.lessons.loading }} />
-        ) : lessons.isError ? (
-          <StatusView state={{ kind: 'error', message: errorMessage(lessons.error, t), retry: { label: t.common.retry, onRetry: () => void lessons.refetch() } }} />
-        ) : (
-          <List disablePadding dense>
-            {paged.pageItems.map((lesson) => (
-              <ListItem
-                key={lesson.id}
-                data-testid="lesson-row"
-                secondaryAction={
-                  <Stack direction="row" useFlexGap spacing="0.25rem">
-                    <Button
-                      variant="text"
-                      onClick={() => void navigate({ to: '/panel/lessons/$lessonId', params: { lessonId: lesson.id } })}
-                    >
-                      {t.lessons.edit}
-                    </Button>
-                    <Button
-                      variant="text"
-                      color="error"
-                      aria-label={t.lessons.deleteAria({ name: lesson.name })}
-                      onClick={() => setDeleting(lesson)}
-                    >
-                      {t.lessons.delete}
-                    </Button>
-                  </Stack>
-                }
-              >
-                <ListItemText
-                  primary={lesson.name}
-                  secondary={
-                    <>
-                      {lesson.contents.length} {t.lessons.blockNoun({ count: lesson.contents.length })} ·{' '}
-                      {formatDate(lesson.createdAt, language)}
-                    </>
-                  }
+        {paged.pageItems.map((lesson) => (
+          <ListRow
+            key={lesson.id}
+            data-testid="lesson-row"
+            title={<PanelTextLink to="/panel/lessons/$lessonId" params={{ lessonId: lesson.id }}>{lesson.name}</PanelTextLink>}
+            secondary={(
+              <>
+                {lesson.contents.length} {t.lessons.blockNoun({ count: lesson.contents.length })} ·{' '}
+                {formatDate(lesson.createdAt, language)} · {modules.isSuccess ? t.studioEditor.usageCount({ courses: lessonUsage(lesson.id, modules.data.modules).courseIds.length, chapters: lessonUsage(lesson.id, modules.data.modules).chapters }) : modules.isError ? t.studioEditor.usageUnavailable : t.common.loading} · {t.studioEditor.derived}
+              </>
+            )}
+            actions={(
+              <>
+                <Button variant="text" component={Link} to={`/panel/lessons/${encodeURIComponent(lesson.id)}`}>
+                  {t.lessons.edit}
+                </Button>
+                <RowActionsMenu
+                  label={t.common.rowActions({ name: lesson.name })}
+                  data-testid={`lesson-actions-${lesson.id}`}
+                  actions={[
+                    {
+                      label: t.lessons.delete,
+                      destructive: true,
+                      onSelect: () => setDeleting(lesson),
+                      'data-testid': `lesson-delete-${lesson.id}`,
+                    },
+                  ]}
                 />
-              </ListItem>
-            ))}
-          </List>
-        )}
-      </ListSection>
+              </>
+            )}
+          />
+        ))}
+      </PanelListSection>
 
       {deleting ? <LessonDeleteDialog lesson={deleting} onClose={() => setDeleting(null)} /> : null}
     </PanelPage>
@@ -973,7 +969,7 @@ export const LessonEditPage = ({ lesson }: { lesson: CourseLesson }) => {
         lesson={lesson}
         onSaved={() => void navigate({ to: '/panel/lessons' })}
       />
-      <HistoryPanel lessonId={lesson.id} />
+      <HistoryPanel lessonId={lesson.id} lessonName={lesson.name} />
     </PanelPage>
   );
 };

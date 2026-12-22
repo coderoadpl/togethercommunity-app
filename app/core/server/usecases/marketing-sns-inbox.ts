@@ -66,7 +66,8 @@ const processReceipt = async (ctx: Ctx, row: MarketingSnsInbox, deps: InboxDeps,
     const envelope = storedSnsSubscriptionSchema.safeParse(marketingSnsJsonValue(row.rawBody ?? ''));
     if (!envelope.success) return ok({ kind: 'ignored', reason: 'Unsupported verified envelope' });
     if (envelope.data.SubscribeURL === undefined) return ok({ kind: 'ignored', reason: 'Missing subscription URL' });
-    const credentials = await deps.credentials.resolve(row.tenantId);
+    const bundle = await repos.emailTransport.read(row.tenantId);
+    const credentials = await deps.credentials.resolve(row.tenantId, bundle);
     if (!credentials.ok) return credentials;
     const confirmed = await deps.sns.confirmSubscription({ subscribeUrl: envelope.data.SubscribeURL, region: credentials.value.region });
     if (!confirmed.ok) return confirmed;

@@ -26,8 +26,8 @@ const fakeTenants: TenantRepository = {
 };
 
 const routing = {
-  appBaseUrl: 'https://togethercommunity.app',
-  baseDomain: 'togethercommunity.app',
+  appBaseUrl: 'https://example.com',
+  baseDomain: 'example.com',
   singleTenantMode: false,
 };
 
@@ -35,7 +35,7 @@ describe('SES webhook base URL', () => {
   it('uses the platform host for the tenant instead of the platform apex', async () => {
     const resolve = createSesWebhookBaseUrlResolver({ tenants: fakeTenants, routing });
 
-    expect(await resolve('t-acme')).toBe('https://acme.togethercommunity.app/api/webhooks/ses');
+    expect(await resolve('t-acme')).toBe('https://acme.example.com/api/webhooks/ses');
   });
 
   it('ignores verified custom domains when resolving the webhook base URL', async () => {
@@ -54,13 +54,13 @@ describe('SES webhook base URL', () => {
     };
     const resolve = createSesWebhookBaseUrlResolver(depsWithCustomDomain);
 
-    expect(await resolve('t-acme')).toBe('https://acme.togethercommunity.app/api/webhooks/ses');
+    expect(await resolve('t-acme')).toBe('https://acme.example.com/api/webhooks/ses');
   });
 
   it('falls back to the platform apex for an unknown tenant', async () => {
     const resolve = createSesWebhookBaseUrlResolver({ tenants: fakeTenants, routing });
 
-    expect(await resolve('t-missing')).toBe('https://togethercommunity.app/api/webhooks/ses');
+    expect(await resolve('t-missing')).toBe('https://example.com/api/webhooks/ses');
   });
 
   it('keeps the configured base URL in single-tenant mode', async () => {

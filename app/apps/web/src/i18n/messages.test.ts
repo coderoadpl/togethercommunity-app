@@ -35,6 +35,16 @@ const plainStrings = (value: unknown): string[] => {
 };
 
 describe('i18n dictionaries', () => {
+  it.each(Object.entries(dictionaries))('uses the campaign-runs navigation label for the page heading in %s', (_locale, messages) => {
+    expect(messages.marketing.activity.title).toBe(messages.sections.marketingActivity);
+  });
+
+  it('describes archived contacts without claiming list assignment', () => {
+    expect(en.directory.contactArchived).toBe('This address is archived and was not restored.');
+  });
+  it('names both legal settings destinations', () => {
+    expect(en.directory.legalSettingsLink).toBe('Terms and privacy policy →');
+  });
   it.each([
     'team.admin_invited',
     'team.admin_activated',

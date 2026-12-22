@@ -68,8 +68,10 @@ runner and an image recipe, not scheduled cluster jobs. The decision approves
 these exceptions, not any commit, merge or deployment.
 
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
-with `app/` as the build context. No release workflow publishes or signs it yet;
-reference the image you built by digest in the deployment. Run it with exactly
+with `app/` as the build context. The production release workflow publishes it
+as `ghcr.io/coderoadpl/togethercommunity-app-backup` from the release commit and
+signs it with the same identity as the app image; reference it by the digest in
+the release summary. Run it with exactly
 one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
 sets UID/GID `65532:65532`. In the pod spec, set the container's
 `readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,
@@ -240,9 +242,10 @@ sign-in each time, six per hour. This is expected after rollback to such a tree.
 Provider deployment events then skip; unset or `hosting` preserves the provider
 trigger. Manual dispatch on `main` at the canonical origin with a full lower-case
 `expected_sha` repeats an already-passed commit in the active delivery mode.
-Off-main or noncanonical dispatches are diagnostic, without production
-credentials, alert gate or pass marker. Schedule delays are measured in minutes, a same-SHA re-release is not
-detected automatically, and health cannot attest an image digest. See
+Off-main cluster dispatches and noncanonical dispatches are diagnostic, without
+production credentials, alert gate or pass marker. Schedule delays are measured
+in minutes, a same-SHA re-release is not detected automatically, and health cannot
+attest an image digest. See
 [the trigger and alert-state contract](observability.md#post-deploy-remote-smoke).
 
 ## Production overlay ownership
@@ -294,12 +297,17 @@ Use the owner-controlled deployment path to opt in:
    refuses to boot without it. It is not part of the shared app Secret,
    CronJob credentials or migration credentials.
 3. The opt-in policy adds web-pod egress to public IPv4 on TCP 80 and UDP/TCP
-   53. It does not replace cluster DNS, database or HTTPS policies. Add any
-   site-reserved CIDRs as exceptions in the owner overlay; NetworkPolicy
-   allowances are additive, so no other policy should reopen those paths.
-   From a web pod, confirm recursive DNS, authoritative DNS over UDP and TCP,
-   and the public edge on port 80 (including CNI/NAT hairpin routing). Confirm
-   that probe traffic to private destinations is denied.
+   53, plus a narrow in-cluster allowance from `together-app` to pods labelled
+   `app.kubernetes.io/name: caddy` in namespace `together-edge` on TCP 8080.
+   That Caddy HTTP port is only needed where CNI `portmap` rewrites the public
+   edge address to the edge pod (hairpin NAT) and is the only private
+   destination allowed by the policy. It does not replace cluster DNS, database
+   or HTTPS policies. Add any site-reserved CIDRs as exceptions in the owner
+   overlay; NetworkPolicy allowances are additive, so no other policy should
+   reopen those paths. From a web pod, confirm recursive DNS, authoritative DNS
+   over UDP and TCP, and the public edge on port 80 (including CNI/NAT hairpin
+   routing). Confirm that probe traffic to all other private destinations is
+   denied.
 4. Supply `DOMAIN_PROVISIONER=dns` and the public `APP_CUSTOM_DOMAIN_TARGET`
    through app substitution. Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to the
    public edge IPv4 only to offer apex attachments. Roll web replicas with the

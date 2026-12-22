@@ -14,7 +14,10 @@ result. Findings go to Together's product backlog or the
 silently rewrite either source of truth.
 
 The roster is repository documentation only. Together has no website mirror for
-these specifications.
+these specifications. The nine roster documents below are living specifications,
+their dated subsections preserve historical evidence, and
+[`coverage-report.md`](coverage-report.md) is a supporting non-rostered coverage
+ratchet report.
 
 ## Roster
 

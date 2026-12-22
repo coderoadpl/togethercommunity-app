@@ -12,7 +12,6 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import * as QRCode from 'qrcode';
 
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { copyText } from '../../lib/clipboard.js';
@@ -50,12 +49,20 @@ const TotpQrCode = ({ value, label }: { value: string; label: string }) => {
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    if (canvas.current === null) return;
-    void QRCode.toCanvas(canvas.current, value, {
-      errorCorrectionLevel: 'M',
-      margin: 1,
-      width: 240,
-    }).catch(() => undefined);
+    let active = true;
+    void import('qrcode')
+      .then(async (QRCode) => {
+        if (!active || canvas.current === null) return;
+        await QRCode.toCanvas(canvas.current, value, {
+          errorCorrectionLevel: 'M',
+          margin: 1,
+          width: 240,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, [value]);
 
   return (

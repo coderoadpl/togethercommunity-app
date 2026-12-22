@@ -57,6 +57,12 @@ const preview = async (order: OrderListItem, input: { latest?: Order | null; cur
   return result.value;
 };
 
+it('keeps the fixed EUR order currency and minor-unit remainder in a refund preview', async () => {
+  expect(await preview(recurringOrder({ kind: 'one_time', currency: 'EUR', amountCents: 1500 }), {
+    listed: [{ refundId: 're_eur', paymentIntentId: 'pi_2', amountCents: 300, status: 'succeeded', failureReason: null, orderId: null, reason: null }],
+  })).toMatchObject({ currency: 'EUR', refundedCents: 300, remainderCents: 1200 });
+});
+
 describe('staff refund preview', () => {
   it('says a full refund of the latest invoice of a running subscription also cancels the subscription, as the refund webhook does', async () => {
     expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true });

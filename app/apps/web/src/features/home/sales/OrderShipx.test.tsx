@@ -102,14 +102,17 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
-  it('offers the parcel size only when the click creates a shipment', async () => {
+  it('offers both status refresh and payment retry without re-choosing parcel size while a shipment awaits payment', async () => {
     const onCreate = vi.fn();
-    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByRole('combobox', { name: 'Parcel size for this shipment' })).toBeNull();
-    expect(within(dialog).queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toBeNull();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
+    const onRefresh = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} onRefresh={onRefresh} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
+    expect(screen.queryByTestId('order-shipx-parcel-template')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.refreshShipmentStatus }));
+    expect(onRefresh).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.continueShipment }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByTestId('order-shipx-parcel-template')).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
   });
 
@@ -188,7 +191,7 @@ describe('OrderShipx', () => {
       onCreate={onCreate}
       view={{ ...ready, sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
     />);
-    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.continueShipment }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).not.toBeInTheDocument();
     await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
@@ -232,18 +235,18 @@ describe('OrderShipx', () => {
     expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 
-  it('tells staff to refresh while InPost has not confirmed the payment', () => {
+  it('tells staff to refresh or continue while InPost has not confirmed the payment', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
-    expect(screen.getByRole('button', { name: 'Create InPost shipment' })).toBeVisible();
+    expect(screen.getByRole('button', { name: en.sales.continueShipment })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Discard the attempt and create again' })).toBeNull();
   });
 
-  it('keeps an unpaid shipment that already carries a tracking number away from the label', () => {
+  it('keeps an unpaid shipment that already carries a tracking number away from the label while allowing retry', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
     expect(screen.queryByRole('button', { name: 'Print label' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Create InPost shipment' })).toBeVisible();
+    expect(screen.getByRole('button', { name: en.sales.continueShipment })).toBeVisible();
   });
 
   it('offers the label and no payment hint once the shipment is bought', () => {
@@ -263,11 +266,11 @@ describe('OrderShipx', () => {
     expect(screen.getByText('InPost: Some data are invalid.; receiver.phone: invalid')).toBeVisible();
     unmount();
     const { unmount: unmountMissing } = renderWithProviders(<OrderShipx {...props} view={{ ...ready, available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('Connect the InPost production account in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
     unmountMissing();
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox', available: false, reason: 'credentials_missing' }} />);
-    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Settings → Shipping');
+    expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Integrations → Carriers');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
   });
 
@@ -318,8 +321,8 @@ describe('OrderShipx', () => {
       ['off packing list', failed('conflict', 'The order left the packing list meanwhile; cancel the InPost label LABEL1234 in Manager Paczek', { trackingNumber: 'LABEL1234', shipxShipmentId: '1001' }), pl.shipx.failures.orderLeftPackingList({ trackingNumber: 'LABEL1234' })],
       ['environment mismatch', failed('conflict', 'The InPost shipment was created in the ShipX sandbox environment, but this order uses the production connection; finish the shipment in Manager Paczek', { state: 'environment_mismatch', environment: 'sandbox', settingsEnvironment: 'production' }), pl.shipx.failures.environmentMismatch({ environment: pl.shipx.environments.sandbox, settingsEnvironment: pl.shipx.environments.production })],
       ['organization mismatch', failed('conflict', 'The InPost shipment belongs to a different ShipX organization than the one in the settings; restore it or finish the shipment in Manager Paczek', { state: 'organization_mismatch' }), pl.shipx.failures.organizationMismatch],
-      ['missing sandbox connection', failed('integration_not_configured', 'Save the InPost ShipX sandbox organization id and token in Settings → Shipping', { state: 'setup_missing', reason: 'credentials_missing', environment: 'sandbox' }), pl.shipx.unavailableReasons.credentials_missing.sandbox],
-      ['missing production connection', failed('integration_not_configured', 'Save the InPost ShipX production organization id and token in Settings → Shipping', { state: 'setup_missing', reason: 'credentials_missing', environment: 'production' }), pl.shipx.unavailableReasons.credentials_missing.production],
+      ['missing sandbox connection', failed('integration_not_configured', 'Save the InPost ShipX sandbox organization id and token in Integrations → Carriers', { state: 'setup_missing', reason: 'credentials_missing', environment: 'sandbox' }), pl.shipx.unavailableReasons.credentials_missing.sandbox],
+      ['missing production connection', failed('integration_not_configured', 'Save the InPost ShipX production organization id and token in Integrations → Carriers', { state: 'setup_missing', reason: 'credentials_missing', environment: 'production' }), pl.shipx.unavailableReasons.credentials_missing.production],
       ['unreadable building number', failed('validation', 'The building number cannot be read from the delivery address', { state: 'receiver_invalid', field: 'building_number' }), pl.shipx.failures.receiverInvalid.building_number],
       ['failed payment', failed('shipx_rejected', 'InPost could not charge the shipment; check the funds or the payment method in Manager Paczek', { status: 200, error: 'transaction_failed', description: null, fields: {}, state: 'failed' }), pl.shipx.failures.rejected.transaction_failed],
       ['rejected token', failed('shipx_rejected', 'InPost rejected the stored ShipX token', { status: 401, error: null, description: null, fields: {} }), pl.shipx.failures.tokenRejected],

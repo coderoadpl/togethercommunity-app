@@ -544,6 +544,10 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
       return `The discount is ${String(sentence.percent)}% of the products' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.`;
     case 'amount-off':
       return `The discount is ${formatMinorUnits(sentence.amountMinor, sentence.currency)}, or the products' total when that is lower; it applies only to prices in ${sentence.currency}.`;
+    case 'per-unit-off':
+      return `Every eligible unit receives ${formatMinorUnits(sentence.amountMinor, sentence.currency)} off, capped at its price with tax, only for prices in ${sentence.currency}. Three eligible units receive three discounts. Shipping is not discounted.`;
+    case 'free-per-unit':
+      return 'A one-time order without shipping is free only when every unit with a price above zero is eligible and its price is no greater than the per-unit discount.';
     case 'products-total':
       return "The products' total is each product's price with tax times its quantity, before shipping.";
     case 'purchase-kinds':
@@ -558,6 +562,7 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
       return 'It works on every product of the workspace, including products added later.';
     case 'scope-products': {
       const products = sentence.products.map(couponProductText).join(', ');
+      if (sentence.perUnit === true) return `Only units of these products are discounted (names as they are now): ${products}. Other products may remain in the cart at full price.`;
       return sentence.products.length === 1
         ? `It works only on orders of this one product (name as it is now): ${products}.`
         : `It works only on orders whose products are all among these ${String(sentence.products.length)} products (names as they are now): ${products}.`;

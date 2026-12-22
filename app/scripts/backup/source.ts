@@ -60,6 +60,7 @@ export function postgresEnvironment(raw: string, expectedRole: string, kind: Sou
     PGSSLROOTCERT: '/etc/ssl/certs/ca-certificates.crt',
     PGTARGETSESSIONATTRS: kind === 'read-replica' ? 'standby' : 'read-only',
   };
+  if (kind === 'single-node-read-only') env.PGOPTIONS = '-c default_transaction_read_only=on';
   const seen = new Set<string>();
   for (const [name, value] of url.searchParams) {
     const option = PG_OPTIONS.get(name);

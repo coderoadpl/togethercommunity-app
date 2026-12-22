@@ -11,6 +11,8 @@ import { z } from 'zod';
 import { API_PATHS, SCHEDULER_OPERATOR_SECRET_HEADER, SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
 import { SMOKE_TENANT_SLUG } from '#core/domain/index.js';
 
+import { decideAlert, type AlertGateState } from '../scripts/alert-gate.js';
+
 const stepSchema = z.object({
   name: z.string().optional(),
   if: z.string().optional(),
@@ -275,12 +277,84 @@ const enabledJobs = (event: string, delivery = '', state = 'success', environmen
   return { probe, smoke };
 };
 
+const measureCluster = (
+  previous: AlertGateState | null,
+  previousConclusion: string | null,
+  failing: readonly string[],
+  additionalChecks: readonly string[] = [],
+) => {
+  const checks = ['health-attestation', 'public-offer', ...additionalChecks];
+  const collected = runStep('Collect the failing checks', {
+    RESEED_OUTCOME: 'success', RESEED_ATTEMPTED: 'true', ALIAS_CHECKED: 'true',
+    ALIAS_FAILING: '', SMOKE_FAILING: failing.join(','),
+  }, {
+    'smoke.log': checks.map((name) => `  [${failing.includes(name) ? 'failed' : 'ok'}] ${name} (1ms)`).join('\n'),
+  });
+  const decision = decideAlert({
+    previous, previousConclusion,
+    failing: (collected['failing'] ?? '').split(',').filter(Boolean),
+    checks: (collected['checks'] ?? '').split(',').filter(Boolean),
+  });
+  const context = {
+    github: { ref: 'refs/heads/main' },
+    vars: { PROD_SMOKE_DELIVERY: 'cluster' },
+    steps: {
+      target: { outputs: { production: 'true' } },
+      alias: { outputs: { matched: 'true' } },
+      smoke: { outcome: 'success', outputs: { failed: String(failing.length > 0) } },
+      failures: { outputs: collected },
+      alert: { outputs: {
+        should_page: String(decision.shouldPage), recovered: String(decision.recovered), state_written: 'true',
+      } },
+    },
+  };
+  expect(evaluate(step('Gate the alert on a state change').if ?? '', context)).toBe(true);
+  return {
+    decision,
+    marker: evaluate(step('Record the cluster pass').if ?? '', context),
+    failed: evaluate(step('Fail the run on a failing smoke').if ?? '', context),
+    page: evaluate(step('Send an SMS alert').if ?? '', context),
+    recovery: evaluate(step('Send a recovery SMS').if ?? '', context),
+  };
+};
+
 describe('prod-smoke workflow', () => {
   it.each(['', 'hosting'])('preserves successful Production provider events in delivery=%j', (delivery) => {
     expect(enabledJobs('deployment_status', delivery)).toEqual({ probe: false, smoke: true });
     expect(enabledJobs('deployment_status', delivery, 'failure')).toEqual({ probe: false, smoke: false });
     expect(enabledJobs('deployment_status', delivery, 'success', 'Preview')).toEqual({ probe: false, smoke: false });
     expect(enabledJobs('schedule', delivery)).toEqual({ probe: false, smoke: false });
+    expect(enabledJobs('workflow_dispatch', delivery)).toEqual({ probe: false, smoke: true });
+    for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
+      const target = resolveTarget({ ACTIVE_DELIVERY: delivery, DISPATCH_SHA: '', WORKFLOW_REF: ref });
+      expect(target).toMatchObject({ status: 0, outputs: {
+        production: 'true', delivery: 'hosting', expected_sha: '', base_url: TENANT_HOST,
+      } });
+    }
+    expect(resolveTarget({ ACTIVE_DELIVERY: delivery, EVENT_NAME: 'deployment_status' }).outputs)
+      .toMatchObject({ production: 'true', delivery: 'hosting', expected_sha: DEPLOYED_SHA, base_url: TENANT_HOST });
+    const inputs = z.object({ expected_sha: z.object({ default: z.literal(''), required: z.boolean().optional() }) })
+      .parse(workflow.on.workflow_dispatch.inputs);
+    expect(inputs.expected_sha.required ?? false).toBe(false);
+  });
+
+  it.each(['', 'hosting'])('skips scheduled jobs before any credential can be read in delivery=%j', (delivery) => {
+    for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
+      const context = {
+        github: {
+          event_name: 'schedule', ref,
+          get token(): string { throw new Error('A skipped schedule read github.token'); },
+        },
+        vars: { PROD_SMOKE_DELIVERY: delivery },
+        needs: { probe: { result: 'skipped', outputs: { due: '' } } },
+        secrets: new Proxy({}, { get: () => { throw new Error('A skipped schedule read secrets'); } }),
+      };
+      expect(evaluate(workflow.jobs.probe.if, context)).toBe(false);
+      expect(evaluate(workflow.jobs.smoke.if, context)).toBe(false);
+      expect(rawWorkflow).not.toHaveProperty('env');
+      expect(rawWorkflow.jobs['probe']).not.toHaveProperty('env');
+      expect(JSON.stringify(workflow.jobs.smoke.env)).not.toMatch(/secrets\.|github\.token/);
+    }
   });
 
   it('skips all provider events in cluster mode and measures only due successful probes', () => {
@@ -354,6 +428,54 @@ describe('prod-smoke workflow', () => {
     const malformed = probeMarker([], { malformed: true });
     expect(malformed.outputs).toEqual({ due: 'true' });
     expect(malformed.calls).toHaveLength(3);
+  });
+
+  it('pages a due failure once, keeps failed ticks due, recovers once and then skips', () => {
+    const first = measureCluster(null, null, []);
+    expect(first).toMatchObject({ marker: true, failed: false, page: false, recovery: false });
+    const pass = clusterPass();
+    const beforeFailure = probeMarker([pass]);
+    expect(beforeFailure.outputs['due']).toBe('false');
+    expect(enabledJobs('schedule', 'cluster', '', '', beforeFailure.outputs['due'], 'success').smoke).toBe(false);
+
+    const failed = measureCluster(first.decision.next, 'success', ['public-offer']);
+    expect(failed).toMatchObject({ marker: false, failed: true, page: true, recovery: false });
+    expect(failed.decision.next).toMatchObject({ paging: true, failing: ['public-offer'] });
+    const failureState = clusterState({ created_at: '2026-01-02T03:04:07Z' });
+    const repeatedDue = probeMarker([pass], { states: [failureState] }).outputs['due'];
+    expect(repeatedDue).toBe('true');
+    expect(enabledJobs('schedule', 'cluster', '', '', repeatedDue, 'success').smoke).toBe(true);
+    const repeated = measureCluster(failed.decision.next, 'failure', ['public-offer']);
+    expect(repeated).toMatchObject({ marker: false, failed: true, page: false, recovery: false });
+    expect(repeated.decision.next).toMatchObject({ paging: true, failing: ['public-offer'] });
+    const repeatedState = clusterState({ created_at: '2026-01-02T03:04:08Z' });
+    expect(probeMarker([pass], { states: [repeatedState] }).outputs['due']).toBe('true');
+
+    const recovered = measureCluster(repeated.decision.next, 'failure', []);
+    expect(recovered).toMatchObject({ marker: true, failed: false, page: false, recovery: true });
+    expect(recovered.decision.next).toMatchObject({ paging: false, failing: [] });
+    const recoveryState = clusterState({ created_at: '2026-01-02T03:04:09Z' });
+    const recoveryPass = clusterPass({ created_at: '2026-01-02T03:04:10Z' });
+    const afterRecovery = probeMarker([recoveryPass], { states: [recoveryState] });
+    expect(afterRecovery.outputs['due']).toBe('false');
+    expect(enabledJobs('schedule', 'cluster', '', '', afterRecovery.outputs['due'], 'success').smoke).toBe(false);
+    expect(measureCluster(recovered.decision.next, 'success', []))
+      .toMatchObject({ marker: true, failed: false, page: false, recovery: false });
+  });
+
+  it('keeps new monitors and newly added checks observe-only until their first measured green', () => {
+    const cold = measureCluster(null, null, ['public-offer']);
+    expect(cold).toMatchObject({ marker: false, failed: true, page: false, recovery: false });
+    expect(cold.decision.observeOnly).toBe(true);
+    const firstGreen = measureCluster(cold.decision.next, 'failure', []);
+    expect(firstGreen).toMatchObject({ marker: true, failed: false, page: false, recovery: false });
+    const newCheck = measureCluster(firstGreen.decision.next, 'success', ['new-check'], ['new-check']);
+    expect(newCheck).toMatchObject({ marker: false, failed: true, page: false, recovery: false });
+    expect(newCheck.decision.observeOnly).toBe(true);
+    const cleared = measureCluster(newCheck.decision.next, 'failure', [], ['new-check']);
+    expect(cleared.decision.next.cleared).toContain('new-check');
+    expect(measureCluster(cleared.decision.next, 'success', ['new-check'], ['new-check']))
+      .toMatchObject({ marker: false, failed: true, page: true, recovery: false });
   });
 
   it('requires a pass at or after the newest unexpired alert state, including rollback and failed repeats', () => {
@@ -474,7 +596,9 @@ describe('prod-smoke workflow', () => {
   it('validates dispatch identity before checkout or any credential-bearing step', () => {
     expect(workflow.jobs.smoke.steps[0]?.name).toBe('Resolve the deployment under test');
     expect(workflow.jobs.smoke.steps[0]?.env).not.toHaveProperty('GH_TOKEN');
-    expect(resolveTarget({ DISPATCH_SHA: '' })).toMatchObject({ status: 1, written: '' });
+    expect(resolveTarget({ ACTIVE_DELIVERY: 'cluster', DISPATCH_SHA: '' })).toMatchObject({ status: 1, written: '' });
+    expect(resolveTarget({ ACTIVE_DELIVERY: 'cluster', DISPATCH_SHA: 'abc123' }))
+      .toMatchObject({ status: 1, written: '' });
     expect(resolveTarget({ ACTIVE_DELIVERY: 'cluster' }).outputs)
       .toMatchObject({ expected_sha: DEPLOYED_SHA, delivery: 'cluster', production: 'true' });
     expect(step('Resolve the deployment under test').env?.['ACTIVE_DELIVERY']).toBe('${{ vars.PROD_SMOKE_DELIVERY }}');

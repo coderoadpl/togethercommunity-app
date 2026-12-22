@@ -990,9 +990,16 @@ the id tells it nothing its read scope does not. A receipt never contains the
 effect, a before value, a live label or the deciding account. Whether a proposal is accepted or refused still depends on
 live state (a stock adjustment below zero is refused, a large before value
 can hit the effect limit), which is why a write scope always comes with its
-read scope: a propose-mode key learns nothing from a refused or accepted
-proposal that it could not read with its read scope, except for product access
-lists (below) and three refusals of a course key: the refusal of a change of
+read scope: a settings write or proposal that introduces an unlocking coupon id
+not already stored on the delivery option with the same id requires
+`coupon:catalog:read`; without it, a pair absent on the first read is refused before any coupon
+lookup, identically for an own, missing or foreign id. Existing stored ids
+may be retained on that same option or removed without that capability.
+Retention is checked again under the settings lock, after earlier items of
+the same group; a direct settings write may by then have verified ownership
+of an id it retained at first. A propose-mode key otherwise
+learns nothing from a refused or accepted proposal that it could not read with
+its read scope, except for product access lists (below) and three refusals of a course key: the refusal of a change of
 nothing tells whether a proposed sales address equals the stored one or
 whether one is stored, the refusal of an archive tells that at least one
 product names the course, and the refusal of an opening tells that the stored
@@ -1190,32 +1197,26 @@ unique index carries the de-duplication.
 ## Owner panel
 
 The workspace owner reviews and decides proposals on one page,
-`/panel/proposals`, reached from **Proposals** in the Offer group of the panel
-navigation and from the bell notification of kind `change-proposal`. The
-address always works for the owner, whether or not the workspace has
-proposals. The navigation entry is shown to the owner when the
-[summary](#routes) says the workspace has proposals (`hasProposals`, any status,
-a decided or expired one included), and while the page itself is open; a
-workspace that has never received a proposal shows no entry. Its badge shows
-the number of pending changes and appears only when something is pending. The
-panel remembers the last `hasProposals` answer per workspace in the browser
-(`together-has-proposals-<workspace id>` in local storage) and renders the
-entry from it until the summary answers and when the summary fails, so the
-entry does not appear late and shift the navigation on every page view; when
-storage is unavailable the entry follows the summary alone. An admin never sees
-the entry; one who opens the address sees an "owner only" page, and the panel
-never sends them the owner routes. When the notification stream delivers a
-`notification` frame of kind `change-proposal`, the panel refreshes the pending
-summary and the proposal lists, so the entry appears when the first proposal
-arrives. When the stream is unavailable and the bell falls back to polling, the
-summary is polled at the same 30-second interval, and a change in its counts
-refreshes the proposal lists.
+`/panel/proposals`, reached from **Proposals** on **Overview** when the
+[summary](#routes) reports `pending > 0`. Its badge shows the number of pending
+changes. Owner-only links on **Integrations** and **Settings**, the **command palette**,
+and the bell notification of kind `change-proposal` also reach this page,
+whether or not proposals are pending. The address always works for the owner.
+There is no separate proposals sidebar entry or browser-memory visibility rule.
+An admin never sees these links; one who opens the address sees an "owner only"
+page, and the panel never sends them the owner routes. When the notification
+stream delivers a `notification` frame of kind `change-proposal`, the panel
+refreshes the pending summary and the proposal lists, so the Overview link
+appears when the first pending proposal arrives. When the stream is unavailable
+and the bell falls back to polling, the summary is polled at the same 30-second
+interval, and a change in its counts refreshes the proposal lists.
 
 The page follows the server's gate. An owner whose e-mail is not verified sees
 "verify your e-mail to decide" with a link to the account page, and an owner
 viewing the community as a member sees "leave the member view"; neither gets a
-Retry that cannot succeed, and the summary is not requested for either, so
-their navigation entry follows the remembered answer alone.
+Retry that cannot succeed, and no new summary is requested for either. The
+Integrations, Settings and command palette entry points remain available to
+owners.
 
 **Waiting for you** lists the pending proposals oldest first: one card per
 group and one card per single proposal. A card names the change in plain words
@@ -5347,7 +5348,7 @@ proposal and no coupon is stored after a refusal; the key history keeps the
 | `code` | 3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored in capitals |
 | `kind`, `value` | `percent` with a whole number from 1 to 100, or `amount` with a whole number of minor units from 1 to 10,000,000 |
 | `currency` | `PLN`, `EUR` or `USD`; required for `amount`, refused for `percent` |
-| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references) |
+| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references); either form may also carry `mode`, `whole_order` or `per_unit`, for an `amount` coupon only: an omitted mode means the whole order, an explicit `whole_order` is stored as sent, and `per_unit` requires `appliesTo` `one_time` (the discount rule, mixed carts included, is under [Payments](payments.md#direct-sales-link-checkout)) |
 | `appliesTo` | `one_time`, `recurring` or `both` |
 | `recurringDuration` | `first_invoice` or `forever`; required for `recurring` and `both`, refused for `one_time`, which stores `first_invoice` |
 | `startsAt`, `endsAt` | optional or `null`; a UTC instant on a whole minute, such as `2030-01-31T09:30:00Z`, stored with `.000Z`; the start before the end |
@@ -5387,10 +5388,12 @@ stored after either.
 **Approval.** It writes one coupon row, status `active`, with the fields of
 the effect, no partner label, no payment provider ids and the approval time as
 its creation time, and one `created` event of that coupon. It calls no payment
-provider: as for a coupon an owner creates, the provider's coupon and
-promotion code are created by the first checkout that uses the code and goes
-through the provider; an order the code makes free that completes without the
-provider creates none. An approval
+provider, as for a coupon an owner creates. For a whole-order or percentage
+coupon, the provider's coupon and promotion code are created by the first
+checkout that uses the code and goes through the provider. A `per_unit` coupon
+gets no promotion code: for each payable attempt that reaches Stripe, Together
+requests a single-use coupon for the computed total. An order
+the code makes free that completes without the provider creates none. An approval
 ends `stale` when the code is taken by then (also by an archived coupon, also
 between the review and the insert), when a named product no longer exists, or
 when the stored effect differs from the run: it writes no coupon and no coupon
@@ -5438,7 +5441,8 @@ and nothing about whose they are.
 pending, or `what the review stated:` once it is decided, then one indented
 sentence per line, each warning prefixed `warning: `, and every instant as
 `YYYY-MM-DD HH:MM UTC`. The sentences state the code, the discount on the
-products' total (prices with tax, before shipping), the purchase kinds, the
+products' total (prices with tax, before shipping) or, for a `per_unit`
+coupon, on every eligible unit up to that unit's price, the purchase kinds, the
 invoices a subscription discount covers, the products by live title and id (or
 every product, including later ones), where the code works (a sales link only
 when one-time purchases are eligible), the window, the two use limits as

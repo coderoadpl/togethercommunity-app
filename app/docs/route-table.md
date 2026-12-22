@@ -10,6 +10,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 |---|---|---|---|
 | `GET /.well-known/together-domain-check` | public | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
+| `GET /api/webhooks/shipx/:capability` | public | read | Capability-scoped InPost ShipX URL verification |
+| `POST /api/webhooks/shipx/:capability` | public | mutating | Capability-scoped InPost ShipX tracking signal |
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
@@ -57,6 +59,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/public/checkout/session-status` | public | read | Rate-limited checkout payment confirmation with opt-in purchase analytics and, for Meta conversions, the order consent state with locale-resolved consent copy; no buyer name, email or address |
 | `GET /api/public/payment-config` | public | read | Checkout capability discovery |
 | `GET /api/public/parcel-lockers/:code` | public | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
+| `POST /api/public/checkout/billing-lookup` | public | read | Rate-limited public JSON lookup of VAT register billing fields; no request-origin check and no changes to checkout |
 | `POST /api/public/checkout/coupon` | public | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | mutating | Checkout session start |
 | `GET /api/public/auth-config` | public | read | Login capability discovery |
@@ -348,10 +351,13 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/integrations/shipx` | authenticated | read | shipx settings |
 | `POST /api/integrations/shipx/configure` | authenticated | mutating | shipx configure |
 | `GET /api/orders/:orderId/shipx` | authenticated | read | shipx shipment |
+| `GET /api/orders/:orderId/shipment-tracking` | authenticated | read | shipment tracking history |
 | `POST /api/orders/:orderId/shipx/refresh` | authenticated | mutating | shipx refresh |
 | `POST /api/orders/:orderId/shipx` | authenticated | mutating | shipx create |
 | `POST /api/orders/:orderId/shipx/discard` | authenticated | mutating | shipx discard |
 | `POST /api/orders/:orderId/shipx/label` | authenticated | mutating | shipx label |
+| `GET /api/integrations/shipx/webhook` | authenticated | read | shipx webhook |
+| `POST /api/integrations/shipx/webhook` | authenticated | mutating | shipx webhook rotate |
 | `GET /api/orders/:orderId/furgonetka` | authenticated | read | furgonetka shipment |
 | `POST /api/orders/:orderId/furgonetka/quote` | authenticated | mutating | furgonetka quote |
 | `POST /api/orders/:orderId/furgonetka` | authenticated | mutating | furgonetka buy |
@@ -388,6 +394,27 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/stripe` | authenticated | mutating | organization stripe configure |
 | `GET /api/organizations/:organizationId/stripe` | authenticated | read | organization stripe status |
 | `DELETE /api/organizations/:organizationId/stripe/:mode` | authenticated | mutating | organization stripe remove |
+| `GET /api/organizations/:organizationId/furgonetka` | authenticated | read | organization furgonetka settings |
+| `POST /api/organizations/:organizationId/furgonetka/configure` | authenticated | mutating | organization furgonetka configure |
+| `GET /api/organizations/:organizationId/furgonetka/services` | authenticated | read | organization furgonetka services |
+| `POST /api/organizations/:organizationId/furgonetka/oauth/start` | authenticated | mutating | organization furgonetka oauth start |
+| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | mutating | organization furgonetka oauth callback |
+| `POST /api/organizations/:organizationId/furgonetka/disconnect` | authenticated | mutating | organization furgonetka disconnect |
+| `GET /api/organizations/:organizationId/furgonetka/webhook` | authenticated | read | organization furgonetka webhook |
+| `POST /api/organizations/:organizationId/furgonetka/webhook` | authenticated | mutating | organization furgonetka webhook rotate |
+| `GET /api/organizations/:organizationId/storage` | authenticated | read | organization storage |
+| `POST /api/organizations/:organizationId/storage/probe` | authenticated | mutating | organization storage probe |
+| `POST /api/organizations/:organizationId/storage/configure` | authenticated | mutating | organization storage configure |
+| `GET /api/tenant/config-sources/storage` | authenticated | read | tenant storage source |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | mutating | organization workspace source set |
+| `GET /api/tenant/config-sources` | authenticated | read | tenant config sources |
+| `POST /api/tenant/config-sources` | authenticated | mutating | tenant config source set |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/email-source` | authenticated | mutating | organization workspace email source set |
+| `GET /api/tenant/email-source` | authenticated | read | tenant email source |
+| `POST /api/tenant/email-source` | authenticated | mutating | tenant email source set |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing` | authenticated | mutating | organization workspace invoicing source set |
+| `GET /api/tenant/config-sources/invoicing` | authenticated | read | tenant invoicing source |
+| `POST /api/tenant/config-sources/invoicing` | authenticated | mutating | tenant invoicing source set |
 | `POST /api/marketing/consent-definitions` | authenticated | mutating | marketing consent definitions create |
 | `GET /api/marketing/consent-definitions/:id` | authenticated | read | marketing consent definition |
 | `POST /api/marketing/consent-definitions/update` | authenticated | mutating | marketing consent definition update |
@@ -395,6 +422,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/marketing/campaigns` | authenticated | mutating | marketing campaigns create |
 | `POST /api/marketing/campaigns/schedule` | authenticated | mutating | marketing campaign schedule |
 | `GET /api/marketing/campaigns/:id` | authenticated | read | marketing campaign |
+| `GET /api/marketing/campaigns/:id/uncertain` | authenticated | read | marketing campaign uncertain |
+| `POST /api/marketing/campaigns/:id/uncertain` | authenticated | mutating | marketing campaign uncertain resolve |
+| `POST /api/marketing/campaigns/:id/uncertain/retry` | authenticated | mutating | marketing campaign uncertain retry |
 | `POST /api/marketing/campaigns/update` | authenticated | mutating | marketing campaign update |
 | `POST /api/marketing/campaigns/action` | authenticated | mutating | marketing campaign action |
 | `POST /api/marketing/campaigns/test` | authenticated | mutating | marketing campaign test |
@@ -542,6 +572,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/orders/consumer-sales-summary` | authenticated | read | consumer sales summary |
 | `GET /api/orders/export` | authenticated | read | orders export |
 | `GET /api/orders/:orderId` | authenticated | read | order |
+| `POST /api/orders/:orderId/billing-details/lookup` | authenticated | mutating | order billing lookup |
 | `POST /api/orders/:orderId/billing-details` | authenticated | mutating | order billing correction |
 | `POST /api/orders/:orderId/invoice` | authenticated | mutating | invoice issue |
 | `POST /api/orders/:orderId/invoice/send` | authenticated | mutating | invoice send |

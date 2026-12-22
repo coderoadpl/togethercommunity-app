@@ -778,7 +778,7 @@ invoices can be checked locally.
 - [emoji-regex@8.0.0](https://mths.be/emoji-regex) - MIT
 - [empathic@2.0.1](https://github.com/lukeed/empathic#readme) - MIT
 - [enhanced-resolve@5.24.1](http://github.com/webpack/enhanced-resolve) - MIT
-- [entities@8.0.0](https://github.com/fb55/entities#readme) - BSD-2-Clause
+- [entities@9.0.0](https://github.com/fb55/entities#readme) - BSD-2-Clause
 - [error-ex@1.3.4](https://github.com/qix-/node-error-ex#readme) - MIT
 - [es-abstract-get@1.0.0](https://github.com/ljharb/es-abstract-get#readme) - MIT
 - [es-abstract@1.24.2](https://github.com/ljharb/es-abstract#readme) - MIT
@@ -1020,7 +1020,7 @@ invoices can be checked locally.
 - [pako@1.0.11](https://github.com/nodeca/pako) - (MIT AND Zlib)
 - [parent-module@1.0.1](https://github.com/sindresorhus/parent-module#readme) - MIT
 - [parse-json@5.2.0](https://github.com/sindresorhus/parse-json#readme) - MIT
-- [parse5@8.0.1](https://parse5.js.org) - MIT
+- [parse5@8.1.1](https://parse5.js.org) - MIT
 - [path-exists@4.0.0](https://github.com/sindresorhus/path-exists#readme) - MIT
 - [path-key@3.1.1](https://github.com/sindresorhus/path-key#readme) - MIT
 - [path-parse@1.0.7](https://github.com/jbgutierrez/path-parse#readme) - MIT
@@ -1110,8 +1110,8 @@ invoices can be checked locally.
 - [safe-regex@2.1.1](https://github.com/davisjam/safe-regex) - MIT
 - [saxes@6.0.0](https://github.com/lddubeau/saxes#readme) - ISC
 - [scheduler@0.27.0](https://react.dev/) - MIT
-- [semver@6.3.1](https://github.com/npm/node-semver#readme) - ISC
-- [semver@7.8.5](https://github.com/npm/node-semver#readme) - ISC
+- [semver@6.3.2](https://github.com/npm/node-semver#readme) - ISC
+- [semver@7.8.6](https://github.com/npm/node-semver#readme) - ISC
 - [seroval-plugins@1.6.12](https://github.com/lxsmnsyc/seroval/tree/main/packages/plugins) - MIT
 - [seroval@1.6.12](https://github.com/lxsmnsyc/seroval/tree/main/packages/seroval) - MIT
 - [set-blocking@2.0.0](https://github.com/yargs/set-blocking#readme) - ISC

@@ -172,9 +172,16 @@ const decoyConfigMaps = [
   caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
 ];
 
-const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+const runCaddyAdaptAfterFailedPulls = (failedPulls: number) => (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
   'kubectl() { cat; }',
-  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  'pulls=0',
+  'docker() {',
+  '  if [[ "$1" != pull ]]; then printf "%s\\n" "Docker invoked" >&2; return; fi',
+  '  pulls=$((pulls + 1))',
+  '  printf "%s\\n" "Docker pull" >&2',
+  `  (( pulls > ${failedPulls} ))`,
+  '}',
+  'sleep() { printf "%s\\n" "Sleep $1" >&2; }',
   caddyAdaptRun(),
 ].join('\n')], {
   cwd: app,
@@ -182,6 +189,8 @@ const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash
   input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
   encoding: 'utf8',
 });
+const runCaddyAdapt = runCaddyAdaptAfterFailedPulls(0);
+const dockerAndSleepCalls = (stderr: string) => stderr.split('\n').filter((line) => /^(?:Docker|Sleep) /u.test(line));
 
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
@@ -210,6 +219,18 @@ describe('K3s release workflows', () => {
     expect(publish?.env?.['APP_VERSION']).toBe('${{ steps.version.outputs.version }}');
     expect(publish?.run).toContain('--build-arg "APP_VERSION=$APP_VERSION"');
     expect(publish?.run).not.toContain('app/package.json');
+  });
+
+  it('publishes, signs and verifies the backup runner with the release identity', () => {
+    const { jobs: { publish } } = releaseWorkflowSchema.extend({
+      jobs: z.object({ publish: workflowJobSchema.extend({ env: z.record(z.string()) }) }),
+    }).parse(manifest(repo, '.github/workflows/release-production.yml'));
+    expect(publish.env['BACKUP_IMAGE']).toBe('ghcr.io/coderoadpl/togethercommunity-app-backup');
+    const run = publish.steps.find((step) => step.name === 'Publish and sign by digest')?.run ?? '';
+    expect(run).toContain('docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push');
+    expect(run).toMatch(/--build-arg "APP_VERSION=\$APP_VERSION" --build-arg "APP_COMMIT_SHA=\$GITHUB_SHA" app\n/u);
+    expect(run.indexOf('cosign sign --yes "$BACKUP_IMAGE@$backup"')).toBeGreaterThan(run.indexOf('backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")'));
+    expect(run).toMatch(/for artifact in [^\n]*"\$BACKUP_IMAGE@\$backup"[^\n]*; do\n\s*cosign verify --certificate-identity "\$SIGNER"/u);
   });
 
   it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
@@ -242,6 +263,35 @@ describe('K3s release workflows', () => {
       expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
       expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
       expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [1, ['Docker pull', 'Sleep 5', 'Docker pull', 'Docker invoked']],
+    [2, ['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull', 'Docker invoked']],
+  ])('adapts once after %i failed Caddy image pulls', (failedPulls, calls) => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(failedPulls)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(calls);
+      expect(result.stdout).not.toContain('::error::');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without adapting after three failed Caddy image pulls', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdaptAfterFailedPulls(3)(output, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(dockerAndSleepCalls(result.stderr)).toEqual(['Docker pull', 'Sleep 5', 'Docker pull', 'Sleep 10', 'Docker pull']);
+      expect(result.stdout).toMatch(/^::error::Failed to pull \S+ after 3 attempts\.$/mu);
     } finally {
       rmSync(output, { recursive: true, force: true });
     }
@@ -632,7 +682,7 @@ describe('K3s release artifacts', () => {
       .toEqual([['together-edge', { target: { name: 'together-edge-desec' }, secretStoreRef: { kind: 'ClusterSecretStore', name: 'together-edge-onepassword' } }]]);
   });
 
-  it('limits optional domain-check egress to web pods and public IPv4 HTTP and DNS', () => {
+  it('limits optional domain-check egress to web pods, public IPv4 HTTP/DNS, and edge Caddy hairpin HTTP', () => {
     const optional = domainRuntimeResources(deploy);
     expect(optional.map(({ kind, metadata }) => [kind, metadata.namespace, metadata.name])).toEqual([
       ['ExternalSecret', 'together', 'together-domain-check-env'],
@@ -656,6 +706,12 @@ describe('K3s release artifacts', () => {
           '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
         ] } }],
         ports: [{ protocol: 'TCP', port: 80 }, { protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }],
+      }, {
+        to: [{
+          namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'together-edge' } },
+          podSelector: { matchLabels: { 'app.kubernetes.io/name': 'caddy' } },
+        }],
+        ports: [{ protocol: 'TCP', port: 8080 }],
       }],
     });
   });

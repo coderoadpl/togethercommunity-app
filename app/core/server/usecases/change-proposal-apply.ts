@@ -180,9 +180,12 @@ export const previewChangeProposal = async (
   deps: ChangeProposalRunDeps,
   group: GroupItemContext | null,
   proposer: ChangeProposalProposer,
+  authorizeLocked: (() => Promise<Result<null, AppError>>) | null = null,
 ): Promise<Result<ChangeProposalEffect, AppError>> => {
   const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);
   if (!locked.found && operation.missingTarget !== null) return err(operation.missingTarget);
+  const authorized = await authorizeLocked?.();
+  if (authorized !== undefined && !authorized.ok) return authorized;
   const snapshot = await operation.snapshot(scope.repositories, tenantId, operation.target.id);
   if (!placementHeld(operation, snapshot, locked.held)) return err(changeProposalsBusy());
   const before = storedForm(operation, group, snapshot);

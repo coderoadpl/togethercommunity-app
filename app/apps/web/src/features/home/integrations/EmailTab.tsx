@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   AlertTitle,
@@ -16,6 +16,9 @@ import {
   Switch,
   TextField,
   Typography,
+  AccordionSummary,
+  AccordionDetails,
+  Tab,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -23,6 +26,7 @@ import { sesIdentityFreshness, type SnsWebhookDelivery } from '#core/domain/inde
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
+import { ChevronDownIcon } from '../../../components/ui/account-icons.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
 import {
   errorCodeOf,
@@ -33,6 +37,8 @@ import {
   useTranslations,
 } from '../../../i18n/index.js';
 import { formatDateTime, formatRelativeTime } from '../../../lib/format.js';
+import { IntegrationColumns, RailCard, RailNotice, RouteList, SegmentedTabs, StatusPill, TransportForm, TransportList, TransportRow } from '../../../theme.js';
+import { StudioLockIcon } from '../studio-nav-icons.js';
 import { MarketingReadiness } from './MarketingReadiness.js';
 import { ProviderTest } from './ProviderTest.js';
 import { ReputationSummary } from './ReputationSummary.js';
@@ -253,6 +259,13 @@ const SesOnboardingWizard = ({
   );
 };
 
+const TransportFormFooter = ({ hint, children }: { hint: string; children: ReactNode }) => (
+  <div className="TransportForm-footer">
+    <p>{hint}</p>
+    <div className="TransportForm-actions">{children}</div>
+  </div>
+);
+
 const CredentialsForm = ({ configured }: { configured: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
@@ -276,21 +289,8 @@ const CredentialsForm = ({ configured }: { configured: boolean }) => {
     await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
   };
   return (
-    <SectionCard
-      title={t.marketing.credentials}
-      description={t.marketing.credentialsHint}
-      headerActions={<Chip size="small" variant="outlined" color={configured ? 'success' : 'warning'} label={configured ? t.marketing.ready : t.marketing.blocked} />}
-      onSubmit={(event) => void submit(event)}
-      actions={(
-        <>
-          <Button type="submit" variant="contained" disabled={save.isPending || [accessKeyId, secretAccessKey, region].every((value) => value.trim() === '')}>{save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>
-          <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'ses' })}>
-            {test.isPending ? t.marketing.testing : t.marketing.testSend}
-          </Button>
-        </>
-      )}
-    >
-      <Typography variant="body2">{t.marketing.writeOnlyHint}</Typography>
+    <TransportForm onSubmit={(event) => void submit(event)}>
+      <Typography className="TransportForm-wide" variant="body2" color="text.secondary">{t.marketing.writeOnlyHint}</Typography>
       <FormControl fullWidth>
         <FormLabel htmlFor="marketing-ses-access-key">{t.marketing.accessKeyLabel}</FormLabel>
         <OutlinedInput id="marketing-ses-access-key" type="password" autoComplete="off" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} />
@@ -306,7 +306,13 @@ const CredentialsForm = ({ configured }: { configured: boolean }) => {
       {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
       {test.isError ? <Alert severity="error">{localizePanelError(test.error, t)}</Alert> : null}
       {test.isSuccess ? <Alert severity="success">{t.marketing.testEmailSent}</Alert> : null}
-    </SectionCard>
+      <TransportFormFooter hint={t.marketing.credentialsHint}>
+        <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'ses' })}>
+          {test.isPending ? t.marketing.testing : t.marketing.testSend}
+        </Button>
+        <Button type="submit" variant="contained" disabled={save.isPending || [accessKeyId, secretAccessKey, region].every((value) => value.trim() === '')}>{save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>
+      </TransportFormFooter>
+    </TransportForm>
   );
 };
 
@@ -338,20 +344,7 @@ const SmtpForm = ({ configured }: { configured: boolean }) => {
     await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
   };
   return (
-    <SectionCard
-      title={t.marketing.smtpTitle}
-      description={t.marketing.smtpHint}
-      headerActions={<Chip size="small" variant="outlined" color={configured ? 'success' : 'warning'} label={configured ? t.marketing.ready : t.marketing.blocked} />}
-      onSubmit={(event) => void submit(event)}
-      actions={(
-        <>
-          <Button type="submit" variant="contained" disabled={save.isPending}>{save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>
-          <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'smtp' })}>
-            {test.isPending ? t.marketing.testing : t.marketing.testSend}
-          </Button>
-        </>
-      )}
-    >
+    <TransportForm onSubmit={(event) => void submit(event)}>
       <Alert severity="info">{t.marketing.smtpNoFeedback}</Alert>
       <FormControl fullWidth>
         <FormLabel htmlFor="marketing-smtp-host">{t.marketing.smtpHostLabel}</FormLabel>
@@ -369,11 +362,17 @@ const SmtpForm = ({ configured }: { configured: boolean }) => {
         <FormLabel htmlFor="marketing-smtp-password">{t.marketing.smtpPasswordLabel}</FormLabel>
         <OutlinedInput id="marketing-smtp-password" type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} />
       </FormControl>
-      <FormControlLabel control={<Switch checked={secure} onChange={(event) => setSecure(event.target.checked)} />} label={t.marketing.smtpSecureLabel} />
+      <FormControlLabel className="TransportForm-wide" control={<Switch checked={secure} onChange={(event) => setSecure(event.target.checked)} />} label={t.marketing.smtpSecureLabel} />
       {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
       {test.isError ? <Alert severity="error">{localizePanelError(test.error, t)}</Alert> : null}
       {test.isSuccess ? <Alert severity="success">{t.marketing.testEmailSent}</Alert> : null}
-    </SectionCard>
+      <TransportFormFooter hint={t.marketing.smtpHint}>
+        <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'smtp' })}>
+          {test.isPending ? t.marketing.testing : t.marketing.testSend}
+        </Button>
+        <Button type="submit" variant="contained" disabled={save.isPending}>{save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>
+      </TransportFormFooter>
+    </TransportForm>
   );
 };
 
@@ -392,23 +391,8 @@ const ResendForm = ({ configured }: { configured: boolean }) => {
     await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
   };
   return (
-    <SectionCard
-      title={t.marketing.resendTitle}
-      description={t.marketing.resendHint}
-      headerActions={<Chip size="small" variant="outlined" color={configured ? 'success' : 'warning'} label={configured ? t.marketing.ready : t.marketing.blocked} />}
-      onSubmit={(event) => void submit(event)}
-      actions={(
-        <>
-          <Button type="submit" variant="contained" disabled={save.isPending || apiKey.trim() === ''}>
-            {save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}
-          </Button>
-          <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'resend' })}>
-            {test.isPending ? t.marketing.testing : t.marketing.testSend}
-          </Button>
-        </>
-      )}
-    >
-      <Typography variant="body2">{t.marketing.writeOnlyHint}</Typography>
+    <TransportForm onSubmit={(event) => void submit(event)}>
+      <Typography className="TransportForm-wide" variant="body2" color="text.secondary">{t.marketing.writeOnlyHint}</Typography>
       <FormControl fullWidth>
         <FormLabel htmlFor="marketing-resend-api-key">{t.marketing.resendApiKeyLabel}</FormLabel>
         <OutlinedInput id="marketing-resend-api-key" type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
@@ -417,14 +401,48 @@ const ResendForm = ({ configured }: { configured: boolean }) => {
       {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
       {test.isError ? <Alert severity="error">{localizePanelError(test.error, t)}</Alert> : null}
       {test.isSuccess ? <Alert severity="success">{t.marketing.testEmailSent}</Alert> : null}
-    </SectionCard>
+      <TransportFormFooter hint={t.marketing.resendHint}>
+        <Button type="button" variant="outlined" disabled={!configured || test.isPending} onClick={() => test.mutate({ provider: 'email', emailTransport: 'resend' })}>
+          {test.isPending ? t.marketing.testing : t.marketing.testSend}
+        </Button>
+        <Button type="submit" variant="contained" disabled={save.isPending || apiKey.trim() === ''}>
+          {save.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}
+        </Button>
+      </TransportFormFooter>
+    </TransportForm>
   );
 };
 
-export const EmailTab = () => {
+export type EmailTransport = 'ses' | 'smtp' | 'resend' | 'pool';
+
+export const activeEmailTransport = ({ credentialsConfigured, settings, smtpConfigured, resendConfigured }: {
+  credentialsConfigured: boolean;
+  settings: { fromAddress: string; fromName: string } | null;
+  smtpConfigured: boolean;
+  resendConfigured: boolean;
+}): EmailTransport => {
+  if (credentialsConfigured && settings !== null && settings.fromAddress.trim() !== '' && settings.fromName.trim() !== '') return 'ses';
+  if (smtpConfigured) return 'smtp';
+  if (resendConfigured) return 'resend';
+  return 'pool';
+};
+
+export const emailTransportLabel = (t: Messages, transport: EmailTransport): string => ({
+  ses: t.marketing.ownSes,
+  smtp: t.marketing.ownSmtp,
+  resend: t.marketing.ownResend,
+  pool: t.marketing.poolTransport,
+})[transport];
+
+export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?: 'transactional' | 'campaigns' }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const queryClient = useQueryClient();
+  const [section, setSection] = useState<'transactional' | 'campaigns'>(initialSection);
+  const [expandedTransports, setExpandedTransports] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
   const result = useQuery(actions.marketingSesSettings);
   const reputation = useQuery(actions.marketingReputation);
   const detected = useQuery({
@@ -436,8 +454,6 @@ export const EmailTab = () => {
   const [fromAddress, setFromAddress] = useState<string | null>(null);
   const [fromName, setFromName] = useState<string | null>(null);
   const [identity, setIdentity] = useState<string | null>(null);
-  const [trackingEnabled, setTrackingEnabled] = useState<boolean | null>(null);
-  const [autoPauseOnCritical, setAutoPauseOnCritical] = useState<boolean | null>(null);
   const [footerLegalName, setFooterLegalName] = useState<string | null>(null);
   const [footerAddress, setFooterAddress] = useState<string | null>(null);
   const [liveChecklist, setLiveChecklist] = useState<LiveSesChecklist | null>(null);
@@ -466,8 +482,8 @@ export const EmailTab = () => {
     identity: identity ?? settings?.identity ?? suggestedDomain ?? '',
     configurationSet: settings?.configurationSet ?? '',
     snsTopicArn: settings?.snsTopicArn ?? '',
-    trackingEnabled: trackingEnabled ?? settings?.trackingEnabled ?? false,
-    autoPauseOnCritical: autoPauseOnCritical ?? settings?.autoPauseOnCritical ?? false,
+    trackingEnabled: settings?.trackingEnabled ?? false,
+    autoPauseOnCritical: settings?.autoPauseOnCritical ?? false,
     footerLegalName: footerLegalName ?? settings?.footerLegalName ?? '',
     footerAddress: footerAddress ?? settings?.footerAddress ?? '',
   };
@@ -483,28 +499,39 @@ export const EmailTab = () => {
     ...actions.updateMarketingSesSettings,
     onSuccess: async () => queryClient.invalidateQueries(actions.marketingInvalidates()),
   });
-  const settingsInput = () => ({
-    ...values,
-    configurationSet: values.configurationSet.trim() === '' ? null : values.configurationSet,
-    snsTopicArn: values.snsTopicArn.trim() === '' ? null : values.snsTopicArn,
+  const trackingUpdate = useMutation({
+    ...actions.updateMarketingSesSettings,
+    onSuccess: async () => queryClient.invalidateQueries(actions.marketingInvalidates()),
+  });
+  const updating = senderUpdate.isPending || footerUpdate.isPending || trackingUpdate.isPending || reputationUpdate.isPending;
+  const settingsInput = (patch: Partial<typeof values>) => ({
+    replyTo: settings?.replyTo ?? null,
+    fromAddress: settings?.fromAddress ?? '',
+    fromName: settings?.fromName ?? '',
+    identity: settings?.identity ?? '',
+    configurationSet: settings?.configurationSet || null,
+    snsTopicArn: settings?.snsTopicArn || null,
+    trackingEnabled: settings?.trackingEnabled ?? false,
+    autoPauseOnCritical: settings?.autoPauseOnCritical ?? false,
+    footerLegalName: settings?.footerLegalName ?? '',
+    footerAddress: settings?.footerAddress ?? '',
+    ...patch,
   });
   const submitSender = (event: FormEvent) => {
     event.preventDefault();
-    senderUpdate.mutate(settingsInput());
-  };
-  const submitReputation = (event: FormEvent) => {
-    event.preventDefault();
-    reputationUpdate.mutate(settingsInput());
+    senderUpdate.mutate(settingsInput({ replyTo: values.replyTo, fromAddress: values.fromAddress, fromName: values.fromName, identity: values.identity }));
   };
   const submitFooter = (event: FormEvent) => {
     event.preventDefault();
-    footerUpdate.mutate(settingsInput());
+    footerUpdate.mutate(settingsInput({ footerLegalName: values.footerLegalName, footerAddress: values.footerAddress }));
   };
 
   const activePathTest = (
-    <SectionCard title={t.integrations.emailHeading} description={t.integrations.emailDescription}>
+    <RailCard>
+      <div className="RailCard-header"><h2>{t.integrations.emailHeading}</h2></div>
+      <Typography variant="body2" color="text.secondary">{t.integrations.emailDescription}</Typography>
       <ProviderTest provider="email" ready />
-    </SectionCard>
+    </RailCard>
   );
 
   if (result.isPending) {
@@ -566,9 +593,103 @@ export const EmailTab = () => {
     && chosenIdentity.verified
     && chosenIdentity.dkimVerified;
 
+  const activeTransport = activeEmailTransport(result.data);
+  const sender = settings?.fromAddress.trim() ?? '';
+  const transports: { key: EmailTransport; subtitle: string; configured?: boolean; form: ReactNode }[] = [
+    { key: 'ses', subtitle: sender === '' ? t.marketing.sesSubtitle : t.marketing.sesSenderSubtitle({ sender }), configured: credentialsConfigured, form: <CredentialsForm configured={credentialsConfigured} /> },
+    { key: 'smtp', subtitle: t.marketing.smtpSubtitle, configured: result.data.smtpConfigured, form: <SmtpForm configured={result.data.smtpConfigured} /> },
+    { key: 'resend', subtitle: t.marketing.resendSubtitle, configured: result.data.resendConfigured, form: <ResendForm configured={result.data.resendConfigured} /> },
+    {
+      key: 'pool',
+      subtitle: t.marketing.poolSubtitle,
+      form: (
+        <Stack spacing={1.5}>
+          <Typography variant="subtitle2" component="p">{t.marketing.platformPool({ used: pool.used, limit: pool.limit })}</Typography>
+          <Typography variant="body2" color="text.secondary">{t.marketing.platformPoolHint}</Typography>
+          {pool.used >= 800 ? <Alert severity="warning">{t.marketing.platformPoolNudge}</Alert> : null}
+        </Stack>
+      ),
+    },
+  ];
   return (
     <>
-      {activePathTest}
+      <SegmentedTabs
+        value={section}
+        onChange={(_, value: 'transactional' | 'campaigns') => setSection(value)}
+        aria-label={t.integrations.tabEmail}
+        variant="scrollable"
+        scrollButtons={false}
+      >
+        <Tab value="transactional" label={t.marketing.transactionalHeading} />
+        <Tab value="campaigns" label={t.marketing.campaignsHeading} />
+      </SegmentedTabs>
+      <IntegrationColumns sx={{ display: section === 'transactional' ? 'grid' : 'none' }}>
+        <TransportList>
+          <div className="TransportList-header">
+            <h2>{t.marketing.transportsHeading}</h2>
+            <p>{t.marketing.transportPriority}</p>
+          </div>
+          {transports.map((transport, index) => (
+            <TransportRow
+              key={transport.key}
+              disableGutters
+              expanded={expandedTransports[transport.key] ?? activeTransport === transport.key}
+              onChange={(_, expanded) => setExpandedTransports((current) => ({ ...current, [transport.key]: expanded }))}
+            >
+              <AccordionSummary id={`email-transport-${transport.key}`} expandIcon={<ChevronDownIcon />}>
+                <span className="TransportRow-index">{index + 1}</span>
+                <span className="TransportRow-text">
+                  <strong>{emailTransportLabel(t, transport.key)}</strong>
+                  <span>{transport.subtitle}</span>
+                </span>
+                <span className="TransportRow-pills">
+                  {activeTransport === transport.key ? <StatusPill tone="warning">{t.marketing.inUse}</StatusPill> : null}
+                  {transport.configured === undefined ? null : (
+                    <StatusPill tone={transport.configured ? 'positive' : 'neutral'}>
+                      {transport.configured ? t.marketing.configuredPill : t.marketing.notConfiguredPill}
+                    </StatusPill>
+                  )}
+                </span>
+              </AccordionSummary>
+              <AccordionDetails>{transport.form}</AccordionDetails>
+            </TransportRow>
+          ))}
+        </TransportList>
+        <div className="IntegrationColumns-rail">
+          <RailNotice severity="info" icon={<StudioLockIcon />}>{t.marketing.authTransportNotice}</RailNotice>
+          <RailCard>
+            <div className="RailCard-header"><h2>{t.marketing.routeHeading}</h2></div>
+            <RouteList>
+              <li>{t.marketing.routeOrders}</li>
+              <li>{t.marketing.routeInvoices}</li>
+              <li>{t.marketing.routeAccess}</li>
+            </RouteList>
+            <Link href="/panel/marketing/sends" variant="body2">{t.marketing.routeLink}</Link>
+          </RailCard>
+          {activePathTest}
+        </div>
+      </IntegrationColumns>
+      <Stack spacing={3} sx={{ display: section === 'campaigns' ? 'flex' : 'none' }}>
+      <SesOnboardingWizard
+        enabled={credentialsConfigured && settings !== null}
+        identityAlreadyVerified={identityAlreadyVerified}
+        webhookEndpointStale={result.data.webhookEndpointStale}
+        lastDelivery={result.data.lastSnsDelivery}
+        onChecklist={setLiveChecklist}
+      />
+      {!credentialsConfigured ? (
+        <Alert
+          severity="warning"
+          action={<Button size="small" color="inherit" onClick={() => {
+            setSection('transactional');
+            setExpandedTransports((current) => ({ ...current, ses: true }));
+            requestAnimationFrame(() => document.getElementById('email-transport-ses')?.focus());
+          }}>{t.marketing.ownSes}</Button>}
+        >
+          {t.marketing.ownSesRequired}
+        </Alert>
+      ) : null}
+      {settings?.inSandbox === true ? <Alert severity="warning">{t.marketing.sandboxWarning}</Alert> : null}
       <MarketingReadiness
         title={t.marketing.onboarding}
         readyLabel={t.marketing.ready}
@@ -624,14 +745,7 @@ export const EmailTab = () => {
           {identityRecheck.error === null ? null : <WizardError error={identityRecheck.error} />}
         </Stack>
       )}
-      <SectionCard title={t.marketing.platformPool({ used: pool.used, limit: pool.limit })}>
-        <Typography variant="caption" component="p" color="text.secondary">
-          {t.marketing.platformPoolHint}
-        </Typography>
-        {pool.used >= 800 ? <Alert severity="warning">{t.marketing.platformPoolNudge}</Alert> : null}
-      </SectionCard>
-      <CredentialsForm configured={credentialsConfigured} />
-      <SectionCard title={t.marketing.sender} onSubmit={submitSender} actions={<Button type="submit" variant="contained" disabled={senderUpdate.isPending}>{senderUpdate.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>}>
+      <SectionCard title={t.marketing.sender} onSubmit={submitSender} actions={<Button type="submit" variant="contained" disabled={updating}>{senderUpdate.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>}>
         <Alert severity="info">{t.marketing.identityAuthenticationHint}</Alert>
         <FormControl fullWidth>
           <FormLabel htmlFor="marketing-reply-to">{t.marketing.replyToLabel}</FormLabel>
@@ -694,9 +808,11 @@ export const EmailTab = () => {
           )}
         </FormControl>
         <FormControlLabel
-          control={<Switch checked={values.trackingEnabled} onChange={(event) => setTrackingEnabled(event.target.checked)} />}
+          control={<Switch checked={values.trackingEnabled} disabled={settings === null || updating} onChange={(_, checked) => trackingUpdate.mutate(settingsInput({ trackingEnabled: checked }))} />}
           label={t.marketing.trackingEnabledLabel}
         />
+        <FormHelperText role="status">{trackingUpdate.isPending ? t.common.saving : trackingUpdate.isSuccess ? t.common.saved : ' '}</FormHelperText>
+        {trackingUpdate.isError ? <Alert severity="error">{localizePanelError(trackingUpdate.error, t)}</Alert> : null}
         <Alert severity="info">
           {t.marketing.trackingPrivacyNote}{' '}
           <Link
@@ -712,32 +828,23 @@ export const EmailTab = () => {
         </FormHelperText>
         {senderUpdate.isError ? <Alert severity="error">{localizePanelError(senderUpdate.error, t)}</Alert> : null}
       </SectionCard>
-      <SesOnboardingWizard
-        enabled={credentialsConfigured && settings !== null}
-        identityAlreadyVerified={identityAlreadyVerified}
-        webhookEndpointStale={result.data.webhookEndpointStale}
-        lastDelivery={result.data.lastSnsDelivery}
-        onChecklist={setLiveChecklist}
-      />
-      <SmtpForm configured={result.data.smtpConfigured} />
-      <ResendForm configured={result.data.resendConfigured} />
       <SectionCard
         title={t.marketing.reputationTitle}
         description={t.marketing.reputationDescription}
-        onSubmit={submitReputation}
-        actions={<Button type="submit" variant="contained" disabled={settings === null || reputationUpdate.isPending}>{reputationUpdate.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>}
       >
         {reputation.isPending ? <Typography variant="body2">{t.marketing.reputationLoading}</Typography> : null}
         {reputation.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(reputation.error, t), retry: { label: t.common.retry, onRetry: () => void reputation.refetch() } }} /> : null}
         {reputation.isSuccess ? <ReputationSummary reputation={reputation.data} /> : null}
         <FormControlLabel
-          control={<Switch checked={values.autoPauseOnCritical} disabled={settings === null} onChange={(event) => setAutoPauseOnCritical(event.target.checked)} />}
+          control={<Switch checked={values.autoPauseOnCritical} disabled={settings === null || updating} onChange={(_, checked) => reputationUpdate.mutate(settingsInput({ autoPauseOnCritical: checked }))} />}
           label={t.marketing.autoPauseOnCriticalLabel}
         />
         <Typography variant="body2">{t.marketing.autoPauseOnCriticalHint}</Typography>
+        <FormHelperText role="status">{reputationUpdate.isPending ? t.common.saving : reputationUpdate.isSuccess ? t.common.saved : ' '}</FormHelperText>
         {reputationUpdate.isError ? <Alert severity="error">{localizePanelError(reputationUpdate.error, t)}</Alert> : null}
       </SectionCard>
-      <SectionCard title={t.marketing.footer} description={t.marketing.footerRequiredHint} onSubmit={submitFooter} actions={<Button type="submit" variant="contained" disabled={footerUpdate.isPending}>{footerUpdate.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>}>
+      <SectionCard title={t.marketing.footer} description={t.marketing.footerRequiredHint} onSubmit={submitFooter} actions={<Button type="submit" variant="contained" disabled={settings === null || updating}>{footerUpdate.isPending ? t.marketing.saving : t.marketing.saveSettingsAction}</Button>}>
+        <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityEmail}</Typography>
         <FormControl fullWidth>
           <FormLabel htmlFor="marketing-footer-name">{t.marketing.footerLegalNameLabel}</FormLabel>
           <OutlinedInput id="marketing-footer-name" value={values.footerLegalName} onChange={(event) => setFooterLegalName(event.target.value)} />
@@ -766,8 +873,9 @@ export const EmailTab = () => {
             : t.marketing.rateQuota({ rate: settings.quotaRatePerSec, daily: settings.quotaDaily })}
         </Typography>
         {settings?.quotaRefreshedAt === null || settings?.quotaRefreshedAt === undefined ? null : <Typography variant="caption">{formatDateTime(settings.quotaRefreshedAt, language)}</Typography>}
-        {settings?.inSandbox === true ? <Alert severity="warning">{t.marketing.sandboxWarning}</Alert> : null}
       </SectionCard>
+      <Link href="/panel/marketing/sends">{t.marketing.sendsLink}</Link>
+      </Stack>
     </>
   );
 };

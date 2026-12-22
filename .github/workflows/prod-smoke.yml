@@ -10,9 +10,9 @@ on:
         type: string
         default: ''
       expected_sha:
-        description: Full lower-case commit SHA the deployment must report from /api/health
+        description: Full lower-case commit SHA; required in cluster delivery, empty skips the hosting match
         type: string
-        required: true
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -146,12 +146,12 @@ jobs:
             echo "::error::the base_url input or PROD_BASE_URL is not one canonical https origin (lower-case host; no credentials, port, path, query or trailing slash); nothing was smoked"
             exit 1
           fi
-          if { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -n "$expected_sha" ]; } && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
+          if { { [ "$delivery" = "cluster" ] && [ "$EVENT_NAME" = "workflow_dispatch" ]; } || [ -n "$expected_sha" ]; } && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
             echo "::error::the expected commit is not a full 40-character lower-case hex SHA; nothing was smoked"
             exit 1
           fi
           if [ "$base_url" = "$tenant_base_url" ] &&
-            { [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$WORKFLOW_REF" = "refs/heads/main" ]; }; then
+            { [ "$delivery" != "cluster" ] || [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$WORKFLOW_REF" = "refs/heads/main" ]; }; then
             production=true
           else
             echo "::notice::diagnostic target or workflow ref; no production credentials, alert state or pass marker"

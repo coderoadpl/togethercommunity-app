@@ -1,9 +1,22 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { PAGE_WIDTH } from './widths.js';
 import { PanelPage } from './PanelPage.js';
 
 describe('PanelPage', () => {
+  it('keeps single-column panel editors capped at the panel width token', () => {
+    render(<PanelPage title="Settings" data-testid="page" />);
+    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.panel);
+    expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
+  });
+
+  it.each(['studio', 'wide', 'detail'] as const)('fills the Studio work area for the %s width', (width) => {
+    render(<PanelPage title="Products" width={width} data-testid="page" />);
+    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.studio);
+    expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
+  });
+
   it('renders the quiet h1 header with description, action and children', () => {
     render(
       <PanelPage

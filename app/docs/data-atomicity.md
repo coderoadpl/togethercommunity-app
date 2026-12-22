@@ -6,10 +6,12 @@ interactive Drizzle transactions in runtime adapters, including invoice,
 coupon, KSeF, purchase, enrollment, and e-mail outbox paths. The stateless Neon
 HTTP driver cannot provide the same interactive transaction guarantee.
 
-The Vercel function therefore connects with `node-postgres`. Before
-`neon-http` can be enabled, every operation below must be rewritten as a single
-SQL statement or a driver-supported atomic batch, then the environment
-regression test and this inventory must change in the same review.
+The PostgreSQL runtime used on Kubernetes and in local environments — as well
+as the legacy Vercel entry point (`entry.vercel.ts`) — therefore connects with
+`node-postgres`. Before `neon-http` could be enabled, every operation below
+would have to be rewritten as a single SQL statement or a driver-supported
+atomic batch, then the environment regression test and this inventory would
+change in the same review.
 
 ## MUST-ATOMIC operations
 
@@ -84,23 +86,51 @@ at all.
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
   one commit.
-- Purchase smoke checkouts: `PurchaseSmokeTransaction.run` takes the smoke
-  fixture advisory lock, re-reads the calling key, and writes the consent
+- Source refusals and their resolution take the same transaction-scoped advisory
+  lock keyed by workspace and exact event id before reading or writing rejection
+  state. The single lock order is mode lock, workspace claim row, event lock,
+  then rejection row. Refusal reads the mode-prefixed processed-event row without
+  locking it; a terminal processed event creates no refusal. Claim and finalization
+  transactions finish before the separate outcome-resolution transaction takes the
+  event lock. Ordinary rejection recording takes that event lock in its own
+  transaction before its upsert; nested recording from a refusal re-enters the
+  same transaction-scoped advisory lock on the same connection, which PostgreSQL
+  permits without a second conflicting wait. No path holds the event lock while
+  waiting for a claim-row lock or takes a mode lock after the event lock, so no
+  cycle exists. Resolution also runs for consumed and duplicate deliveries, not
+  every ignored event.
+- Purchase smoke checkouts are the explicit lock-across-provider exception:
+  `PurchaseSmokeTransaction.run` takes the smoke fixture advisory lock, re-reads
+  the calling key, and writes the consent
   capture, the pending order and the key's checkout binding in one commit, so
   the daily cap and the one-checkout-per-run rule hold across overlapping
   instances. A provider refusal rolls all of it back. The provider checkout call
-  runs inside the lock. The serverless function's 60-second maximum duration
-  (`vercel.json`) bounds it, before the payment client's own 80-second request
-  timeout; only the synthetic smoke workspace waits behind it. Key issue, revoke
+  runs inside the fixture lock; its key was read earlier. A nested snapshot
+  marker transaction is a savepoint, so its shared mode lock remains until the
+  outer commit and its lock-timeout reset affects the outer transaction too.
+  Ordinary checkout instead commits its pending marker before resolving the
+  effective key and calling the provider, outside the mode lock. On the legacy
+  Vercel entry point, the 60-second serverless function cap (`vercel.json`)
+  bounds it before the payment client's 80-second per-attempt request timeout;
+  on Kubernetes, the payment client's 80-second per-attempt timeout (configured
+  explicitly with `maxNetworkRetries: 2` in `stripe-checkout-billing.ts`) is
+  bounded overall by Caddy's `response_header_timeout 310s`. Only the
+  synthetic smoke workspace waits behind it. Key issue, revoke
   and purge, key event writes, and the key rate-limit claim and release take the
   same lock for that workspace only.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
   order row and writes the physical line counter and append-only issue event in
   one commit.
-- Fulfilment: `OrderFulfilmentRepository.ship` serializes on the order row and
-  writes the `shipped` status, the shipment projection, the append-only
-  `order_fulfilment_events` row and the buyer e-mail in the outbox in one
-  commit.
+- Fulfilment: `OrderFulfilmentRepository.ship` locks the order `FOR UPDATE`
+  and rechecks eligibility, so only one manual or automatic dispatch can win.
+  For automatic dispatch it also locks the bought shipment and a matching
+  `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
+  provider, environment, shipment id and status must match, and the label must
+  still carry the requested tracking number. A notification alone cannot
+  authorize dispatch. The `shipped` status, shipment projection, append-only
+  `order_fulfilment_events` row and any buyer e-mail outbox entry commit
+  together. The automatic event includes `trackingEventId` and `emailQueued`;
+  a failed enqueue rolls back the whole transition.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -109,9 +139,9 @@ at all.
   shipment. `update`, `release` and `finishOperation` are conditional on the
   request's `operation_token` and report `lost_lock` without changing anything
   when another request holds the row, so a finished request never clears the
-  next one's claim. Every `order_shipments` write pairs with its append-only
-  `order_shipment_events` rows (the step, the staff user and the request's
-  `operation_token`) in one transaction: `acquire`, `update`, `finishOperation`,
+  next one's claim. Each purchase lifecycle change to `order_shipments` and
+  its append-only `order_shipment_events` rows (step, actor and operation token
+  where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
   `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
@@ -120,9 +150,22 @@ at all.
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
   only when the locked row still matches the version read before the ShipX
   call, never clears a tracking number and never changes a bought row. A
-  failed event insert rolls the projection change back. The shipment is then
-  marked as shipped through
-  `OrderFulfilmentRepository.ship` above.
+  failed event insert rolls the projection change back.
+- InPost tracking: `ShipxShipmentRepository.refreshTracked` locks the bought
+  shipment `FOR UPDATE`, checks the version read before the carrier call and
+  rejects older observations or a cleared tracking number. A status or tracking
+  number change commits with its `status_refreshed` event. Advancing only the
+  observation timestamp creates no purchase lifecycle event. Carrier history
+  in `order_shipment_tracking_events` and fulfilment are separate writes.
+  `ShipmentTrackingRepository.scheduleShipx` and
+  `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
+  one statement without a purchase event. Settlement requires the original
+  due time so it cannot overwrite a newer webhook reschedule.
+- Furgonetka tracking: `FurgonetkaTrackingRepository.enqueue` rechecks the
+  workspace or inherited organization binding under a shared lock. For a
+  matched package it commits the refresh schedule and any new notification
+  history row together. Duplicate notifications do not duplicate history;
+  a callback without a package id can only schedule a bounded batch.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -491,8 +534,10 @@ control functions that a hosted database may refuse. A restore to an earlier
 state can leave cursors behind the current position that the guard cannot tell
 apart, so only `pnpm run orders:rotate-feed-epoch` changes the epoch: the
 [move and restore runbook](deployment-environments.md#order-change-feed-after-a-move-or-restore)
-runs it, and the deployment build runs it after migrating every preview and
-staging database.
+runs it explicitly. Only `app/scripts/vercel-build.ts` runs it automatically
+after migrating legacy Vercel preview and staging databases; Kubernetes
+migrations run `node adapters/db/migrate.js` only, so epoch rotation after a
+restore must be run explicitly with `pnpm run orders:rotate-feed-epoch`.
 
 The rows are kept without a retention purge for now. Deleting an order, for
 example through a product deletion, deletes its change rows.

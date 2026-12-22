@@ -16,8 +16,8 @@ import {
   type ChangeProposalFileLink,
   type ChangeProposalInput,
   type KeyDownloadStagedFile,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
@@ -29,7 +29,7 @@ import type { ChangeProposalRepository, ChangeProposalTransactionScope, Clock, S
 import { finishOwedDeletion } from './key-download-files.js';
 import { resolveStorageConfiguration, storageAssetExpiresAt } from './storage-assets.js';
 
-const credentialsOf = (configuration: StorageConfiguration) => ({
+const credentialsOf = (configuration: ResolvedStorageConfiguration) => ({
   accessKeyId: configuration.accessKeyId,
   secretAccessKey: configuration.secretAccessKey,
   region: configuration.region,
@@ -116,8 +116,8 @@ export const checkApprovalFiles = async (
     const fileId = changeProposalStagedFileId(proposal.operation, proposal.input);
     return fileId === null ? [] : [{ proposal, fileId }];
   });
-  let configuration: Promise<Result<StorageConfiguration, AppError>> | null = null;
-  const configured = (): Promise<Result<StorageConfiguration, AppError>> => {
+  let configuration: Promise<Result<ResolvedStorageConfiguration, AppError>> | null = null;
+  const configured = (): Promise<Result<ResolvedStorageConfiguration, AppError>> => {
     configuration ??= resolveStorageConfiguration(tenantId, deps.secretResolver);
     return configuration;
   };

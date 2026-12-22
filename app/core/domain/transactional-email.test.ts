@@ -485,8 +485,8 @@ describe('email branding header', () => {
 
 describe('emailContactUrl', () => {
   it('prefers the account support form, then the support page, and promises nothing without either', () => {
-    const base = 'https://acme.togethercommunity.app/';
-    expect(emailContactUrl({ supportEmail: 'help@example.com', supportUrl: 'https://help.example.com' }, base)).toBe('https://acme.togethercommunity.app/account?support=open');
+    const base = 'https://acme.example.com/';
+    expect(emailContactUrl({ supportEmail: 'help@example.com', supportUrl: 'https://help.example.com' }, base)).toBe('https://acme.example.com/account?support=open');
     expect(emailContactUrl({ supportEmail: null, supportUrl: 'https://help.example.com' }, base)).toBe('https://help.example.com');
     expect(emailContactUrl({ supportEmail: null, supportUrl: null }, base)).toBeNull();
     expect(emailContactUrl(null, base)).toBeNull();

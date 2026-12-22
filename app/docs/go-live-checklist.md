@@ -9,14 +9,15 @@ the named staging environment.
 **STATUS:** done
 
 Magic-link exposure fails closed at boot. `AUTH_DEV_EXPOSE_MAGIC_LINKS` defaults
-to `false` (`apps/server/src/env.ts:109-112`), and every environment except local
-development rejects `true` (`apps/server/src/env.ts:219-234`). Local development
-means `NODE_ENV` other than `production` with `APP_ENV` unset or `development`
-(`apps/server/src/env.ts:34-39`), so staging and preview refuse to boot with the
-flag on. In local development the auth adapter writes issued links to `dev_magic_links`
-(`adapters/auth/create-auth.ts:943-952`), the dev magic-link endpoint returns
-them (`apps/server/src/internal-app.ts:1272-1276`), and the simulated-purchase
-response includes the issued link (`apps/server/src/internal-app.ts:1268-1269`).
+to `false` (`envSchema` in `apps/server/src/env.ts`), and every environment
+except local development rejects `true`. Local development means `NODE_ENV`
+other than `production` with `APP_ENV` unset or `development`
+(`isLocalDevelopmentEnvironment` in `apps/server/src/env.ts`), so staging and
+preview refuse to boot with the flag on. In local development the auth adapter
+writes issued links to `dev_magic_links` (`adapters/auth/create-auth.ts`), the
+dev magic-link endpoint returns them (`apps/server/src/internal-app.ts`), and
+the simulated-purchase response includes the issued link
+(`apps/server/src/internal-app.ts`).
 
 Verify the deployed environment has `AUTH_DEV_EXPOSE_MAGIC_LINKS` unset or set
 to `false`.
@@ -26,15 +27,14 @@ to `false`.
 **STATUS:** done
 
 Simulation endpoints fail closed at boot and are mounted only in local
-development. `SIMULATED_PAYMENTS` defaults to `false`
-(`apps/server/src/env.ts:105-108`) and is rejected outside local development
-(`apps/server/src/env.ts:219-226`); `selectDevEndpoints`
-(`apps/server/src/composition.ts:606-614`) additionally forces both dev flags off
-whenever the process is not a local development one, so no `/api/dev/*` route is
-registered on production, staging or preview. The resulting flag gates the
-complete `/api/dev/*` block, including purchase, grant, magic-link, e-mail, and
-subscription-cycle simulation endpoints
-(`apps/server/src/internal-app.ts:915-1171`).
+development. `SIMULATED_PAYMENTS` defaults to `false` (`envSchema` in
+`apps/server/src/env.ts`) and is rejected outside local development;
+`selectDevEndpoints` (`apps/server/src/composition.ts`) additionally forces both
+dev flags off whenever the process is not a local development one, so no
+`/api/dev/*` route is registered on production, staging or preview. The
+resulting flag gates the complete `/api/dev/*` block, including purchase, grant,
+magic-link, e-mail, and subscription-cycle simulation endpoints
+(`apps/server/src/internal-app.ts`).
 
 Verify the deployed environment has `SIMULATED_PAYMENTS` unset or set to
 `false`.
@@ -44,9 +44,10 @@ Verify the deployed environment has `SIMULATED_PAYMENTS` unset or set to
 **STATUS:** done
 
 `TENANT_CREATION=open` is interpreted as `bootstrap` in production
-(`apps/server/src/composition.ts:371-376`). In bootstrap mode, the tenant
+(`apps/server/src/composition.ts`). In bootstrap mode, the tenant
 creation use-case allows the first workspace only while the tenant store is
-empty and rejects later attempts (`core/server/usecases/create-tenant.ts:36-42`).
+empty and rejects later attempts (`tenantCreationPolicy` in
+`core/server/usecases/create-tenant.ts`).
 The repository also makes the first-workspace write atomic, so concurrent
 requests cannot create a second workspace.
 
@@ -58,14 +59,9 @@ provisioned before launch, set it to `closed` before the first production boot.
 
 **STATUS:** owner-action
 
-Production boot rejects development defaults for `BETTER_AUTH_SECRET`
-(`apps/server/src/env.ts:29`, `apps/server/src/env.ts:100-106`),
-`SECRETS_MASTER_KEY` (`apps/server/src/env.ts:31`,
-`apps/server/src/env.ts:107-113`), `EMAIL_DISPATCH_SECRET`
-(`apps/server/src/env.ts:58`, `apps/server/src/env.ts:142-147`),
-`MARKETING_TICK_SECRET` (`apps/server/src/env.ts:59`,
-`apps/server/src/env.ts:149-154`), and `CRON_SECRET`
-(`apps/server/src/env.ts:60`, `apps/server/src/env.ts:156-162`).
+Production boot rejects development defaults for `BETTER_AUTH_SECRET`,
+`SECRETS_MASTER_KEY`, `EMAIL_DISPATCH_SECRET`, `MARKETING_TICK_SECRET`, and
+`CRON_SECRET` (`envSchema` in `apps/server/src/env.ts`).
 
 Set `OPERATOR_SECRET` too: it is the one name every environment uses for the
 internal operator routes the workflows call, and the per-environment names it
@@ -88,10 +84,12 @@ repository has no rotation tool.
 Production boot rejects every `PAYMENT_PROVIDER` value except `stripe`. The
 fake adapter remains available outside production for local and staging use.
 
-**OWNER ACTION:** Set `PAYMENT_PROVIDER=stripe` for the Production environment
-in the Vercel project settings.
+**OWNER ACTION:** Confirm that the production runtime carries
+`PAYMENT_PROVIDER=stripe`. The packaged Kubernetes production manifests set it (see the
+[Kubernetes environment contract](kubernetes.md#environment)); any override is
+applied through the operator's deployment configuration.
 
-Open **Integrations → Stripe** and save an `rk_live_…` restricted key with write
+Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
 Endpoints, and Charges and Refunds (`charge_write`). The refund permission lets
 Together return the payment automatically when an order is cancelled because the
@@ -137,16 +135,21 @@ Production boot rejects the default `EMAIL_PROVIDER=dev` and requires `ses` or
 `smtp`. The selected real provider also requires `EMAIL_FROM`.
 
 **OWNER ACTION:** Set `EMAIL_PROVIDER=ses` or `EMAIL_PROVIDER=smtp` and set
-`EMAIL_FROM` for the Production environment in the Vercel project settings.
+`EMAIL_FROM` in the production runtime configuration through the operator's
+deployment configuration.
 
 Send a transactional test message from the production deployment.
 
-Queued messages leave the outbox only when something drains it. A Node
-deployment drains it in-process every `EMAIL_DISPATCH_INTERVAL_MS`
-(`apps/server/src/entry.node.ts`); on Vercel the drain is the every-minute cron
-for `GET /api/internal/dispatch-email` declared in `vercel.json`, authenticated
-with `Authorization: Bearer $CRON_SECRET`. Confirm the job appears under Cron
-Jobs and that a test message reaches the inbox rather than staying queued.
+Queued messages leave the outbox only when something drains it. The packaged
+Kubernetes app configuration sets `NODE_BACKGROUND_TICKERS_ENABLED=false`, so
+production relies on Kubernetes CronJobs; the packaged Kubernetes production
+manifests suspend those jobs until operator activation. Verify that the CronJobs are
+active in the cluster and confirm that a test message reaches the inbox
+rather than staying queued. The
+[scheduled-endpoint contract](kubernetes.md#scheduled-endpoints) describes
+`GET /api/internal/dispatch-email` and its `Authorization: Bearer $CRON_SECRET`
+authentication. Vercel's `vercel.json` cron configuration is not proof that the
+production scheduler is running.
 
 ### 7. Secure cookies
 
@@ -154,8 +157,9 @@ Jobs and that a test message reaches the inbox rather than staying queued.
 
 Production boot rejects the default `SECURE_COOKIES=false` and requires `true`.
 
-**OWNER ACTION:** Set `SECURE_COOKIES=true` for the Production environment in
-the Vercel project settings.
+**OWNER ACTION:** Confirm that the production runtime carries
+`SECURE_COOKIES=true`. The packaged Kubernetes app configuration sets it; any
+override is applied through the operator's deployment configuration.
 
 Sign in on the production origin, open the browser developer tools, and confirm
 the session cookie has `Secure`, `HttpOnly`, and `SameSite=Lax`.
@@ -193,7 +197,7 @@ pnpm --silent run cli --tenant <slug> tenant-secret delete s3.accessKeyId
 pnpm --silent run cli --tenant <slug> tenant-secret delete s3.secretAccessKey
 ```
 
-Deletion is implemented in `apps/cli/src/main.ts:2383-2390`. Open an imported
+Deletion is implemented in `apps/cli/src/main.ts` (`tenant-secret delete`). Open an imported
 PDF lesson as a member to verify the replacement. Rotate
 `stripe.restrictedKey`, `stripe.webhookSecret`, `ses.*`, and `bunny.*` in the
 same pass if they were ever copied into development.
@@ -316,7 +320,7 @@ at `0`. Rejections answer `429` with `Retry-After`, and the KSeF
 dispatch run deletes expired windows.
 
 `marketing_throttle_buckets` remains a per-tenant SES sending budget rather
-than a request limiter (`adapters/db/app-schema.ts:1387`).
+than a request limiter (`marketingThrottleBuckets` in `adapters/db/app-schema.ts`).
 
 Before launch, add an edge or WAF rule in front of `/api/auth/*` and
 `POST /api/public/auth-resolve`. The durable application limiter is defense in
@@ -350,7 +354,7 @@ the only way to confirm the actual member, grant, paid order and fulfillment
 e-mail. Steps b, c, e, f and g depend on Stripe test clocks and decline/dispute
 test cards that do not exist in live mode, so they are not repeated live.
 
-Save the restricted key through **Integrations → Stripe** or `stripe configure`.
+Save the restricted key through **Integrations → Payments** or `stripe configure`.
 Confirm that the panel shows the expected test/live badge and that Stripe
 contains the generated tenant endpoint on the tenant platform host. If Stripe
 already contains a manually registered endpoint on another URL, update that URL
@@ -367,25 +371,25 @@ pnpm --silent run cli --tenant <slug> stripe test-connection
 ```
 
 The command creates and immediately expires a session
-(`apps/cli/src/main.ts:2394-2401`,
+(`stripe test-connection` in `apps/cli/src/main.ts`,
 `core/server/usecases/provider-diagnostics.ts`).
 
 Use real signed Stripe deliveries. Do not use `stripe deliver-webhook`, which
-uses the CLI's own signer (`apps/cli/src/main.ts:2403-2419`).
+uses the CLI's own signer (`apps/cli/src/main.ts`).
 
 a. Buy a subscription product with card `4242 4242 4242 4242`. Confirm a member,
 grant, paid order, fulfillment e-mail, and a webhook 2xx in Stripe.
 
 b. Advance a Stripe test clock until `invoice.paid`. Confirm a renewed period
-and a second paid order (`core/server/usecases/stripe-webhook.ts:425`).
+and a second paid order (`core/server/usecases/stripe-webhook.ts`).
 
 c. Force a renewal failure with card `4000 0000 0000 0341`. Confirm the
 subscription becomes `past_due` and the order becomes `failed`
-(`core/server/usecases/subscription-lifecycle.ts:200-228`).
+(`failSubscriptionPayment` in `core/server/usecases/subscription-lifecycle.ts`).
 
 d. Refund the charge in Stripe. Confirm the order becomes `refunded` and the
 grant is revoked when no other paid access remains
-(`core/server/usecases/stripe-webhook.ts:491-540`).
+(`core/server/usecases/stripe-webhook.ts`).
 
 e. Open a dispute with card `4000 0000 0000 0259`. Confirm
 `charge.dispute.created` follows the same adjustment path.
@@ -403,26 +407,25 @@ immediately canceled, `subscriptionCancellations` reports `canceled`, and a
 later test-clock tick does not revive access.
 
 h. Change one byte in a payload and replay it. Confirm HTTP 400 with no state
-change (`adapters/payment/stripe.ts:259-317`,
-`apps/server/src/public-app.ts:555-562`,
-`core/contract/http-status.ts:8`). Redeliver an already processed
+change (`adapters/payment/stripe.ts`, `apps/server/src/public-app.ts`,
+`core/contract/http-status.ts`). Redeliver an already processed
 event from Stripe and confirm `processed=false` with no duplicate order
-(`core/server/usecases/stripe-webhook.ts:610-612`,
-`adapters/db/app-schema.ts:797-812`).
+(`core/server/usecases/stripe-webhook.ts`,
+`stripeWebhookEvents` in `adapters/db/app-schema.ts`).
 
 i. After the run, execute the SQL in item 15 and call
 `GET /api/orders/reconciliation`
-(`core/server/usecases/order-reconciliation.ts:20`).
+(`listPaidOrdersWithoutGrant` in `core/server/usecases/order-reconciliation.ts`).
 
 ### 12. Bunny token authentication
 
 **STATUS:** pre-launch-verify
 
 Signing activates only when the tenant stores `bunny.securityKey`.
-`core/server/usecases/lesson-media.ts:76-86` resolves the key, and
-`core/server/usecases/lesson-media.ts:42-53` appends `token` and `expires` with a
-one-hour lifetime (`core/server/usecases/lesson-media.ts:22`). The HMAC
-implementation is in `adapters/crypto/bunny-token-signer.ts`.
+`getPlayableLesson` (`core/server/usecases/lesson-media.ts`) resolves the key
+and appends `token` and `expires` with a one-hour lifetime
+(`BUNNY_EMBED_URL_TTL_SECONDS` in `core/server/usecases/lesson-media.ts`). The
+HMAC implementation is in `adapters/crypto/bunny-token-signer.ts`.
 
 For every production tenant with `bunny.securityKey`, open Bunny dashboard,
 then Stream, the library, Security, and Token Authentication. Enable Token
@@ -435,11 +438,10 @@ this item not applicable rather than done.
 **STATUS:** done
 
 PR #21 shipped in commits `2b7ce55` and `3b79a22`, merged as `544b489`.
-`createDevSinkPurge` deletes both sink tables
-(`adapters/db/repositories.ts:2158-2167`). Node startup runs it once outside
-tests (`apps/server/src/entry.node.ts:16-25`), while
+`createDevSinkPurge` deletes both sink tables (`adapters/db/repositories.ts`).
+Node startup runs it once outside tests (`apps/server/src/entry.node.ts`), while
 `selectDevSinkPurge` returns no capability in production
-(`apps/server/src/composition.ts:346-350`).
+(`apps/server/src/composition.ts`).
 
 `apps/server/src/entry.vercel.ts` has no purge step. This matches the production
 guard, but a non-production Vercel deployment never purges its sinks. The sinks
@@ -461,11 +463,12 @@ Both results must be zero.
 The seed creates `creator@together.dev` and
 `kontakt+smoke-creator@togethercommunity.app` with `demo-password-15` (`adapters/db/seed.ts:62`; applied on creation at
 `adapters/db/seed.ts:127` and converged for existing local fixtures at
-`adapters/db/seed.ts:129`; `CLAUDE.md`). On the staging branch Preview
-deployment only, `vercel-build` runs migrations, checks for seed markers, and
+`adapters/db/seed.ts:129`; `CLAUDE.md`). On serverless staging deployments built
+through `vercel-build`, the build runs migrations, checks for seed markers, and
 applies `db:seed` only when those markers are absent. Existing seeded staging
-data is left in place; production deployment still runs migration and build
-steps only.
+data is left in place; Kubernetes production releases follow the
+[signed release workflow](promotion.md#runbook) with migrations separate from
+the image build and no demo seed step.
 
 Never point `db:seed` or `db:reseed` at the production `DATABASE_URL`. Verify:
 
@@ -475,7 +478,7 @@ from "user"
 where email like '%@together.dev';
 ```
 
-The query must return no rows (`adapters/db/auth-schema.ts:11`).
+The query must return no rows (`user` table in `adapters/db/auth-schema.ts`).
 
 ### 15. Provider-side subscription cancel on member removal
 
@@ -495,21 +498,21 @@ Cancellation failures do not block erasure. The response includes
 that returned `failed`. These records are not durable by themselves: the server
 uses `process.stderr.write` for a short-retention runtime log, the response is
 seen once, and the panel warning is transient component state overwritten by
-the next successful removal (`apps/server/src/composition.ts:472`,
-`apps/web/src/features/home/members/MembersPanel.tsx:56-76`). Before launch,
+the next successful removal (`apps/server/src/composition.ts`,
+`apps/web/src/features/home/members/MembersPanel.tsx`). Before launch,
 configure a log drain and alert for `[member-removal]`, and capture failures from
 the response array or panel warning when they occur.
 
-Before launch, also alert on `[stripe-webhook] ignored ... reason=ownership conflict`
-and on `[payment-webhook-rejected]` (a paid checkout that could not be recorded),
-and follow the recovery steps in [`docs/payments.md`](payments.md).
+Before launch, also alert on `[stripe-webhook] ignored ... reason=ownership conflict`,
+on `[payment-webhook-rejected]` (a paid checkout that could not be recorded) and on
+`[stripe-webhook] could not record outcome` (a failed write of that record or its
+resolution), and follow the recovery steps in [`docs/payments.md`](payments.md).
 
 The `already_canceled` outcome is also an operational risk. The Stripe adapter
 maps `resource_missing` and every 404 to that outcome, although either can mean
 a stale subscription ID or credentials for the wrong Stripe account, and the
-staff panel warns only for `failed`
-(`adapters/payment/stripe.ts:26-33`,
-`apps/web/src/features/home/members/MembersPanel.tsx:69-76`). Surface
+staff panel warns only for `failed` (`adapters/payment/stripe.ts`,
+`apps/web/src/features/home/members/MembersPanel.tsx`). Surface
 `already_canceled` provider IDs in the staff panel too and check them directly
 in the intended Stripe account.
 
@@ -517,7 +520,7 @@ Re-running the same removal is the retry. The flow ignores local subscription
 status, so tombstoned members and locally canceled rows are retried. The
 cancel-before-pseudonymize path is unreachable through `pnpm run smoke`: smoke
 uses the fake adapter and never removes the created member
-(`adapters/payment/fake.ts:48`, `scripts/smoke.ts:480-545`). Item 11g is the
+(`adapters/payment/fake.ts`, `scripts/smoke.ts`). Item 11g is the
 only execution of this path before launch and must not be skipped.
 
 Run this periodic safety-net query:
@@ -550,9 +553,9 @@ If provider cancellation fails and a late `invoice.paid` arrives:
 
 The webhook finds the unchanged `provider_subscription_id`, sources billing
 from `previousOrder?.billing`, and calls `renewSubscriptionPeriod`
-(`core/server/usecases/stripe-webhook.ts:399-442`,
-`core/server/usecases/subscription-lifecycle.ts:140-196`,
-`core/domain/commerce.ts:83-95`). The member row remains tombstoned and its auth
+(`core/server/usecases/stripe-webhook.ts`,
+`core/server/usecases/subscription-lifecycle.ts`,
+`core/domain/commerce.ts`). The member row remains tombstoned and its auth
 user remains severed, so nobody can log in with the restored grant. Because the
 grant is restored, `listPaidOrdersWithoutGrant` remains empty and does not
 surface the incident.
@@ -605,15 +608,25 @@ topology and the checks needed to verify live configuration are described in
 
 **STATUS:** owner-action
 
-Create and link production under a paid commercial hosting team or account
-whose membership is reviewed by the owner. Verify that no agent has a hosting
-login, CLI session, deployment token, database credential, or production
-secret. Preview and staging must not reuse the production hosting, database, or
-credential boundary.
+Keep production under a paid commercial hosting account whose membership the
+owner reviews. Verify the operator-controlled production signing and cluster
+rollout boundary. The [signed release workflow](promotion.md#runbook)
+requires owner dispatch and approval, then an owner update of the deployed
+release digest. Because this repository still ships `app/vercel.json` and
+`vercel-build` (which runs `db:migrate` unconditionally and handles
+`VERCEL_ENV=production`), explicitly verify and record in the launch record
+that any linked Vercel project's Production environment and Production Branch
+Tracking either cannot deploy or migrate `main`, or hold no production
+`DATABASE_URL` or production secrets (so no unapproved Vercel build can migrate
+or serve production outside `k3s-release-signing`). Verify that
+no agent has a production hosting login, CLI session, deployment token, database
+credential, or production secret. Preview and staging must not reuse the
+production hosting, database, or credential boundary.
 
-After item 16 creates `staging`, set Vercel Production Branch Tracking to
-`main` and verify that a `staging` merge creates staging only. Staging is the
-`staging`-branch Preview deployment: it must carry `APP_ENV=staging` scoped
+The following hosting integration checks apply when running serverless
+deployments on Vercel (including verifying any Production Branch setting
+above). Verify that a `staging` merge creates staging only. Staging is the
+`staging`-branch Vercel Preview deployment: it must carry `APP_ENV=staging` scoped
 to Preview with branch `staging`, and its pooled and unpooled database URLs must
 point at the empty database on the protected Neon branch described in
 [staging.md](staging.md). Migrations must run from `0000` at build time, the
@@ -641,8 +654,8 @@ whatever static database variable is in scope, and a static Preview-scoped
 production database URL therefore must not exist at all. Staging may carry its
 own branch-scoped static database URLs, but they must be scoped only to the
 staging branch Preview environment. Review the
-live hosting-team membership, Git integration, environment scopes, and
-production branch setting; repository files cannot prove any of them. Record
+live hosting-team membership, Git integration, Production Branch setting, and
+environment scopes; repository files cannot prove any of them. Record
 the owner who performed the review and the target project and team in the
 launch record.
 
@@ -651,27 +664,15 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
-In default hosting mode, `prod-smoke` runs it after each successful Production
-deployment status with the deployment SHA. With `PROD_SMOKE_DELIVERY=cluster`,
-it skips provider events and polls the canonical served SHA every ten minutes,
-smoking verified served commits without an unexpired cluster pass marker at or
-after the newest unexpired alert state artifact. A pass requires all measured
-checks green and alert state written on `main`; a newer recorded failure
-invalidates an older pass, including after rollback. The probe makes one health
-request and two exact-name artifacts requests (at most three attempts each, six
-total), independent of history size; missing state, expiry or lookup failure
-makes it due again. A scheduled measurement whose alias wait ends on a different
-valid commit is superseded and ends green without gate, SMS, state or marker;
-the next tick decides. Unreachable or invalid health remains an alias failure.
-A served tree predating `state_written` is measured every tick until a newer
-commit is served: one configured fixture reset and member sign-in each time,
-six per hour, even when passing. This is expected after rollback to such a tree.
-Manual dispatch requires a full
-expected SHA and repeats a same-SHA release in the active delivery mode. Only a
-canonical-origin dispatch on `main` uses production credentials and the alert
-gate; other dispatches are diagnostic and create no marker. Publication or
-rollback approval alone starts no smoke. See [trigger limits](observability.md#post-deploy-remote-smoke);
-the `staging-smoke` workflow runs the same script as `smoke:staging` on
+With `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+every ten minutes until a current pass marker exists; manual `workflow_dispatch`
+on `main` with the full 40-character `expected_sha` repeats a passed commit.
+A green skipped tick is not a measurement. Unset or `hosting` preserves
+successful `Production` deployment-status and manual triggers, with scheduled
+ticks skipped before credentials. Neither release publication nor rollback
+approval deploys or starts smoke. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment
 monitors that do not block a deployment, not this attestation. For launch,
 `EXPECTED_SHA` is mandatory. Fetch the promoted branch, resolve its exact head,

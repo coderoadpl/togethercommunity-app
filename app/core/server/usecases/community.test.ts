@@ -197,6 +197,7 @@ const modulesRepo: CourseModuleRepository = {
 const lessonsRepo: CourseLessonRepository = {
   list: async (tenantId) => (tenantId === 't1' ? [lesson('l1'), lesson('l2')] : []),
   listPreviews: async () => [],
+  listOutlines: async (tenantId) => (tenantId === 't1' ? [lesson('l1'), lesson('l2')] : []),
   findById: async (tenantId, id) => (tenantId === 't1' && ['l1', 'l2'].includes(id) ? lesson(id) : null),
   findByIds: async (_tenantId, ids) => ids.map(lesson),
   create: async () => undefined,

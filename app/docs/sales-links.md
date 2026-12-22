@@ -19,12 +19,19 @@ item in one offer, and sells only the digital item through another offer. Both
 links use the same underlying products. Orders retain the originating sales-link
 identifier, allowing staff to distinguish the two purchase paths.
 
-Activation requires published products in one currency with active one-time
-non-imported prices (exactly one per product) and resolved VAT rates. Recurring membership purchases remain on their
-existing checkout path. Publication changes are checked again when an offer is
-read or checkout begins. Delete is available only before the first paid order;
-after payment, deactivate instead. Refunded orders still preserve that history.
-Edits use a revision check so one editor cannot silently overwrite another.
+Activation requires published products with active non-imported one-time prices
+and resolved VAT rates. Keep at most one active one-time price per currency:
+selection refuses duplicates in the selected currency, not duplicates in other
+currencies. A link can expose PLN, EUR and USD prices independently; a buyer
+selects a currency with `?currency=EUR`, and every selected line must have exactly
+one matching price. Without a requested currency, one-price products keep their
+existing default and several prices prefer the product base currency only when it
+is unambiguous. The link still requires one common currency for the selected
+lines. Recurring membership purchases remain on their existing checkout path.
+Publication changes are checked again when an offer is read or checkout begins.
+Delete is available only before the first paid order; after payment, deactivate
+instead. Refunded orders still preserve that history. Edits use a revision check
+so one editor cannot silently overwrite another.
 
 ## Catalogue variants
 
@@ -115,13 +122,18 @@ stock holds or snapshots and resolve prices and VAT on the server. Order lines,
 the order's first-product identity, stock, purchase consents, safety information,
 coupon scope and analytics follow the chosen products, not the saved bases.
 
-An offer with at least one two-variant line always routes to
-`?checkout=together`, including when its saved product is sold out. Chips use
-full navigation, retaining attribution, the coupon code, the Together marker,
-the staff test-purchase flag and other effective line choices. Unsaved form
-fields reset. Cancellation and Retry retain variant parameters. The direct
-handoff POST does not accept selections and continues to sell the saved products;
-public listing cards also retain saved-product totals. See [Product variants](shop.md#product-variants).
+An offer with a line that has at least two eligible variants always routes to
+`?checkout=together`, even when the saved product is sold out. Clicking a
+variant chip replaces the URL in place, keeping attribution, the coupon code
+from the link, the Together marker, requested currency, staff test-purchase
+flag and choices on other lines. Changing currency keeps the selected variants.
+Both changes preserve email and invoice details but reset price selection,
+terms acceptance and marketing choices. Together checks a remembered code
+against the new selection before applying its discount or unlocking delivery.
+Cancellation and Retry retain variant parameters.
+
+The direct handoff POST does not accept selections and sells only the saved
+products. Public listing cards also retain saved-product totals. See [Product variants](shop.md#product-variants).
 
 ## Public offer
 
@@ -310,7 +322,14 @@ items, how they are delivered, and a caption with net, VAT rate and VAT amount.
 A coupon code given in the offer URL as `?code=<code>` is validated server-side,
 previewed on the offer page as the discount, the amount to pay and the lowest
 price of the preceding 30 days, and applied on the Stripe session as a promotion
-code. Buyers cannot type a code on the Stripe page (`allow_promotion_codes`
+code for the legacy whole-order and percentage paths. A fixed coupon with
+`scope.mode: "per_unit"` is one-time only: the preview uses the actual selected
+product quantities, caps the discount at each eligible unit's gross price, and
+allows a mixed selection when at least one eligible unit has a price above
+zero. Delivery remains at
+its configured price. The direct Stripe handoff creates the checkout-specific
+one-off Stripe coupon described in [Payments](payments.md), while a per-unit
+coupon that needs the Together page is calculated there with the same rules. Buyers cannot type a code on the Stripe page (`allow_promotion_codes`
 stays off; Stripe rejects it together with an applied promotion). An unknown,
 archived, expired, exhausted or out-of-scope code, or one longer than the
 100-character coupon code limit, shows "Coupon cannot be applied." and checkout
@@ -336,27 +355,28 @@ POST still applies the code together with the Stripe-page disclosure.
 If any included product has purchase consent checkboxes configured, the offer
 uses the existing Together checkout at `?checkout=together`. Attached marketing
 consents are combined across all products. Its existing billing fields and
-coupons remain available; a product-scoped coupon must cover every included
-product. Success and cancellation return to the Together page without restarting
+coupons remain available; a product-scoped whole-order or percentage coupon
+must cover every included product. A fixed per-unit coupon may instead cover
+only the eligible units in a mixed selection. Success and cancellation return
+to the Together page without restarting
 the automatic handoff.
 
-On that Together page Stripe collects the terms acceptance and, unless Together
-already knows it, the buyer email, with the same per-session agreement as the
-direct handoff. The page keeps the delivery and parcel-locker choice, the
-Polish mobile number for every InPost option (Stripe still asks for a phone
-during the rollback window), the invoice data, the coupon, the purchase consent
-checkboxes and the product safety information. It asks for the email only for a
-coupon with a per-member limit, and for the email and the terms only for an order
-with nothing to pay, which never reaches Stripe. The webhook fulfils a paid
-Together session only with Stripe's terms evidence; the marketing consents and the
-invoice data come from the capture the page stored before the session started.
-See [Payments](payments.md#terms-acceptance-on-the-together-checkout-page).
-The page is one short step: a one-row order summary with the per-line VAT
-details behind **Details and VAT**, the delivery choice, collapsed invoice and
-discount code rows, a compact product safety line and a pay button with the
-total; see [Layout of the Together checkout page](shop.md#layout-of-the-together-checkout-page).
+The Together page shares the [checkout layout](shop.md#layout-of-the-together-checkout-page)
+with products and carts. The order summary includes line items, variant
+choices, the code and totals. **Details and VAT** shows per-line amounts;
+the products VAT total is omitted for discounts or missing rates. Delivery
+shows **Not chosen yet** until ready. The form provides delivery and locker
+choices, the InPost mobile number, purchase consents, invoice details and
+product safety information. There is no step indicator or sticky pay button.
 
-Owners configure **Integrations → Stripe → Checkout appearance**: display name,
+For a paid hosted session the anonymous buyer may prefill Stripe's email
+without accepting terms on this page. A per-member coupon can require email;
+free orders and the terms fallback require page acceptance. The webhook
+fulfils a Stripe-terms session only with Stripe's terms evidence; marketing
+choices and invoice details come from the page capture. See
+[Payments](payments.md#terms-acceptance-on-the-together-checkout-page).
+
+Owners configure **Integrations → Payments → Checkout appearance**: display name,
 HTTPS logo and icon URLs, background and button hex colours, font and corners.
 Empty overrides use the tenant branding in Settings (name, logo, accent colour
 and favicon). Sales links, single-product checkout and subscriptions send these
@@ -464,6 +484,22 @@ with the same workspace scope, capabilities and payment checks.
 
 ## Rollout
 
+This feature adds no SQL migration: `scope` is existing JSONB. The release-class
+rules classify SQL migrations and do not prove compatibility for a JSON shape
+extension. During a rollback, the baseline coupon reader's non-strict scope
+schema strips the unknown `mode` key and therefore reads a stored per-unit
+coupon as a legacy whole-order coupon; that is a semantic downgrade, not
+behavior-preserving compatibility. Baseline strict proposal/review readers do
+not describe the new mode, and a proposal carrying it must be stopped rather
+than treated as an ordinary whole-order proposal. Before rollback, stop new
+per-unit checkouts, keep the current webhook version until all affected sessions
+have completed or expired, and archive the affected coupons before restoring
+older servers. A per-unit Checkout Session expires no later than its coupon's
+one-hour redemption deadline; the provider coupon object is not deleted. Do not mix old and new servers
+while active per-unit coupons exist. Already paid orders keep their stored
+aggregate amounts and coupon uses. No provider coupon deletion is part of
+rollback.
+
 Keep sales links inactive until every server and webhook worker has finished
 rolling out the bundle-aware release. An older release ignores the checkout
 snapshot metadata and can grant only the first product, recording one line for
@@ -479,7 +515,7 @@ which also stops the sales links that contain it.
 
 Migration 0149 makes `coupon_checkout_sessions.member_email` nullable for
 direct-checkout coupon sessions. The migration relaxes a NOT NULL constraint
-(expand); record a Neon restore point before promotion, as
+(expand); record a database backup or restore point before promotion, as
 [`deployment-environments.md`](deployment-environments.md) requires for any
 constraint migration. A release older than this one parses that column as a required
 e-mail, so after a rollback the Stripe webhook would throw on rows with a NULL

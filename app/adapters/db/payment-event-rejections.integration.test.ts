@@ -214,6 +214,22 @@ describe('payment event rejection repository', () => {
     ]);
   });
 
+  it('resolves only the matching lookup cause in the requested tenant and preserves the first resolution time', async () => {
+    const repository = createPaymentEventRejectionRepository(database.db);
+    const reasonMessage = 'Stripe invoice lookup failed';
+    await repository.record('tenant-acme', rejection('evt_lookup', now, reasonMessage));
+    await repository.record('tenant-studio', rejection('evt_lookup', now, reasonMessage));
+    await repository.record('tenant-acme', rejection('evt_business', now, 'The payment did not pass validation'));
+    await repository.resolve('tenant-acme', 'evt_lookup', '2026-11-20T11:00:00.000Z', { reasonMessage });
+    await repository.resolve('tenant-acme', 'evt_lookup', '2026-11-20T12:00:00.000Z', { reasonMessage });
+    await repository.resolve('tenant-acme', 'evt_business', '2026-11-20T11:00:00.000Z', { reasonMessage });
+    expect(await repository.listUnresolved('tenant-acme', 10)).toMatchObject([{ eventId: 'evt_business', resolvedAt: null }]);
+    expect(await repository.listUnresolved('tenant-studio', 10)).toMatchObject([{ eventId: 'evt_lookup', resolvedAt: null }]);
+    const rows = await database.db.select().from(paymentEventRejections);
+    const resolved = rows.find((row) => row.tenantId === 'tenant-acme' && row.eventId === 'evt_lookup');
+    expect(new Date(resolved?.resolvedAt ?? '').toISOString()).toBe('2026-11-20T11:00:00.000Z');
+  });
+
   it('leaves an unknown event alone on resolve', async () => {
     const repository = createPaymentEventRejectionRepository(database.db);
 

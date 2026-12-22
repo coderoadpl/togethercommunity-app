@@ -247,6 +247,16 @@ export const failSubscriptionPayment = async (
   return { subscription, order };
 };
 
+export const restoreSubscriptionAfterPayment = async (
+  tenantId: string,
+  subscription: MemberSubscription,
+  deps: Pick<SubscriptionLifecycleDeps, 'subscriptions' | 'clock'>,
+): Promise<MemberSubscription> => {
+  const restored: MemberSubscription = { ...subscription, status: 'active', updatedAt: deps.clock.nowIso() };
+  await deps.subscriptions.update(tenantId, restored);
+  return restored;
+};
+
 export const paidPeriodEnd = (subscription: Pick<MemberSubscription, 'currentPeriodEnd'>, providerPeriodEnd: string | null): string =>
   providerPeriodEnd !== null && providerPeriodEnd < subscription.currentPeriodEnd ? providerPeriodEnd : subscription.currentPeriodEnd;
 

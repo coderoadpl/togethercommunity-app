@@ -1,7 +1,9 @@
-import { configureStripe, probeStripePermissions } from '#core/server/index.js';
+import { configureStripe, probeStripePermissions, INVOICE_LOOKUP_FAILURE_REASON } from '#core/server/index.js';
+import { applyStripeWebhookDelivery } from '#core/server/usecases/stripe-webhook-delivery.js';
+import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
-import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
+import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema, memberSubscriptionSchema, stripeSourceRefusalReason, type PaymentEventRejection } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
 
@@ -13,14 +15,14 @@ import {
   stripeCheckoutSessionParams,
   stripeCouponParams,
 } from './stripe.js';
-import type { PaymentProvider, TenantSecretResolver } from '#core/server/index.js';
+import type { PaymentEventRejectionRepository, PaymentProvider, TenantSecretResolver } from '#core/server/index.js';
 import { HANDLED_EVENT_TYPES } from '#core/server/index.js';
 import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-paid.json' with { type: 'json' };
 import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
 import cloverAddressPaid from './fixtures/checkout-completed-2025-09-30-address-paid.json' with { type: 'json' };
 import cloverLockerFree from './fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
 import { verifyAndEnrichStripeFixture } from './stripe-testing.js';
-import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
+import { createStripeWebhookSourceFake, withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 const webhookSecret = 'whsec_test_secret';
 const stripe = new Stripe('sk_test_unused');
@@ -122,6 +124,59 @@ const webhookProviderOverHttp = (
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: signedPayload, secret: webhookSecret }),
       }),
   };
+};
+
+const invoiceDeliveryHarness = (
+  respond: (request: Request) => Response,
+  ownership: 'owned' | 'unknown' | 'conflict' = 'owned',
+) => {
+  const h = createLegacyCheckoutHarness();
+  const api = webhookProviderOverHttp(respond);
+  const enrich = api.payment.enrichWebhookInvoice;
+  if (enrich === undefined) throw new Error('Missing invoice enrichment');
+  const rows = new Map<string, PaymentEventRejection>();
+  const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, { seenAt, ...input }) => {
+    const existing = rows.get(input.eventId);
+    const row = { ...input, tenantId, firstSeenAt: existing?.firstSeenAt ?? seenAt, lastSeenAt: seenAt,
+      attempts: (existing?.attempts ?? 0) + 1, resolvedAt: null };
+    rows.set(input.eventId, row);
+    return row;
+  });
+  const resolve = vi.fn<PaymentEventRejectionRepository['resolve']>(async (_tenantId, eventId, resolvedAt, reason) => {
+    const row = rows.get(eventId);
+    if (row !== undefined && row.resolvedAt === null && (reason === undefined || row.reasonMessage === reason.reasonMessage)) {
+      rows.set(eventId, { ...row, resolvedAt });
+    }
+  });
+  const outbox = new Map<string, Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]>();
+  const dispatchEmail = vi.fn();
+  let missingObjectId = false;
+  const deps = {
+    ...h.webhookDeps,
+    dispatchEmail,
+    emailOutbox: { ...h.webhookDeps.emailOutbox, enqueue: async (input: Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]) => {
+      if (!outbox.has(input.id)) outbox.set(input.id, input);
+      return ok({ id: input.id });
+    } },
+    tenantSecrets: h.checkoutDeps.tenantSecrets,
+    payment: { ...h.webhookDeps.payment, enrichWebhookInvoice: async (...[event, input]: Parameters<typeof enrich>) => {
+      const result = await enrich(event, { ...input, validateInvoiceTenant: async () => ok(ownership) });
+      return result.ok && missingObjectId ? ok({ ...result.value, objectId: null }) : result;
+    } },
+    tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }] },
+    paymentEventRejections: { recordSourceRefusal: async () => undefined, record, resolve, listUnresolved: async () => [...rows.values()] },
+  };
+  const { secretCrypto } = h.checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  const admission = { endpoint: { kind: 'workspace' as const }, mode: 'live' as const, secretCrypto,
+    stripeWebhookSource: createStripeWebhookSourceFake(() => deps) };
+  const deliver = async (payloadRaw = invoiceWebhook('invoice.paid')) => {
+    const verified = await api.payment.verifyWebhookEvent({ tenantId: legacyTenant.id, mode: 'live', payloadRaw, webhookSecret,
+      signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }) });
+    if (!verified.ok) return verified;
+    return applyStripeWebhookDelivery(legacyTenant, { ...verified.value, mode: 'live' }, admission, deps);
+  };
+  return { ...h, deps, rows, record, resolve, api, deliver, outbox, removeObjectId: () => { missingObjectId = true; } };
 };
 
 describe('configureWebhook', () => {
@@ -919,6 +974,7 @@ describe('verifyWebhookEvent', () => {
       }));
       expect(await api.verify(invoiceWebhook(type, payments))).toEqual(ok({
         id: 'evt_clover_renewal', apiVersion: '2025-09-30.clover', type, objectId: 'in_renewal', livemode: true, checkoutSession: null,
+        invoiceLookupSucceeded: true,
         invoice: {
           subscriptionId: 'sub_1', chargeId: null, paymentIntentId: 'pi_renewal',
           amountCents: type === 'invoice.paid' ? 4900 : 5900,
@@ -1007,6 +1063,131 @@ describe('verifyWebhookEvent', () => {
         ok: true, value: { invoice: { chargeId: null, paymentIntentId: null } },
       });
       expect(api.requests).toHaveLength(1);
+    });
+  });
+
+  describe('invoice line pagination', () => {
+    const payload = JSON.stringify({
+      id: 'evt_paginated', type: 'invoice.paid', livemode: true,
+      data: { object: {
+        id: 'in_renewal', subscription: 'sub_1', amount_paid: 4900, currency: 'pln',
+        payments: { data: [{ status: 'paid', payment: { payment_intent: 'pi_paid' } }] },
+        period_end: 2_100_000_000,
+        lines: { data: [{ id: 'il_proration', ...subscriptionInvoiceLine(true, 1_900_000_000) }], has_more: true },
+      } },
+    });
+
+    it.each([true, false])('classifies the invoice only after reading all pages (renewal: %s)', async (renewal) => {
+      const api = webhookProviderOverHttp((request) => {
+        const url = new URL(request.url);
+        if (!url.pathname.endsWith('/lines')) return stripeJson({ id: 'in_renewal', payments: { data: [] } });
+        if (!url.searchParams.has('starting_after')) return stripeJson({
+          data: [{ id: 'il_proration', ...subscriptionInvoiceLine(true, 1_900_000_000) }], has_more: true,
+        });
+        expect(url.searchParams.get('starting_after')).toBe('il_proration');
+        return stripeJson({ data: [{ id: 'il_last', ...subscriptionInvoiceLine(!renewal, 916_387_200) }], has_more: false });
+      });
+      const verified = await api.payment.verifyWebhookEvent({ tenantId: 'tenant-a', mode: 'live', payloadRaw: payload, webhookSecret,
+        signatureHeader: stripe.webhooks.generateTestHeaderString({ payload, secret: webhookSecret }) });
+      expect(verified).toMatchObject({ ok: true, value: { invoiceNeedsLineLookup: true, invoiceNeedsPaymentLookup: true } });
+      if (verified.ok) expect(verified.value.invoice).not.toHaveProperty('renewsSubscription');
+      const result = await api.verify(payload);
+      expect(result).toMatchObject({ ok: true, value: { invoiceLookupSucceeded: true, invoice: renewal
+        ? { periodEnd: '1999-01-15T08:00:00.000Z' }
+        : { periodEnd: null, renewsSubscription: false } } });
+      if (result.ok && renewal) expect(result.value.invoice).not.toHaveProperty('renewsSubscription');
+      expect(api.requests).toHaveLength(3);
+    });
+
+    it('does not consume a delivery after pagination failure and renews after the later page is recovered', async () => {
+      let available = false;
+      const periodEnd = 1_798_761_600;
+      const h = invoiceDeliveryHarness((request) => {
+        const url = new URL(request.url);
+        if (!url.pathname.endsWith('/lines')) return stripeJson({ id: 'in_renewal', payments: { data: [] } });
+        if (!url.searchParams.has('starting_after')) return stripeJson({
+          data: [{ id: 'il_proration', ...subscriptionInvoiceLine(true, 1_900_000_000) }], has_more: true,
+        });
+        return available ? stripeJson({ data: [{ id: 'il_renewal', ...subscriptionInvoiceLine(false, periodEnd) }], has_more: false })
+          : stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500);
+      });
+      const subscription = memberSubscriptionSchema.parse({
+        id: 'subscription-paginated', tenantId: legacyTenant.id, memberId: 'buyer', productId: 'course-1', priceId: 'price-course-1',
+        mode: 'live', provider: 'stripe', providerSubscriptionId: 'sub_1', status: 'active', currentPeriodEnd: '2026-11-15T10:00:00.000Z',
+        cancelAtPeriodEnd: false, couponId: null, couponDiscountCents: 0, couponRecurringDuration: null,
+        createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-01T10:00:00.000Z',
+      });
+      vi.spyOn(h.deps.subscriptions, 'findByProviderSubscriptionId').mockResolvedValue(subscription);
+      const update = vi.spyOn(h.deps.subscriptions, 'update');
+      expect(await h.deliver(payload)).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expect(update).not.toHaveBeenCalled();
+      expect(h.orders).toHaveLength(0);
+      expect([...h.rows.values()]).toMatchObject([{ resolvedAt: null, reasonMessage: INVOICE_LOOKUP_FAILURE_REASON }]);
+      available = true;
+      expect(await h.deliver(payload)).toEqual(ok({ received: true, processed: true }));
+      expect(update).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, { ...subscription,
+        currentPeriodEnd: new Date(periodEnd * 1000).toISOString(), updatedAt: '2026-11-15T10:00:00.000Z' });
+      expect(h.orders).toHaveLength(1);
+      expect(h.orders[0]).toMatchObject({ status: 'paid', providerObjectIds: { invoice: 'in_renewal' } });
+      expect(await h.deliver(payload)).toEqual(ok({ received: true, processed: false }));
+      expect(h.orders).toHaveLength(1);
+    });
+
+    it.each(['http failure', 'missing cursor', 'malformed page'] as const)('rejects incomplete line lookup on %s', async (failure) => {
+      const api = webhookProviderOverHttp((request) => {
+        if (!new URL(request.url).pathname.endsWith('/lines')) return stripeJson({ id: 'in_renewal', payments: { data: [] } });
+        if (failure === 'http failure') return stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500);
+        if (failure === 'missing cursor') return stripeJson({ data: [subscriptionInvoiceLine(true, 1_900_000_000)], has_more: true });
+        return stripeJson({ data: [], has_more: 'unknown' });
+      });
+      expect(await api.verify(payload)).toMatchObject({ ok: false, error: { message: 'Stripe invoice enrichment failed' } });
+      expect(api.requests).toHaveLength(2);
+    });
+  });
+
+  describe('invoice lookup rejection recovery', () => {
+    it.each(['missing subscription', 'business refusal', 'thrown failure'] as const)('resolves only the recovered lookup after a real adapter request despite %s', async (recovery) => {
+      let available = false;
+      const h = invoiceDeliveryHarness(() => available
+        ? stripeJson({ id: 'in_renewal', payments: { data: [{ status: 'paid', payment: { payment_intent: 'pi_recovered' } }] } })
+        : stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500));
+      const first = await h.deliver();
+      expect(first).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expect(await h.deliver()).toEqual(first);
+      expect([...h.rows.values()]).toMatchObject([{ attempts: 2, resolvedAt: null, reasonMessage: INVOICE_LOOKUP_FAILURE_REASON }]);
+      expect(h.outbox.size).toBe(1);
+      available = true;
+      const resolvedAt = '2026-11-15T12:00:00.000Z';
+      h.setNow(resolvedAt);
+      if (recovery === 'business refusal') h.removeObjectId();
+      if (recovery === 'thrown failure') vi.spyOn(h.deps.authPort, 'initialize').mockRejectedValue(new Error('Auth unavailable'));
+      if (recovery === 'thrown failure') await expect(h.deliver()).rejects.toThrow('Auth unavailable');
+      else expect(await h.deliver()).toEqual(recovery === 'business refusal'
+        ? err(validation('Payment event is missing its object id')) : ok({ received: true, processed: false }));
+      expect(h.api.requests).toHaveLength(3);
+      expect(h.resolve).toHaveBeenCalledWith(legacyTenant.id, 'evt_clover_renewal', resolvedAt, { reasonMessage: INVOICE_LOOKUP_FAILURE_REASON });
+      expect([...h.rows.values()]).toMatchObject([{ attempts: 2, resolvedAt }]);
+      expect(h.record).toHaveBeenCalledTimes(2);
+      expect(h.outbox.size).toBe(1);
+    });
+
+    it.each(['unknown', 'conflict'] as const)('leaves stored lookup rejections open when %s ownership skips the adapter request', async (ownership) => {
+      const h = invoiceDeliveryHarness(() => { throw new Error('Unexpected request'); }, ownership);
+      await h.record(legacyTenant.id, { eventId: 'evt_clover_renewal', eventType: 'invoice.paid', checkoutSessionId: null,
+        reasonCode: 'internal', reasonMessage: INVOICE_LOOKUP_FAILURE_REASON, seenAt: '2026-11-15T10:00:00.000Z' });
+      expect(await h.deliver()).toEqual(ok({ received: true, processed: false }));
+      expect(h.api.requests).toHaveLength(0);
+      expect([...h.rows.values()]).toMatchObject([{ resolvedAt: null, attempts: 1 }]);
+      expect(h.resolve).not.toHaveBeenCalled();
+    });
+
+    it.each([stripeSourceRefusalReason('live'), { reasonCode: 'validation' as const, reasonMessage: 'The payment did not pass validation' }])('preserves an unrelated rejection after a successful lookup: $reasonCode', async (reason) => {
+      const h = invoiceDeliveryHarness(() => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
+      await h.record(legacyTenant.id, { eventId: 'evt_clover_renewal', eventType: 'invoice.paid', checkoutSessionId: null,
+        ...reason, seenAt: '2026-11-15T10:00:00.000Z' });
+      expect(await h.deliver()).toEqual(ok({ received: true, processed: false }));
+      expect(h.api.requests).toHaveLength(1);
+      expect([...h.rows.values()]).toMatchObject([{ ...reason, resolvedAt: null, attempts: 1 }]);
     });
   });
 

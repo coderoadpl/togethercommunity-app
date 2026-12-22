@@ -1416,6 +1416,8 @@ export interface PaymentWebhookEvent {
   providerLookupRefused?: true;
   apiVersion?: string | null;
   foreignTenant?: true;
+  invoiceLookupSucceeded?: true;
+  invoiceLookupFailed?: true;
   tenantIds?: string[];
   customerId?: string | null;
   livemode?: boolean;
@@ -1458,6 +1460,7 @@ export interface PaymentWebhookEvent {
     };
   } | null;
   invoiceNeedsPaymentLookup?: true;
+  invoiceNeedsLineLookup?: true;
   invoice?: {
     subscriptionId: string | null;
     chargeId?: string | null;
@@ -2294,6 +2297,7 @@ export interface PaymentRefundRepository {
     provider?: Order['provider'],
   ): Promise<Order | null>;
   findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
+  hasOtherFailedSubscriptionInvoice(tenantId: string, providerSubscriptionId: string, mode: StripeMode, paidInvoiceId: string): Promise<boolean>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,
@@ -2301,6 +2305,7 @@ export interface PaymentRefundRepository {
   ): Promise<Order[]>;
   markOrderRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
+  markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
 }
 
@@ -2354,7 +2359,7 @@ export interface PaymentEventRejectionRepository {
     rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
     mode: StripeMode,
   ): Promise<void>;
-  resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
+  resolve(tenantId: string, eventId: string, resolvedAt: string, reason?: { reasonMessage: string }): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
 }
 

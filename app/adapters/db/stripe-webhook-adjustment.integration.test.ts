@@ -8,7 +8,7 @@ import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/serv
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
-import { members, processedPaymentEvents, productPrices, products, tenants, user } from './schema.js';
+import { members, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -142,6 +142,108 @@ it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waitin
   const idempotencyKey = `payment-adjustment-${event.id}-${subscriptionId}`;
   expect(attempts).toEqual(Array.from({ length: scenario === 'success' ? 1 : 2 }, () => ({ tenantId, providerSubscriptionId, mode: 'live', idempotencyKey })));
   expect([...providerCancellations]).toEqual([idempotencyKey]);
+});
+
+it.each([false, true])('settles a failed non-renewal transaction without extending access (independent unpaid invoice: %s)', async (independent) => {
+  const { db } = database;
+  const subscriptions = createMemberSubscriptionRepository(db);
+  const paymentRefunds = createPaymentRefundRepository(db);
+  const subscriptionId = `subscription-proration-${independent}`;
+  const providerSubscriptionId = `sub_proration_${independent}`;
+  const subscription = memberSubscriptionSchema.parse({
+    id: subscriptionId, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', mode: 'live', provider: 'stripe',
+    providerSubscriptionId, status: 'active', currentPeriodEnd: '2026-12-15T10:00:00.000Z', cancelAtPeriodEnd: false,
+    couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: legacyNow, updatedAt: legacyNow,
+  });
+  await subscriptions.create(tenantId, subscription);
+  const h = createLegacyCheckoutHarness();
+  const deps = { ...h.webhookDeps, ids: { nextId: () => crypto.randomUUID() }, subscriptions, paymentRefunds, paymentTransaction: createPaymentTransactionPort(db),
+    processedPaymentEvents: createProcessedPaymentEventRepository(db) };
+  const invoiceId = `in_proration_${independent}`;
+  const event: PaymentWebhookEvent = {
+    id: `evt_proration_failed_${independent}`, type: 'invoice.payment_failed', objectId: invoiceId, mode: 'live', livemode: true,
+    checkoutSession: null, invoice: { subscriptionId: providerSubscriptionId, periodEnd: null, amountCents: 500, currency: 'PLN', paymentIntentId: 'pi_failed' },
+  };
+  expect(await fulfillStripeWebhook(legacyTenant, event, deps)).toEqual(ok({ processed: true }));
+  const failed = await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: invoiceId }, 'live');
+  expect(failed).toMatchObject({ status: 'failed' });
+  if (independent) expect(await fulfillStripeWebhook(legacyTenant, { ...event, id: 'evt_independent_proration_failure', objectId: 'in_independent_proration' }, deps))
+    .toEqual(ok({ processed: true }));
+  const grants = await db.select().from(productGrants);
+  const paidAt = '2026-11-16T10:00:00.000Z';
+  h.setNow(paidAt);
+  const paid: PaymentWebhookEvent = { ...event, id: `evt_proration_paid_${independent}`, type: 'invoice.paid',
+    invoice: { ...event.invoice, subscriptionId: providerSubscriptionId, amountCents: 500, currency: 'PLN', periodEnd: null,
+      renewsSubscription: false, paymentIntentId: 'pi_paid', chargeId: 'ch_paid' } };
+  expect(await fulfillStripeWebhook(legacyTenant, paid, deps)).toEqual(ok({ processed: true }));
+  expect(await subscriptions.findById(tenantId, subscriptionId)).toMatchObject({
+    status: independent ? 'past_due' : 'active', currentPeriodEnd: subscription.currentPeriodEnd,
+  });
+  expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: invoiceId }, 'live')).toMatchObject({
+    id: failed?.id, status: 'paid', paidAt, providerObjectIds: { invoice: invoiceId, paymentIntent: 'pi_paid', charge: 'ch_paid' },
+  });
+  expect(await fulfillStripeWebhook(legacyTenant, paid, deps)).toEqual(ok({ processed: false }));
+  expect(await db.select().from(productGrants)).toEqual(grants);
+});
+
+it('settles only a failed order in its tenant with successful payment references and an immutable settlement time', async () => {
+  const paymentRefunds = createPaymentRefundRepository(database.db);
+  const repository = createOrderRepository(database.db);
+  await repository.create(tenantId, orderSchema.parse({
+    id: 'order-failed-proration', tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'failed',
+    mode: 'live', amountCents: 500, currency: 'PLN', provider: 'stripe', invoiceRequested: true,
+    providerObjectIds: { invoice: 'in_failed_proration', subscription: 'sub_proration', paymentIntent: 'pi_failed', charge: 'ch_failed' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: null,
+  }));
+  const paidAt = '2026-12-15T12:00:00.000Z';
+  expect(await paymentRefunds.markOrderPaid('another-tenant', 'order-failed-proration', { paymentIntent: 'pi_foreign' }, paidAt)).toBeNull();
+  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { paymentIntent: 'pi_paid', charge: 'ch_paid' }, paidAt))
+    .toMatchObject({ status: 'paid', paidAt, amountCents: 500, invoiceRequested: true,
+      providerObjectIds: { invoice: 'in_failed_proration', subscription: 'sub_proration', paymentIntent: 'pi_paid', charge: 'ch_paid' } });
+  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { charge: 'ch_replay' }, '2026-12-16T12:00:00.000Z')).toBeNull();
+  expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_failed_proration' }, 'live'))
+    .toMatchObject({ paidAt, providerObjectIds: { charge: 'ch_paid' } });
+});
+
+it.each([{ paymentIntent: 'pi_success' }, { charge: 'ch_success' }, {}])('drops failed-attempt references absent from the paid invoice: %j', async (references) => {
+  const paymentRefunds = createPaymentRefundRepository(database.db);
+  const id = crypto.randomUUID();
+  await createOrderRepository(database.db).create(tenantId, orderSchema.parse({
+    id, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'failed', mode: 'live',
+    amountCents: 500, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: id, subscription: 'sub_attempts',
+      paymentIntent: 'pi_unsuccessful', charge: 'ch_unsuccessful' }, couponId: null, discountCents: 0, createdAt: legacyNow,
+  }));
+  const paid = await paymentRefunds.markOrderPaid(tenantId, id, references, legacyNow);
+  expect(paid?.providerObjectIds).toEqual({ invoice: id, subscription: 'sub_attempts', ...references });
+});
+
+it('finds independent failed subscription invoices only within the tenant, mode and provider', async () => {
+  const paymentRefunds = createPaymentRefundRepository(database.db);
+  const repository = createOrderRepository(database.db);
+  const foreignTenant = 'tenant-other-invoices';
+  await database.db.insert(tenants).values({ id: foreignTenant, slug: 'other-invoices', name: 'Other', createdAt: legacyNow });
+  await database.db.insert(members).values({ id: 'buyer-other', tenantId: foreignTenant, userId: 'buyer', email: 'buyer@example.test', createdAt: legacyNow });
+  await database.db.insert(products).values({ id: 'course-other', tenantId: foreignTenant, type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 500, currency: 'PLN', createdAt: legacyNow });
+  const fixtures = [
+    { id: 'same-invoice' }, { id: 'other-mode', mode: 'test' }, { id: 'other-provider', provider: 'simulated' },
+    { id: 'other-subscription', providerObjectIds: { invoice: 'in_other', subscription: 'sub_elsewhere' } },
+    { id: 'already-paid', status: 'paid' },
+    { id: 'other-tenant', tenantId: foreignTenant, memberId: 'buyer-other', productId: 'course-other' },
+  ];
+  for (const fixture of fixtures) await repository.create(fixture.tenantId ?? tenantId, orderSchema.parse({
+    tenantId, memberId: 'buyer', productId: 'course', priceId: null, kind: 'recurring', status: 'failed', mode: 'live', amountCents: 500,
+    currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: fixture.id === 'same-invoice' ? 'in_settled' : 'in_other', subscription: 'sub_query' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, ...fixture,
+  }));
+  expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(false);
+  await repository.create(tenantId, orderSchema.parse({
+    id: 'independent-unpaid', tenantId, memberId: 'buyer', productId: 'course', priceId: null, kind: 'recurring', status: 'failed', mode: 'live',
+    amountCents: 500, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: 'in_independent', subscription: 'sub_query' },
+    couponId: null, discountCents: 0, createdAt: legacyNow,
+  }));
+  expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(true);
+  await paymentRefunds.markOrderPaid(tenantId, 'independent-unpaid', {}, legacyNow);
+  expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(false);
 });
 
 it('adds only missing payment references to a paid order and keeps the stored ones', async () => {

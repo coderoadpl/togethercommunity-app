@@ -343,18 +343,26 @@ const mostRecentInvoicePayment = (payments: StripeInvoice['payments']) =>
   payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
-const invoiceSubscriptionPeriod = (invoice: StripeInvoice): Pick<NonNullable<PaymentWebhookEvent['invoice']>, 'periodEnd' | 'renewsSubscription'> => {
+const invoiceSubscriptionLines = (invoice: StripeInvoice) => {
   const lines = invoice.lines?.data ?? [];
   const subscriptionLines = lines.filter((line) => line.parent != null
     ? line.parent.type === 'subscription_item_details' && line.parent.subscription_item_details?.proration === false
     : line.type === 'subscription' && line.proration !== true);
   const legacyLines = lines.filter((line) => line.parent == null && line.type === undefined && line.proration !== true);
-  const candidates = subscriptionLines.length > 0 ? subscriptionLines : legacyLines;
+  return subscriptionLines.length > 0 ? subscriptionLines : legacyLines;
+};
+
+const invoiceSubscriptionPeriod = (invoice: StripeInvoice): Pick<NonNullable<PaymentWebhookEvent['invoice']>, 'periodEnd' | 'renewsSubscription'> => {
+  const lines = invoice.lines?.data ?? [];
+  const candidates = invoiceSubscriptionLines(invoice);
+  if (candidates.length === 0 && invoice.lines?.has_more === true) return { periodEnd: null };
   if (lines.length > 0 && candidates.length === 0) return { periodEnd: null, renewsSubscription: false };
   const end = candidates.map((line) => line.period?.end).filter((value): value is number => value !== undefined).toSorted((left, right) => right - left)[0]
     ?? invoice.period_end;
   return { periodEnd: epochToIso(end) };
 };
+
+const invoiceNeedsLineLookup = (invoice: StripeInvoice): boolean => invoice.lines?.has_more === true && invoiceSubscriptionLines(invoice).length === 0;
 
 const toInvoiceEvent = (eventId: string, type: string, object: unknown): PaymentWebhookEvent | null => {
   const invoice = stripeInvoiceObjectSchema.safeParse(object);
@@ -709,14 +717,30 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     webhookEndpointId: string;
   }): boolean => endpoint.id === input.webhookEndpointId && organizationEndpointOwned(endpoint, input);
 
-  const retrieveInvoicePayments = async (invoiceId: string, input: InvoiceEnrichmentInput): Promise<Result<StripeInvoice, AppError>> => {
+  const retrieveInvoicePayments = async (invoiceId: string, input: InvoiceEnrichmentInput, loadLines = false): Promise<Result<StripeInvoice, AppError>> => {
     const message = 'Stripe invoice enrichment failed';
     try {
       const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
       if (!client.ok) return err(appError(client.error.code, message));
       const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.client.invoices.retrieve(invoiceId, { expand: ['payments'] }));
       if (!retrieved.success || retrieved.data.id !== invoiceId || retrieved.data.payments == null) return err(internal(message));
-      return ok(retrieved.data);
+      if (!loadLines) return ok(retrieved.data);
+      let lines: NonNullable<StripeInvoice['lines']>['data'] = [];
+      let startingAfter: string | undefined;
+      for (let pageCount = 0; pageCount < 100; pageCount += 1) {
+        const page = stripeInvoiceObjectSchema.safeParse({ id: invoiceId, lines: await client.value.client.invoices.listLineItems(invoiceId, {
+          limit: 100,
+          ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
+        }) });
+        if (!page.success || page.data.lines?.has_more === undefined) return err(internal(message));
+        lines = [...lines, ...page.data.lines.data];
+        if (page.data.lines.has_more !== true) {
+          return ok({ ...retrieved.data, lines: { data: lines, has_more: false } });
+        }
+        startingAfter = page.data.lines.data.at(-1)?.id;
+        if (startingAfter === undefined) return err(internal(message));
+      }
+      return err(internal(message));
     } catch {
       return err(internal(message));
     }
@@ -1167,7 +1191,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           const mapped = toInvoiceEvent(event.id, event.type, invoice.data);
           if (mapped !== null) return ok({
             ...mapped, ...tenantMetadata, livemode: event.livemode,
-            ...(event.type === 'invoice.paid' && (invoice.data.payments?.data.length ?? 0) === 0 ? { invoiceNeedsPaymentLookup: true as const } : {}),
+            ...(event.type === 'invoice.paid' && ((invoice.data.payments?.data.length ?? 0) === 0 || invoiceNeedsLineLookup(invoice.data))
+              ? { invoiceNeedsPaymentLookup: true as const } : {}),
+            ...(event.type === 'invoice.paid' && invoiceNeedsLineLookup(invoice.data) ? { invoiceNeedsLineLookup: true as const } : {}),
           });
         }
       }
@@ -1204,7 +1230,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       return ok(bareEvent);
     },
-    enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, invoice, ...bare }, input) => {
+    enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, invoiceNeedsLineLookup: loadLines, invoice, ...bare }, input) => {
       const event = invoice === undefined ? bare : { ...bare, invoice };
       if (event.checkoutSession !== null) {
         return invoiceNeedsPaymentLookup === true ? enrichCheckoutInvoicePayment(event, event.checkoutSession, input) : ok(event);
@@ -1218,11 +1244,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
       }
       if (event.type !== 'invoice.paid' || invoiceNeedsPaymentLookup !== true || event.livemode !== (input.mode === 'live')) return ok(event);
-      const retrieved = await retrieveInvoicePayments(event.objectId, input);
+      const retrieved = await retrieveInvoicePayments(event.objectId, input, loadLines === true);
       if (!retrieved.ok) return retrieved;
       const payment = mostRecentInvoicePayment(retrieved.value.payments);
-      return ok({ ...event, invoice: {
+      const period = loadLines === true ? invoiceSubscriptionPeriod(retrieved.value) : {};
+      return ok({ ...event, invoiceLookupSucceeded: true, invoice: {
         ...invoice,
+        ...period,
         chargeId: idOrNull(payment?.charge) ?? invoice.chargeId ?? null,
         paymentIntentId: idOrNull(payment?.payment_intent) ?? invoice.paymentIntentId ?? null,
       } });

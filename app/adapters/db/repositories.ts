@@ -3965,6 +3965,17 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) => {
+    const [row] = await db.select({ id: orders.id }).from(orders).where(and(
+      eq(orders.tenantId, tenantId),
+      eq(orders.mode, mode),
+      eq(orders.provider, 'stripe'),
+      eq(orders.status, 'failed'),
+      sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+      sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${paidInvoiceId}`,
+    )).limit(1);
+    return row !== undefined;
+  },
   listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) => {
     const rows = await db
       .select()
@@ -4007,6 +4018,20 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         eq(orders.id, orderId),
         sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
       ));
+  },
+  markOrderPaid: async (tenantId, orderId, references, paidAt) => {
+    const additions = JSON.stringify(references);
+    const rows = await db
+      .update(orders)
+      .set({ status: 'paid', paidAt, providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb` })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        eq(orders.status, 'failed'),
+      ))
+      .returning();
+    const row = rows[0];
+    return row ? parseOrder(row) : null;
   },
   markOrderPartiallyRefunded: async (tenantId, orderId) => {
     const rows = await db

@@ -7,6 +7,7 @@ import {
   appendOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
+  restoreSubscriptionAfterPayment,
   startSubscription,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
@@ -111,6 +112,18 @@ const harness = (prices: ProductPrice[] = []) => {
   };
   return { deps, orders, grants, subs };
 };
+
+describe('restoreSubscriptionAfterPayment', () => {
+  it('restores active status without changing the paid period, cancellation or grants', async () => {
+    const h = harness();
+    const before = subscription({ status: 'past_due', cancelAtPeriodEnd: true, updatedAt: '1998-07-13T10:00:00.000Z' });
+    const restored = await restoreSubscriptionAfterPayment('t1', before, h.deps);
+    expect(restored).toEqual({ ...before, status: 'active', updatedAt: NOW });
+    expect(h.subs.get(before.id)).toEqual(restored);
+    expect(h.grants.size).toBe(0);
+    expect(h.orders).toEqual([]);
+  });
+});
 
 describe('startSubscription', () => {
   it('computes the first period from the price interval and grace-buffers the grant', async () => {

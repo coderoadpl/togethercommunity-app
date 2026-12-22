@@ -717,8 +717,25 @@ For a paid invoice matched to a local subscription or order, when that list is
 missing or empty, Together
 retrieves the invoice with `expand: ['payments']` using the tenant's restricted
 key for the webhook's live or test slot. The key needs read
-access to Invoices. Only the payment references are taken from the lookup; the
-original event supplies the invoice amounts, currency and billing period.
+access to Invoices. The original event supplies the invoice amounts and currency.
+Payment-reference lookup alone preserves its signed billing period. When the
+embedded line list has `has_more: true` and contains no qualifying non-proration
+subscription line, Together also reads the complete paginated invoice line list
+before deciding whether the payment renews the subscription. A renewal line on a
+later page supplies the paid period; a complete list containing only prorations
+or unrelated items does not extend the subscription period or its access grant.
+A line lookup failure leaves the event unconsumed for retry, rather than treating
+an incomplete list as a non-renewal.
+
+A paid non-renewing invoice records a paid recurring order without extending
+access. If the same invoice previously failed, its existing failed order becomes
+paid with the settlement time and only the successful payment references;
+failed-attempt payment references are removed and no second order is created.
+A past-due subscription becomes active only when no other failed invoice for
+that subscription still requires past-due status. Paying a proration therefore
+does not clear an independent unpaid renewal. Neither recovery nor redelivery
+changes the paid period or the grant window.
+
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
 disputes can find them. A subscription Checkout Session carries no payment
 intent in Clover, so for a paid subscription checkout Together retrieves the
@@ -1496,7 +1513,12 @@ failed refusal write returns 500; it is not silently acknowledged. These refusal
 send no staff e-mail. Owners and admins see unresolved rows in the existing
 Studio Sales alert and through `orders rejected-payments`; a proper copy that
 processes or terminally consumes the same event resolves the row, including a
-stale subscription update. A proper duplicate retries resolution after a failed
+stale subscription update. A successful provider invoice lookup can separately
+resolve a rejection with the fixed invoice-lookup-failure cause, even when later
+fulfillment has no subscription or fails. The adapter must confirm that the
+lookup actually completed: unknown or conflicting ownership skips the lookup
+and leaves the rejection open. Lookup-only recovery never closes an inactive-source
+or business rejection. A proper duplicate retries resolution after a failed
 resolution write; an inactive duplicate cannot reopen it. Resolution failure is
 logged and does not undo fulfillment. The list excludes rows with an existing
 live order. Every refusal row, including resolved and test-mode rows,

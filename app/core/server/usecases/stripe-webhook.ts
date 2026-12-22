@@ -72,6 +72,7 @@ import {
   appendOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
+  restoreSubscriptionAfterPayment,
   startSubscription,
   paidPeriodEnd,
   syncGrantToSubscription,
@@ -868,6 +869,12 @@ const applyInvoiceEvent = async (
     if (previousOrder !== null && previousOrder.mode !== subscription.mode) return ignorePaymentMode(tenant, event, deps, 'invoice order mode mismatch');
     if (existingOrder !== null && event.invoice != null) await attachMissingPaymentReferences(tenant.id, existingOrder, event.invoice, deps);
     if (event.invoice?.renewsSubscription === false) {
+      const paidOrder = existingOrder?.status === 'failed'
+        ? await deps.paymentRefunds.markOrderPaid(tenant.id, existingOrder.id, {
+          ...(event.invoice.paymentIntentId == null ? {} : { paymentIntent: event.invoice.paymentIntentId }),
+          ...(event.invoice.chargeId == null ? {} : { charge: event.invoice.chargeId }),
+        }, deps.clock.nowIso())
+        : null;
       if (existingOrder === null) await appendOrder(tenant.id, {
         mode: subscription.mode, memberId: subscription.memberId, productId: subscription.productId,
         priceId: subscription.priceId, kind: 'recurring', status: 'paid', provider: subscription.provider,
@@ -875,6 +882,10 @@ const applyInvoiceEvent = async (
         currency: event.invoice.currency?.toUpperCase() ?? previousOrder?.currency ?? 'PLN',
         billing: previousOrder?.billing ?? null, invoiceRequested: previousOrder?.invoiceRequested ?? null,
       }, deps);
+      if (paidOrder !== null && subscription.status === 'past_due') {
+        const otherInvoiceFailed = await deps.paymentRefunds.hasOtherFailedSubscriptionInvoice(tenant.id, providerSubscriptionId, subscription.mode, event.objectId);
+        if (!otherInvoiceFailed) await restoreSubscriptionAfterPayment(tenant.id, subscription, deps);
+      }
       return ok({ processed: true });
     }
     const renewed = await renewSubscriptionPeriod(

@@ -284,6 +284,7 @@ export const stripeInvoiceObjectSchema = z.object({
   lines: z
     .object({
       data: z.array(z.object({
+        id: z.string().optional(),
         type: z.string().optional(),
         proration: z.boolean().optional(),
         parent: z.object({
@@ -293,6 +294,7 @@ export const stripeInvoiceObjectSchema = z.object({
         }).nullish(),
         period: z.object({ end: z.number() }).optional(),
       })),
+      has_more: z.boolean().optional(),
     })
     .optional(),
 });

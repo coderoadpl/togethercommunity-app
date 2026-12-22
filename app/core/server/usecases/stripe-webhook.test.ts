@@ -21,7 +21,6 @@ import {
   type MemberSubscription,
   type Order,
   type OrderStaffRefund,
-  type PaymentEventRejection,
   type PaymentRefundCoverage,
   type ProcessedPaymentEvent,
   type Product,
@@ -336,6 +335,9 @@ const harness = (
               order.providerObjectIds['subscription'] === providerSubscriptionId &&
               (mode === undefined || order.mode === mode),
           ) ?? null,
+      hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) =>
+        orders.some((order) => order.tenantId === tenantId && order.providerObjectIds.subscription === providerSubscriptionId &&
+          order.mode === mode && order.provider === 'stripe' && order.status === 'failed' && order.providerObjectIds.invoice !== paidInvoiceId),
       listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) =>
         orders.filter(
           (order) =>
@@ -367,6 +369,20 @@ const harness = (
         const partiallyRefunded: Order = { ...current, status: 'partially_refunded' };
         orders[index] = partiallyRefunded;
         return partiallyRefunded;
+      },
+      markOrderPaid: async (tenantId, orderId, references, paidAt) => {
+        const index = orders.findIndex(
+          (order) => order.tenantId === tenantId && order.id === orderId && order.status === 'failed',
+        );
+        if (index < 0) return null;
+        const current = orders[index];
+        if (!current) return null;
+        const providerObjectIds = { ...current.providerObjectIds };
+        delete providerObjectIds.paymentIntent;
+        delete providerObjectIds.charge;
+        const paid: Order = { ...current, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
+        orders[index] = paid;
+        return paid;
       },
       attachPaymentReferences: async (tenantId, orderId, references) => {
         const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
@@ -2253,6 +2269,48 @@ describe('fulfillStripeWebhook', () => {
     expect(h.orders[2]).toMatchObject({ status: 'paid', amountCents: 500, providerObjectIds: { invoice: 'in-proration', paymentIntent: 'pi-proration' } });
   });
 
+  it.each(['none', 'older renewal', 'newer renewal'] as const)('settles a failed proration without extending access and preserves an independent %s', async (unpaid) => {
+    const h = await subscribedHarness();
+    const initial = h.orders[0];
+    if (initial === undefined) throw new Error('Missing subscription order');
+    h.orders[0] = { ...initial, invoiceRequested: true };
+    const failRenewal = () => fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-independent-failure', type: 'invoice.payment_failed', invoiceId: 'in-independent', subscriptionId: 'sub-1',
+    }), h.deps);
+    if (unpaid === 'older renewal') expect(await failRenewal()).toEqual(ok({ processed: true }));
+    const failed = invoiceEvent({ id: 'evt-proration-failed', type: 'invoice.payment_failed', invoiceId: 'in-proration-recovery', subscriptionId: 'sub-1' });
+    expect(await fulfillStripeWebhook(tenantA, { ...failed, invoice: { ...failed.invoice, subscriptionId: 'sub-1', periodEnd: null, amountCents: 500, currency: 'PLN' } }, h.deps))
+      .toEqual(ok({ processed: true }));
+    const failedOrder = h.orders.find((order) => order.providerObjectIds.invoice === 'in-proration-recovery');
+    expect(failedOrder).toMatchObject({ status: 'failed', invoiceRequested: true });
+    if (unpaid === 'newer renewal') expect(await failRenewal()).toEqual(ok({ processed: true }));
+    const subscriptionBefore = h.subscriptions.get(h.subscription.id);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const orderCount = h.orders.length;
+    const paidAt = '1998-07-15T10:00:00.000Z';
+    h.setNow(paidAt);
+    const paid: PaymentWebhookEvent = {
+      ...invoiceEvent({ id: 'evt-proration-recovered', type: 'invoice.paid', invoiceId: 'in-proration-recovery', subscriptionId: 'sub-1' }),
+      invoice: { subscriptionId: 'sub-1', periodEnd: null, renewsSubscription: false, amountCents: 500, currency: 'PLN',
+        paymentIntentId: 'pi-successful-attempt', chargeId: 'ch-successful-attempt' },
+    };
+    expect(await fulfillStripeWebhook(tenantA, paid, h.deps)).toEqual(ok({ processed: true }));
+    const restored = h.subscriptions.get(h.subscription.id);
+    expect(restored).toEqual({ ...subscriptionBefore, status: unpaid === 'none' ? 'active' : 'past_due',
+      updatedAt: unpaid === 'none' ? paidAt : subscriptionBefore?.updatedAt });
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders.find((order) => order.id === failedOrder?.id)).toMatchObject({ status: 'paid', paidAt, amountCents: 500, invoiceRequested: true,
+      providerObjectIds: { invoice: 'in-proration-recovery', subscription: 'sub-1', paymentIntent: 'pi-successful-attempt', charge: 'ch-successful-attempt' } });
+    const ordersBeforeReplay = structuredClone(h.orders);
+    h.setNow('1998-07-16T10:00:00.000Z');
+    expect(await fulfillStripeWebhook(tenantA, paid, h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(tenantA, { ...paid, id: 'evt-proration-another-paid' }, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(orderCount);
+    expect(h.orders).toEqual(ordersBeforeReplay);
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(restored);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+  });
+
   it.each(['past_due', 'unpaid', 'active'])(
     'keeps the paid period and access when an unpaid renewal is reported as %s',
     async (status) => {
@@ -3118,89 +3176,6 @@ describe('fulfillStripeWebhook', () => {
       expect(cancelSubscription).toHaveBeenCalledOnce();
       expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_refund_after_grace type=${event.type}`]);
     }
-  });
-
-  it.each(['missing subscription', 'business refusal', 'thrown failure'] as const)('resolves an idempotent invoice lookup rejection after recovery despite %s', async (recovery) => {
-    const h = createLegacyCheckoutHarness();
-    const { secretCrypto } = h.checkoutDeps;
-    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
-    const rows = new Map<string, PaymentEventRejection>();
-    const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, { seenAt, ...input }) => {
-      const existing = rows.get(`${tenantId}:${input.eventId}`);
-      const row = existing === undefined
-        ? { ...input, tenantId, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }
-        : { ...existing, lastSeenAt: seenAt, attempts: existing.attempts + 1, resolvedAt: null };
-      rows.set(`${tenantId}:${input.eventId}`, row);
-      return row;
-    });
-    const outbox = new Map<string, Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]>();
-    const dispatchEmail = vi.fn();
-    const deps = {
-      ...h.webhookDeps,
-      tenantSecrets: h.checkoutDeps.tenantSecrets,
-      payment: {
-        ...h.webhookDeps.payment,
-        enrichWebhookInvoice: vi.fn<NonNullable<PaymentProvider['enrichWebhookInvoice']>>(async () => err(internal('Stripe invoice enrichment failed'))),
-      },
-      tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }] },
-      dispatchEmail,
-      emailOutbox: {
-        ...h.webhookDeps.emailOutbox,
-        enqueue: async (input: Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]) => {
-          if (!outbox.has(input.id)) outbox.set(input.id, input);
-          return ok({ id: input.id });
-        },
-      },
-      paymentEventRejections: {
-        recordSourceRefusal: async () => undefined,
-        record,
-        resolve: async (tenantId: string, eventId: string, resolvedAt: string) => {
-          const key = `${tenantId}:${eventId}`;
-          const row = rows.get(key);
-          if (row !== undefined && row.resolvedAt === null) rows.set(key, { ...row, resolvedAt });
-        },
-        listUnresolved: async () => [],
-      },
-    };
-    const event: PaymentWebhookEvent = {
-      id: 'evt_invoice_lookup_failure', type: 'invoice.paid', objectId: 'in_renewal', mode: 'live', livemode: true,
-      checkoutSession: null, invoiceNeedsPaymentLookup: true,
-      invoice: { subscriptionId: 'sub-1', chargeId: null, paymentIntentId: null, amountCents: 4900, currency: 'pln', periodEnd: null },
-    };
-    const admission: StripeWebhookAdmission = {
-      endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
-      stripeWebhookSource: createStripeWebhookSourceFake(() => deps),
-    };
-
-    const first = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
-    const second = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
-
-    expect(first).toMatchObject({ ok: false, error: { code: 'internal' } });
-    expect(second).toEqual(first);
-    expect(record).toHaveBeenCalledTimes(2);
-    expect([...rows.values()]).toEqual([expect.objectContaining({ eventId: event.id, checkoutSessionId: null, attempts: 2, resolvedAt: null })]);
-    expect(outbox).toHaveLength(1);
-
-    const recovered = { ...event };
-    delete recovered.invoiceNeedsPaymentLookup;
-    if (recovery === 'business refusal') recovered.objectId = null;
-    if (recovery === 'thrown failure') vi.spyOn(deps.authPort, 'initialize').mockRejectedValue(new Error('Auth unavailable'));
-    deps.payment.enrichWebhookInvoice.mockResolvedValue(ok(recovered));
-    const resolvedAt = '2026-11-15T12:00:00.000Z';
-    h.setNow(resolvedAt);
-
-    if (recovery === 'thrown failure') {
-      await expect(applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).rejects.toThrow('Auth unavailable');
-    } else {
-      const retried = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
-      expect(retried).toEqual(recovery === 'business refusal'
-        ? err(validation('Payment event is missing its object id'))
-        : ok({ received: true, processed: false }));
-    }
-
-    expect([...rows.values()]).toEqual([expect.objectContaining({ eventId: event.id, attempts: 2, resolvedAt })]);
-    expect(record).toHaveBeenCalledTimes(2);
-    expect(outbox).toHaveLength(1);
   });
 
   it('keeps local recurring access intact when Stripe cancellation fails', async () => {
@@ -5286,7 +5261,7 @@ it('records invoice enrichment failure for retry and fulfills after the permissi
     .toEqual(err(internal('Stripe invoice enrichment failed')));
   expect(record).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({
     eventId: event.id, eventType: event.type, checkoutSessionId: event.objectId,
-    reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly',
+    reasonCode: 'internal', reasonMessage: 'Stripe invoice lookup failed',
   }));
   expect(claim).not.toHaveBeenCalled();
 

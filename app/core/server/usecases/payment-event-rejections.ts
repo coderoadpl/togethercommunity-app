@@ -80,10 +80,14 @@ const FIXED_REASONS: Partial<Record<ErrorCode, string>> = {
 };
 
 // Other messages can quote checkout metadata or a serialized infrastructure error, both of which can carry buyer data.
-const storedReason = (error: AppError): string =>
-  error.code !== 'internal' && CONSTANT_CHECKOUT_REFUSALS.has(error.message)
-    ? error.message
-    : FIXED_REASONS[error.code] ?? 'The payment could not be processed';
+const storedReason = (event: PaymentWebhookEvent, error: AppError): string =>
+  event.invoiceLookupFailed === true
+    ? INVOICE_LOOKUP_FAILURE_REASON
+    : error.code !== 'internal' && CONSTANT_CHECKOUT_REFUSALS.has(error.message)
+      ? error.message
+      : FIXED_REASONS[error.code] ?? 'The payment could not be processed';
+
+export const INVOICE_LOOKUP_FAILURE_REASON = 'Stripe invoice lookup failed';
 
 const PAYMENT_EVENT_REJECTION_EMAIL_SOURCE = 'payment-event-rejections';
 
@@ -155,7 +159,7 @@ const recordOutcome = async (
     eventType: event.type,
     checkoutSessionId,
     reasonCode: error.code,
-    reasonMessage: storedReason(error),
+    reasonMessage: storedReason(event, error),
     seenAt: deps.clock.nowIso(),
   });
   if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) {

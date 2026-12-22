@@ -374,31 +374,31 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
             </Tooltip>
           )}
           {isDesktop ? null : (
-            <AppBarTitle component="span" noWrap>
-              {tenant.name}
-            </AppBarTitle>
+            <LogoImage
+              surface="compact"
+              src={publicAssetUrl('/brand/together-solo.svg')}
+              alt={t.common.appName}
+              data-testid="panel-mobile-mark"
+              sx={{ flexShrink: 0 }}
+            />
           )}
           <CommandPalette />
-          <Box sx={{ flex: 1 }} />
-          <Tooltip title={t.panel.memberView}>
-            <Button
-              component={Link}
-              to="/start"
-              color="inherit"
-              size="small"
-              startIcon={<studioNavIcons.courses />}
-              aria-label={t.panel.memberView}
-              data-testid="panel-member-view-link"
-              sx={{
-                minHeight: '44px', minWidth: '44px', flexShrink: 0,
-                '& .MuiButton-startIcon': { mr: { xs: 0, sm: '8px' }, ml: { xs: 0, sm: '-2px' } },
-              }}
-            >
-              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+          <Box sx={{ flex: { xs: 'none', md: 1 } }} />
+          {isDesktop ? (
+            <Tooltip title={t.panel.memberView}>
+              <Button
+                component={Link}
+                to="/start"
+                color="inherit"
+                size="small"
+                startIcon={<studioNavIcons.courses />}
+                data-testid="panel-member-view-link"
+                sx={{ minHeight: '44px', flexShrink: 0 }}
+              >
                 {t.panel.memberView}
-              </Box>
-            </Button>
-          </Tooltip>
+              </Button>
+            </Tooltip>
+          ) : null}
           <NotificationBell viewAllTo="/panel/notifications" />
           <UserMenu
             name={name}

@@ -9,6 +9,8 @@ const outlineIcon = (path: string) => {
   return Icon;
 };
 
+export const StudioSearchIcon = outlineIcon('M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4.3-4.3');
+
 export const studioNavIcons = {
   dashboard: outlineIcon('M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z'),
   products: outlineIcon('M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8'),

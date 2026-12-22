@@ -3423,9 +3423,12 @@ export const InvoicePreviewXml = styled('pre')(({ theme }) => ({
 }));
 
 export const CommandPaletteTrigger = styled(Button)(({ theme }) => ({
+  flex: '1 1 auto',
   minWidth: 0,
-  gap: theme.spacing(2),
-  justifyContent: 'space-between',
+  maxWidth: 420,
+  minHeight: 40,
+  gap: theme.spacing(1.5),
+  justifyContent: 'flex-start',
   color: theme.palette.text.secondary,
   border: `1px solid ${theme.palette.divider}`,
   backgroundColor: theme.palette.background.paper,

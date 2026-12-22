@@ -44,14 +44,28 @@ describe('push device repository', () => {
     expect(stored).toEqual({ ...first, environment: 'production', lastSeenAt: deviceFor('user-1', 'workspace', 1, 5).lastSeenAt });
   });
 
-  it('moves a token to whoever registers it last, also another person in another workspace', async () => {
+  it('moves a token of the same person to the workspace of their latest registration', async () => {
     const repository = createPushDeviceRepository(database.db);
-    await repository.register('workspace', deviceFor('user-2', 'workspace', 2), 20);
-    await repository.register('other', deviceFor('user-3', 'other', 2, 1), 20);
+    expect(await repository.register('workspace', deviceFor('user-2', 'workspace', 2), 20)).toBe('registered');
+    expect(await repository.register('other', deviceFor('user-2', 'other', 2, 1), 20)).toBe('registered');
     expect((await repository.listForTenant('workspace')).map((device) => device.token)).not.toContain(tokenOf(2));
     expect(await repository.listForTenant('other')).toEqual([
-      expect.objectContaining({ token: tokenOf(2), userId: 'user-3', tenantId: 'other' }),
+      expect.objectContaining({ token: tokenOf(2), userId: 'user-2', tenantId: 'other' }),
     ]);
+  });
+
+  it.each([
+    ['in another workspace', 'other'],
+    ['in the same workspace', 'workspace'],
+  ])('leaves the token of another person untouched %s', async (_label, tenantId) => {
+    const repository = createPushDeviceRepository(database.db);
+    const seed = tenantId === 'other' ? 3 : 4;
+    expect(await repository.register('workspace', deviceFor('user-1', 'workspace', seed), 20)).toBe('registered');
+    expect(await repository.register(tenantId, deviceFor('user-3', tenantId, seed, 1), 20)).toBe('held_by_another_person');
+    expect((await repository.listForTenant('workspace')).filter((device) => device.token === tokenOf(seed))).toEqual([
+      expect.objectContaining({ userId: 'user-1', tenantId: 'workspace', lastSeenAt: deviceFor('user-1', 'workspace', seed).lastSeenAt }),
+    ]);
+    expect((await repository.listForTenant('other')).map((device) => device.token)).not.toContain(tokenOf(seed));
   });
 
   it('keeps only the most recently seen devices of a user in a workspace', async () => {

@@ -13,7 +13,7 @@ import {
 import { pushNotificationCopy as polishCopy } from '#core/domain/push-notification-copy.pl.js';
 
 import type { Ctx } from '../context.js';
-import type { PushDeliveryOutcome, PushDeviceRepository, PushSenderPort } from '../push-device-ports.js';
+import type { PushDeliveryOutcome, PushDeviceRegistration, PushDeviceRepository, PushSenderPort } from '../push-device-ports.js';
 import { notifyStaffOfPaidOrder, registerPushDevice, removePushDevice, type OrderPaidPushDeps } from './push-devices.js';
 
 const TENANT = 'tenant-a';
@@ -62,7 +62,7 @@ const registration = (over: Record<string, unknown> = {}) => ({
 
 const repository = (devices: PushDevice[] = []) => {
   const fake: PushDeviceRepository = {
-    register: vi.fn(async () => undefined),
+    register: vi.fn(async (): Promise<PushDeviceRegistration> => 'registered'),
     removeForUser: vi.fn(async () => undefined),
     listForTenant: vi.fn(async () => devices),
     deleteStale: vi.fn(async () => undefined),
@@ -130,6 +130,13 @@ describe('registerPushDevice', () => {
     expect(await registerPushDevice({ identity: identity('owner') }, registration(over), deps))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(deps.pushDevices.register).not.toHaveBeenCalled();
+  });
+
+  it('refuses a device that another person has registered', async () => {
+    const deps = registerDeps();
+    vi.mocked(deps.pushDevices.register).mockResolvedValueOnce('held_by_another_person');
+    expect(await registerPushDevice({ identity: identity('owner') }, registration(), deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
   });
 
   it('rejects a bundle the sender does not accept', async () => {

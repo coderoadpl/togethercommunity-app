@@ -676,7 +676,7 @@ const deps = (input: {
       delete: async () => undefined,
     },
     pushDevices: input.pushDevices ?? {
-      register: async () => undefined,
+      register: async () => 'registered' as const,
       removeForUser: async () => undefined,
       listForTenant: async () => [],
       deleteStale: async () => undefined,

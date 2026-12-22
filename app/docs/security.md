@@ -2146,17 +2146,17 @@ shop route answers a signed link or the content of a product file.
 Only an owner or admin of the resolved workspace registers a device, in their
 own session or with a bearer session token; machine keys and impersonation are
 refused, and a `tenantId` in the body must equal the resolved workspace. The
-device token is the primary key, so a registration moves the token to the
-latest registrant, also when that is another person in another workspace. This
-is deliberate: the same phone signs in to another account or workspace, and the
-old binding must stop receiving that workspace's orders. The token is a value
-the device obtains from Apple and sends only to this server; no route returns
-stored tokens and logs show at most the first eight characters. Whoever
-already holds a token and registers it moves only their own workspace's
-notifications to that device and stops the previous binding's alerts; they
-gain no read of the previous workspace. Removal deletes only the caller's own
-row, and Apple's invalid-token answer deletes the row only in the workspace
-that sent to it.
+device token is the primary key. A registration moves a token only between
+workspaces of the same person: it first deletes that person's own row for the
+token in other workspaces, and its upsert updates an existing row only when
+the row belongs to the same person and workspace. When the token belongs to
+another person, in any workspace, the registration answers `conflict` and
+leaves that row unchanged, so one workspace can neither cut off another
+workspace's alerts nor point another person's device at itself; the previous
+person must remove the device first with `POST /api/push/devices/remove`.
+No route returns stored tokens and logs show at most the first eight
+characters. Removal deletes only the caller's own row, and Apple's
+invalid-token answer deletes the row only in the workspace that sent to it.
 
 A notification carries the buyer name, or the buyer e-mail when there is no
 name, and the order total to Apple's push service and the registered device,

@@ -863,8 +863,10 @@ The device registers on the workspace host with `POST /api/push/devices`
 `bundleId` and an optional `tenantId` that must equal the resolved workspace).
 Only an owner or admin of that workspace, in their own session or with a bearer
 session token, can register; machine keys and impersonation are refused. The
-token is the key, so registering it again in another workspace moves the
-device there. Each person keeps at most 20 devices per workspace, and
+token is the key: when the same person registers it in another workspace,
+the device moves there, and when the token belongs to another person the
+registration answers `conflict` and changes nothing until that person removes
+it. Each person keeps at most 20 devices per workspace, and
 registering another one drops the least recently seen. `POST
 /api/push/devices/remove` with `{ token }` removes the device only when it
 belongs to the signed-in person, and answers the same when nothing matched.
@@ -879,8 +881,8 @@ the buyer name (or e-mail) and the order total; the `together` object carries
 `kind: "order_paid"`, `tenantId` and `orderId`. A checkout paid in test mode
 notifies like a live one. Only the event that records the order notifies, so a
 later event about the same checkout sends nothing again. Subscription renewals
-and orders cancelled for lack of stock send nothing. Why a token moves between
-people and what reaches Apple is in
+and orders cancelled for lack of stock send nothing. Why a token never moves
+between people and what reaches Apple is in
 [Staff push devices](security.md#staff-push-devices).
 
 The sender uses Apple's token authentication and is off until

@@ -1,4 +1,5 @@
 import {
+  appError,
   err,
   forbidden,
   impersonationReadOnly,
@@ -47,7 +48,7 @@ export const registerPushDevice = async (
   }
   if (!deps.pushSender.acceptsBundleId(parsed.data.bundleId)) return err(validation('Unsupported app bundle'));
   const now = deps.clock.nowIso();
-  await deps.pushDevices.register(tenant.value, {
+  const registration = await deps.pushDevices.register(tenant.value, {
     token: parsed.data.token,
     userId: ctx.identity.userId,
     tenantId: tenant.value,
@@ -57,6 +58,9 @@ export const registerPushDevice = async (
     createdAt: now,
     lastSeenAt: now,
   }, PUSH_DEVICES_PER_USER_TENANT_MAX);
+  if (registration === 'held_by_another_person') {
+    return err(appError('conflict', 'This device is registered to another person; they must remove it first'));
+  }
   return ok({ registered: true });
 };
 

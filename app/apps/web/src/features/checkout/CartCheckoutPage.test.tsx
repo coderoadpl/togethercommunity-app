@@ -76,6 +76,10 @@ const products = {
 const lowStock = (available: number) => ({ stock: { tracked: true, soldOut: false, low: true, available }, maxQuantity: available });
 const soldOutStock = { stock: { tracked: true, soldOut: true, low: true, available: 0 }, maxQuantity: 0 };
 
+const furgonetkaPointRate = {
+  id: 'furgonetka-point', label: 'Furgonetka point', amountCents: 1377, carrier: 'furgonetka', pickupPoint: 'furgonetka_point',
+  furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' },
+} as const;
 const shippingRates = [
   { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },
   { id: 'courier', label: 'Courier', amountCents: 1999, carrier: 'other', pickupPoint: 'none' },
@@ -87,6 +91,7 @@ const serve = (input: {
   checkoutReturnOrigins?: string[];
   freeFromCents?: number;
   onlyRate?: string;
+  shippingRates?: readonly (typeof shippingRates[number] | typeof furgonetkaPointRate)[];
   canTest?: boolean;
   testEnabled?: boolean;
   missing?: readonly string[];
@@ -98,6 +103,7 @@ const serve = (input: {
   onCoupon?: (body: unknown) => void;
 } = {}) => {
   const record = (request: Request) => input.requests?.push(`${request.method} ${new URL(request.url).pathname}${new URL(request.url).search}`);
+  const rates = input.shippingRates ?? shippingRates;
   server.use(
     http.get('/api/public/offer', ({ request }) => {
       record(request);
@@ -119,7 +125,7 @@ const serve = (input: {
       record(request);
       return HttpResponse.json({ ok: true, data: {
         stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: analyticsConfig,
-        shippingRates: shippingRates.filter((rate) => input.onlyRate === undefined || rate.id === input.onlyRate).map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
+        shippingRates: rates.filter((rate) => input.onlyRate === undefined || rate.id === input.onlyRate).map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
         checkoutReturnOrigins: input.checkoutReturnOrigins ?? [],
         inpostGeowidgetToken: input.token ?? null, canTest: input.canTest ?? false,
         testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
@@ -758,6 +764,42 @@ describe('hosted cart checkout', () => {
     ]);
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(11499)));
     expect(screen.getByTestId('checkout-pay-cta')).toHaveAccessibleDescription(en.checkout.nextStep({ email: false, address: true, terms: false }));
+  });
+
+  it('explains the missing delivery choice and clears the reason when delivery becomes complete', async () => {
+    serve();
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1`);
+    const pay = await screen.findByTestId('checkout-pay-cta');
+    expect(pay).toBeDisabled();
+    expect(screen.getByTestId('cart-pay-reason')).toHaveTextContent(en.checkout.payBlockedDelivery);
+    expect(pay).toHaveAccessibleDescription(en.checkout.payBlockedDelivery);
+    expect(screen.queryByText(en.checkout.nextStep({ email: false, address: true, terms: false }))).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: exact(`Courier — ${pln(1999)}`) }));
+    expect(screen.queryByTestId('cart-pay-reason')).not.toBeInTheDocument();
+    expect(pay).toHaveAccessibleDescription(en.checkout.nextStep({ email: false, address: true, terms: false }));
+  });
+
+  it('explains that an InPost pickup point is required', async () => {
+    serve();
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1`);
+    await userEvent.click(await screen.findByRole('radio', { name: lockerOption }));
+    const pay = screen.getByTestId('checkout-pay-cta');
+    expect(pay).toBeDisabled();
+    expect(screen.getByTestId('cart-pay-reason')).toHaveTextContent(en.checkout.payBlockedLocker);
+    expect(pay).toHaveAccessibleDescription(en.checkout.payBlockedLocker);
+    expect(screen.queryByText(en.checkout.nextStep({ email: false, address: true, terms: false }))).not.toBeInTheDocument();
+  });
+
+  it('uses Furgonetka pickup-point guidance for a missing Furgonetka point', async () => {
+    serve({ shippingRates: [furgonetkaPointRate, ...shippingRates.slice(1)] });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1`);
+    await userEvent.click(await screen.findByRole('radio', { name: exact(`Furgonetka point — ${pln(1377)}`) }));
+    const pay = screen.getByTestId('checkout-pay-cta');
+    expect(pay).toBeDisabled();
+    expect(screen.getByTestId('cart-pay-reason')).toHaveTextContent(en.checkout.payBlockedFurgonetkaPoint);
+    expect(pay).toHaveAccessibleDescription(en.checkout.payBlockedFurgonetkaPoint);
+    expect(screen.queryByText(en.checkout.payBlockedLocker)).not.toBeInTheDocument();
   });
 
   it('preselects and prices the only delivery option of the cart without a click', async () => {

@@ -60,7 +60,7 @@ import { checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, 
 import { DeliveryStep } from './DeliveryStep.js';
 import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
-import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
+import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 
 type Translations = ReturnType<typeof useTranslations>;
@@ -316,6 +316,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const appliedCoupon = testEnabled ? undefined : cartCoupon;
   const { rates: shippingRates, unlockedRateIds } = useCouponShipping(checkoutState, dispatchCheckout, paymentConfig.data?.shippingRates ?? [], appliedCoupon?.unlockedShippingRates);
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
+  const selectedShippingRate = chosenShippingRate(checkoutState, shippingRates);
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
@@ -466,9 +467,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const pending = checkoutSession.isPending || lockerHold.holding;
 
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
-    : delivery.status === 'incomplete' && delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
-      : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
-      : null;
+    : delivery.status !== 'incomplete' ? null
+      : delivery.missing === 'rate' ? t.checkout.payBlockedDelivery
+        : delivery.missing === 'pickup_point' ? selectedShippingRate?.pickupPoint === 'furgonetka_point' ? t.checkout.payBlockedFurgonetkaPoint : t.checkout.payBlockedLocker
+          : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
+            : t.checkout.payBlockedLockerRejected;
 
   const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
     couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
@@ -650,7 +653,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         label={payLabel}
         disabled={payDisabled}
         reason={payReason === null ? null : <span data-testid="cart-pay-reason">{payReason}</span>}
-        note={hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
+        note={payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
       />
       {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}

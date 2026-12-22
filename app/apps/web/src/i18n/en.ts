@@ -4855,6 +4855,7 @@ export const en: Messages = {
     emailHint: 'We will send the order confirmation and a sign-in link to this address.',
     couponEmailHint: 'This code has a limit per person, so we check it against your email.',
     payBlockedDelivery: 'Choose a delivery option to go to payment.',
+    payBlockedFurgonetkaPoint: 'Choose a Furgonetka pickup point or type its code to go to payment.',
     payBlockedLockerPhone: 'Enter a Polish mobile number to go to payment.',
     payBlockedLocker: 'Choose a parcel locker or type its code to go to payment.',
     payBlockedLockerRejected: 'Choose another parcel locker or type another code to go to payment.',

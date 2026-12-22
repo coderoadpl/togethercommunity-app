@@ -4913,6 +4913,7 @@ export const pl: Messages = {
     emailHint: 'Na ten adres wyślemy potwierdzenie zamówienia i link do logowania.',
     couponEmailHint: 'Ten kod ma limit na osobę, więc sprawdzamy go dla Twojego adresu e-mail.',
     payBlockedDelivery: 'Wybierz sposób dostawy, aby przejść do płatności.',
+    payBlockedFurgonetkaPoint: 'Wybierz punkt odbioru Furgonetka lub wpisz jego kod, aby przejść do płatności.',
     payBlockedLockerPhone: 'Podaj polski numer komórkowy, aby przejść do płatności.',
     payBlockedLocker: 'Wybierz paczkomat lub wpisz jego kod, aby przejść do płatności.',
     payBlockedLockerRejected: 'Wybierz inny paczkomat lub wpisz inny kod, aby przejść do płatności.',

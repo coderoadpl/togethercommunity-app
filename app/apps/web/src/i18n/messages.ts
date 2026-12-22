@@ -4125,6 +4125,7 @@ export interface Messages {
     emailHint: string;
     couponEmailHint: string;
     payBlockedDelivery: string;
+    payBlockedFurgonetkaPoint: string;
     payBlockedLockerPhone: string;
     payBlockedLocker: string;
     payBlockedLockerRejected: string;

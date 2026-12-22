@@ -198,8 +198,10 @@ vi.mock('@stripe/react-stripe-js/checkout', () => ({
 }));
 
 const inlineFields = { inline: true, expectedMode: true, inlinePublishableKey: true, inlineAttemptId: true } as const;
-const previousStrictCartSchema = checkoutCartInputSchema.omit(inlineFields).strict();
-const previousStrictProductSchema = checkoutSessionInputSchema.omit(inlineFields).strict();
+const previousRequestParsers = {
+  cart: checkoutCartInputSchema.omit(inlineFields).strict(),
+  single: checkoutSessionInputSchema.omit(inlineFields),
+};
 
 const inlineSessionBody = z.object({ inline: z.literal(true).optional(), inlineAttemptId: z.string().optional() });
 
@@ -245,11 +247,18 @@ describe('inline payment attempt', () => {
     confirmPayment.mockReset();
   });
 
-  it.each(['cart', 'single'] as const)('sends a hosted request from a page that never held an inline session without an attempt: %s', async (kind) => {
+  it.each([
+    { kind: 'cart', viewer: 'a buyer', staff: { canTest: false } },
+    { kind: 'single', viewer: 'a buyer', staff: { canTest: false } },
+    { kind: 'cart', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
+    { kind: 'single', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
+    { kind: 'cart', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
+    { kind: 'single', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
+  ] as const)('sends the previous hosted $kind request for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
     const bodies: unknown[] = [];
     serve();
     server.use(anonymousMe(),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, ...staff } })),
       http.post('/api/public/checkout/session', async ({ request }) => {
         bodies.push(await request.json());
         return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Stop before redirect' } }, { status: 400 });
@@ -258,7 +267,10 @@ describe('inline payment attempt', () => {
     await openInlineCheckout(kind);
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).not.toHaveProperty('inlineAttemptId');
-    expect((kind === 'cart' ? previousStrictCartSchema : previousStrictProductSchema).safeParse(bodies[0]).success).toBe(true);
+    expect(bodies[0]).not.toHaveProperty('expectedMode');
+    const previous = previousRequestParsers[kind].safeParse(bodies[0]);
+    expect(previous.success).toBe(true);
+    expect(previous.data).toMatchObject(z.record(z.string(), z.unknown()).parse(bodies[0]));
   });
 
   it.each(['cart', 'single'] as const)('freezes the order while a payment is confirming and retires the replaced session afterwards: %s', async (kind) => {
@@ -822,7 +834,7 @@ describe('hosted cart checkout', () => {
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
     });
-    expect(previousStrictCartSchema.safeParse(bodies[0]).success).toBe(true);
+    expect(previousRequestParsers.cart.safeParse(bodies[0]).success).toBe(true);
   });
 
   it('shows the responsible person in the shape of the manufacturer, each e-mail row closer to its party than to the other party', async () => {

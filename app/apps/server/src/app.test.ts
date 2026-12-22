@@ -12251,12 +12251,13 @@ describe('staff Stripe test mode routes', () => {
     await attempts.repository.settle(acme.id, attemptId, claimed.generation, { claimedAt: now, mode: 'live', keyVersion, sessionId: null }, now);
     await attempts.repository.record(acme.id, attemptId, claimed.generation, 'cs_inline_open', now);
     const expire = vi.fn(async () => ok({ expired: true as const }));
+    const sweep = vi.fn(async () => ok({ expired: 0 }));
     const overrides: Partial<AppDeps> = {
       stripeElementsEnabled: true,
       clock: { nowIso: () => now },
       secretCrypto: crypto,
       checkoutInlineAttempts: attempts.repository,
-      payment: { ...base.payment, expireCheckoutSession: expire },
+      payment: { ...base.payment, expireCheckoutSession: expire, expireOpenInlineSessions: sweep },
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
         id: key, tenantId: acme.id, key, ciphertext: 'rk_live_example', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
       }) },
@@ -12274,6 +12275,9 @@ describe('staff Stripe test mode routes', () => {
     expect(retired.headers.get('cache-control')).toBe('no-store');
     expect(await retired.json()).toEqual({ ok: true, data: { retired: true } });
     expect(expire).toHaveBeenCalledWith({ mode: 'live', tenantId: acme.id, sessionId: 'cs_inline_open' }, { restrictedKey: 'rk_live_example' });
+    expect(sweep).toHaveBeenCalledExactlyOnceWith({
+      mode: 'live', tenantId: acme.id, inlineAttemptId: attemptId, createdSince: '2026-12-22T11:45:00.000Z', beforeGeneration: 2,
+    }, { restrictedKey: 'rk_live_example' });
     expect(await (await retire({ attemptId, generation: 2 })).json()).toEqual({ ok: true, data: { retired: false } });
     expect(await (await retire({ attemptId: '0b8e7f52-4a3c-4d1e-9f6a-2c5d7e8f9a10', generation: 1 })).json()).toEqual({ ok: true, data: { retired: false } });
   });

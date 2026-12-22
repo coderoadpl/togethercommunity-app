@@ -559,23 +559,25 @@ export const startCheckoutSession = async (
     }, ...credentials);
   });
   if (!created.ok) return created;
-  const expireFailedSession = async () => {
+  const expireFailedSession = async (): Promise<boolean> => {
     const { sessionId } = created.value;
     try {
       const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode }, ...credentials);
       if (!expired.ok) deps.logger?.error(`[checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+      return expired.ok;
     } catch {
       deps.logger?.error(`[checkout] Could not expire session=${sessionId}`);
+      return false;
     }
   };
+  const abandonCreatedSession = async () => {
+    if (!await expireFailedSession()) return;
+    await cleanUpFailedCheckout([() => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+  };
   if (bound?.inline !== true ? !created.value.url || created.value.clientSecret !== undefined : !created.value.clientSecret || created.value.url !== undefined) {
-    await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+    await abandonCreatedSession();
     return err(validation('Invalid checkout session response'));
   }
-  const abandonCreatedSession = () => cleanUpFailedCheckout([
-    expireFailedSession,
-    () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
-  ], deps.logger);
   if (bound !== null) {
     let recorded: boolean;
     try {
@@ -593,10 +595,7 @@ export const startCheckoutSession = async (
     try {
       await deps.checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
     } catch (cause) {
-      await cleanUpFailedCheckout([
-        expireFailedSession,
-        () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
-      ], deps.logger);
+      await abandonCreatedSession();
       throw cause;
     }
   }
@@ -625,7 +624,7 @@ export const startCheckoutSession = async (
         created.value.sessionId,
       );
     } catch (cause) {
-      await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+      await abandonCreatedSession();
       throw cause;
     }
   }

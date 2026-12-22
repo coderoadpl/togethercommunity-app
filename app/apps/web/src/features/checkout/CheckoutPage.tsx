@@ -440,9 +440,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       const keyAtSubmit = autoValidationKey;
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
-        ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
         ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
-        ...inline.attemptFields(inlineAvailable),
+        ...inline.attemptFields(inlineAvailable, expectedMode),
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),
         ...(buyerEmail === undefined ? {} : { email: buyerEmail }),

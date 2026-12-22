@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 
+import type { StripeMode } from '#core/domain/index.js';
+
 import { actions } from '../../api.js';
 
 export type InlineConfirmLock = {
@@ -32,6 +34,7 @@ export const useInlineCheckoutAttempt = () => {
   }, [attemptId, retireAttempt]);
   const fallBack = useCallback(() => setUnavailable(true), []);
   const markSessionHeld = useCallback(() => setSessionHeld(true), []);
-  const attemptFields = useCallback((inlineRequested: boolean) => (inlineRequested || sessionHeld ? { inlineAttemptId: attemptId } : {}), [attemptId, sessionHeld]);
+  const attemptFields = useCallback((inlineRequested: boolean, expectedMode: StripeMode) =>
+    (inlineRequested || sessionHeld ? { expectedMode, inlineAttemptId: attemptId } : {}), [attemptId, sessionHeld]);
   return { attemptId, confirming, lock, unavailable, retire, fallBack, markSessionHeld, attemptFields };
 };

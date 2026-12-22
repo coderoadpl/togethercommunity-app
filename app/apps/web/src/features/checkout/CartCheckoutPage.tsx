@@ -378,9 +378,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const checkoutRequest = () => ({
     lines: cartLines,
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
-    ...(inlineAvailable || paymentConfig.data?.canTest ? { expectedMode } : {}),
     ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
-    ...inline.attemptFields(inlineAvailable),
+    ...inline.attemptFields(inlineAvailable, expectedMode),
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
     email,

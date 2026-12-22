@@ -59,7 +59,7 @@ const releaseAttemptSession = async (
   const key = { restrictedKey: credential.restrictedKey };
   if (session.sessionId !== null) {
     const expired = await deps.payment.expireCheckoutSession({ tenantId, sessionId: session.sessionId, mode: session.mode }, key);
-    return expired.ok;
+    if (!expired.ok) return false;
   }
   if (deps.payment.expireOpenInlineSessions === undefined) return false;
   const swept = await deps.payment.expireOpenInlineSessions({

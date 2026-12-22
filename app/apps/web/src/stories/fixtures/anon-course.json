@@ -22,6 +22,7 @@
                   "accessStatus": "not-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-js-demo",
+                  "lessonCount": 1,
                   "lessons": [
                     {
                       "accessStatus": "not-accessible",
@@ -34,12 +35,14 @@
                       "unlockProductId": "product-club"
                     }
                   ],
-                  "name": "Introduction"
+                  "name": "Introduction",
+                  "previewLessonCount": 0
                 },
                 {
                   "accessStatus": "not-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-js-variables",
+                  "lessonCount": 2,
                   "lessons": [
                     {
                       "accessStatus": "not-accessible",
@@ -62,12 +65,14 @@
                       "unlockProductId": "product-club"
                     }
                   ],
-                  "name": "Variables and types"
+                  "name": "Variables and types",
+                  "previewLessonCount": 0
                 },
                 {
                   "accessStatus": "not-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-js-functions",
+                  "lessonCount": 2,
                   "lessons": [
                     {
                       "accessStatus": "not-accessible",
@@ -90,12 +95,15 @@
                       "unlockProductId": "product-club"
                     }
                   ],
-                  "name": "Functions"
+                  "name": "Functions",
+                  "previewLessonCount": 0
                 }
               ],
               "completionStatus": "not-completed",
               "id": "module-js-basics",
-              "name": "Part 1 - Basics"
+              "lessonCount": 5,
+              "name": "Part 1 - Basics",
+              "previewLessonCount": 0
             },
             {
               "accessStatus": "not-accessible",
@@ -104,6 +112,7 @@
                   "accessStatus": "not-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-js-dom",
+                  "lessonCount": 2,
                   "lessons": [
                     {
                       "accessStatus": "not-accessible",
@@ -126,12 +135,15 @@
                       "unlockProductId": "product-club"
                     }
                   ],
-                  "name": "DOM manipulation"
+                  "name": "DOM manipulation",
+                  "previewLessonCount": 0
                 }
               ],
               "completionStatus": "not-completed",
               "id": "module-js-dom",
-              "name": "Part 2 - DOM"
+              "lessonCount": 2,
+              "name": "Part 2 - DOM",
+              "previewLessonCount": 0
             },
             {
               "accessStatus": "not-accessible",
@@ -140,6 +152,7 @@
                   "accessStatus": "not-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-js-projects",
+                  "lessonCount": 1,
                   "lessons": [
                     {
                       "accessStatus": "not-accessible",
@@ -152,12 +165,15 @@
                       "unlockProductId": "product-club"
                     }
                   ],
-                  "name": "Final project"
+                  "name": "Final project",
+                  "previewLessonCount": 0
                 }
               ],
               "completionStatus": "not-completed",
               "id": "module-js-projects",
-              "name": "Part 3 - Projects"
+              "lessonCount": 1,
+              "name": "Part 3 - Projects",
+              "previewLessonCount": 0
             }
           ],
           "name": "JavaScript from Scratch",

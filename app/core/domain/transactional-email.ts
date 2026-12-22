@@ -406,6 +406,30 @@ export const verifyEmail = (
   return emailMessageSchema.parse(messages.verifyEmail.render({ actionUrl: input.actionUrl, actionLink }));
 };
 
+export const emailChangeConfirmation = (
+  language: string,
+  input: { tenantName: string; actionUrl: string },
+): EmailMessage => {
+  const messages = messagesFor(language);
+  const actionLink = link(input.actionUrl, messages.emailChangeConfirmation.actionLabel);
+  return emailMessageSchema.parse(messages.emailChangeConfirmation.render({
+    tenantName: input.tenantName,
+    tenantNameHtml: escapeHtml(input.tenantName),
+    actionUrl: input.actionUrl,
+    actionLink,
+  }));
+};
+
+export const emailChangedNotice = (
+  language: string,
+  input: { tenantName: string; maskedEmail: string },
+): EmailMessage => emailMessageSchema.parse(messagesFor(language).emailChangedNotice.render({
+  tenantName: input.tenantName,
+  tenantNameHtml: escapeHtml(input.tenantName),
+  maskedEmail: input.maskedEmail,
+  maskedEmailHtml: escapeHtml(input.maskedEmail),
+}));
+
 export const threadReply = (
   language: string,
   input: { tenantName: string; lessonName: string; authorDisplay: string; snippet: string; url: string },

@@ -85,6 +85,21 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
       text: `Cześć!\n\nPotwierdź, że ten adres e-mail należy do Ciebie:\n${actionUrl}\n\nMożesz logować się i korzystać z Together przed potwierdzeniem adresu. Weryfikacja jest potrzebna tylko do założenia własnej platformy twórcy.\n\nLink jest ważny przez godzinę.`,
     }),
   },
+  emailChangeConfirmation: {
+    actionLabel: 'Potwierdź nowy adres',
+    render: ({ tenantName, tenantNameHtml, actionUrl, actionLink }) => ({
+      subject: `Potwierdź nowy adres e-mail — ${tenantName}`,
+      html: `<p>Cześć!</p><p>Na platformie ${tenantNameHtml} poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:</p><p>${actionLink}</p><p>Nowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.</p><p>Jeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.</p>`,
+      text: `Cześć!\n\nNa platformie ${tenantName} poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:\n${actionUrl}\n\nNowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.\n\nJeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.`,
+    }),
+  },
+  emailChangedNotice: {
+    render: ({ tenantName, tenantNameHtml, maskedEmail, maskedEmailHtml }) => ({
+      subject: `Adres e-mail do logowania został zmieniony — ${tenantName}`,
+      html: `<p>Cześć!</p><p>Na platformie ${tenantNameHtml} adres logowania Twojego konta zmieniono na ${maskedEmailHtml}. Wszystkie sesje konta zostały wylogowane.</p><p>Ten adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy ${tenantNameHtml}.</p>`,
+      text: `Cześć!\n\nNa platformie ${tenantName} adres logowania Twojego konta zmieniono na ${maskedEmail}. Wszystkie sesje konta zostały wylogowane.\n\nTen adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy ${tenantName}.`,
+    }),
+  },
   threadReply: {
     actionLabel: 'Otwórz dyskusję',
     render: ({ tenantName, tenantNameHtml, lessonName, lessonNameHtml, authorDisplay, authorHtml, snippetText, snippetHtml, url, actionLink, footer }) => ({

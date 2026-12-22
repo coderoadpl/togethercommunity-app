@@ -20,6 +20,7 @@ export const CAPABILITIES = [
   'terms:accept',
   'account:session:self-read',
   'account:session:self-revoke',
+  'account:email:self-change',
   'development:inspect',
   'development:mutate',
   'platform:data:reset',
@@ -207,6 +208,7 @@ export const requiresVerifiedEmail = (capability: Capability): boolean =>
 const memberSelfCapabilities = [
   'account:session:self-read',
   'account:session:self-revoke',
+  'account:email:self-change',
   'tenant:create',
   'tenant:list-own',
   'member:settings:read',

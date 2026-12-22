@@ -731,5 +731,8 @@
   },
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
+  },
+  "0206_oidc_provider.sql": {
+    "class": "unknown-needs-review"
   }
 }

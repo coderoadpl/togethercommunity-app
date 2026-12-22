@@ -50,6 +50,7 @@ import { TenantAuditLogSection } from '../members/TenantAuditLogSection.js';
 import { TeamSettingsPanel } from './TeamSettingsPanel.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
+import { SignInClientsPanel } from './SignInClientsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
@@ -611,8 +612,13 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const ProviderSignInClients = ({ tenantId }: { tenantId: string }) => {
+  const tenants = useQuery(actions.tenants);
+  return tenants.data?.oidcProviderEnabled === true ? <SignInClientsPanel tenantId={tenantId} /> : null;
+};
+
 const SecuritySection = ({ hash }: { hash: string }) => {
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const canManageTeam = tenant.staffRole === 'owner';
@@ -644,6 +650,7 @@ const SecuritySection = ({ hash }: { hash: string }) => {
               <EmailVerificationPanel />
             </Box>
             <SecurityPanel />
+            {canManageTeam && emailVerified && !impersonating ? <ProviderSignInClients tenantId={tenant.id} /> : null}
           </>
         ) : null}
         {tab === 'activity' ? <TenantAuditLogSection /> : null}

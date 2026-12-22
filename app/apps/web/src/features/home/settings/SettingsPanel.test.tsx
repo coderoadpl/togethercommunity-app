@@ -911,6 +911,18 @@ describe('SettingsPanel build information', () => {
 });
 
 describe('SettingsPanel security', () => {
+  it.each([false, true])('shows sign-in client activation settings only when enabled (%s)', async (enabled) => {
+    const data = { tenants: [], canCreateTenant: false, ...(enabled ? { oidcProviderEnabled: true } : {}) };
+    server.use(http.get('/api/tenants', () => HttpResponse.json({ ok: true, data })));
+    const { queryClient } = renderPanel();
+    await openAccountSecurity();
+    if (enabled) expect(await screen.findByRole('button', { name: en.oauth.manageClients })).toBeVisible();
+    else {
+      await waitFor(() => expect(queryClient.getQueryData(actions.tenants.queryKey)).toMatchObject(data));
+      expect(screen.queryByRole('button', { name: en.oauth.manageClients })).toBeNull();
+    }
+  });
+
   it.each(['owner', 'admin', null] as const)('loads the audit log only for authorized staff role %s', async (staffRole) => {
     const readAudit = vi.fn(() => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }));
     server.use(http.get('/api/tenant/audit-events', readAudit));

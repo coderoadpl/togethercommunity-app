@@ -139,6 +139,7 @@ describe('offline staging-1 preparation', () => {
     expect(appSpec.template.spec.initContainers[0]?.image).toBe(image);
     expect(appSpec.template.spec.initContainers[0]?.env).toContainEqual({ name: 'DATABASE_URL', valueFrom: { secretKeyRef: { name: 'together-staging-app-env', key: 'DATABASE_URL' } } });
     expect(appContainer?.envFrom.every((entry) => entry.secretRef === undefined)).toBe(true);
+    expect(appContainer?.env.some((entry) => entry.name === 'OIDC_SIGNING_KEYS')).toBe(false);
     expect(appContainer?.env.filter((entry) => entry.valueFrom !== undefined).every((entry) => entry.valueFrom?.secretKeyRef.name === 'together-staging-app-env')).toBe(true);
     const migrate = workloadSchema.parse(find('Job', 'together-migrate').spec).template.spec.containers[0];
     expect(migrate?.image).toBe(image);
@@ -156,6 +157,8 @@ describe('offline staging-1 preparation', () => {
     };
     const result = envSchema.safeParse(environment);
     expect(result.success ? [] : result.error.issues).toEqual([]);
+    expect(result.data?.OIDC_PROVIDER).toBe('disabled');
+    expect(config).not.toHaveProperty('OIDC_SIGNING_KEYS');
     expect(config).toMatchObject({
       APP_ENV: 'staging', APP_BASE_DOMAIN: baseDomain,
       APP_BASE_URL: `https://${baseDomain}`, NODE_BACKGROUND_TICKERS_ENABLED: 'false',

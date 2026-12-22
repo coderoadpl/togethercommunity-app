@@ -10,7 +10,12 @@ import { z } from 'zod';
 import { AUTH_POLICY, BETTER_AUTH_TWO_FACTOR_TOTP_PATH } from '#adapters/auth/create-auth.js';
 import { AUTH_GOOGLE_CALLBACK_PATH, AUTH_ONE_TAP_CALLBACK_PATH } from '#adapters/auth/e2e-http.js';
 import { API_PATHS } from '#core/contract/index.js';
-import { SMOKE_TENANT_CREATOR_EMAIL } from '#core/domain/index.js';
+import { SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID } from '#core/domain/index.js';
+import { generateOidcSigningKey } from '#adapters/auth/oauth2-signing.js';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { closeDb, createDb } from '#adapters/db/client.js';
+import { activateOAuthFixtureClient } from '#adapters/db/oidc-activation-test-fixtures.js';
+import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 
 import { en } from '../apps/web/src/i18n/en.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
@@ -23,7 +28,7 @@ import {
   installGoogleBrowserFake,
   type GoogleBrowserFake,
 } from './google-fake.js';
-import { signInWithPassword } from './login-flow.js';
+import { requestMagicLink, signInWithPassword } from './login-flow.js';
 import {
   bootServer,
   delay,
@@ -478,6 +483,97 @@ const runGoogleOAuthChallengeJourney = async (
   }
 };
 
+const oidcCallback = 'https://client.example/callback';
+const prepareOidcClient = async (databaseUrl: string): Promise<string> => {
+  const db = createDb('node-postgres', databaseUrl);
+  try {
+    const crypto = createSignInClientCrypto();
+    const id = crypto.generateId();
+    const at = new Date().toISOString();
+    const created = await createSignInClientRepository(db, 'localhost').create(SMOKE_TENANT_ID, {
+      id, name: 'Example client', redirectHost: 'client.example', redirectUris: [oidcCallback],
+      secretHash: crypto.hash(crypto.generateSecret()), secretExpiresAt: new Date(Date.now() + 3600000).toISOString(),
+      at, eventId: globalThis.crypto.randomUUID(),
+    });
+    assert(created.ok, 'Could not register the example OIDC client');
+    await activateOAuthFixtureClient(db, SMOKE_TENANT_ID, id, at);
+    return id;
+  } finally { await closeDb(db); }
+};
+const runOidcMagicLinkJourney = async (browser: Browser, baseUrl: string, secret: string, clientId: string): Promise<void> => {
+  for (const mode of ['abandoned', 'cancelled', 'completed'] as const) {
+    const context = await browser.newContext();
+    await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
+    await context.route('https://client.example/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Example client</title>' }));
+    try {
+      const page = await context.newPage();
+      const state = crypto.randomUUID();
+      const verifier = crypto.randomUUID() + crypto.randomUUID();
+      const challenge = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))).toString('base64url');
+      const params = new URLSearchParams({
+        client_id: clientId, redirect_uri: oidcCallback, response_type: 'code', scope: 'openid profile email', state,
+        nonce: crypto.randomUUID(), code_challenge_method: 'S256', code_challenge: challenge, prompt: 'consent',
+      });
+      await page.goto(`${baseUrl}/api/oauth2/authorize?${params}`, { waitUntil: 'networkidle' });
+      const returnTo = new URL(page.url()).searchParams.get('returnTo');
+      assert(returnTo !== null && returnTo.startsWith('/oauth/consent?'), 'Authorization did not request the consent login return target');
+      await requestMagicLink(page, account.email);
+      const link = page.getByTestId('open-magic-link');
+      await link.waitFor(visible);
+      const href = await link.getAttribute('href');
+      assert(href !== null, 'OIDC magic link did not reach the dev email sink');
+      await page.goto(href, { waitUntil: 'networkidle' });
+      await page.getByTestId('two-factor-challenge').waitFor(visible);
+      assert(new URL(page.url()).searchParams.get('twoFactor') === 'required', 'Magic link did not retain the required second factor');
+      assert(new URL(page.url()).searchParams.get('returnTo') === returnTo, 'Magic link lost its consent return target');
+      await expectSignedOutBeforeCode(context, baseUrl, `OIDC ${mode}`);
+      assert(!(await context.cookies()).some((cookie) => cookie.name.endsWith('.recent_authentication')), 'Pending TOTP issued recent authentication');
+      assert(await page.getByTestId('oauth-consent').count() === 0, 'Pending TOTP displayed consent');
+      if (mode === 'completed') {
+        const response = page.waitForResponse((value) => new URL(value.url()).pathname === BETTER_AUTH_TWO_FACTOR_TOTP_PATH);
+        await page.getByTestId('two-factor-code').fill(await currentTotp(secret));
+        await page.getByTestId('verify-login-totp').click();
+        const completed = await response;
+        assert(completed.status() === 200, 'OIDC sign-in TOTP failed');
+        const header = (await completed.headersArray()).find((value) => value.name.toLowerCase() === 'set-cookie' && value.value.startsWith('better-auth.recent_authentication='));
+        assert(header !== undefined && /; Max-Age=900(?:;|$)/u.test(header.value) && /; HttpOnly(?:;|$)/u.test(header.value),
+          'TOTP did not issue the recent authentication cookie with its required attributes');
+        const cookie = (await context.cookies()).find((value) => value.name.endsWith('.recent_authentication'));
+        assert(cookie !== undefined && cookie.httpOnly && cookie.sameSite === 'Lax' && cookie.path === '/' && !cookie.secure
+          && cookie.expires > Date.now() / 1000 && cookie.expires <= Date.now() / 1000 + 901,
+        'Browser recent authentication cookie did not match the local HTTP policy');
+        await page.getByTestId('oauth-consent').waitFor(visible);
+        assert(new URL(page.url()).pathname + new URL(page.url()).search === returnTo, 'Completed TOTP lost the consent request');
+        await page.getByRole('button', { name: en.oauth.allow, exact: true }).click();
+        await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
+        const callback = new URL(page.url());
+        assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')
+          && callback.searchParams.get('state') === state && callback.searchParams.get('iss') === `${baseUrl}/api/oauth2`
+          && !callback.searchParams.has('error'), 'Magic-link plus TOTP consent did not issue an authorization code');
+      } else {
+        if (mode === 'cancelled') {
+          await page.getByTestId('two-factor-cancel').click();
+          await page.getByTestId('login-email').waitFor(visible);
+        } else {
+          await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+        }
+        await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'domcontentloaded' });
+        const signInAgain = page.getByRole('link', { name: en.oauth.signInAgain, exact: true });
+        await signInAgain.waitFor(visible);
+        const signInHref = await signInAgain.getAttribute('href');
+        assert(signInHref !== null, `${mode} TOTP consent denial did not offer sign-in`);
+        const signInTarget = new URL(signInHref, page.url());
+        assert(signInTarget.origin === baseUrl && signInTarget.pathname === '/login'
+          && signInTarget.searchParams.get('returnTo') === returnTo, `${mode} TOTP consent denial lost the original return target`);
+        assert(await page.getByTestId('oauth-consent').count() === 0, `${mode} TOTP reached consent`);
+        assert(!(await context.cookies()).some((cookie) => cookie.name.endsWith('.recent_authentication')), `${mode} TOTP issued recent authentication`);
+        assert(await readSignedInEmail(context, baseUrl) === null, `${mode} TOTP left an authenticated session`);
+      }
+      console.log(`two-factor-e2e: OIDC magic link plus TOTP ${mode} consent path OK`);
+    } finally { await context.close(); }
+  }
+};
+
 const runDisableJourney = async (page: Page, baseUrl: string): Promise<void> => {
   await openSecuritySettings(page, baseUrl);
   await page.getByTestId('enable-2fa-password').fill(account.password);
@@ -497,6 +593,7 @@ const runDisableJourney = async (page: Page, baseUrl: string): Promise<void> => 
 
 const startedAt = Date.now();
 let server: ChildProcess | null = null;
+let oidcServer: ChildProcess | null = null;
 let browser: Browser | null = null;
 
 try {
@@ -504,6 +601,7 @@ try {
   await setupDatabase(baseDatabaseUrl);
   await migrateAndSeed(e2eDatabaseUrl);
   await resolveAcmeBySubdomainOnly(e2eDatabaseUrl);
+  const oidcClientId = await prepareOidcClient(e2eDatabaseUrl);
   console.log('two-factor-e2e: building the web SPA...');
   await buildWeb();
 
@@ -549,6 +647,17 @@ try {
   await runBackupCodeJourney(page, acmeBaseUrl, enrollment.secret, enrollment.oldBackupCode);
   await runOneTapChallengeJourney(browser, server, acmeBaseUrl, enrollment.secret, googleSigner.idToken(googleIdentity));
   await runGoogleOAuthChallengeJourney(browser, server, acmeBaseUrl, enrollment.secret);
+  const oidcPort = await ephemeralPort();
+  const oidcBaseUrl = `http://localhost:${oidcPort}`;
+  oidcServer = await bootServer({
+    port: oidcPort, healthUrl: `${oidcBaseUrl}/api/health`,
+    env: {
+      DATABASE_URL: e2eDatabaseUrl, APP_BASE_URL: oidcBaseUrl, APP_BASE_DOMAIN: undefined,
+      WEB_DIST_DIR: 'dist/web', AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true', EMAIL_PROVIDER: 'dev', SIMULATED_PAYMENTS: 'true', OIDC_PROVIDER: 'enabled',
+      OIDC_SIGNING_KEYS: JSON.stringify([await generateOidcSigningKey()]), SIGN_IN_CLIENT_HOSTS: `${SMOKE_TENANT_ID}=client.example`,
+    },
+  });
+  await runOidcMagicLinkJourney(browser, oidcBaseUrl, enrollment.secret, oidcClientId);
   await runDisableJourney(page, acmeBaseUrl);
   expectCleanGoogleFake(passwordJourneyGoogleFake, server, 'password journeys');
   await context.close();
@@ -558,6 +667,7 @@ try {
   console.error(`\ntwo-factor-e2e: FAIL\n${message}`);
   process.exitCode = 1;
 } finally {
+  if (oidcServer) await killServer(oidcServer);
   if (server) await killServer(server);
   if (browser) await browser.close();
   rmSync(webDistDir, { recursive: true, force: true });

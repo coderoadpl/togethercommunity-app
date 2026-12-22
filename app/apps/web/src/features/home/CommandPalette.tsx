@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Alert, Box, Button, Dialog, DialogContent, DialogTitle, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, TextField, Typography, useMediaQuery } from '@mui/material';
+import { Alert, Button, Dialog, DialogContent, DialogTitle, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, TextField, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -10,6 +10,7 @@ import { matchesQuery, useDebouncedValue } from '../../components/ui/SearchField
 import { localizePanelError, useTranslations } from '../../i18n/index.js';
 import { CommandPaletteResults, CommandPaletteTrigger } from '../../theme.js';
 import { usePanelContext } from './panel-context.js';
+import { StudioSearchIcon } from './studio-nav-icons.js';
 import { CouponsIcon, LessonsIcon, ReportsIcon, ProposalsIcon, MarketingActivityIcon, MarketingSendsIcon, MarketingConsentsIcon, MarketingDocumentsIcon, MarketingLayoutsIcon, MarketingContactsIcon, MarketingListsIcon, MarketingFormsIcon, DashboardIcon } from './panel-icons.js';
 import { studioDestinations, studioSubsections } from './studio-navigation.js';
 
@@ -152,8 +153,9 @@ export const CommandPalette = () => {
 
   return <>
     <CommandPaletteTrigger ref={trigger} onClick={() => { navigating.current = false; setOpen(true); }} aria-label={t.commandPalette.trigger} data-testid="command-palette-trigger">
-      <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t.commandPalette.trigger}</Box>
-      <Typography component="kbd" variant="caption">{shortcutHint}</Typography>
+      <StudioSearchIcon />
+      <Typography component="span" variant="body2" noWrap>{t.commandPalette.trigger}</Typography>
+      <Typography component="kbd" variant="caption" sx={{ display: { xs: 'none', md: 'inline' }, ml: 'auto' }}>{shortcutHint}</Typography>
     </CommandPaletteTrigger>
     <Dialog open={open} onClose={close} disableRestoreFocus fullWidth maxWidth="sm" fullScreen={compact}
       aria-labelledby={inputId} slotProps={{ transition: { onExited: () => { if (!navigating.current) trigger.current?.focus(); navigating.current = false; } } }}>

@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Avatar, Box, Button, Checkbox, Chip, IconButton, Menu, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, IconButton, Paper, Snackbar, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { PanelTextLink } from '../PanelBackLink.js';
 import type { Product, ProductAccessIssues, ProductStock, StaffSpace } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
+import { FilterChips } from '../../../components/ui/FilterChips.js';
+import { ListCover, ListRow } from '../../../components/ui/ListRow.js';
+import { RowActionsMenu } from '../RowActionsMenu.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
@@ -13,7 +17,7 @@ import { matchesQuery, SearchField, useDebouncedValue } from '../../../component
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { copyText } from '../../../lib/clipboard.js';
 import { formatPrice } from '../../../lib/format.js';
-import { DeleteProductDraftAction } from './DeleteProductDraftAction.js';
+import { DeleteProductDraftDialog } from './DeleteProductDraftAction.js';
 import { productTypeLabel } from './product-type.js';
 import { productStockSummary } from './ProductStockSection.js';
 
@@ -32,10 +36,9 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
   const t = useTranslations();
   const { language } = useLanguage();
   const queryClient = useQueryClient();
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFallbackUrl, setCopyFallbackUrl] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<'publish' | 'unpublish' | null>(null);
+  const [confirmation, setConfirmation] = useState<'publish' | 'unpublish' | 'delete' | null>(null);
   const prices = useQuery(actions.productPrices(product.id));
   const downloads = useQuery({ ...actions.productDownloadAssets(product.id), enabled: product.type === 'digital_download' });
   const refresh = async () => {
@@ -59,30 +62,31 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
     if (await copyText(checkoutUrl)) { setCopied(true); setCopyFallbackUrl(null); }
     else setCopyFallbackUrl(checkoutUrl);
   };
-  return <Paper variant="outlined" data-testid="product-row" sx={{ px: 1, py: 0.75 }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, minHeight: 48 }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}>
-        <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
-        <Avatar variant="rounded" src={product.coverUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{product.title.slice(0, 1)}</Avatar>
-        <Stack sx={{ minWidth: 0, flex: 1 }}>
-          <PanelTextLink to="/panel/products/$productId" params={{ productId: product.id }} variant="subtitle2">{product.title}</PanelTextLink>
-          <Typography variant="caption" color="text.secondary" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Typography>
-          {stock === undefined ? null : <Typography variant="caption" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
-        </Stack>
-      </Stack>
-      <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, pl: { xs: 6, md: 0 } }}>
-        {activePrice === undefined ? null : <Typography variant="body2">{formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography>}
-        <Chip size="small" color={product.published ? 'success' : 'default'} label={product.published ? t.products.published : t.products.draft} />
-        {product.visibility === 'unlisted' ? <Chip size="small" label={t.products.unlisted} /> : null}
-        {product.salesChannel === 'sales_links_only' ? <Chip size="small" label={t.products.salesChannelSalesLinksOnly} data-testid={`product-sales-links-only-${product.id}`} /> : <IconButton size="small" aria-label={t.products.copyCheckoutLink} data-testid={`copy-checkout-${product.id}`} onClick={() => void copy()}>↗</IconButton>}
-        <Button size="small" component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`}>{t.products.manage}</Button>
-        {!product.published ? <Button size="small" disabled={disabled || publishProduct.isPending || blockers.length > 0} onClick={() => setConfirmation('publish')}>{t.products.publish}</Button> : null}
-        <IconButton aria-label={`${t.studioEditor.more}: ${product.title}`} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
-      </Stack>
-    </Stack>
-    <Menu open={menu !== null} anchorEl={menu} onClose={() => setMenu(null)}>
-      {product.published ? <MenuItem disabled={disabled || unpublishProduct.isPending} onClick={() => { setMenu(null); setConfirmation('unpublish'); }}>{t.products.unpublish}</MenuItem> : <Box sx={{ px: 2 }}><DeleteProductDraftAction product={product} /></Box>}
-    </Menu>
+  return <ListRow
+    data-testid="product-row"
+    titleTag="p"
+    cover={<><Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} /><ListCover src={product.coverUrl ?? null} name={product.title} /></>}
+    title={<PanelTextLink to="/panel/products/$productId" params={{ productId: product.id }}>{product.title}</PanelTextLink>}
+    secondary={<Box component="span" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Box>}
+    status={<>
+      {activePrice === undefined ? null : <Typography variant="body2">{formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography>}
+      <Chip size="small" color={product.published ? 'success' : 'default'} label={product.published ? t.products.published : t.products.draft} />
+      {product.visibility === 'unlisted' ? <Chip size="small" label={t.products.unlisted} /> : null}
+      {product.salesChannel === 'sales_links_only' ? <Chip size="small" label={t.products.salesChannelSalesLinksOnly} data-testid={`product-sales-links-only-${product.id}`} /> : null}
+    </>}
+    actions={<>
+      {product.salesChannel === 'sales_links_only' ? null : <IconButton size="small" aria-label={t.products.copyCheckoutLink} data-testid={`copy-checkout-${product.id}`} onClick={() => void copy()}>↗</IconButton>}
+      <Button size="small" component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`}>{t.products.manage}</Button>
+      {!product.published ? <Button size="small" disabled={disabled || publishProduct.isPending || blockers.length > 0} onClick={() => setConfirmation('publish')}>{t.products.publish}</Button> : null}
+      <RowActionsMenu
+        label={`${t.studioEditor.more}: ${product.title}`}
+        actions={[product.published
+          ? { label: t.products.unpublish, disabled: disabled || unpublishProduct.isPending, onSelect: () => setConfirmation('unpublish') }
+          : { label: t.products.deleteDraft, destructive: true, onSelect: () => setConfirmation('delete') }]}
+      />
+    </>}
+  >
+    {stock === undefined ? null : <Typography variant="caption" component="p" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
     {product.published && !hasDelivery && !deliveryPending && !deliveryError ? <Alert severity="warning">{t.studioEditor.noDelivery}</Alert> : null}
     {deliveryError ? <Typography variant="caption">{t.studioEditor.deliveryUnknown}</Typography> : null}
     {blockers.length > 0 ? <Box component="details" data-testid={`publish-blockers-${product.id}`}><Typography component="summary" variant="caption">{t.studioEditor.next}</Typography>{blockers.map((reason) => <Typography key={reason} variant="caption" component="p">{reason}</Typography>)}</Box> : null}
@@ -98,8 +102,9 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
     {publishProduct.isError || unpublishProduct.isError ? <Alert severity="error">{localizePanelError(publishProduct.error ?? unpublishProduct.error, t)}</Alert> : null}
     <Snackbar open={copied} autoHideDuration={3000} onClose={() => setCopied(false)} message={t.products.checkoutLinkCopied} />
     <ConfirmDialog open={confirmation === 'publish'} title={t.products.publishConfirmTitle} body={<Stack spacing={1}><Typography>{t.products.publishConfirmIntro}</Typography>{product.salesChannel === 'sales_links_only' ? <Typography>{t.products.salesChannelSalesLinksOnly}</Typography> : <CopyField label={t.products.publishPublicUrl} value={checkoutUrl} testId={`publish-url-${product.id}`} />}<Typography>{t.products.publishActivePrice}: {activePrice === undefined ? '—' : formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography></Stack>} cancelLabel={t.common.cancel} confirmLabel={t.products.publishConfirm} pending={publishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => publishProduct.mutate({ id: product.id })} />
+    <DeleteProductDraftDialog product={product} open={confirmation === 'delete'} onClose={() => setConfirmation(null)} />
     <ConfirmDialog open={confirmation === 'unpublish'} title={t.products.unpublishConfirmTitle} body={t.products.unpublishConfirmBody} cancelLabel={t.common.cancel} confirmLabel={t.products.unpublishConfirm} pending={unpublishProduct.isPending} onClose={() => setConfirmation(null)} onConfirm={() => unpublishProduct.mutate({ id: product.id })} />
-  </Paper>;
+  </ListRow>;
 };
 
 export const ProductsPanel = () => {
@@ -144,78 +149,69 @@ export const ProductsPanel = () => {
       await Promise.all([queryClient.invalidateQueries(actions.productsInvalidates()), queryClient.invalidateQueries(actions.publicOfferInvalidates())]);
     } finally { setBulkPending(false); }
   };
-  const filterLabels = {
-    all: t.products.filterAll,
-    published: t.products.filterPublished,
-    draft: t.products.filterDraft,
-  } as const;
+  const loadedProducts = products.data?.products ?? [];
+  const changeStatusFilter = (value: 'all' | 'published' | 'draft') => { setStatusFilter(value); setSelected([]); };
 
   return (
     <PanelPage
       width="studio"
       title={t.sections.products}
-      action={<Stack direction="row" spacing={1}><Button component={Link} to="/panel/products/sales-links">{t.salesLinks.heading}</Button><Button component={Link} to="/panel/products/new" variant="contained">+ {t.common.add}</Button></Stack>}
+      action={<Button component={Link} to="/panel/products/sales-links">{t.salesLinks.heading}</Button>}
     >
       {accessIssues.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(accessIssues.error, t), retry: { label: t.common.retry, onRetry: () => void accessIssues.refetch() } }} /> : null}
       {spaces.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(spaces.error, t), retry: { label: t.common.retry, onRetry: () => void spaces.refetch() } }} /> : null}
       <Box id="product-actions" sx={{ scrollMarginTop: '1rem' }}>
-      <ListSection
+      <PanelListSection
         toolbar={{
           search: (
-          <SearchField
-            value={search}
-            onChange={(value) => { setSearch(value); setSelected([]); }}
-            label={t.products.searchPlaceholder}
-            placeholder={t.products.searchPlaceholder}
-            testId="products-search"
-          />
+            <SearchField
+              value={search}
+              onChange={(value) => { setSearch(value); setSelected([]); }}
+              label={t.products.searchPlaceholder}
+              placeholder={t.products.searchPlaceholder}
+              testId="products-search"
+            />
           ),
           filters: (
-            <Stack direction="row" useFlexGap spacing="0.4rem" role="group" aria-label={t.products.statusFilterAria}>
-              {(['all', 'published', 'draft'] as const).map((value) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  clickable
-                  variant={statusFilter === value ? 'filled' : 'outlined'}
-                  color={statusFilter === value ? 'primary' : 'default'}
-                  label={filterLabels[value]}
-                  aria-pressed={statusFilter === value}
-                  onClick={() => { setStatusFilter(value); setSelected([]); }}
-                />
-              ))}
-            </Stack>
+            <FilterChips
+              label={t.products.statusFilterAria}
+              value={statusFilter}
+              onChange={changeStatusFilter}
+              options={[
+                { value: 'all', label: t.products.filterAll, count: loadedProducts.length },
+                { value: 'published', label: t.products.filterPublished, count: loadedProducts.filter((product) => product.published).length },
+                { value: 'draft', label: t.products.filterDraft, count: loadedProducts.filter((product) => !product.published).length },
+              ]}
+            />
           ),
+          actions: <Button component={Link} to="/panel/products/new" variant="contained">+ {t.common.add}</Button>,
         }}
-        pagination={products.isSuccess && visibleProducts.length > 0 ? <ListPagination paged={paged} testId="products-pagination" /> : undefined}
-        isEmpty={products.isSuccess && products.data.products.length === 0}
-        empty={<StatusView state={{ kind: 'empty', title: t.products.empty, action: <Button component={Link} to="/panel/products/new">+ {t.common.add}</Button> }} />}
-        noMatches={products.isSuccess && products.data.products.length > 0 && visibleProducts.length === 0 ? <Typography variant="body1">{t.products.noMatches}</Typography> : undefined}
+        status={products.isPending
+          ? { kind: 'loading', label: t.products.loading }
+          : products.isError
+            ? { kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }
+            : undefined}
+        pagination={visibleProducts.length > 0 ? <ListPagination paged={paged} testId="products-pagination" /> : undefined}
+        isEmpty={products.isSuccess && loadedProducts.length === 0}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.products.empty, action: <Button component={Link} to="/panel/products/new">+ {t.common.add}</Button> }} />}
+        noMatches={visibleProducts.length === 0 ? <Typography variant="body1">{t.products.noMatches}</Typography> : undefined}
       >
-        {products.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.products.loading }} />
-        ) : products.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} />
-        ) : (
-          <Stack useFlexGap spacing="1rem">
-            {paged.pageItems.map((product) => (
-              <ProductRow
-                key={product.id}
-                product={product}
-                issue={accessIssues.data?.issues.find((entry) => entry.productId === product.id)}
-                stock={products.data.stock.find((entry) => entry.productId === product.id)}
-                spaces={spaces.data?.spaces ?? []}
-                spacesPending={spaces.isPending}
-                spacesError={spaces.isError}
-                accessIssuesUnknown={accessIssues.isError}
-                selected={selected.includes(product.id)}
-                disabled={bulkPending}
-                onSelect={() => setSelected((current) => current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id])}
-              />
-            ))}
-          </Stack>
-        )}
-      </ListSection>
+        {paged.pageItems.map((product) => (
+          <ProductRow
+            key={product.id}
+            product={product}
+            issue={accessIssues.data?.issues.find((entry) => entry.productId === product.id)}
+            stock={products.data?.stock.find((entry) => entry.productId === product.id)}
+            spaces={spaces.data?.spaces ?? []}
+            spacesPending={spaces.isPending}
+            spacesError={spaces.isError}
+            accessIssuesUnknown={accessIssues.isError}
+            selected={selected.includes(product.id)}
+            disabled={bulkPending}
+            onSelect={() => setSelected((current) => current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id])}
+          />
+        ))}
+      </PanelListSection>
       </Box>
     {bulkProgress === null ? null : <Typography role="status">{t.studioEditor.progress(bulkProgress)}</Typography>}
     {bulkError === null ? null : <Alert severity="error">{bulkError}</Alert>}

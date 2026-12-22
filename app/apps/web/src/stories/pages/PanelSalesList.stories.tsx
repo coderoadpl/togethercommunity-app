@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { userEvent, within } from 'storybook/test';
+import { fireEvent, userEvent, within } from 'storybook/test';
 import fixture from '../fixtures/panel-order-detail.json';
 import { fixtureKey } from '../fixture-key.js';
 import { withPage } from '../page-decorators.js';
@@ -193,7 +193,13 @@ export const ConsumerSalesDialogOpen: Story = {
     await ready(canvasElement);
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Export' }));
     await userEvent.click(await within(document.body).findByRole('menuitem', { name: 'Consumer sales without invoice (WEW)' }));
-    await within(document.body).findByRole('table', { name: 'Total' });
+    const page = within(document.body);
+    await userEvent.click(await page.findByRole('combobox', { name: 'Period preset' }));
+    await userEvent.click(await page.findByRole('option', { name: 'Custom range' }));
+    await fireEvent.change(page.getByLabelText('from'), { target: { value: '2026-06-01' } });
+    await fireEvent.change(page.getByLabelText('to'), { target: { value: '2026-06-30' } });
+    await userEvent.click(page.getByRole('button', { name: 'Load range' }));
+    await page.findByRole('table', { name: 'Total' });
   },
 };
 

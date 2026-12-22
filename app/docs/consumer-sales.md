@@ -4,7 +4,7 @@ The Studio Orders export **Consumer sales without invoice (WEW)** and the `order
 
 ## Periods and timestamps
 
-The Studio card defaults to the previous calendar month in `Europe/Warsaw`, the platform's existing fixed sales timezone (there is no per-workspace timezone setting). It also provides the current calendar month and a custom inclusive date range. Both sale and refund selection are equivalent to the half-open interval from local midnight on `from` to local midnight on the day after `to`, including daylight-saving changes. The CLI requires explicit `--from` and `--to` dates.
+The Studio card offers the previous calendar month, the current calendar month and a custom inclusive date range in `Europe/Warsaw`, the platform's existing fixed sales timezone (there is no per-workspace timezone setting). No period is selected or loaded by default: the preview is fetched only after **Load month** (**Load range** for a custom range). Both sale and refund selection are equivalent to the half-open interval from local midnight on `from` to local midnight on the day after `to`, including daylight-saving changes. The CLI requires explicit `--from` and `--to` dates.
 
 An order belongs to the payment day from `paidAt`. Historical orders without `paidAt` use `createdAt` as the fallback. The JSON and CSV output identify the source as `paidAt` or `createdAt`, so the fallback remains visible to the accountant.
 

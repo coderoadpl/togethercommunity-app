@@ -905,8 +905,11 @@ describe('order inspector', () => {
   });
 
 
-  it('opens the WEW dialog with the previous month selected and loads its preview', async () => {
+  it('opens the WEW dialog without requesting a summary before period submission', async () => {
+    const requests: string[] = [];
+    await renderSales();
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
+      requests.push(request.url);
       const params = new URL(request.url).searchParams;
       return HttpResponse.json({ ok: true, data: {
         from: params.get('from'), to: params.get('to'), generatedAt: '2026-12-01T10:00:00.000Z', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
@@ -914,14 +917,19 @@ describe('order inspector', () => {
         refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
       } });
     }));
-    await renderSales();
     await screen.findAllByTestId('sales-row');
     expect(screen.queryByTestId('consumer-sales-card')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     await userEvent.click(screen.getByRole('menuitem', { name: en.sales.consumerSalesMenu }));
     const dialog = within(await screen.findByRole('dialog', { name: en.sales.consumerSalesMenu }));
-    expect(dialog.getByRole('combobox', { name: en.sales.consumerSalesPreset })).toHaveTextContent(en.sales.consumerSalesPreviousMonth);
+    expect(dialog.getByRole('button', { name: en.sales.consumerSalesLoad })).toBeDisabled();
+    expect(dialog.getByText(en.sales.consumerSalesChooseMonth)).toBeInTheDocument();
+    expect(requests).toEqual([]);
+    await userEvent.click(dialog.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
+    await userEvent.click(await screen.findByRole('option', { name: en.sales.consumerSalesPreviousMonth }));
+    await userEvent.click(dialog.getByRole('button', { name: en.sales.consumerSalesLoad }));
     expect(await dialog.findByTestId('consumer-sales-range')).toBeInTheDocument();
+    await waitFor(() => expect(requests).toHaveLength(1));
   });
   it('docks unmodified clicks, keeps full-page links, navigates the queue across pages and closes', async () => {
     const user = userEvent.setup();

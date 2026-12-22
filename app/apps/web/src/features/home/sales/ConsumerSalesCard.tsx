@@ -47,7 +47,8 @@ const customRange = (from: string, to: string): ConsumerSalesQuery | null =>
 const presetValue = (value: string): PeriodPreset | null =>
   value === 'previous' || value === 'current' || value === 'custom' ? value : null;
 
-const periodRange = (preset: PeriodPreset, from: string, to: string): ConsumerSalesQuery | null => {
+const periodRange = (preset: PeriodPreset | null, from: string, to: string): ConsumerSalesQuery | null => {
+  if (preset === null) return null;
   if (preset === 'previous') return monthRange(previousMonth());
   if (preset === 'current') return monthRange(currentMonth());
   return customRange(from, to);
@@ -172,11 +173,10 @@ export const ConsumerSalesCard = () => {
   const t = useTranslations();
   const { language } = useLanguage();
   const queryClient = useQueryClient();
-  const initialRange = monthRange(previousMonth()) ?? { from: '', to: '' };
-  const [preset, setPreset] = useState<PeriodPreset>('previous');
-  const [draftFrom, setDraftFrom] = useState(initialRange.from);
-  const [draftTo, setDraftTo] = useState(initialRange.to);
-  const [submittedRange, setSubmittedRange] = useState<ConsumerSalesQuery | null>(initialRange.from === '' ? null : initialRange);
+  const [preset, setPreset] = useState<PeriodPreset | null>(null);
+  const [draftFrom, setDraftFrom] = useState('');
+  const [draftTo, setDraftTo] = useState('');
+  const [submittedRange, setSubmittedRange] = useState<ConsumerSalesQuery | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const draftRange = periodRange(preset, draftFrom, draftTo);
@@ -213,7 +213,7 @@ export const ConsumerSalesCard = () => {
         if (submittedRange?.from === draftRange.from && submittedRange.to === draftRange.to) void summary.refetch();
         else setSubmittedRange(draftRange);
       }}>
-        <TextField select label={t.sales.consumerSalesPreset} value={preset} onChange={(event) => {
+        <TextField select label={t.sales.consumerSalesPreset} value={preset ?? ''} onChange={(event) => {
           const nextPreset = presetValue(event.target.value);
           if (nextPreset === null) return;
           setPreset(nextPreset);
@@ -229,7 +229,7 @@ export const ConsumerSalesCard = () => {
         </TextField>
         <TextField type="date" label={t.sales.consumerSalesFrom} value={draftFrom} onChange={(event) => setDraftFrom(event.target.value)} disabled={preset !== 'custom'} slotProps={{ inputLabel: { shrink: true } }} />
         <TextField type="date" label={t.sales.consumerSalesTo} value={draftTo} onChange={(event) => setDraftTo(event.target.value)} disabled={preset !== 'custom'} slotProps={{ inputLabel: { shrink: true } }} />
-        <Button type="submit" disabled={draftRange === null || summary.isFetching}>{t.sales.consumerSalesLoad}</Button>
+        <Button type="submit" disabled={draftRange === null || summary.isFetching}>{preset === 'custom' ? t.sales.consumerSalesLoadRange : t.sales.consumerSalesLoad}</Button>
         <Button disabled={submittedRange === null || submittedRange.from !== draftRange?.from || submittedRange.to !== draftRange?.to || summary.isPending || summary.isFetching || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
       </Stack>
       {submittedRange === null ? <Typography color="text.secondary">{t.sales.consumerSalesChooseMonth}</Typography> : <>

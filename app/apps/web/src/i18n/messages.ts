@@ -1780,6 +1780,7 @@ export interface Messages {
     consumerSalesCurrentMonth: string;
     consumerSalesCustomRange: string;
     consumerSalesLoad: string;
+    consumerSalesLoadRange: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
     orderNumber: string;

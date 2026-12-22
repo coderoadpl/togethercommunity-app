@@ -33,10 +33,17 @@ const summary = (from: string, to: string, overrides: Record<string, unknown> = 
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+const loadPreset = async (user: ReturnType<typeof userEvent.setup>, preset: string, load: string = en.sales.consumerSalesLoad) => {
+  await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
+  await user.click(screen.getByRole('option', { name: preset }));
+  await user.click(screen.getByRole('button', { name: load }));
+};
+
 describe('ConsumerSalesCard', () => {
-  it('defaults to the previous calendar month and blocks download while the preview refreshes', async () => {
+  it('loads nothing until a period is chosen and blocks download while the preview refreshes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-09-30T22:00:00Z'));
+    const user = userEvent.setup();
     let requests = 0;
     let release: () => void = () => undefined;
     const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -46,13 +53,19 @@ describe('ConsumerSalesCard', () => {
       return HttpResponse.json({ ok: true, data: summary('2026-09-01', '2026-09-30', { totals: { ...amounts, orderCount: requests, grossCents: requests * 100 } }) });
     }));
     renderWithProviders(<ConsumerSalesCard />);
+    expect(screen.getByText(en.sales.consumerSalesChooseMonth)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.sales.consumerSalesLoad })).toBeDisabled();
+    expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled();
+    expect(requests).toBe(0);
+    await loadPreset(user, en.sales.consumerSalesPreviousMonth);
     const table = await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
+    expect(requests).toBe(1);
     expect(screen.getByText(`${en.sales.consumerSalesTimezone}: Europe/Warsaw`)).toBeInTheDocument();
     expect(screen.getByTestId('consumer-sales-range')).toHaveTextContent('2026-09-01 – 2026-09-30');
     expect(within(table).getByText(en.sales.consumerSalesTotal).closest('tr')).toHaveTextContent('PLN 1.00');
     expect(screen.getByRole('link', { name: 'order-1' })).toHaveAttribute('href', '/panel/sales/order-1');
     expect(screen.getByRole('heading', { name: en.sales.consumerSalesForeignTitle })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: en.sales.consumerSalesLoad }));
+    await user.click(screen.getByRole('button', { name: en.sales.consumerSalesLoad }));
     await waitFor(() => expect(requests).toBe(2));
     expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled();
     release();
@@ -75,12 +88,11 @@ describe('ConsumerSalesCard', () => {
       return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') });
     }));
     renderWithProviders(<ConsumerSalesCard />);
-    await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
     await user.click(screen.getByRole('option', { name: en.sales.consumerSalesCustomRange }));
     fireEvent.change(screen.getByLabelText(en.sales.consumerSalesFrom), { target: { value: '2026-08-10' } });
     fireEvent.change(screen.getByLabelText(en.sales.consumerSalesTo), { target: { value: '2026-08-12' } });
-    await user.click(screen.getByRole('button', { name: en.sales.consumerSalesLoad }));
+    await user.click(screen.getByRole('button', { name: en.sales.consumerSalesLoadRange }));
     await waitFor(() => expect(screen.getByTestId('consumer-sales-range')).toHaveTextContent('2026-08-10 – 2026-08-12'));
     await user.click(screen.getByRole('button', { name: en.sales.consumerSalesDownload }));
     await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
@@ -100,6 +112,7 @@ describe('ConsumerSalesCard', () => {
       return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') });
     }));
     renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(user, en.sales.consumerSalesPreviousMonth);
     await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
     expect(queries).toEqual(['from=2025-12-01&to=2025-12-31']);
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
@@ -111,11 +124,11 @@ describe('ConsumerSalesCard', () => {
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
     await user.click(screen.getByRole('option', { name: en.sales.consumerSalesCustomRange }));
     fireEvent.change(screen.getByLabelText(en.sales.consumerSalesFrom), { target: { value: '2026-02-01' } });
-    expect(screen.getByRole('button', { name: en.sales.consumerSalesLoad })).toBeDisabled();
+    expect(screen.getByRole('button', { name: en.sales.consumerSalesLoadRange })).toBeDisabled();
     expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled();
   });
 
-  it('disables export on error and retries the default period', async () => {
+  it('disables export on error and retries the loaded period', async () => {
     let fail = true;
     const queries: string[] = [];
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
@@ -125,12 +138,14 @@ describe('ConsumerSalesCard', () => {
     }));
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
+    const user = userEvent.setup();
     renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(user, en.sales.consumerSalesPreviousMonth);
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled());
     const retry = await screen.findByRole('button', { name: en.common.retry });
     expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30']);
     fail = false;
-    await userEvent.click(retry);
+    await user.click(retry);
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeEnabled());
     expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30', '?from=2026-11-01&to=2026-11-30']);
   });
@@ -144,7 +159,11 @@ describe('ConsumerSalesCard', () => {
       ok: false,
       error: { code: 'validation', message: 'Orders have missing stored VAT rates or lines', details: { reason: 'missing_lines_or_rates', orderIds: ['order-7', 'order-9'] } },
     }, { status: 400 })));
+    const user = userEvent.setup();
     renderWithProviders(<LanguageProvider><ConsumerSalesCard /></LanguageProvider>);
+    await user.click(screen.getByRole('combobox', { name: messages.sales.consumerSalesPreset }));
+    await user.click(screen.getByRole('option', { name: messages.sales.consumerSalesPreviousMonth }));
+    await user.click(screen.getByRole('button', { name: messages.sales.consumerSalesLoad }));
     expect(await screen.findByText(`${messages.sales.consumerSalesRefusals.missing_lines_or_rates} ${messages.sales.consumerSalesRefusalOrders({ orderIds: 'order-7, order-9' })}`)).toBeInTheDocument();
     expect(screen.queryByText(/missing stored VAT rates/)).not.toBeInTheDocument();
   });
@@ -155,6 +174,7 @@ describe('ConsumerSalesCard', () => {
       return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] }) });
     }));
     renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(userEvent.setup(), en.sales.consumerSalesPreviousMonth);
     expect(await screen.findByText(en.sales.consumerSalesEmpty)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: en.sales.consumerSalesForeignTitle })).not.toBeInTheDocument();
   });
@@ -174,6 +194,7 @@ describe('ConsumerSalesCard', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-02T10:00:00Z'));
     renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(userEvent.setup(), en.sales.consumerSalesPreviousMonth);
     const manual = await screen.findByRole('table', { name: en.sales.consumerSalesManualRefunds });
     expect(within(manual).getByRole('link', { name: 'order-2' }).closest('tr')).toHaveTextContent(/2026-09-01.*PLN 0\.25.*5%, 23%/);
     const reconcile = screen.getByRole('table', { name: en.sales.consumerSalesReconcileTitle });

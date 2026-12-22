@@ -282,6 +282,7 @@ const measureCluster = (
   previousConclusion: string | null,
   failing: readonly string[],
   additionalChecks: readonly string[] = [],
+  event = 'schedule',
 ) => {
   const checks = ['health-attestation', 'public-offer', ...additionalChecks];
   const collected = runStep('Collect the failing checks', {
@@ -296,7 +297,7 @@ const measureCluster = (
     checks: (collected['checks'] ?? '').split(',').filter(Boolean),
   });
   const context = {
-    github: { ref: 'refs/heads/main' },
+    github: { event_name: event, ref: 'refs/heads/main' },
     vars: { PROD_SMOKE_DELIVERY: 'cluster' },
     steps: {
       target: { outputs: { production: 'true' } },
@@ -463,6 +464,14 @@ describe('prod-smoke workflow', () => {
       .toMatchObject({ marker: true, failed: false, page: false, recovery: false });
   });
 
+  it('writes no pass marker for a green cluster manual dispatch on main', () => {
+    expect(measureCluster(null, null, [], [], 'workflow_dispatch'))
+      .toMatchObject({ marker: false, failed: false, page: false, recovery: false });
+    expect(evaluate(step('Verify the served commit belongs to main').if ?? '', {
+      github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' },
+    })).toBe(false);
+  });
+
   it('keeps new monitors and newly added checks observe-only until their first measured green', () => {
     const cold = measureCluster(null, null, ['public-offer']);
     expect(cold).toMatchObject({ marker: false, failed: true, page: false, recovery: false });
@@ -547,7 +556,7 @@ describe('prod-smoke workflow', () => {
     expect(resolveTarget({ ACTIVE_DELIVERY: 'ClUsTeR' }).outputs['delivery']).toBe('cluster');
   });
 
-  it('proves scheduled checkout ancestry with one comparison before checkout or production secrets', () => {
+  it('proves scheduled checkout ancestry with bounded comparison retries before checkout or production secrets', () => {
     const steps = workflow.jobs.smoke.steps;
     const verify = step('Verify the served commit belongs to main');
     const checkout = steps.find((candidate) => candidate.uses?.startsWith('actions/checkout@'));
@@ -558,15 +567,37 @@ describe('prod-smoke workflow', () => {
     const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-compare-'));
     try {
       const calls = join(stubs, 'calls');
-      writeFileSync(join(stubs, 'gh'), '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CALLS"\nprintf \'%s\' "$COMPARISON"\n', { mode: 0o755 });
+      const sleeps = join(stubs, 'sleeps');
+      writeFileSync(join(stubs, 'gh'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+count=$(wc -l < "$CALLS")
+if [ "$count" -le "$FAILURES" ]; then exit 1; fi
+printf '%s' "$COMPARISON"
+`, { mode: 0o755 });
+      writeFileSync(join(stubs, 'sleep'), '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SLEEPS"\n', { mode: 0o755 });
+      expect(verify.run).toContain('timeout 20s gh api');
       for (const status of ['identical', 'ahead', 'behind', 'diverged', 'unknown']) {
         writeFileSync(calls, '');
+        writeFileSync(sleeps, '');
+        const valid = ['identical', 'ahead'].includes(status);
         const result = executeStep('Verify the served commit belongs to main', {
           PATH: `${stubs}:${process.env.PATH ?? ''}`, REPOSITORY: 'owner/repo', EXPECTED_SHA: DEPLOYED_SHA,
-          COMPARISON: JSON.stringify({ status }), CALLS: calls,
+          COMPARISON: JSON.stringify({ status }), FAILURES: '0', CALLS: calls, SLEEPS: sleeps,
         });
-        expect(result.status === 0).toBe(['identical', 'ahead'].includes(status));
-        expect(readFileSync(calls, 'utf8')).toBe(`api repos/owner/repo/compare/${DEPLOYED_SHA}...main\n`);
+        expect(result.status === 0).toBe(valid);
+        expect(readFileSync(calls, 'utf8')).toBe(`api repos/owner/repo/compare/${DEPLOYED_SHA}...main\n`.repeat(valid ? 1 : 3));
+        expect(readFileSync(sleeps, 'utf8')).toBe(valid ? '' : '2\n2\n');
+      }
+      for (const failures of [2, 3]) {
+        writeFileSync(calls, '');
+        writeFileSync(sleeps, '');
+        const result = executeStep('Verify the served commit belongs to main', {
+          PATH: `${stubs}:${process.env.PATH ?? ''}`, REPOSITORY: 'owner/repo', EXPECTED_SHA: DEPLOYED_SHA,
+          COMPARISON: JSON.stringify({ status: 'identical' }), FAILURES: String(failures), CALLS: calls, SLEEPS: sleeps,
+        });
+        expect(result.status === 0).toBe(failures < 3);
+        expect(readFileSync(calls, 'utf8')).toBe(`api repos/owner/repo/compare/${DEPLOYED_SHA}...main\n`.repeat(3));
+        expect(readFileSync(sleeps, 'utf8')).toBe('2\n2\n');
       }
     } finally {
       rmSync(stubs, { recursive: true, force: true });
@@ -605,10 +636,10 @@ describe('prod-smoke workflow', () => {
     expect(source).not.toContain('inputs.delivery');
   });
 
-  it('records a pass only after green production checks on main and a written gate state', () => {
+  it('records a pass only after scheduled green production checks on main and a written gate state', () => {
     const marker = step('Record the cluster pass');
     const eligible = (overrides: Record<string, unknown> = {}) => evaluate(marker.if ?? '', {
-      github: { ref: 'refs/heads/main' },
+      github: { event_name: 'schedule', ref: 'refs/heads/main' },
       vars: { PROD_SMOKE_DELIVERY: 'cluster' },
       steps: {
         target: { outputs: { production: 'true' } },
@@ -620,7 +651,8 @@ describe('prod-smoke workflow', () => {
       ...overrides,
     });
     expect(eligible()).toBe(true);
-    expect(eligible({ github: { ref: 'refs/heads/feature' } })).toBe(false);
+    expect(eligible({ github: { event_name: 'schedule', ref: 'refs/heads/feature' } })).toBe(false);
+    expect(eligible({ github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' } })).toBe(false);
     expect(eligible({ vars: { PROD_SMOKE_DELIVERY: 'hosting' } })).toBe(false);
     expect(eligible({ success: () => false })).toBe(false);
     const greenSteps = {

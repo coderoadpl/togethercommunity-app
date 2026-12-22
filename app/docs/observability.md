@@ -297,10 +297,11 @@ repository Actions variable `PROD_SMOKE_DELIVERY`:
   at most six artifact requests, independent of history size. Missing, expired
   or unavailable state or markers make the commit due rather than silent.
 
-A pass marker requires a canonical production measurement on `main`, active
-cluster delivery, all measured checks green, and `state_written=true` from the
-shared alert gate. It is retained for 90 days. A failed repeat writes no marker;
-its newer alert state invalidates an older pass. Repeated failures remain due
+A pass marker requires a scheduled canonical production measurement on `main`,
+active cluster delivery, all measured checks green, and `state_written=true`
+from the shared alert gate. The marker is retained for 90 days. Manual dispatch
+never writes a pass marker. A failed repeat writes no marker; its newer alert
+state invalidates an older pass. Repeated failures remain due
 but the gate suppresses duplicate pages. A real green recovery clears the
 incident through the gate before a new marker makes subsequent ticks skip.
 If the gate holds because it cannot read state, no marker is written and the
@@ -310,11 +311,17 @@ credentials this means one fixture reset and member sign-in per tick, six per
 hour. Older trees must remain compatible with current smoke dependencies.
 
 Before scheduled checkout, a comparison must prove the served commit belongs
-to `main`. Scheduled checks use that verified tree, not the current `main` head.
+to `main`, with at most three 20-second attempts and two-second delays between
+attempts. Scheduled checks use that verified tree, not the current `main` head.
 The scheduled alias wait is bounded to 300 seconds including request time:
 12 attempts with a 15-second request timeout and a ten-second sleep each.
 Invalid public health commits or failed health reads fail the probe without
 changing alert state. A health SHA must be exactly 40 lower-case hex characters.
+An unreachable health endpoint at the initial probe, or a served commit that
+is not on `main`, produces a red scheduled run without a page: cluster smoke
+no longer covers outage paging at those pre-measurement steps. Outage paging
+is left to the hourly `prod-health.yml` workflow. Red scheduled runs notify by
+e-mail whoever last changed the schedule line.
 
 Publishing a release or approving a rollback does not deploy or start smoke.
 The first cluster tick may measure the current commit without a new release;
@@ -358,9 +365,10 @@ concurrency group with `cancel-in-progress: false`; non-measuring jobs get a
 unique group per run and attempt, and probes have no concurrency group. Thus
 skipped events cannot replace a pending measurement. Measuring jobs still share
 GitHub's single pending slot, not an unlimited FIFO: check that an intended
-manual repeat actually ran. Before switching delivery modes, drain queued and
-running smokes; enable cluster mode only after public routing and sole-writer
-acceptance, and restore hosting mode only after the approved routing rollback.
+manual repeat actually ran. Delivery-mode switching prerequisites are recorded
+in the [`PROD_SMOKE_DELIVERY` section](#prod_smoke_delivery). Restore hosting
+mode only after draining queued and running smokes and the approved routing
+rollback.
 
 Only a run against the tenant smoke host reads and records production alert
 state and may send an SMS; a cluster dispatch must also run on `refs/heads/main`.
@@ -476,12 +484,26 @@ synthetic demo tenant instead of the deployment that matters.
 | `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
 
-On Kubernetes deployments, trigger `prod-smoke.yml` via manual
-`workflow_dispatch` with the full 40-character `expected_sha`; its
-`deployment_status` trigger fires only if an external delivery step publishes a
-GitHub `Production` deployment status. Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
-the route rebuilds `tenant-acme` only, and wiping it would serve no run that
-checks something else.
+Kubernetes trigger behavior follows the `PROD_SMOKE_DELIVERY` row above and
+its switching prerequisites below. Pointing `SMOKE_TENANT` at another tenant
+also skips the reseed with a notice: the route rebuilds `tenant-acme` only, and
+wiping it would serve no run that checks something else.
+
+### PROD_SMOKE_DELIVERY
+
+Today's Kubernetes path remains manual `workflow_dispatch` with the full
+40-character `expected_sha` until the repository variable is switched to
+`cluster`. Change it only after all three prerequisites are satisfied:
+
+1. Production already serves a commit containing this change, including the
+   alert-gate `state_written` output, so a scheduled measurement can record a
+   pass marker rather than repeat a green commit every tick.
+2. Drain queued and running smokes, then complete public routing and sole-writer
+   acceptance before enabling cluster delivery.
+3. CI is green on the promoted head for
+   `app/config-regression/prod-smoke-workflow.test.ts`,
+   `app/config-regression/alert-gate-action.test.ts`, and
+   `app/config-regression/k3s-release.test.ts`.
 
 ## Main watchdog
 

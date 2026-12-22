@@ -664,6 +664,9 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
+Today's Kubernetes path is manual `workflow_dispatch` with the full
+40-character `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster`
+under the [switching prerequisites](observability.md#prod_smoke_delivery).
 With `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
 every ten minutes until a current pass marker exists; manual `workflow_dispatch`
 on `main` with the full 40-character `expected_sha` repeats a passed commit.

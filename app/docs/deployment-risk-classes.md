@@ -49,7 +49,10 @@ weaken Together's target production wall.
    through staging and production. After each deployment, the owner must run
    `smoke:remote` with `EXPECTED_SHA` set to the approved Git SHA and retain the
    result. The command permits the variable to be omitted, so this is a manual
-   post-deployment attestation step, not an automated acceptance gate. With
+   post-deployment attestation step, not an automated acceptance gate. Today's
+   Kubernetes path is manual `workflow_dispatch` with the full 40-character
+   `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster` under the
+   [switching prerequisites](observability.md#prod_smoke_delivery). With
    `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
    every ten minutes until a current pass marker exists; manual dispatch on
    `main` with the full `expected_sha` remains the repeat path. Unset or

@@ -173,8 +173,14 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
-          comparison=$(gh api "repos/$REPOSITORY/compare/$EXPECTED_SHA...main")
-          jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null
+          for attempt in 1 2 3; do
+            if comparison=$(timeout 20s gh api "repos/$REPOSITORY/compare/$EXPECTED_SHA...main") &&
+              jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
+          done
+          exit 1
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           ref: ${{ github.event_name == 'schedule' && steps.target.outputs.expected_sha || github.event.deployment.sha || github.sha }}
@@ -380,12 +386,13 @@ jobs:
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
       - name: Record the cluster pass
         if: >-
-          success() && steps.target.outputs.production == 'true' &&
+          success() && github.event_name == 'schedule' &&
+          steps.target.outputs.production == 'true' &&
           vars.PROD_SMOKE_DELIVERY == 'cluster' && github.ref == 'refs/heads/main' &&
           steps.alias.outputs.matched == 'true' && steps.smoke.outcome == 'success' &&
           steps.smoke.outputs.failed == 'false' && steps.failures.outputs.failing == '' &&
           steps.failures.outputs.checks != '' && steps.alert.outputs.state_written == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: prod-smoke-cluster-pass-${{ steps.target.outputs.expected_sha }}
           path: app/smoke.log

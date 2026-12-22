@@ -9,7 +9,7 @@ export const WEB_BUNDLE_BUDGET: BundleBudget = {
     MarkdownEditorCore: 160_000,
     StudioDataGrid: 135_000,
     member: 65_000,
-    'panel-marketing': 35_000,
+    'panel-marketing': 37_000,
     checkout: 35_000,
   },
   otherLazyChunkGzipBytes: 20_000,

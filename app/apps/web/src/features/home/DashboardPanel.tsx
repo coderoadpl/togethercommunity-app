@@ -194,9 +194,24 @@ export const DashboardPanel = ({ setup, gettingStarted }: { setup?: ReactNode; g
             </CountPillLink>
           ))}
         </Stack>
-        <Box sx={{ display: 'grid', gap: '1.25rem', alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(16rem, 23rem)' }, gridTemplateAreas: { xs: '"todo" "quick" "started" "members"', lg: '"todo quick" "members started"' } }}>
+        <Box
+          sx={(theme) => ({
+            display: 'grid',
+            gap: '1.25rem',
+            alignItems: 'start',
+            gridTemplateColumns: 'minmax(0, 1fr)',
+            gridTemplateAreas: '"todo" "quick" "started" "members"',
+            [theme.breakpoints.up('lg')]: { gridTemplateColumns: 'minmax(0, 1fr) minmax(16rem, 23rem)', gridTemplateAreas: '"todo quick" "members started"' },
+            [theme.breakpoints.up('xl')]: {
+              gridTemplateColumns: 'minmax(0, 1.25fr) minmax(0, 1fr) minmax(16rem, 0.8fr)',
+              gridTemplateAreas: '"todo members started" "quick quick quick"',
+              '&:not(:has(> [data-testid="dashboard-getting-started"]:not(:empty)))': { gridTemplateAreas: '"todo members members" "quick quick quick"' },
+              '& > [data-testid="dashboard-quick-actions"] > .DashboardCard-body': { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
+            },
+          })}
+        >
           <Box sx={{ gridArea: 'todo', minWidth: 0 }}><OperationalQueue /></Box>
-          <DashboardCard component="nav" aria-labelledby="dashboard-quick-heading" sx={{ gridArea: 'quick', alignSelf: 'start' }}>
+          <DashboardCard component="nav" aria-labelledby="dashboard-quick-heading" data-testid="dashboard-quick-actions" sx={{ gridArea: 'quick', alignSelf: 'start' }}>
             <div className="DashboardCard-header"><h2 id="dashboard-quick-heading">{t.dashboard.quickActions}</h2></div>
             <div className="DashboardCard-body">
               {quickActions.map((action) => (

@@ -3949,7 +3949,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode, exceptInvoiceId) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3958,6 +3958,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
           ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
+          ...(exceptInvoiceId === undefined ? [] : [sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${exceptInvoiceId}`]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))
@@ -4019,11 +4020,17 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
       ));
   },
-  markOrderPaid: async (tenantId, orderId, references, paidAt) => {
+  markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
     const additions = JSON.stringify(references);
     const rows = await db
       .update(orders)
-      .set({ status: 'paid', paidAt, providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb` })
+      .set({
+        status: 'paid',
+        paidAt,
+        providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb`,
+        ...settlement,
+        lines: sql`order_single_product_line(${orders.tenantId}, ${orders.productId}, ${settlement.amountCents + settlement.discountCents}::integer)`,
+      })
       .where(and(
         eq(orders.tenantId, tenantId),
         eq(orders.id, orderId),

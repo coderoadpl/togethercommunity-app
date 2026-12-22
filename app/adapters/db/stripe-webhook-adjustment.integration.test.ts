@@ -8,7 +8,7 @@ import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/serv
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
-import { emailOutbox, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { coupons, emailOutbox, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -24,6 +24,8 @@ beforeAll(async () => {
   await db.insert(productPrices).values({ id: 'monthly', tenantId, productId: 'course', kind: 'recurring', interval: 'month', amountCents: 2900, currency: 'PLN', createdAt: legacyNow });
 }, 60_000);
 afterAll(async () => { await database?.close(); });
+
+const settlement = { amountCents: 500, currency: 'PLN', couponId: null, discountCents: 0, billing: null, invoiceRequested: true } as const;
 
 it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waiting for the row', 'claim takeover'] as const)('cancels outside the payment transaction on %s and settles the event once', async (scenario) => {
   const { db } = database;
@@ -196,11 +198,11 @@ it('settles only a failed order in its tenant with successful payment references
     couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: null,
   }));
   const paidAt = '2026-12-15T12:00:00.000Z';
-  expect(await paymentRefunds.markOrderPaid('another-tenant', 'order-failed-proration', { paymentIntent: 'pi_foreign' }, paidAt)).toBeNull();
-  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { paymentIntent: 'pi_paid', charge: 'ch_paid' }, paidAt))
+  expect(await paymentRefunds.markOrderPaid('another-tenant', 'order-failed-proration', { paymentIntent: 'pi_foreign' }, paidAt, settlement)).toBeNull();
+  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { paymentIntent: 'pi_paid', charge: 'ch_paid' }, paidAt, settlement))
     .toMatchObject({ status: 'paid', paidAt, amountCents: 500, invoiceRequested: true,
       providerObjectIds: { invoice: 'in_failed_proration', subscription: 'sub_proration', paymentIntent: 'pi_paid', charge: 'ch_paid' } });
-  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { charge: 'ch_replay' }, '2026-12-16T12:00:00.000Z')).toBeNull();
+  expect(await paymentRefunds.markOrderPaid(tenantId, 'order-failed-proration', { charge: 'ch_replay' }, '2026-12-16T12:00:00.000Z', settlement)).toBeNull();
   expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_failed_proration' }, 'live'))
     .toMatchObject({ paidAt, providerObjectIds: { charge: 'ch_paid' } });
 });
@@ -213,7 +215,7 @@ it.each([{ paymentIntent: 'pi_success' }, { charge: 'ch_success' }, {}])('drops 
     amountCents: 500, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: id, subscription: 'sub_attempts',
       paymentIntent: 'pi_unsuccessful', charge: 'ch_unsuccessful' }, couponId: null, discountCents: 0, createdAt: legacyNow,
   }));
-  const paid = await paymentRefunds.markOrderPaid(tenantId, id, references, legacyNow);
+  const paid = await paymentRefunds.markOrderPaid(tenantId, id, references, legacyNow, settlement);
   expect(paid?.providerObjectIds).toEqual({ invoice: id, subscription: 'sub_attempts', ...references });
 });
 
@@ -242,7 +244,7 @@ it('finds independent failed subscription invoices only within the tenant, mode 
     couponId: null, discountCents: 0, createdAt: legacyNow,
   }));
   expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(true);
-  await paymentRefunds.markOrderPaid(tenantId, 'independent-unpaid', {}, legacyNow);
+  await paymentRefunds.markOrderPaid(tenantId, 'independent-unpaid', {}, legacyNow, settlement);
   expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(false);
 });
 
@@ -272,7 +274,7 @@ it('adds only missing payment references to a paid order and keeps the stored on
 const PERIOD_END = '2026-12-15T10:00:00.000Z';
 const NEXT_PERIOD_END = '2027-01-15T10:00:00.000Z';
 
-const invoiceFixture = async (name: string) => {
+const invoiceFixture = async (name: string, coupon: Partial<{ couponId: string; couponDiscountCents: number; couponRecurringDuration: 'forever' }> = {}) => {
   const { db } = database;
   const subscriptions = createMemberSubscriptionRepository(db);
   const subscriptionId = `subscription-${name}`;
@@ -280,7 +282,7 @@ const invoiceFixture = async (name: string) => {
   await subscriptions.create(tenantId, memberSubscriptionSchema.parse({
     id: subscriptionId, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', mode: 'live', provider: 'stripe',
     providerSubscriptionId, status: 'active', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false,
-    couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: legacyNow, updatedAt: legacyNow,
+    couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: legacyNow, updatedAt: legacyNow, ...coupon,
   }));
   const h = createLegacyCheckoutHarness();
   const deps = { ...h.webhookDeps, ids: { nextId: () => crypto.randomUUID() }, subscriptions, paymentRefunds: createPaymentRefundRepository(db),
@@ -301,7 +303,7 @@ const invoiceFixture = async (name: string) => {
   });
   const deliver = (input: PaymentWebhookEvent, paymentTransaction = deps.paymentTransaction) =>
     fulfillStripeWebhook(legacyTenant, input, { ...deps, paymentTransaction });
-  return { h, deliver, event, state };
+  return { h, deliver, event, state, providerSubscriptionId };
 };
 
 const eventStatus = async (eventId: string) => (await database.db.select({ status: processedPaymentEvents.status }).from(processedPaymentEvents)
@@ -369,6 +371,70 @@ it.each([
   });
 });
 
+it.each(['refunded', 'partially_refunded'] as const)('keeps a %s order and its subscription when the invoice failure arrives late', async (status) => {
+  const name = `late-failure-${status}`;
+  const f = await invoiceFixture(name);
+  const invoiceId = `in_${name}`;
+  expect(await f.deliver(f.event(`evt_${name}_paid`, 'invoice.paid', invoiceId, {
+    paymentIntentId: 'pi_paid', chargeId: 'ch_paid', periodEnd: NEXT_PERIOD_END,
+  }))).toEqual(ok({ processed: true }));
+  await database.db.update(orders).set({ status }).where(sql`${orders.providerObjectIds} ->> 'invoice' = ${invoiceId}`);
+  const refunded = await f.state(invoiceId);
+  expect(refunded).toMatchObject({ subscription: { status: 'active', currentPeriodEnd: NEXT_PERIOD_END }, orders: [{ status }] });
+
+  const failure = f.event(`evt_${name}_failed`, 'invoice.payment_failed', invoiceId, { paymentIntentId: 'pi_failed' });
+  expect(await f.deliver(failure)).toEqual(ok({ processed: true }));
+
+  expect(await eventStatus(failure.id)).toBe('processed');
+  expect(await f.state(invoiceId)).toEqual(refunded);
+});
+
+it.each([{ renewal: true }, { renewal: false }])('records the same order for a failed then paid invoice as for one paid at once (renewal: $renewal)', async ({ renewal }) => {
+  const { db } = database;
+  await db.insert(coupons).values({
+    id: 'forever-coupon', tenantId, code: 'FOREVER', kind: 'amount', value: 1000, scope: { kind: 'all' }, appliesTo: 'recurring',
+    recurringDuration: 'forever', createdAt: legacyNow,
+  }).onConflictDoNothing();
+  const billing = { nip: '5555555555', companyName: 'Company', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const settle = async (path: 'direct' | 'retry') => {
+    const name = `parity-${renewal ? 'renewal' : 'proration'}-${path}`;
+    const f = await invoiceFixture(name, { couponId: 'forever-coupon', couponDiscountCents: 1000, couponRecurringDuration: 'forever' });
+    await createOrderRepository(db).create(tenantId, orderSchema.parse({
+      id: `${name}-previous`, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
+      amountCents: 1900, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: `in_${name}_previous`, subscription: f.providerSubscriptionId },
+      couponId: 'forever-coupon', discountCents: 1000, billing, invoiceRequested: true, createdAt: '2026-10-15T10:00:00.000Z', paidAt: '2026-10-15T10:00:00.000Z',
+    }));
+    const invoiceId = `in_${name}`;
+    if (path === 'retry') {
+      expect(await f.deliver(f.event(`evt_${name}_failed`, 'invoice.payment_failed', invoiceId, { amountCents: 2900, currency: 'eur', paymentIntentId: 'pi_failed' })))
+        .toEqual(ok({ processed: true }));
+    }
+    const paid = f.event(`evt_${name}_paid`, 'invoice.paid', invoiceId, {
+      amountCents: 1900, currency: 'pln', paymentIntentId: 'pi_paid', chargeId: 'ch_paid', ...(renewal ? {} : { renewsSubscription: false }),
+    });
+    expect(await f.deliver(paid)).toEqual(ok({ processed: true }));
+    const record = async () => {
+      const [row] = await db.select().from(orders).where(sql`${orders.tenantId} = ${tenantId} and ${orders.providerObjectIds}->>'invoice' = ${invoiceId}`);
+      const order = row ?? expect.fail('order missing');
+      const identityColumns = new Set(['id', 'verificationToken', 'createdAt', 'paidAt', 'providerObjectIds']);
+      return {
+        ...Object.fromEntries(Object.entries(order).filter(([column]) => !identityColumns.has(column))),
+        paid: order.paidAt !== null, paymentIntent: order.providerObjectIds['paymentIntent'], charge: order.providerObjectIds['charge'],
+      };
+    };
+    const settled = await record();
+    expect(await f.deliver(paid)).toEqual(ok({ processed: false }));
+    expect(await record()).toEqual(settled);
+    return settled;
+  };
+  const direct = await settle('direct');
+  expect(direct).toMatchObject({
+    status: 'paid', paid: true, amountCents: 1900, currency: 'PLN', billing, invoiceRequested: true,
+    couponId: renewal ? 'forever-coupon' : null, discountCents: renewal ? 1000 : 0,
+  });
+  expect(await settle('retry')).toEqual(direct);
+});
+
 it('serializes the settlement of two failed invoices of one subscription on the payment settlement lock', async () => {
   const { db } = database;
   const port = createPaymentTransactionPort(db);
@@ -392,17 +458,23 @@ it('serializes the settlement of two failed invoices of one subscription on the 
   }
   expect((await f.state('in_concurrent_first')).subscription).toMatchObject({ status: 'past_due' });
 
+  const settlementLockKey = sql`hashtextextended(${`payment-settlement:${tenantId}`}, 0)`;
   const firstPaid = f.deliver(settlement('in_concurrent_first', 'invoice.paid'), held);
-  await firstSettled;
-  expect(await db.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${`payment-settlement:${tenantId}`}, 0)) as free`))
-    .toMatchObject({ rows: [{ free: false }] });
-  const secondPaid = f.deliver(settlement('in_concurrent_second', 'invoice.paid'));
-  await vi.waitFor(async () => {
-    expect(await db.execute(sql`select exists (
-      select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
-    ) as waiting`)).toMatchObject({ rows: [{ waiting: true }] });
-  }, { timeout: 4_000, interval: 20 });
-  release();
+  let secondPaid: ReturnType<typeof f.deliver> | undefined;
+  try {
+    await firstSettled;
+    expect(await db.execute(sql`select pg_try_advisory_xact_lock(${settlementLockKey}) as free`)).toMatchObject({ rows: [{ free: false }] });
+    secondPaid = f.deliver(settlement('in_concurrent_second', 'invoice.paid'));
+    await vi.waitFor(async () => {
+      expect(await db.execute(sql`select exists (
+        select 1 from pg_locks where database = (select oid from pg_database where datname = current_database())
+        and locktype = 'advisory' and not granted and objsubid = 1
+        and ((classid::bigint << 32) | objid::bigint) = ${settlementLockKey}
+      ) as waiting`)).toMatchObject({ rows: [{ waiting: true }] });
+    }, { timeout: 4_000, interval: 20 });
+  } finally {
+    release();
+  }
   expect(await Promise.all([firstPaid, secondPaid])).toEqual([ok({ processed: true }), ok({ processed: true })]);
   expect(await f.state('in_concurrent_first')).toMatchObject({ subscription: { status: 'active' }, orders: [{ status: 'paid' }] });
   expect((await f.state('in_concurrent_second')).orders).toMatchObject([{ status: 'paid' }]);

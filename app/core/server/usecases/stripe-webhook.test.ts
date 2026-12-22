@@ -326,14 +326,15 @@ const harness = (
               ([key, value]) => order.providerObjectIds[key] === value,
             ),
         ) ?? null,
-      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) =>
+      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode, exceptInvoiceId) =>
         [...orders]
           .reverse()
           .find(
             (order) =>
               order.tenantId === tenantId &&
               order.providerObjectIds['subscription'] === providerSubscriptionId &&
-              (mode === undefined || order.mode === mode),
+              (mode === undefined || order.mode === mode) &&
+              (exceptInvoiceId === undefined || order.providerObjectIds['invoice'] !== exceptInvoiceId),
           ) ?? null,
       hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) =>
         orders.some((order) => order.tenantId === tenantId && order.providerObjectIds.subscription === providerSubscriptionId &&
@@ -370,7 +371,7 @@ const harness = (
         orders[index] = partiallyRefunded;
         return partiallyRefunded;
       },
-      markOrderPaid: async (tenantId, orderId, references, paidAt) => {
+      markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
         const index = orders.findIndex(
           (order) => order.tenantId === tenantId && order.id === orderId && order.status === 'failed',
         );
@@ -380,7 +381,7 @@ const harness = (
         const providerObjectIds = { ...current.providerObjectIds };
         delete providerObjectIds.paymentIntent;
         delete providerObjectIds.charge;
-        const paid: Order = { ...current, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
+        const paid: Order = { ...current, ...settlement, status: 'paid', paidAt, providerObjectIds: { ...providerObjectIds, ...references } };
         orders[index] = paid;
         return paid;
       },
@@ -1840,6 +1841,17 @@ describe('fulfillStripeWebhook', () => {
       expect(transaction).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['invoice.paid', 'invoice.payment_failed'] as const)('refuses an unparseable %s of an owned subscription as retryable without changing it', async (type) => {
+    const h = await subscribedHarness();
+    const orders = [...h.orders];
+    const event = { ...invoiceEvent({ id: 'evt_unparseable', type, invoiceId: 'in-unparseable', subscriptionId: 'sub-1' }), invoiceUnparseable: true as const };
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(internal('Stripe invoice could not be parsed')));
+
+    expect(h.subscriptions.get(h.subscription.id)).toEqual(h.subscription);
+    expect(h.orders).toEqual(orders);
+  });
 
   it.each([false, true].flatMap((metadata) => (['customer', 'invoice'] as const).map((record) => ({ record, metadata }))))(
     'acknowledges a stored foreign $record with tenant metadata $metadata even when the invoice subscription is local', async ({ record, metadata }) => {

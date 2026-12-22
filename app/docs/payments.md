@@ -727,17 +727,29 @@ subscription. A renewal line on a later page supplies the paid period; a
 complete list containing only prorations, unrelated items or no lines does not
 extend the subscription period or its access grant. The invoice's own
 `period_end` is used only together with a non-proration subscription line.
+The read list extends the period only from a line it identifies as a
+non-proration subscription line. A read list with no such line that holds a
+line without a parent or a type is not decided either way: the event stays
+unconsumed for retry with the invoice-lookup-failure rejection. An embedded
+list of an older payload shape, whose lines carry neither a parent nor a type,
+still treats such a non-proration line as the subscription line, because that
+shape has no other way to name it.
 A line lookup failure leaves the event unconsumed for retry and records the
 invoice-lookup-failure rejection that staff see, rather than treating an
 incomplete list as a non-renewal. An invoice event whose object does not match
-the expected shape but names a subscription of this workspace ends the same
-way; one that names no subscription, or a subscription no workspace holds, is
-acknowledged without changes.
+the expected shape but names a subscription of this workspace also stays
+unconsumed for retry and records its own invoice-parse-failure rejection; one
+that names no subscription, a subscription no workspace holds, or a
+subscription of the other payment mode is acknowledged without changes.
 
 A paid non-renewing invoice records a paid recurring order without extending
 access. If the same invoice previously failed, its existing failed order becomes
 paid with the settlement time and only the successful payment references;
 failed-attempt payment references are removed and no second order is created.
+In the same update the order takes what an immediately paid invoice would have
+recorded: the amount and currency of the paid invoice, the order lines for that
+amount, the billing snapshot and invoice request of the subscription's latest
+other order, and, for a renewal, the forever coupon and its discount.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
 does not clear an independent unpaid renewal. Neither recovery nor redelivery

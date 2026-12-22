@@ -2290,6 +2290,11 @@ export interface OrderDetailRepository {
   findById(tenantId: string, id: string): Promise<OrderListItem | null>;
 }
 
+export type OrderSettlement = Pick<Order, 'amountCents' | 'currency' | 'couponId' | 'discountCents'> & {
+  billing: NonNullable<Order['billing']> | null;
+  invoiceRequested: boolean | null;
+};
+
 export interface PaymentRefundRepository {
   findOrderByProviderObjectIds(
     tenantId: string,
@@ -2297,7 +2302,7 @@ export interface PaymentRefundRepository {
     mode?: StripeMode,
     provider?: Order['provider'],
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode, exceptInvoiceId?: string): Promise<Order | null>;
   hasOtherFailedSubscriptionInvoice(tenantId: string, providerSubscriptionId: string, mode: StripeMode, paidInvoiceId: string): Promise<boolean>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
@@ -2306,7 +2311,7 @@ export interface PaymentRefundRepository {
   ): Promise<Order[]>;
   markOrderRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
-  markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string): Promise<Order | null>;
+  markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string, settlement: OrderSettlement): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
 }
 

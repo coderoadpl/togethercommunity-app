@@ -41,6 +41,7 @@ import {
 } from '#core/domain/index.js';
 
 import type {
+  OrderSettlement,
   PaymentRefundRepository,
   PaymentWebhookEvent,
   ProcessedPaymentEventRepository,
@@ -830,17 +831,14 @@ const attachMissingPaymentReferences = async (
   if (Object.keys(missing).length > 0) await deps.paymentRefunds.attachPaymentReferences(tenantId, order.id, missing);
 };
 
-const settleFailedInvoiceOrder = async (
-  tenantId: string,
-  order: Order | null,
+const settleFailedInvoiceOrder = (
+  order: Order,
   invoice: NonNullable<PaymentWebhookEvent['invoice']>,
   deps: StripeWebhookDeps,
-): Promise<Order | null> => order?.status === 'failed'
-  ? deps.paymentRefunds.markOrderPaid(tenantId, order.id, {
-    ...(invoice.paymentIntentId == null ? {} : { paymentIntent: invoice.paymentIntentId }),
-    ...(invoice.chargeId == null ? {} : { charge: invoice.chargeId }),
-  }, deps.clock.nowIso())
-  : null;
+) => async (tenantId: string, settlement: OrderSettlement): Promise<Order> => await deps.paymentRefunds.markOrderPaid(tenantId, order.id, {
+  ...(invoice.paymentIntentId == null ? {} : { paymentIntent: invoice.paymentIntentId }),
+  ...(invoice.chargeId == null ? {} : { charge: invoice.chargeId }),
+}, deps.clock.nowIso(), settlement) ?? order;
 
 const INVOICE_PAID_ORDER_STATUSES: readonly Order['status'][] = ['paid', 'partially_refunded', 'refunded'];
 
@@ -857,8 +855,8 @@ const applyInvoiceEvent = async (
     providerSubscriptionId,
   );
   if (!subscription) return ok({ processed: false });
-  if (event.invoiceUnparseable === true) return err(internal('Stripe invoice could not be parsed'));
   if (subscription.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'subscription mode mismatch');
+  if (event.invoiceUnparseable === true) return err(internal('Stripe invoice could not be parsed'));
 
   const cycle = {
     subscription,
@@ -884,18 +882,32 @@ const applyInvoiceEvent = async (
     );
     if (previousOrder !== null && previousOrder.mode !== subscription.mode) return ignorePaymentMode(tenant, event, deps, 'invoice order mode mismatch');
     if (existingOrder !== null) await attachMissingPaymentReferences(tenant.id, existingOrder, invoice, deps);
-    const settledOrder = await settleFailedInvoiceOrder(tenant.id, existingOrder, invoice, deps);
+    const failedOrder = existingOrder?.status === 'failed' ? existingOrder : null;
+    const snapshotOrder = failedOrder === null
+      ? previousOrder
+      : await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, undefined, event.objectId);
+    const billing = snapshotOrder?.billing ?? null;
+    const invoiceRequested = snapshotOrder?.invoiceRequested ?? null;
     if (invoice.renewsSubscription === false) {
+      const settlement: OrderSettlement = {
+        amountCents: invoice.amountCents ?? 0,
+        currency: invoice.currency?.toUpperCase() ?? snapshotOrder?.currency ?? 'PLN',
+        couponId: null,
+        discountCents: 0,
+        billing,
+        invoiceRequested,
+      };
       if (existingOrder === null) await appendOrder(tenant.id, {
         mode: subscription.mode, memberId: subscription.memberId, productId: subscription.productId,
         priceId: subscription.priceId, kind: 'recurring', status: 'paid', provider: subscription.provider,
-        providerObjectIds: cycle.providerObjectIds, amountCents: invoice.amountCents ?? 0,
-        currency: invoice.currency?.toUpperCase() ?? previousOrder?.currency ?? 'PLN',
-        billing: previousOrder?.billing ?? null, invoiceRequested: previousOrder?.invoiceRequested ?? null,
+        providerObjectIds: cycle.providerObjectIds, ...settlement,
       }, deps);
-      if (settledOrder !== null && subscription.status === 'past_due') {
-        const otherInvoiceFailed = await deps.paymentRefunds.hasOtherFailedSubscriptionInvoice(tenant.id, providerSubscriptionId, subscription.mode, event.objectId);
-        if (!otherInvoiceFailed) await restoreSubscriptionAfterPayment(tenant.id, subscription, deps);
+      if (failedOrder !== null) {
+        await settleFailedInvoiceOrder(failedOrder, invoice, deps)(tenant.id, settlement);
+        if (subscription.status === 'past_due') {
+          const otherInvoiceFailed = await deps.paymentRefunds.hasOtherFailedSubscriptionInvoice(tenant.id, providerSubscriptionId, subscription.mode, event.objectId);
+          if (!otherInvoiceFailed) await restoreSubscriptionAfterPayment(tenant.id, subscription, deps);
+        }
       }
       return ok({ processed: true });
     }
@@ -903,9 +915,11 @@ const applyInvoiceEvent = async (
       tenant.id,
       {
         ...cycle,
-        ...(existingOrder === null ? {} : { paidOrder: settledOrder ?? existingOrder }),
-        billing: previousOrder?.billing ?? null,
-        invoiceRequested: previousOrder?.invoiceRequested ?? null,
+        ...(failedOrder !== null
+          ? { settleFailedOrder: settleFailedInvoiceOrder(failedOrder, invoice, deps) }
+          : existingOrder === null ? {} : { paidOrder: existingOrder }),
+        billing,
+        invoiceRequested,
         ...(invoice.periodEnd == null ? {} : { periodEnd: invoice.periodEnd }),
       },
       deps,
@@ -951,7 +965,7 @@ const applyInvoiceEvent = async (
     const invoiceOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { invoice: event.objectId });
     if (invoiceOrder !== null && INVOICE_PAID_ORDER_STATUSES.includes(invoiceOrder.status)) return ok({ processed: true });
     const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, subscription.mode);
-    await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
+    await failSubscriptionPayment(tenant.id, { ...cycle, billing: previousOrder?.billing ?? null, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,
       subscription,

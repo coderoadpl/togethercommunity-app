@@ -1,4 +1,4 @@
-import { configureStripe, probeStripePermissions, INVOICE_LOOKUP_FAILURE_REASON } from '#core/server/index.js';
+import { configureStripe, probeStripePermissions, INVOICE_LOOKUP_FAILURE_REASON, INVOICE_PARSE_FAILURE_REASON } from '#core/server/index.js';
 import { applyStripeWebhookDelivery } from '#core/server/usecases/stripe-webhook-delivery.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
@@ -951,6 +951,34 @@ describe('verifyWebhookEvent', () => {
       });
     });
 
+    const fetchedLinesProvider = (lines: unknown[]) => webhookProviderOverHttp((request) =>
+      new URL(request.url).pathname.endsWith('/lines')
+        ? stripeJson({ data: lines, has_more: false })
+        : stripeJson({ id: 'in_line_list', payments: { data: [] } }));
+    const fetchedProration = { id: 'il_proration', ...subscriptionInvoiceLine(true, 1_900_000_000) };
+    const unclassifiedLine = { id: 'il_unclassified', parent: null };
+
+    it('rejects a fetched list whose only lines besides prorations cannot be classified', async () => {
+      const api = fetchedLinesProvider([fetchedProration, unclassifiedLine]);
+
+      expect(await api.verify(lineListWebhook({ data: [subscriptionInvoiceLine(true, 1_900_000_000)] })))
+        .toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
+    });
+
+    it.each([
+      ['a subscription line beside an unclassified one', [fetchedProration, unclassifiedLine,
+        { id: 'il_subscription', ...subscriptionInvoiceLine(false, 916_387_200) }], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+      ['a typed legacy subscription line', [{ id: 'il_typed', type: 'subscription', proration: false, period: { end: 916_387_200 } }],
+        { periodEnd: '1999-01-15T08:00:00.000Z' }],
+      ['only classified non-renewing lines', [fetchedProration, { id: 'il_item', type: 'invoiceitem', proration: false, period: { end: 2_000_000_000 } }],
+        { periodEnd: null, renewsSubscription: false }],
+    ] as const)('decides the period of a fetched list with %s from its classified lines', async (_label, lines, expected) => {
+      const result = await fetchedLinesProvider([...lines]).verify(lineListWebhook({ data: [subscriptionInvoiceLine(true, 1_900_000_000)] }));
+
+      expect(result).toMatchObject({ ok: true, value: { invoiceLookupSucceeded: true, invoice: expected } });
+      if (result.ok && expected.periodEnd !== null) expect(result.value.invoice).not.toHaveProperty('renewsSubscription');
+    });
+
     it.each([
       ['an empty list', [], { periodEnd: null, renewsSubscription: false }],
       ['a regular subscription line', [subscriptionInvoiceLine(false, 916_387_200)], { periodEnd: '1999-01-15T08:00:00.000Z' }],
@@ -1200,8 +1228,8 @@ describe('verifyWebhookEvent', () => {
   });
 
   describe('unparseable invoice events', () => {
-    const unparseableWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', subscription: string | null) => JSON.stringify({
-      id: `evt_unparseable_${type}`, type, livemode: true,
+    const unparseableWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', subscription: string | null, livemode = true) => JSON.stringify({
+      id: `evt_unparseable_${type}`, type, livemode,
       data: { object: { id: 'in_unparseable', subscription, amount_paid: 'not a number', amount_due: 'not a number', currency: 'pln' } },
     });
 
@@ -1212,7 +1240,7 @@ describe('verifyWebhookEvent', () => {
       expect(await h.deliver(unparseableWebhook(type, 'sub_1'))).toMatchObject({ ok: false, error: { code: 'internal' } });
       expect(await h.deliver(unparseableWebhook(type, 'sub_1'))).toMatchObject({ ok: false, error: { code: 'internal' } });
 
-      expect([...h.rows.values()]).toMatchObject([{ eventType: type, attempts: 2, resolvedAt: null, reasonMessage: INVOICE_LOOKUP_FAILURE_REASON }]);
+      expect([...h.rows.values()]).toMatchObject([{ eventType: type, attempts: 2, resolvedAt: null, reasonMessage: INVOICE_PARSE_FAILURE_REASON }]);
       expect(h.outbox.size).toBe(1);
       expect(update).not.toHaveBeenCalled();
       expect(h.orders).toHaveLength(0);
@@ -1220,12 +1248,13 @@ describe('verifyWebhookEvent', () => {
     });
 
     it.each([
-      ['an unknown subscription', 'unknown', 'sub_1'],
-      ['no subscription', 'owned', null],
-    ] as const)('acknowledges an unparseable invoice of %s as before', async (_label, ownership, subscription) => {
+      ['an unknown subscription', 'unknown', 'sub_1', true],
+      ['no subscription', 'owned', null, true],
+      ['the opposite mode', 'owned', 'sub_1', false],
+    ] as const)('acknowledges an unparseable invoice of %s as before', async (_label, ownership, subscription, livemode) => {
       const h = invoiceDeliveryHarness(() => { throw new Error('Unexpected invoice lookup'); }, ownership);
 
-      expect(await h.deliver(unparseableWebhook('invoice.paid', subscription))).toEqual(ok({ received: true, processed: false }));
+      expect(await h.deliver(unparseableWebhook('invoice.paid', subscription, livemode))).toEqual(ok({ received: true, processed: false }));
 
       expect(h.rows.size).toBe(0);
       expect(h.outbox.size).toBe(0);

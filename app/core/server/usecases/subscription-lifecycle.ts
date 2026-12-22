@@ -15,6 +15,7 @@ import type {
   IdGenerator,
   MemberSubscriptionRepository,
   OrderRepository,
+  OrderSettlement,
   ProductGrantRepository,
   ProductPriceRepository,
 } from '../ports.js';
@@ -144,12 +145,29 @@ export interface InvoiceCycleInput {
   subscription: MemberSubscription;
   providerObjectIds: Record<string, string>;
   paidOrder?: Order;
+  settleFailedOrder?: (tenantId: string, settlement: OrderSettlement) => Promise<Order>;
   billing?: BillingData | null;
   invoiceRequested?: boolean | null;
   amountCents?: number;
   currency?: string;
   periodEnd?: string;
 }
+
+const renewalOrderSettlement = (
+  subscription: MemberSubscription,
+  price: ProductPrice | null,
+  input: InvoiceCycleInput,
+): OrderSettlement => {
+  const forever = subscription.couponRecurringDuration === 'forever';
+  return {
+    amountCents: input.amountCents ?? Math.max(0, (price?.amountCents ?? 0) - (forever ? subscription.couponDiscountCents : 0)),
+    currency: input.currency ?? price?.currency ?? 'PLN',
+    couponId: forever ? subscription.couponId : null,
+    discountCents: forever ? subscription.couponDiscountCents : 0,
+    billing: input.billing ?? null,
+    invoiceRequested: input.invoiceRequested ?? null,
+  };
+};
 
 export const renewSubscriptionPeriod = async (
   tenantId: string,
@@ -178,9 +196,9 @@ export const renewSubscriptionPeriod = async (
     },
     deps,
   );
-  const order =
-    input.paidOrder ??
-    (await appendOrder(
+  const settlement = renewalOrderSettlement(subscription, price, input);
+  const order = input.paidOrder ?? (input.settleFailedOrder === undefined
+    ? await appendOrder(
       tenantId,
       {
         mode: subscription.mode,
@@ -189,34 +207,19 @@ export const renewSubscriptionPeriod = async (
         priceId: subscription.priceId,
         kind: 'recurring',
         status: 'paid',
-        amountCents:
-          input.amountCents ??
-          Math.max(
-            0,
-            (price?.amountCents ?? 0) -
-              (subscription.couponRecurringDuration === 'forever'
-                ? subscription.couponDiscountCents
-                : 0),
-          ),
-        currency: input.currency ?? price?.currency ?? 'PLN',
         provider: subscription.provider,
         providerObjectIds: input.providerObjectIds,
-        couponId: subscription.couponRecurringDuration === 'forever' ? subscription.couponId : null,
-        discountCents:
-          subscription.couponRecurringDuration === 'forever'
-            ? subscription.couponDiscountCents
-            : 0,
-        billing: input.billing ?? null,
-        invoiceRequested: input.invoiceRequested ?? null,
+        ...settlement,
       },
       deps,
-    ));
+    )
+    : await input.settleFailedOrder(tenantId, settlement));
   return { subscription, order };
 };
 
 export const failSubscriptionPayment = async (
   tenantId: string,
-  input: Pick<InvoiceCycleInput, 'subscription' | 'providerObjectIds' | 'amountCents' | 'currency' | 'invoiceRequested'>,
+  input: Pick<InvoiceCycleInput, 'subscription' | 'providerObjectIds' | 'amountCents' | 'currency' | 'billing' | 'invoiceRequested'>,
   deps: SubscriptionLifecycleDeps,
 ): Promise<{ subscription: MemberSubscription; order: Order }> => {
   const now = deps.clock.nowIso();
@@ -240,6 +243,7 @@ export const failSubscriptionPayment = async (
       currency: input.currency ?? price?.currency ?? 'PLN',
       provider: subscription.provider,
       providerObjectIds: input.providerObjectIds,
+      billing: input.billing ?? null,
       invoiceRequested: input.invoiceRequested ?? null,
     },
     deps,

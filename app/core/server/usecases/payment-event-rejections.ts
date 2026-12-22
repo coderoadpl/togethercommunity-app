@@ -81,13 +81,16 @@ const FIXED_REASONS: Partial<Record<ErrorCode, string>> = {
 
 // Other messages can quote checkout metadata or a serialized infrastructure error, both of which can carry buyer data.
 const storedReason = (event: PaymentWebhookEvent, error: AppError): string =>
-  event.invoiceLookupFailed === true
+  event.invoiceUnparseable === true
+    ? INVOICE_PARSE_FAILURE_REASON
+    : event.invoiceLookupFailed === true
     ? INVOICE_LOOKUP_FAILURE_REASON
     : error.code !== 'internal' && CONSTANT_CHECKOUT_REFUSALS.has(error.message)
       ? error.message
       : FIXED_REASONS[error.code] ?? 'The payment could not be processed';
 
 export const INVOICE_LOOKUP_FAILURE_REASON = 'Stripe invoice lookup failed';
+export const INVOICE_PARSE_FAILURE_REASON = 'Stripe invoice could not be parsed';
 
 const PAYMENT_EVENT_REJECTION_EMAIL_SOURCE = 'payment-event-rejections';
 

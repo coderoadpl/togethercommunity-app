@@ -314,6 +314,19 @@ owner can set a password through the e-mailed reset flow and enroll new
 authenticators. Invitation activation errors are logged without blocking
 sign-in.
 
+A magic link is consumed before the user is looked up or created and before the
+session is written. When one of those steps fails with an infrastructure error
+(not a refusal), the same unexpired link is stored again so the buyer can retry
+it; a failed restore is logged with `reason=restore_failed`. Once the session
+exists, the link stays consumed.
+
+A zero-value checkout never reaches the payment provider, so nothing would
+redeliver its completion. The checkout stores the synthetic event before it
+records the order and redelivers it with the same event id while the stock
+hold lasts; see
+[the payments guide](payments.md#terms-acceptance-on-the-together-checkout-page).
+Once the stored event is final, the buyer e-mail is removed from it.
+
 Each endpoint has separate IP and normalized email-hash buckets: production
 defaults are 60 requests per minute per IP and 10 per 10 minutes per email,
 with magic links limited to 5 per 10 minutes per email. Existing public auth

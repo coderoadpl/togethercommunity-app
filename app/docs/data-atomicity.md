@@ -440,6 +440,14 @@ rows for that state in the e-mail outbox in one transaction, so a failed alert
 write leaves the job unsettled and it is retried. Stock events are never updated or deleted
 except through the product foreign-key cascade when a draft product is deleted.
 
+A zero-value checkout inserts its `free_checkout_fulfilments` row, already
+leased (`attempts = 1`, `locked_at` set), before it records the order, and the
+order itself is recorded through the ordinary payment-event claim. The
+dispatcher claims one due pending row at a time with `FOR UPDATE SKIP LOCKED`,
+so concurrent dispatchers never take the same row, and a settle succeeds only
+while `locked_at` still matches the lease it claimed. A lease that runs out
+makes the row due again with the same event id.
+
 ## Sales links and order lines
 
 Sales links use a current projection with an ordered JSON product list and

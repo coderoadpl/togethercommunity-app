@@ -464,11 +464,20 @@ event.
 
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
-terms acceptance from the page. When recording such an order fails with a
-server error, the buyer gets the generic `internal` error: a failure that the
-fulfilment returns has its reason in the server log, and a thrown one is
-recorded only by the server's standard error telemetry. Refusals keep their own
-answers. A coupon without a per-member limit no longer needs an email before a
+terms acceptance from the page. Before it records the order, the checkout stores
+its synthetic completion event in `free_checkout_fulfilments`, keyed by the
+event id. A failure that may pass (a server error, a thrown error, or the same
+event still being processed) keeps the stock hold and the row pending, and the
+buyer gets the normal success answer. The e-mail dispatch tick and the node
+ticker redeliver due rows with the same event id, so the order is recorded at
+most once. Retries wait 30 seconds, then double up to 5 minutes; after 8
+attempts, about 22 minutes and within the 36-minute stock hold, the row is
+marked failed, the hold is released and the server logs
+`[free-checkout] fulfilment failed for good`. A refusal marks the row failed, releases the hold
+and keeps its own answer. The row keeps only the error code; the reason is in
+the server log. Once the row is final, the buyer e-mail is removed from its
+stored event.
+A coupon without a per-member limit no longer needs an email before a
 paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout

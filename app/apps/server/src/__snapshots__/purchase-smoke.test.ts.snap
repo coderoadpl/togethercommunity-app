@@ -552,6 +552,7 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "ALL | /api/public/checkout/coupon | middleware:public-cors | session |  |  | deny",
   "OPTIONS | /api/public/checkout/coupon |  | session |  |  | deny",
   "POST | /api/public/checkout/coupon |  | public |  |  | deny",
+  "POST | /api/public/checkout/inline-retire |  | public |  |  | deny",
   "ALL | /api/public/checkout/session | middleware:public-cors | session |  |  | deny",
   "OPTIONS | /api/public/checkout/session |  | session |  |  | deny",
   "POST | /api/public/checkout/session |  | optional-session |  |  | deny",

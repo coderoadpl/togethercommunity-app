@@ -9,7 +9,7 @@ import { InlineStripePayment, stripeAppearance } from './InlineStripePayment.js'
 import type { InlineConfirmLock } from './use-inline-checkout-attempt.js';
 
 type StripeBoundary = {
-  availablePaymentMethods: object;
+  availablePaymentMethods: Record<string, boolean>;
   providerOptions: unknown[];
   elementsError: { message: string } | null;
 };

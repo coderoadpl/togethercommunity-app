@@ -230,10 +230,13 @@ const openInlineCheckout = async (kind: 'cart' | 'single') => {
   return email;
 };
 
+beforeEach(() => {
+  stripeBoundary.loads = true;
+  stripeBoundary.elementsFail = false;
+});
+
 describe('inline payment attempt', () => {
   beforeEach(() => {
-    stripeBoundary.loads = true;
-    stripeBoundary.elementsFail = false;
     confirmPayment.mockReset();
   });
 

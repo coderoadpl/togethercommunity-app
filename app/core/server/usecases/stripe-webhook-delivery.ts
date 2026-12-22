@@ -85,12 +85,9 @@ export const applyStripeWebhookDelivery = async (
   const fulfillmentError = (error: AppError) => admission.endpoint.kind === 'workspace'
     ? err(error)
     : err(appError(error.code, `Organization webhook refused: ${error.code}`));
-  const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
-  if (!enriched.ok) return fulfillmentError(enriched.error);
-  const event = enriched.value;
   let sourceDetached = false;
   let consumed = false;
-  const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
+  const recordOutcome = async (event: PaymentWebhookEvent, outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
       await recordStripeWebhookOutcome(tenant, event, outcome.ok ? ok({ ...outcome.value, consumed }) : outcome, deps, async (operation) => {
         const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders }));
@@ -111,12 +108,18 @@ export const applyStripeWebhookDelivery = async (
       deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${webhookLogIdentifier(event.id)}`));
     }
   };
+  const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
+  if (!enriched.ok) {
+    await recordOutcome(verifiedEvent, err(enriched.error));
+    return fulfillmentError(enriched.error);
+  }
+  const event = enriched.value;
   const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard, () => { consumed = true; }).catch(async (cause: unknown) => {
-    await recordOutcome(err(internal()));
+    await recordOutcome(event, err(internal()));
     throw cause;
   });
   if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
-  await recordOutcome(outcome);
+  await recordOutcome(event, outcome);
   if (!outcome.ok) return fulfillmentError(outcome.error);
   if (sourceDetached) return rejectStripeWebhookSource(tenant.id, event, admission, deps, deliveryGuard.organizationId ?? undefined);
   return ok({ received: true, processed: outcome.value.processed });

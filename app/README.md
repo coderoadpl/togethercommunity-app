@@ -380,8 +380,10 @@ pnpm --silent run cli --tenant studio stripe test-connection
 ```
 
 The restricted key needs write access to Checkout Sessions, Coupons, Promotion
-Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds. Together enables the event set it
-handles when creating the endpoint. For localhost without a public callback,
+Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds, plus read access
+to Invoices (`invoice_read`). The permission probe includes an Invoices (read)
+row, which must be `ok`. Together enables the event set it handles when creating
+the endpoint. For localhost without a public callback,
 the Stripe CLI can still forward events, but by default it forwards sandbox
 (test-mode) events; point them at the [test slot](docs/payments.md#test-mode-for-staff)'s
 `?mode=test` endpoint with its own signing secret, or pass `--live` to forward

@@ -21,6 +21,7 @@ import {
   type MemberSubscription,
   type Order,
   type OrderStaffRefund,
+  type PaymentEventRejection,
   type PaymentRefundCoverage,
   type ProcessedPaymentEvent,
   type Product,
@@ -3096,6 +3097,63 @@ describe('fulfillStripeWebhook', () => {
       expect(cancelSubscription).toHaveBeenCalledOnce();
       expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_refund_after_grace type=${event.type}`]);
     }
+  });
+
+  it('keeps the rejection and staff notification outbox idempotent when renewal invoice enrichment fails', async () => {
+    const h = createLegacyCheckoutHarness();
+    const { secretCrypto } = h.checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const rows = new Map<string, PaymentEventRejection>();
+    const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, { seenAt, ...input }) => {
+      const existing = rows.get(`${tenantId}:${input.eventId}`);
+      const row = existing === undefined
+        ? { ...input, tenantId, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }
+        : { ...existing, lastSeenAt: seenAt, attempts: existing.attempts + 1, resolvedAt: null };
+      rows.set(`${tenantId}:${input.eventId}`, row);
+      return row;
+    });
+    const outbox = new Map<string, Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]>();
+    const dispatchEmail = vi.fn();
+    const deps = {
+      ...h.webhookDeps,
+      payment: {
+        ...h.webhookDeps.payment,
+        enrichWebhookInvoice: async () => err(internal('Stripe invoice enrichment failed')),
+      },
+      tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }] },
+      dispatchEmail,
+      emailOutbox: {
+        ...h.webhookDeps.emailOutbox,
+        enqueue: async (input: Parameters<typeof h.webhookDeps.emailOutbox.enqueue>[0]) => {
+          if (!outbox.has(input.id)) outbox.set(input.id, input);
+          return ok({ id: input.id });
+        },
+      },
+      paymentEventRejections: {
+        recordSourceRefusal: async () => undefined,
+        record,
+        resolve: async () => undefined,
+        listUnresolved: async () => [],
+      },
+    };
+    const event: PaymentWebhookEvent = {
+      id: 'evt_invoice_lookup_failure', type: 'invoice.paid', objectId: 'in_renewal', mode: 'live', livemode: true,
+      checkoutSession: null, invoiceNeedsPaymentLookup: true,
+      invoice: { subscriptionId: 'sub-1', chargeId: null, paymentIntentId: null, amountCents: 4900, currency: 'pln', periodEnd: null },
+    };
+    const admission: StripeWebhookAdmission = {
+      endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+      stripeWebhookSource: createStripeWebhookSourceFake(() => deps),
+    };
+
+    const first = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
+    const second = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
+
+    expect(first).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(second).toEqual(first);
+    expect(record).toHaveBeenCalledTimes(2);
+    expect([...rows.values()]).toEqual([expect.objectContaining({ eventId: event.id, checkoutSessionId: null, attempts: 2, resolvedAt: null })]);
+    expect(outbox).toHaveLength(1);
   });
 
   it('keeps local recurring access intact when Stripe cancellation fails', async () => {

@@ -800,7 +800,8 @@ mode through `org stripe configure` or
 for the selected mode and probed before registration, including a read-only
 invoice-list check for `invoice_read`. Missing invoice-read access returns the
 same `validation` error and `stripe_permissions_missing` reason as other missing
-permissions. The workspace permission probe is unchanged.
+permissions. The workspace permission probe includes the same Invoices (read)
+row and requires it to be `ok`.
 The destination uses the
 origin of `APP_BASE_URL`, not a workspace host:
 `/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
@@ -1691,7 +1692,7 @@ is diagnostic only: the refund decision does not depend on it.
 
 ## Test mode for staff
 
-A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
+A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription, invoice-read and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
 
 An installation whose live card already holds an `rk_test_` key predates the two slots. The live card now refuses it, the checkout page reports the tenant as not configured, and Studio marks the live card as holding a sandbox key. The live webhook endpoint also now discards every delivery from that sandbox account (a signed `livemode:false` event on the live slot), so renewals stop renewing and cancellations stop revoking until the key is moved. Paste that key into the **Test mode** card, then remove it from the live card and save an `rk_live_` key there. Orders already recorded through the sandbox key stay `mode=live`; the payment-mode filter will not separate them.
 
@@ -1730,7 +1731,8 @@ that mode's stored restricted key and returns each resource's permission, status
 Stripe diagnostic, an `allOk` flag and the check timestamp. Results are not saved.
 
 The checks run in order: Webhook Endpoints list (labelled write, following the
-configuration requirement), Subscriptions list (read only), Coupons create,
+configuration requirement), Subscriptions list (read only), Invoices list (read
+only), Coupons create,
 Promotion Codes create and deactivate, then Checkout Sessions create and expire.
 Subscription write access cannot be checked without a customer. The coupon is a
 single-use 1% discount and is deleted in cleanup, including after a promotion-code

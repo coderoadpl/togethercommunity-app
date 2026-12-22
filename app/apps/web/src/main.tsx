@@ -48,6 +48,7 @@ import { TenantBrandingBoundary } from './branding.js';
 import { BrandLoader } from './components/layout/BrandLoader.js';
 import { AppChromeProvider } from './components/ui/app-chrome.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
+import { NativeValidationMessages } from './components/ui/NativeValidationMessages.js';
 import { LanguageSwitcher } from './components/ui/LanguageSwitcher.js';
 import { ToastProvider } from './components/ui/Toast.js';
 import { validateOrdersSearch } from './features/home/sales/order-filters.js';
@@ -606,6 +607,7 @@ createRoot(container).render(
       <LanguageProvider>
         <AppChromeProvider>
           <CssBaseline />
+          <NativeValidationMessages />
           <ErrorBoundary fallback={renderRootErrorFallback} onError={reportError}>
             <QueryClientProvider client={queryClient}>
               <ToastProvider>

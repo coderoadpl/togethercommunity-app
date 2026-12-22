@@ -1178,10 +1178,6 @@ export const stripePaymentProviderConfig = (
   resolvers: ReturnType<typeof createPaymentSecretResolvers>,
 ): StripePaymentProviderConfig => ({ resolver: resolvers.effective, workspaceResolver: resolvers.workspace });
 
-/**
- * Composition root — the ONLY place where env decides which adapters run.
- * Platform names (vercel, neon) may appear here and in adapters, never in core.
- */
 export const selectApnsCredentials = (
   env: Pick<Env, 'APNS_KEY_ID' | 'APNS_TEAM_ID' | 'APNS_KEY_P8'>,
 ): ApnsCredentials | undefined =>
@@ -1189,6 +1185,10 @@ export const selectApnsCredentials = (
     ? undefined
     : { keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, privateKeyP8: env.APNS_KEY_P8 };
 
+/**
+ * Composition root — the ONLY place where env decides which adapters run.
+ * Platform names (vercel, neon) may appear here and in adapters, never in core.
+ */
 export const createDeps = (
   env: Env,
   options: {

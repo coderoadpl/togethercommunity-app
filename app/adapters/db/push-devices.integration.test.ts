@@ -44,7 +44,7 @@ describe('push device repository', () => {
     expect(stored).toEqual({ ...first, environment: 'production', lastSeenAt: deviceFor('user-1', 'workspace', 1, 5).lastSeenAt });
   });
 
-  it('rebinds a token to the user and workspace of the latest registration', async () => {
+  it('moves a token to whoever registers it last, also another person in another workspace', async () => {
     const repository = createPushDeviceRepository(database.db);
     await repository.register('workspace', deviceFor('user-2', 'workspace', 2), 20);
     await repository.register('other', deviceFor('user-3', 'other', 2, 1), 20);

@@ -876,8 +876,12 @@ a timeout or an Apple error is logged and dropped, with no retry. Apple's
 answer that a token is no longer valid (410, or 400 `BadDeviceToken`) deletes
 that device. The title follows the staff member's language and the body is
 the buyer name (or e-mail) and the order total; the `together` object carries
-`kind: "order_paid"`, `tenantId` and `orderId`. Subscription renewals and
-orders cancelled for lack of stock send nothing.
+`kind: "order_paid"`, `tenantId` and `orderId`. A checkout paid in test mode
+notifies like a live one. Only the event that records the order notifies, so a
+later event about the same checkout sends nothing again. Subscription renewals
+and orders cancelled for lack of stock send nothing. Why a token moves between
+people and what reaches Apple is in
+[Staff push devices](security.md#staff-push-devices).
 
 The sender uses Apple's token authentication and is off until
 `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_KEY_P8` (the `.p8` key as PEM or

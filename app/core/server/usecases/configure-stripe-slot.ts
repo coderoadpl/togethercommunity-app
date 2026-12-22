@@ -65,14 +65,12 @@ export const configureStripeSlot = async (
       { key: mode === 'test' ? 'stripe.testWebhookEndpointId' as const : 'stripe.webhookEndpointId' as const, value: configured.value.webhookEndpointId },
     ].map((secret) => buildTenantSecret(tenantId, secret.key, secret.value, deps));
     const key = mode === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey';
-    if (slot.publishableKey === undefined) {
-      await deps.tenantSecrets.delete(tenantId, key);
-    } else {
+    if (slot.publishableKey !== undefined) {
       const credential = records.find((record) => record.key === 'stripe.restrictedKey' || record.key === 'stripe.testRestrictedKey');
       if (credential === undefined) throw new Error('Missing Stripe credential');
       records.push(buildTenantSecret(tenantId, key, `${credential.authTag}:${slot.publishableKey}`, deps));
     }
-    await deps.tenantSecrets.upsertMany(tenantId, records);
+    await deps.tenantSecrets.upsertMany(tenantId, records, slot.publishableKey === undefined ? { remove: [key] } : {});
   } catch (cause) {
     await cleanup();
     throw cause;

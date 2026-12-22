@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Box, Divider, Portal, Stack, Typography } from '@mui/material';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Box, Divider, Portal, Stack, Typography, useTheme, type Theme } from '@mui/material';
 import { CheckoutElementsProvider, ExpressCheckoutElement, PaymentElement, useCheckoutElements } from '@stripe/react-stripe-js/checkout';
 import { loadStripe } from '@stripe/stripe-js/pure';
-import type { Stripe, StripeExpressCheckoutElementConfirmEvent } from '@stripe/stripe-js';
+import type { Appearance, Stripe, StripeExpressCheckoutElementConfirmEvent } from '@stripe/stripe-js';
 
 import { useTranslations } from '../../i18n/index.js';
 import { useFullNavigationExit } from './use-full-navigation-exit.js';
+import type { InlineConfirmLock } from './use-inline-checkout-attempt.js';
 
 type PaymentProps = {
   clientSecret: string;
@@ -14,42 +15,63 @@ type PaymentProps = {
   payableCents: number;
   testEnabled: boolean;
   walletTarget: HTMLElement;
+  lock: InlineConfirmLock;
   verifyConfig: () => Promise<boolean>;
+  onUnavailable: () => void;
   onConfirmReady: (confirm: (() => Promise<void>) | null) => void;
   onError: (message: string | null) => void;
 };
 
+export const stripeAppearance = (theme: Theme): Appearance => ({
+  theme: theme.palette.mode === 'dark' ? 'night' : 'stripe',
+  variables: {
+    colorPrimary: theme.palette.primary.main,
+    colorBackground: theme.palette.background.paper,
+    colorText: theme.palette.text.primary,
+    colorDanger: theme.palette.error.main,
+    fontFamily: theme.typography.fontFamily ?? 'system-ui, sans-serif',
+    borderRadius: `${String(theme.shape.borderRadius)}px`,
+  },
+});
+
 export const InlineStripePayment = (props: PaymentProps) => {
   const t = useTranslations();
+  const theme = useTheme();
   const armExit = useFullNavigationExit();
+  const { onUnavailable, publishableKey } = props;
   const [stripe, setStripe] = useState<Stripe | null>();
   useEffect(() => {
     let active = true;
     armExit();
-    void loadStripe(props.publishableKey).then((value) => {
+    void loadStripe(publishableKey).then((value) => {
       if (active) setStripe(value);
     }, () => {
       if (active) setStripe(null);
     });
     return () => { active = false; };
-  }, [armExit, props.publishableKey]);
+  }, [armExit, publishableKey]);
+  useEffect(() => {
+    if (stripe === null) onUnavailable();
+  }, [onUnavailable, stripe]);
+  const appearance = useMemo(() => stripeAppearance(theme), [theme]);
   if (stripe === undefined) return <Typography role="status">{t.checkout.inlineLoading}</Typography>;
-  if (stripe === null) return <Alert severity="error">{t.checkout.inlineFailure}</Alert>;
+  if (stripe === null) return null;
   return (
-    <CheckoutElementsProvider key={props.clientSecret} stripe={stripe} options={{ clientSecret: props.clientSecret }}>
+    <CheckoutElementsProvider key={props.clientSecret} stripe={stripe} options={{ clientSecret: props.clientSecret, elementsOptions: { appearance } }}>
       <InlineStripePaymentFields {...props} />
     </CheckoutElementsProvider>
   );
 };
 
 const InlineStripePaymentFields = ({
-  currency, payableCents, testEnabled, onConfirmReady, onError, verifyConfig, walletTarget,
+  currency, payableCents, testEnabled, lock, onConfirmReady, onError, onUnavailable, verifyConfig, walletTarget,
 }: PaymentProps) => {
   const state = useCheckoutElements();
   const t = useTranslations();
+  const theme = useTheme();
+  const walletTheme = theme.palette.mode === 'dark' ? 'white' : 'black';
   const [walletAvailable, setWalletAvailable] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const busy = useRef(false);
   const checkout = state.type === 'success' ? state.checkout : null;
   const total = checkout?.total.total;
   const matches = checkout !== null && checkout.livemode === !testEnabled &&
@@ -60,13 +82,13 @@ const InlineStripePaymentFields = ({
     return () => { current.current = null; };
   }, [checkout, matches]);
   const confirm = async (event?: StripeExpressCheckoutElementConfirmEvent) => {
-    if (!matches || busy.current || current.current !== checkout) return;
+    if (!matches || current.current !== checkout) return;
     const fail = (message: string) => {
       event?.paymentFailed({ message });
       if (current.current !== null) onError(message);
     };
     if (!checkout.canConfirm && event === undefined) return fail(t.checkout.inlineFailure);
-    busy.current = true;
+    if (!lock.acquire()) return;
     setConfirming(true);
     onError(null);
     try {
@@ -76,7 +98,7 @@ const InlineStripePaymentFields = ({
     } catch {
       fail(t.checkout.inlineFailure);
     } finally {
-      busy.current = false;
+      lock.release();
       setConfirming(false);
     }
   };
@@ -84,18 +106,21 @@ const InlineStripePaymentFields = ({
     onConfirmReady(matches ? confirm : null);
     return () => onConfirmReady(null);
   });
-  if (state.type === 'error') return <Alert severity="error">{state.error.message}</Alert>;
+  const failed = state.type === 'error';
+  useEffect(() => {
+    if (failed) onUnavailable();
+  }, [failed, onUnavailable]);
+  if (failed) return null;
   if (state.type === 'loading') return <Typography role="status">{t.checkout.inlineLoading}</Typography>;
   return (
     <Stack useFlexGap spacing="0.85rem" data-testid="stripe-inline-payment" aria-busy={confirming}>
-      <Typography data-testid="stripe-total">{total?.amount}</Typography>
       {!matches ? <Alert severity="error">{t.checkout.inlineMismatch}</Alert> : <>
         <Portal container={walletTarget}>
           <Box sx={{ display: walletAvailable ? 'block' : 'none' }}>
             <ExpressCheckoutElement
               options={{
                 buttonHeight: 48,
-                buttonTheme: { applePay: 'black', googlePay: 'black' },
+                buttonTheme: { applePay: walletTheme, googlePay: walletTheme },
                 buttonType: { applePay: 'buy', googlePay: 'buy' },
                 layout: { maxColumns: 1, maxRows: 1 },
                 paymentMethodOrder: ['apple_pay', 'google_pay', 'link'],

@@ -1,6 +1,6 @@
 {
-  "hash": "791fd24d3aab73eec551d226f99dab2ab2c5f8b8b47d1dff69449e4bb6bf255e",
-  "shortId": "791fd24d3aab",
+  "hash": "019501953ed48aebd016dd33da45ca5b85ec680a3a9c0ff58d6f83918c90090d",
+  "shortId": "019501953ed4",
   "schema": {
     "constraints": [
       {
@@ -37,6 +37,11 @@
         "definition": "CHECK ((((previous_ciphertext IS NULL) AND (previous_iv IS NULL) AND (previous_auth_tag IS NULL) AND (previous_expires_at IS NULL)) OR ((previous_ciphertext IS NOT NULL) AND (previous_iv IS NOT NULL) AND (previous_auth_tag IS NOT NULL) AND (previous_expires_at IS NOT NULL))))",
         "name": "organization_stripe_endpoints_previous_secret_check",
         "table": "organization_stripe_endpoints"
+      },
+      {
+        "definition": "CHECK ((((provider_session_id IS NULL) = (provider_session_mode IS NULL)) AND ((provider_session_mode IS NULL) OR (provider_session_mode = ANY (ARRAY['live'::text, 'test'::text])))))",
+        "name": "checkout_inline_attempts_session_mode_check",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "CHECK ((((purpose IS NULL) AND (purpose_expires_at IS NULL)) OR ((purpose = 'purchase-smoke'::text) AND (purpose_expires_at IS NOT NULL) AND (tenant_id = 'tenant-acme'::text) AND (mode = 'direct'::text) AND (scopes = '[\"shop:catalog:read\"]'::jsonb) AND (expires_at = '1970-01-01T00:00:00.000Z'::text))))",
@@ -1382,6 +1387,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "checkout_consent_jobs_tenant_id_fkey",
         "table": "checkout_consent_jobs"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "checkout_inline_attempts_tenant_id_tenants_id_fk",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2987,6 +2997,11 @@
         "definition": "PRIMARY KEY (tenant_id, api_key_id, kind, digest, extension)",
         "name": "change_proposal_images_pkey",
         "table": "change_proposal_images"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, attempt_id)",
+        "name": "checkout_inline_attempts_tenant_id_attempt_id_pk",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, attempt_id, kind, digest, extension)",
@@ -15201,6 +15216,59 @@
           }
         ],
         "name": "change_proposal_image_publications"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "attempt_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_mode",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "checkout_inline_attempts"
       },
       {
         "columns": [

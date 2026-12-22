@@ -4181,6 +4181,7 @@ export interface Messages {
     inlineMismatch: string;
     inlineReady: string;
     inlineWalletDivider: string;
+    inlineUnavailable: string;
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;

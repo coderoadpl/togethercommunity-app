@@ -6,6 +6,7 @@ import {
   SINGLE_CHECKOUT_LINE_QUANTITY,
   formatCartLinesParam,
   formatSalesLinkVariantParam,
+  appError,
   attributionSchema,
   attributionToSearchParams,
   checkoutSessionInputSchema,
@@ -24,6 +25,7 @@ import {
   validation,
   type AppError,
   type CheckoutCartInput,
+  type CheckoutInlineRetireInput,
   type CheckoutSessionInput,
   type Coupon,
   type CouponCheckoutBreakdown,
@@ -54,10 +56,12 @@ import type {
   TenantRepository,
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import type { CheckoutInlineAttemptRepository } from '../checkout-inline-attempt-ports.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
+import { claimInlineAttempt, inlineSessionExpiresAt, INLINE_ATTEMPT_REPLACED, recordInlineSession, retireInlineCheckout, type InlineSessionCredential } from './checkout-inline-attempt.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, prepareCouponCheckoutCapture, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { checkCheckoutHandoff, checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
@@ -68,6 +72,7 @@ export interface CheckoutDeps {
   stripeElementsEnabled?: boolean;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
+  checkoutInlineAttempts?: CheckoutInlineAttemptRepository;
   tenants?: TenantRepository;
   products: ProductRepository;
   prices: ProductPriceRepository;
@@ -127,6 +132,19 @@ const workspaceElementsKeys = async (tenantId: string, deps: WorkspacePaymentCon
   const publishableKey = pair.value.slice(binding.length);
   return stripePublishableKeyMode(publishableKey) === mode ? { publishableKey, restrictedKey: restricted.value } : null;
 };
+
+const workspaceInlineCredential = (tenantId: string, deps: WorkspacePaymentConfigDeps): InlineSessionCredential => async (mode) => {
+  const credential = await workspaceCredential(tenantId, deps, mode);
+  if (credential?.tenantId !== tenantId || deps.secretCrypto === undefined) return [];
+  const restricted = deps.secretCrypto.decrypt(credential);
+  return restricted.ok && stripeModeFromKey(restricted.value) === mode ? [{ restrictedKey: restricted.value }] : [];
+};
+
+export const retireCheckoutInlineAttempt = (
+  tenantId: string,
+  input: CheckoutInlineRetireInput,
+  deps: WorkspacePaymentConfigDeps & Pick<CheckoutDeps, 'checkoutInlineAttempts' | 'payment' | 'clock'>,
+) => retireInlineCheckout(tenantId, input, workspaceInlineCredential(tenantId, deps), deps);
 
 export const getPaymentConfig = async (
   tenantId: string,
@@ -405,7 +423,8 @@ export const startCheckoutSession = async (
     if (!await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
   }
   const keys = input.inline === true && input.expectedMode === mode && paymentSource.source === 'workspace' && shipping === undefined && stripeTerms === undefined &&
-    input.inlinePublishableKey !== undefined && checkoutSessionInputSchema.shape.email.unwrap().safeParse(input.email).success &&
+    input.inlinePublishableKey !== undefined && input.inlineAttemptId !== undefined && deps.checkoutInlineAttempts !== undefined && deps.clock !== undefined &&
+    checkoutSessionInputSchema.shape.email.unwrap().safeParse(input.email).success &&
     (selection.products ?? [product]).every((item) => item.type !== 'physical' && item.deliveryMethod !== 'shipping')
     ? await workspaceElementsKeys(tenant.id, deps, mode) : null;
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
@@ -425,6 +444,11 @@ export const startCheckoutSession = async (
   if (!hold.ok) return hold;
   const credentials: [] | [{ restrictedKey: string }] = hold.value === null && keys !== null && keys.publishableKey === input.inlinePublishableKey
     ? [{ restrictedKey: keys.restrictedKey }] : [];
+  const inlineAttempt = credentials.length === 0 || input.inlineAttemptId === undefined
+    ? null
+    : await claimInlineAttempt(tenant.id, input.inlineAttemptId, workspaceInlineCredential(tenant.id, deps), deps);
+  if (inlineAttempt !== null && !inlineAttempt.ok) return inlineAttempt;
+  const sessionExpiry = checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount);
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
     const finalShipping = await checkCheckoutHandoff(tenant.id, selection, input, pendingCoupon?.breakdown.couponId, deps, mode);
     if (!finalShipping.ok) return finalShipping;
@@ -478,7 +502,9 @@ export const startCheckoutSession = async (
             ...applied.discount,
             couponCheckoutSessionId: applied.checkoutSessionId,
           }),
-      ...checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount),
+      ...(inlineAttempt === null || deps.clock === undefined
+        ? checkoutSessionExpiry(hold.value?.sessionExpiresAt, applied?.discount)
+        : { idempotencyKey: inlineAttempt.value.idempotencyKey, expiresAt: inlineSessionExpiresAt(deps.clock, sessionExpiry.expiresAt) }),
     }, ...credentials);
   });
   if (!created.ok) return created;
@@ -494,6 +520,10 @@ export const startCheckoutSession = async (
   if (credentials.length === 0 ? !created.value.url || created.value.clientSecret !== undefined : !created.value.clientSecret || created.value.url !== undefined) {
     await cleanUpFailedCheckout([expireFailedSession, () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
     return err(validation('Invalid checkout session response'));
+  }
+  if (inlineAttempt !== null && !await recordInlineSession(tenant.id, inlineAttempt.value, { sessionId: created.value.sessionId, mode }, deps)) {
+    await expireFailedSession();
+    return err(appError('conflict', INLINE_ATTEMPT_REPLACED));
   }
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {

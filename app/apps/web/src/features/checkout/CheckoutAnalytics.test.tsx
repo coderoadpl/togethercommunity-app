@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createBrowserHistory, createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from '@tanstack/react-router';
+import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from '@tanstack/react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
@@ -148,4 +148,19 @@ it('guards navigation when only Meta Pixel loaded', async () => {
   await userEvent.click(screen.getByRole('link', { name: 'Open Studio' }));
   expect(assign).toHaveBeenCalledExactlyOnceWith('/');
   expect(screen.queryByText('Studio destination')).not.toBeInTheDocument();
+});
+
+it.each([
+  ['a free order', 'free_order-1', 1],
+  ['a paid session before its purchase details arrive', 'cs_live_one', 0],
+] as const)('starts Meta Pixel with its page view for %s only when no purchase is still expected', async (_case, sessionId, initialised) => {
+  analytics.loadMetaPixel.mockReturnValue(true);
+  const root = createRootRoute({ component: () => <>
+    <CheckoutAnalytics config={{ ...config, metaPixelId: '12345678' }} sessionId={sessionId} purchase={undefined} testMode={false} />
+    <p>Purchase return</p>
+  </> });
+  render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) })} />);
+  await screen.findByText('Purchase return');
+  expect(analytics.loadMetaPixel).toHaveBeenCalledTimes(initialised);
+  if (initialised === 1) expect(analytics.loadMetaPixel).toHaveBeenCalledWith(expect.objectContaining({ metaPixelId: '12345678' }));
 });

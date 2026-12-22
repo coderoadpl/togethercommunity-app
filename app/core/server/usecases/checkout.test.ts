@@ -18,6 +18,7 @@ import {
 import type { CheckoutDeps, PaymentProvider, PaymentSourceReader } from '#core/server/index.js';
 
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { createCheckoutInlineAttemptFake } from '../testing/checkout-inline-attempt-fake.js';
 import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 const tenant: Tenant = {
@@ -1889,12 +1890,15 @@ const withElements = (deps: CheckoutDeps) => {
   };
   deps.tenantSecrets.findByKey = async (_tenant, key) => ({ ...secret(key), ciphertext:
     key === 'stripe.publishableKey' ? 'tag:pk_live_example' : key === 'stripe.restrictedKey' ? 'rk_live_example' : 'other' });
+  deps.checkoutInlineAttempts ??= createCheckoutInlineAttemptFake().repository;
+  deps.clock ??= { nowIso: () => '2026-12-22T10:00:00.000Z' };
   return deps;
 };
 
-const inlineInput = { productId: product.id, inline: true, expectedMode: 'live' as const, inlinePublishableKey: 'pk_live_example', email: 'buyer@example.test' };
+const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
+const inlineInput = { productId: product.id, inline: true, expectedMode: 'live' as const, inlinePublishableKey: 'pk_live_example', email: 'buyer@example.test', inlineAttemptId: attemptId };
 
-it.each(['organization', 'no key', 'different account', 'missing email', 'terms', 'shipping', 'policy disabled', 'rotated credential'])(
+it.each(['organization', 'no key', 'different account', 'missing email', 'missing attempt', 'terms', 'shipping', 'policy disabled', 'rotated credential'])(
   'keeps the hosted session for %s', async (reason) => {
     const { startCheckoutSession } = await import('./checkout.js');
     const deps = withElements(checkoutDeps());
@@ -1908,7 +1912,8 @@ it.each(['organization', 'no key', 'different account', 'missing email', 'terms'
     if (reason === 'no key') deps.tenantSecrets.findByKey = async (_id, key) => key === 'stripe.publishableKey' ? null : secret(key);
     const create = vi.spyOn(deps.payment, 'createCheckoutSession');
     const input = { ...inlineInput, ...(reason === 'missing email' ? { email: undefined } : {}),
-      ...(reason === 'different account' ? { inlinePublishableKey: 'pk_live_different' } : {}) };
+      ...(reason === 'different account' ? { inlinePublishableKey: 'pk_live_different' } : {}),
+      ...(reason === 'missing attempt' ? { inlineAttemptId: undefined } : {}) };
     const selected = reason === 'shipping' ? { ...product, deliveryMethod: 'shipping' as const } : product;
     const result = await startCheckoutSession(tenant, 'https://shop.example.test', input, { product: selected, price: null }, deps,
       undefined, undefined, reason === 'terms' ? { termsUrl: 'https://shop.example.test/terms', privacyUrl: 'https://shop.example.test/privacy', termsAcceptanceMessage: 'Accept terms' } : undefined);
@@ -1927,6 +1932,85 @@ it('pins the verified tenant credential, never projects live into test and rejec
   expect(create).not.toHaveBeenCalled();
   expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, deps)).toMatchObject({ value: { clientSecret: 'client' } });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ inline: true, successUrl: expect.stringContaining('session_id={CHECKOUT_SESSION_ID}') }), { restrictedKey: 'rk_live_example' });
+});
+
+describe('inline checkout attempts', () => {
+  const inlineHarness = () => {
+    const deps = withElements(checkoutDeps());
+    const attempts = createCheckoutInlineAttemptFake();
+    deps.checkoutInlineAttempts = attempts.repository;
+    let created = 0;
+    const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockImplementation(async () => {
+      created += 1;
+      return ok({ clientSecret: `secret_${String(created)}`, sessionId: `cs_live_${String(created)}` });
+    });
+    const expire = vi.spyOn(deps.payment, 'expireCheckoutSession');
+    return { deps, attempts, create, expire };
+  };
+
+  it('expires the payable session of the attempt before replacing it and keys each creation by generation', async () => {
+    const { createCheckoutSession } = await import('./checkout.js');
+    const h = inlineHarness();
+    expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps)).toMatchObject({ ok: true, value: { clientSecret: 'secret_1' } });
+    expect(h.expire).not.toHaveBeenCalled();
+    expect(await createCheckoutSession(tenant, 'https://shop.example.test', { ...inlineInput, email: 'changed@example.test' }, h.deps)).toMatchObject({ ok: true, value: { clientSecret: 'secret_2' } });
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, { restrictedKey: 'rk_live_example' });
+    expect(h.create.mock.calls.map(([input]) => input.idempotencyKey)).toEqual([
+      `inline-checkout:${tenant.id}:${attemptId}:1`, `inline-checkout:${tenant.id}:${attemptId}:2`,
+    ]);
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 2, session: { sessionId: 'cs_live_2', mode: 'live' } });
+  });
+
+  it('refuses a new session while the previous one cannot be expired and keeps it recorded', async () => {
+    const { createCheckoutSession } = await import('./checkout.js');
+    const h = inlineHarness();
+    await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps);
+    h.expire.mockResolvedValue(err(validation('Checkout session is complete')));
+    expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'A payment for this checkout is already in progress' } });
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual({ sessionId: 'cs_live_1', mode: 'live' });
+  });
+
+  it('expires its own session when a newer claim overtook it during creation', async () => {
+    const { createCheckoutSession } = await import('./checkout.js');
+    const h = inlineHarness();
+    h.create.mockImplementationOnce(async () => {
+      await h.attempts.repository.claim(tenant.id, attemptId, '2026-12-22T10:00:01.000Z');
+      return ok({ clientSecret: 'secret_stale', sessionId: 'cs_live_stale' });
+    });
+    expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'This checkout was replaced by a newer one' } });
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_stale', mode: 'live' }, { restrictedKey: 'rk_live_example' });
+  });
+
+  it('caps the inline session lifetime at one hour', async () => {
+    const { createCheckoutSession } = await import('./checkout.js');
+    const h = inlineHarness();
+    await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps);
+    expect(h.create.mock.calls[0]?.[0].expiresAt).toBe('2026-12-22T11:00:00.000Z');
+  });
+
+  it('retires the recorded session with the workspace credential and ignores unknown attempts', async () => {
+    const { createCheckoutSession, retireCheckoutInlineAttempt } = await import('./checkout.js');
+    const h = inlineHarness();
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId }, h.deps)).toEqual(ok({ retired: false }));
+    await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps);
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId }, h.deps)).toEqual(ok({ retired: true }));
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, { restrictedKey: 'rk_live_example' });
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toBeNull();
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId }, h.deps)).toEqual(ok({ retired: false }));
+    expect(await retireCheckoutInlineAttempt('tenant-b', { attemptId }, h.deps)).toEqual(ok({ retired: false }));
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId: 'not-a-uuid' }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('refuses to retire a session that can no longer be expired', async () => {
+    const { createCheckoutSession, retireCheckoutInlineAttempt } = await import('./checkout.js');
+    const h = inlineHarness();
+    await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, h.deps);
+    h.expire.mockResolvedValue(err(validation('Checkout session is complete')));
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId }, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
 });
 
 it('hands eligible direct links to the consent form before creating a session and preserves explicit cancel destinations', async () => {

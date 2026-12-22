@@ -1,3 +1,4 @@
+import { createCheckoutInlineAttemptFake } from '#core/server/testing/checkout-inline-attempt-fake.js';
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { context, trace } from '@opentelemetry/api';
@@ -5701,13 +5702,18 @@ describe('server edge security baseline', () => {
     };
     for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
-      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
+      expect(directives.get('script-src'), path).toEqual(new Set([
+        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+      ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
       expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
       expect(directives.has('worker-src'), path).toBe(false);
       expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
-        ? ["'self'", 'https://*.sentry.io']
-        : ["'self'", 'https:']));
+        ? ["'self'", 'https://*.sentry.io', 'https://api.stripe.com']
+        : ["'self'", 'https:', 'https://api.stripe.com']));
+      expect(directives.get('frame-src'), path).toEqual(new Set([
+        'https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
+      ]));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -5719,6 +5725,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.get('frame-src'), path).toEqual(new Set(['https:']));
       expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
@@ -5728,11 +5735,15 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.get('frame-src'), path).toEqual(new Set(['https:']));
+      expect(['script-src', 'connect-src', 'frame-src'].flatMap((name) => [...directives.get(name) ?? []])
+        .filter((source) => source.includes('stripe.com')), path).toEqual([]);
       expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
     expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
+    expect(legal.headers.get('content-security-policy')).not.toContain('stripe.com');
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -5751,7 +5762,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -5763,7 +5774,7 @@ describe('server edge security baseline', () => {
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
       expect(cart.has('worker-src'), query).toBe(false);
-      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
+      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:', ...(scriptSources === form ? ['https://api.stripe.com'] : [])]));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
     expect(await policy('/checkout/cart')).toEqual(await policy('/checkout/product-1'));
@@ -5788,11 +5799,12 @@ describe('server edge security baseline', () => {
       const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
+      const htmlFormDocument = formDocument && response.headers.get('content-type')?.startsWith('text/html') === true;
       expect(directives.get('connect-src')).toEqual(new Set([
-        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:',
+        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:', ...(htmlFormDocument ? ['https://api.stripe.com'] : []),
       ]));
       expect(directives.get('img-src')).toEqual(new Set(["'self'", 'data:', 'https:']));
     }
@@ -7337,6 +7349,7 @@ describe('public route manifest', () => {
       'Capability-scoped InPost ShipX tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
+      'Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
       'Rate-limited direct sales-link checkout session creation',
       'Login, recovery, and magic-link authentication surface',
@@ -8262,7 +8275,7 @@ describe('public checkout session-status route', () => {
     const response = await app.request(path('cs_live_paid123'), { headers: { host: 'acme.localhost:48730' } });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: 'cs_live_paid123' }, 'live');
   });
 
@@ -8277,7 +8290,7 @@ describe('public checkout session-status route', () => {
     }] }], tagId, metaPixelId);
     const response = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', analytics: {
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: {
       transactionId: 'order-status', value: 99, currency: 'PLN', offerSlug: null, fbclid: null, attributionAt: null,
       items: [{ itemId: 'product-analytics', itemName: 'Analytics product', price: 99 }],
     } } });
@@ -8300,8 +8313,21 @@ describe('public checkout session-status route', () => {
       { ...order, mode: 'test', providerObjectIds: { checkoutSession: sessionId } },
     ]);
     const response = await app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme' } });
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'test', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: sessionId }, 'test');
+  });
+
+  it('ends the staff test session once a test payment is confirmed and leaves it while pending or live', async () => {
+    const testSession = 'cs_test_paid123';
+    const { app } = statusApp([
+      { ...order, mode: 'test', providerObjectIds: { checkoutSession: testSession } },
+      { ...order, id: 'order-pending', status: 'pending', mode: 'test', providerObjectIds: { checkoutSession: 'cs_test_pending1' } },
+    ]);
+    const request = (sessionId: string) => app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme', cookie: 'together_stripe_test=flag' } });
+    expect((await request(testSession)).headers.get('set-cookie')).toMatch(/^together_stripe_test=; .*Max-Age=0/);
+    expect((await request('cs_test_pending1')).headers.get('set-cookie')).toBeNull();
+    expect((await request('cs_live_paid123')).headers.get('set-cookie')).toBeNull();
+    expect((await app.request(path(testSession), { headers: { [TENANT_HEADER]: 'acme' } })).headers.get('set-cookie')).toBeNull();
   });
 
   it.each([
@@ -12179,6 +12205,33 @@ describe('staff Stripe test mode routes', () => {
       body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', mode: 'test', termsAccepted: true }) });
     expect(response.status).toBe(200);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live' }));
+  });
+
+  it('retires the inline payment session of a checkout attempt and reveals nothing else', async () => {
+    const base = deps();
+    const attempts = createCheckoutInlineAttemptFake();
+    const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
+    const now = '2026-12-22T12:00:00.000Z';
+    const claimed = await attempts.repository.claim(acme.id, attemptId, now);
+    await attempts.repository.attach(acme.id, attemptId, claimed.generation, { sessionId: 'cs_inline_open', mode: 'live' }, now);
+    const expire = vi.fn(async () => ok({ expired: true as const }));
+    const app = scopedApp('none', { overrides: {
+      secretCrypto: crypto,
+      checkoutInlineAttempts: attempts.repository,
+      payment: { ...base.payment, expireCheckoutSession: expire },
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
+        id: key, tenantId: acme.id, key, ciphertext: 'rk_live_example', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
+      }) },
+    } });
+    const retire = (body: unknown) => app.request(API_PATHS.checkoutInlineRetire, { method: 'POST', headers, body: JSON.stringify(body) });
+
+    expect((await retire({ attemptId: 'not-a-uuid' })).status).toBe(400);
+    const retired = await retire({ attemptId });
+    expect(retired.headers.get('cache-control')).toBe('no-store');
+    expect(await retired.json()).toEqual({ ok: true, data: { retired: true } });
+    expect(expire).toHaveBeenCalledWith({ mode: 'live', tenantId: acme.id, sessionId: 'cs_inline_open' }, { restrictedKey: 'rk_live_example' });
+    expect(await (await retire({ attemptId })).json()).toEqual({ ok: true, data: { retired: false } });
+    expect(await (await retire({ attemptId: '0b8e7f52-4a3c-4d1e-9f6a-2c5d7e8f9a10' })).json()).toEqual({ ok: true, data: { retired: false } });
   });
 
   const testSlotDeps = (base: AppDeps, overrides: Partial<AppDeps>): Partial<AppDeps> => ({

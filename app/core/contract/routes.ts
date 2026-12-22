@@ -43,6 +43,7 @@ import {
   checkoutCartInputSchema,
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
+  checkoutInlineRetireInputSchema,
   salesLinkVariantSelectionSchema,
   salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
@@ -505,6 +506,8 @@ export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInput
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),
+  mode: z.enum(['live', 'test']).optional(),
+  purchaseKind: z.enum(['one_time', 'subscription']).optional(),
   charged: z.boolean().optional(),
   clientReference: z.string().optional(),
   returnUrl: z.string().optional(),
@@ -547,6 +550,12 @@ export const checkoutSessionOutputSchema = z.object({
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
 }).refine(({ url, clientSecret, free }) => (url === undefined) !== (clientSecret === undefined) && (!free || url !== undefined));
+
+export const checkoutInlineRetireRequestSchema = checkoutInlineRetireInputSchema;
+
+export type CheckoutInlineRetireRequest = z.input<typeof checkoutInlineRetireRequestSchema>;
+
+export const checkoutInlineRetireOutputSchema = z.object({ retired: z.boolean() }).strict();
 
 export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.pick({
   salesLinkId: true,
@@ -2164,6 +2173,7 @@ export const API_ROUTES = {
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
   checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
+  checkoutInlineRetire: { method: 'POST', path: '/api/public/checkout/inline-retire' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
   authConfig: { method: 'GET', path: '/api/public/auth-config' },
@@ -2626,6 +2636,7 @@ export const API_PATHS = {
   stripeTestSession: API_ROUTES.stripeTestSession.path,
   checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
+  checkoutInlineRetire: API_ROUTES.checkoutInlineRetire.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
   authConfig: API_ROUTES.authConfig.path,

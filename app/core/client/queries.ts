@@ -26,6 +26,7 @@ import type {
   AuthResolveRequest,
   CheckoutCartSessionRequest,
   CheckoutSessionRequest,
+  CheckoutInlineRetireRequest,
   ContentVersionRestoreInput,
   CouponCartCheckoutValidationRequest,
   CouponCheckoutValidationRequest,
@@ -737,6 +738,13 @@ export const createCheckoutSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-session'] as const,
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
+  });
+
+export const retireInlineCheckoutMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-session', 'inline-retire'] as const,
+    call: (input: CheckoutInlineRetireRequest) => api.retireInlineCheckout(input),
+    retry: false,
   });
 
 export const lookupCheckoutBillingMutation = (api: ApiClient) =>

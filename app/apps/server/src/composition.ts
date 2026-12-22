@@ -81,10 +81,11 @@ import { createBuyerConversationRepository } from '#adapters/db/buyer-conversati
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
 import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
+import { createCheckoutInlineAttemptRepository } from '#adapters/db/checkout-inline-attempts.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
 import { createSalesLinkRepository } from '#adapters/db/sales-links.js';
-import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository } from '#core/server/index.js';
+import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository, CheckoutInlineAttemptRepository } from '#core/server/index.js';
 import { createSurveyRepository } from '#adapters/db/surveys.js';
 import type { SurveyDeps } from '#core/server/index.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from '#adapters/db/lesson-editions.js';
@@ -828,6 +829,7 @@ export interface AppDeps extends SignInClientDeps {
   salesLinkManagement?: SalesLinkDeps;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
+  checkoutInlineAttempts?: CheckoutInlineAttemptRepository;
   stock: StockRepository;
   releaseExpiredStockReservations(): Promise<Result<{ released: number }, AppError>>;
   sweepQuarantinedImages(tick?: SweepTick): Promise<Result<StagingSweepOutcome, AppError>>;
@@ -1989,6 +1991,7 @@ export const createDeps = (
     signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),
     purchaseSmokeTransaction: createPurchaseSmokeTransaction(db, { payment, secretCrypto, ids, clock }),
+    stripeElementsEnabled: env.STRIPE_ELEMENTS_ENABLED,
     shopManagementKeyRateLimits: createShopManagementKeyRateLimitRepository(db),
     applicationKeys: createApplicationKeyRepository(db),
     applicationKeyRateLimits: createApplicationKeyRateLimitRepository(db),
@@ -2135,6 +2138,7 @@ export const createDeps = (
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),
+    checkoutInlineAttempts: createCheckoutInlineAttemptRepository(db),
     stock,
     releaseExpiredStockReservations: () => releaseExpiredStockReservations({ stock, clock, logger }),
     sweepQuarantinedImages: throttledSweep(clock, (tick) =>

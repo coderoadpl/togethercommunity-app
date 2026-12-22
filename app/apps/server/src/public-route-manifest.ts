@@ -57,6 +57,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: '/api/public/checkout/coupon', methods: ['POST', 'OPTIONS'], mutating: false, why: 'Read-only coupon validation' },
   { path: '/api/public/checkout/session', methods: ['OPTIONS'], mutating: false, why: 'Checkout session start preflight' },
   { path: '/api/public/checkout/session', methods: ['POST'], mutating: true, why: 'Checkout session start' },
+  { path: API_PATHS.checkoutInlineRetire, methods: ['POST'], mutating: true, why: 'Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired' },
   { path: '/api/public/auth-config', methods: ['GET', 'OPTIONS'], mutating: false, why: 'Login capability discovery' },
   { path: '/api/public/auth-resolve', methods: ['POST', 'OPTIONS'], mutating: false, why: 'Constant sign-in method list; no identifier is read' },
   { path: BETTER_AUTH_MAGIC_LINK_PATH, methods: ['POST'], mutating: true, why: 'Login, recovery, and magic-link authentication surface' },

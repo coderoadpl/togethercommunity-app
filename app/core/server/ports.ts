@@ -1390,7 +1390,7 @@ export interface TenantSecretRepository {
   listByTenant(tenantId: string): Promise<TenantSecret[]>;
   findByKey(tenantId: string, key: TenantSecretKey): Promise<TenantSecret | null>;
   upsert(tenantId: string, secret: TenantSecret): Promise<TenantSecret>;
-  upsertMany(tenantId: string, secrets: readonly TenantSecret[]): Promise<TenantSecret[]>;
+  upsertMany(tenantId: string, secrets: readonly TenantSecret[], options?: { remove?: readonly TenantSecretKey[] }): Promise<TenantSecret[]>;
   delete(tenantId: string, key: TenantSecretKey): Promise<boolean>;
 }
 
@@ -1638,6 +1638,7 @@ export interface PaymentProvider {
     couponCheckoutSessionId?: string;
     expiresAt?: string;
     inline?: boolean;
+    idempotencyKey?: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ url?: string; clientSecret?: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;

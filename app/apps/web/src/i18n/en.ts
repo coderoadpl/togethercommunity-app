@@ -3004,7 +3004,7 @@ export const en: Messages = {
     stripeTestMode: 'Test mode',
     stripeLiveMode: 'Live mode',
     stripeRestrictedPermissions:
-      'Use rk_live_ in the live card and rk_test_ in the test card. Grant write access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, and Webhook Endpoints.',
+      'Use rk_live_ in the live card and rk_test_ in the test card. Grant write access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, and Webhook Endpoints. With a publishable key for inline checkout, also grant write access to SetupIntents.',
     configured: 'Configured',
     notConfigured: 'Not configured',
     valuePlaceholder: 'Paste a new value',
@@ -4914,6 +4914,7 @@ export const en: Messages = {
     inlineMismatch: 'The payment details changed. Reload checkout before paying.',
     inlineReady: 'Choose a payment method, then confirm below.',
     inlineWalletDivider: 'OR',
+    inlineUnavailable: 'The payment form could not load. Continue on the secure payment page.',
     termsOnPageFallbackEmail: 'Enter your email and accept the terms below, then go to payment.',
     termsOnPageFallbackTerms: 'Accept the terms below, then go to payment.',
     soldOut: 'Sold out',

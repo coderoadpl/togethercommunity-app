@@ -124,6 +124,7 @@ import { registerCrawlerFiles } from './crawler-files.js';
 import { stripeTestCheckoutIdentity } from './stripe-test-checkout-identity.js';
 import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
+import { registerCheckoutInlineRetireRoute } from './checkout-inline-retire-route.js';
 import { directSalesLinkCopy } from './direct-sales-link-page.js';
 import { registerDeepHealthRoute } from './deep-health-route.js';
 import { registerDomainRoutingCheck } from './domain-routing-check-route.js';
@@ -700,7 +701,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
     const parsed = publicCheckoutSessionStatusInputSchema.safeParse(c.req.query());
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
-    return respondPublic(await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale));
+    const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
+    c.res = respondPublic(status);
+    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test' && getCookie(c, 'together_stripe_test') !== undefined) {
+      deleteCookie(c, 'together_stripe_test', { path: '/' });
+    }
+    return c.res;
   });
 
   app.get(API_PATHS.publicPaymentConfig, async (c) => {
@@ -752,6 +758,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   });
 
   registerPublicParcelLockerRoutes(app, deps);
+  registerCheckoutInlineRetireRoute(app, deps);
 
   const checkoutRequestSelection = async (tenantId: string, body: unknown) => {
     if (!isCheckoutCartRequest(body)) {

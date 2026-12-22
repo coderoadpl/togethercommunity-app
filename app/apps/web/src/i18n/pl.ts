@@ -3047,7 +3047,7 @@ export const pl: Messages = {
     stripeTestMode: 'Tryb testowy',
     stripeLiveMode: 'Tryb produkcyjny',
     stripeRestrictedPermissions:
-      'W karcie produkcyjnej użyj klucza rk_live_, a w testowej — rk_test_. Nadaj uprawnienia do zapisu dla Checkout Sessions, Coupons, Promotion Codes, Subscriptions i Webhook Endpoints.',
+      'W karcie produkcyjnej użyj klucza rk_live_, a w testowej — rk_test_. Nadaj uprawnienia do zapisu dla Checkout Sessions, Coupons, Promotion Codes, Subscriptions i Webhook Endpoints. Jeśli podajesz klucz publiczny do płatności inline, nadaj też uprawnienie do zapisu dla SetupIntents.',
     configured: 'Skonfigurowane',
     notConfigured: 'Nieskonfigurowane',
     valuePlaceholder: 'Wklej nową wartość',
@@ -4973,6 +4973,7 @@ export const pl: Messages = {
     inlineMismatch: 'Dane płatności się zmieniły. Odśwież stronę przed zapłatą.',
     inlineReady: 'Wybierz metodę płatności i potwierdź poniżej.',
     inlineWalletDivider: 'LUB',
+    inlineUnavailable: 'Nie udało się załadować formularza płatności. Przejdź na bezpieczną stronę płatności.',
     termsOnPageFallbackEmail: 'Wpisz adres e-mail i zaakceptuj regulamin poniżej, a potem przejdź do płatności.',
     termsOnPageFallbackTerms: 'Zaakceptuj regulamin poniżej, a potem przejdź do płatności.',
     soldOut: 'Wyprzedane',

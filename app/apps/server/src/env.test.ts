@@ -1008,6 +1008,23 @@ describe('visual clock policy', () => {
   });
 });
 
+describe('inline payment form flag', () => {
+  it('stays off unless set and may be enabled outside production', () => {
+    expect(envSchema.parse({}).STRIPE_ELEMENTS_ENABLED).toBe(false);
+    expect(envSchema.parse({ APP_ENV: 'staging', STRIPE_ELEMENTS_ENABLED: 'true' }).STRIPE_ELEMENTS_ENABLED).toBe(true);
+  });
+
+  it('refuses the flag in production', () => {
+    const parsed = envSchema.safeParse(productionEnvironment({ STRIPE_ELEMENTS_ENABLED: 'true' }));
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
+    }
+    expect(envSchema.safeParse(productionEnvironment()).success).toBe(true);
+  });
+});
+
 describe('marketing retention windows', () => {
   const keys = [
     'MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS',

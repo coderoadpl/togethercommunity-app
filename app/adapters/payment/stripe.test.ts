@@ -1381,6 +1381,41 @@ it('returns a custom Checkout Session client secret', async () => {
   expect(result).toEqual(ok({ clientSecret: 'cs_test_client_secret', sessionId: 'cs_test_inline' }));
 });
 
+it('sends the inline attempt idempotency key with the session request', async () => {
+  const keys: (string | null)[] = [];
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async (_input: string | URL | Request, init?: RequestInit) => {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        return stripeJson({ id: 'cs_test_inline', client_secret: 'cs_test_client_secret', url: null });
+      }),
+    }),
+  }));
+  await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000, currency: 'PLN',
+    customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel',
+    inline: true, idempotencyKey: 'inline-checkout:tenant-1:attempt:3',
+  });
+  expect(keys).toEqual(['inline-checkout:tenant-1:attempt:3']);
+});
+
+it.each([['expired', true], ['complete', false], ['open', false]] as const)(
+  'treats a failed expiry of a %s session as expired=%s', async (status, expired) => {
+    const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+      resolver: { resolve: async () => ok('rk_test_inline') },
+      clientFactory: (key) => new Stripe(key, {
+        maxNetworkRetries: 0,
+        httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request) => String(input).endsWith('/expire')
+          ? stripeJson({ error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in [open] can be expired.' } }, 400)
+          : stripeJson({ id: 'cs_test_inline', object: 'checkout.session', status })),
+      }),
+    }));
+    expect((await payment.expireCheckoutSession({ tenantId: 'tenant-1', mode: 'test', sessionId: 'cs_test_inline' })).ok).toBe(expired);
+  },
+);
+
 it('rejects a custom Checkout Session without a client secret', async () => {
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_test_inline') },

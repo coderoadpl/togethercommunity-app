@@ -121,17 +121,17 @@ it('puts the gross price on the line name row and the tax detail and delivery in
   expect(within(screen.getByTestId('offer-line-product-3')).getByTestId('offer-line-kind')).toHaveTextContent(en.salesLinks.lineTypes.course);
 });
 
-it.each([true, false])('shows the sales-link test success notice only to staff: %s', async (canTest) => {
+it.each([['test', true], ['live', false]] as const)('shows the sales-link test success notice only for a confirmed %s payment', async (mode, testNotice) => {
   window.history.replaceState(null, '', '/offer/complete-bundle?status=success&test_purchase=1&session_id=cs_test_example');
   server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-    stripeConfigured: true, simulatedPaymentsEnabled: false, canTest, testConfigured: canTest, testEnabled: canTest,
+    stripeConfigured: true, simulatedPaymentsEnabled: false, canTest: true, testConfigured: true, testEnabled: true,
   } })));
-  server.use(http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: true, data: { status: 'paid' } })));
+  server.use(http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: true, data: { status: 'paid', mode, purchaseKind: 'one_time' } })));
   renderOffer();
   await screen.findByText(en.checkout.successTitle);
-  expect(await screen.findByText(canTest ? en.checkout.testPurchaseBody : en.checkout.successBody)).toBeVisible();
-  await waitFor(() => expect(screen.queryByText(en.checkout.testPurchase) !== null).toBe(canTest));
-  expect(screen.queryByText(en.checkout.successBody) !== null).toBe(!canTest);
+  expect(await screen.findByText(testNotice ? en.checkout.testPurchaseBody : en.checkout.successBody)).toBeVisible();
+  await waitFor(() => expect(screen.queryByText(en.checkout.testPurchase) !== null).toBe(testNotice));
+  expect(screen.queryByText(en.checkout.successBody) !== null).toBe(!testNotice);
   expect(screen.queryByText(en.checkout.successPendingBody)).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
 });

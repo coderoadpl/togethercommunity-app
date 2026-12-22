@@ -246,7 +246,7 @@ it.each([
   expect(statusRequest).not.toHaveBeenCalled();
 });
 
-it('keeps the no-email guidance throughout a staff test purchase, including timeout', async () => {
+it('keeps the no-email guidance while a staff test purchase waits and offers a re-check once it times out', async () => {
   let paid = false;
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
@@ -254,15 +254,16 @@ it('keeps the no-email guidance throughout a staff test purchase, including time
       canTest: true, testConfigured: true, testEnabled: false,
     } })),
     http.get('/api/public/checkout/session-status', () =>
-      HttpResponse.json({ ok: true, data: { status: paid ? 'paid' : 'pending' } }),
+      HttpResponse.json({ ok: true, data: paid ? { status: 'paid', mode: 'test', purchaseKind: 'one_time' } : { status: 'pending' } }),
     ),
   );
   const rendered = await renderReturn('&session_id=cs_test_example&test_purchase=1');
   expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
   expect(screen.queryByText(en.checkout.successPendingBody)).toBeNull();
   await act(() => vi.advanceTimersByTimeAsync(180_000));
-  expect(screen.getByText(en.checkout.testPurchaseBody)).toBeVisible();
-  expect(screen.queryByText(en.checkout.successPendingTimeout)).toBeNull();
+  expect(screen.getByText(en.checkout.successPendingTimeout)).toBeVisible();
+  expect(screen.queryByText(en.checkout.testPurchaseBody)).toBeNull();
+  expect(screen.getByRole('button', { name: en.checkout.checkAgain })).toBeEnabled();
   rendered.unmount();
 
   paid = true;

@@ -1004,7 +1004,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           discountCouponId = coupon.id;
           sessionRequestOptions = { idempotencyKey: `per-unit-checkout:${input.couponCheckoutSessionId}` };
         }
-        const session = await client.value.client.checkout.sessions.create(stripeCheckoutSessionParams(input, discountCouponId), sessionRequestOptions);
+        const session = await client.value.client.checkout.sessions.create(
+          stripeCheckoutSessionParams(input, discountCouponId),
+          input.idempotencyKey === undefined ? sessionRequestOptions : { idempotencyKey: input.idempotencyKey },
+        );
         if (input.inline === true) {
           if (!session.client_secret) {
             await client.value.client.checkout.sessions.expire(session.id);
@@ -1028,6 +1031,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await client.value.client.checkout.sessions.expire(input.sessionId);
         return ok({ expired: true });
       } catch (cause) {
+        const current = await client.value.client.checkout.sessions.retrieve(input.sessionId).catch(() => null);
+        if (current?.status === 'expired') return ok({ expired: true });
         return err(asDiagnostic('Stripe could not expire the session', client.value.redact(cause)));
       }
     },

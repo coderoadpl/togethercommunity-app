@@ -124,6 +124,10 @@ export const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    STRIPE_ELEMENTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     SIMULATED_PAYMENTS: z
       .enum(['true', 'false'])
       .default('false')
@@ -285,6 +289,13 @@ export const envSchema = z
       }
     }
     if (!isProductionEnvironment(env)) return;
+    if (env.STRIPE_ELEMENTS_ENABLED) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['STRIPE_ELEMENTS_ENABLED'],
+        message: 'STRIPE_ELEMENTS_ENABLED cannot be enabled in production',
+      });
+    }
     if (env.BETTER_AUTH_SECRET === 'dev-only-secret-do-not-use-in-prod') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

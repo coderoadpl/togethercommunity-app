@@ -69,7 +69,7 @@ wiring, or production rate fetch.
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are fulfilled synchronously and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists; legacy returns and empty session IDs show the order confirmation immediately without polling. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
 
 ## Checkout analytics
 
@@ -723,6 +723,49 @@ top-level payment references remain supported for older events, and every
 Checkout Session delivery address location is read for the same reason (see
 [Webhook API version](#webhook-api-version)). Signature
 verification and the signed mode check happen before any lookup.
+
+## Inline payment form
+
+Hosted Stripe Checkout is the default. A deployment can offer an inline payment
+form instead (Stripe's Payment Element and Express Checkout Element on the
+Together checkout page) when the server sets `STRIPE_ELEMENTS_ENABLED=true`.
+Server environment validation refuses that value in production, so the form is
+available only on development and staging deployments. A workspace opts in by
+saving a publishable key next to the restricted key in **Integrations →
+Payments**; saving it creates and cancels one SetupIntent to prove that both
+keys belong to the same account and mode, so the restricted key then also needs
+write access to SetupIntents. Without a publishable key, or for orders that
+need shipping, checkout keeps using the hosted page.
+
+The buyer fills in the form and submits it once; only then does the server
+create a custom-mode Checkout Session and the page load Stripe.js. Each page
+holds one purchase attempt. The server stores the attempt, its generation and
+the current provider session, creates every session with an idempotency key
+derived from the attempt and generation, and expires the previous session
+before it creates the next one; if that session can no longer be expired
+(because a payment is already under way) the request is refused. When the buyer
+changes the order after a session exists, the page asks
+`POST /api/public/checkout/inline-retire` to expire that session, and the
+server expires a session whose generation was replaced while it was being
+created. An inline session expires at the provider after at most 60 minutes.
+While a payment is confirming, the order summary, the form and the test-mode
+switch are locked, and only one confirmation can run per page.
+
+If Stripe.js or the Elements form cannot start, the page retires the inline
+session, says so, and the pay button creates a fresh hosted Checkout Session.
+The form follows the light or dark theme of the page, including the wallet
+buttons. For staff test mode the test flag stays set while inline sessions are
+replaced, and the return page clears it once the server confirms the test
+payment as paid. The content security policy for this form is described in
+[Security](security.md#account-and-delivery-boundaries).
+
+To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
+deployment, save the workspace's sandbox `rk_test_` restricted key (with the
+SetupIntents permission) together with its `pk_test_` publishable key in the
+**Test mode** card, sign in as an owner, enable **Stripe test mode** on a
+digital product checkout and pay with a Stripe test card. Wallets, BLIK,
+Przelewy24, 3-D Secure challenges and redirect-based methods have not been
+verified against the real provider.
 
 ## Stripe webhook ownership
 

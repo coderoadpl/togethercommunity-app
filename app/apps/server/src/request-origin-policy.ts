@@ -330,6 +330,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.submitMarketingSignupForm,
     API_ROUTES.directSalesLinkCheckout,
     API_ROUTES.couponCheckoutValidation,
+    API_ROUTES.checkoutInlineRetire,
     API_ROUTES.checkoutBillingLookup,
     API_ROUTES.publicMetaCapiConsent,
     API_ROUTES.authResolve,

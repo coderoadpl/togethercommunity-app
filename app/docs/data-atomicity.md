@@ -211,6 +211,12 @@ at all.
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent.
+- Account e-mail change: `AccountEmailChangeRepository.apply` consumes the
+  request, writes the new address, rotates the sign-in incarnation, updates
+  live memberships, deletes sessions, sign-in tokens and other pending
+  requests, and queues the notice to the old address in one transaction. A
+  failed enqueue rolls everything back, including the consumed request, so the
+  link stays usable until it expires.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

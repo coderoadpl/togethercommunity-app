@@ -6,7 +6,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -6990,10 +6990,15 @@ describe('new route authorization', () => {
   });
 
   it('confirms an address change only for the workspace that issued it and never redirects', async () => {
-    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async () => ({
-      status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
-    }));
-    const enqueue = vi.fn<AppDeps['emailOutbox']['enqueue']>(async (message) => ok({ id: message.id }));
+    const notices: EmailOutboxEnqueueInput[] = [];
+    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async ({ notice }) => {
+      const changed = {
+        status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
+      } as const;
+      notices.push(notice(changed));
+      return changed;
+    });
+    const dispatchEmail = vi.fn<AppDeps['dispatchEmail']>();
     const base = deps();
     const overrides: Partial<AppDeps> = {
       accountEmailChange: {
@@ -7004,7 +7009,7 @@ describe('new route authorization', () => {
           apply,
         },
       },
-      emailOutbox: { ...base.emailOutbox, enqueue },
+      dispatchEmail,
     };
     const token = 'A'.repeat(43);
     const confirm = (host: string, extra: Record<string, string> = {}) => buildApp({ ...base, ...overrides }).request(API_PATHS.accountEmailChangeConfirm, {
@@ -7020,9 +7025,10 @@ describe('new route authorization', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(await response.json()).toEqual({ ok: true, data: { changed: true, signInRequired: true } });
     expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tokenHash: `digest:${token}`, tenantId: acme.id }));
-    const notice = enqueue.mock.calls[0]?.[0];
-    expect(notice?.to).toBe('user@acme.test');
-    expect(JSON.stringify(notice?.payload)).not.toContain('next@example.test');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.to).toBe('user@acme.test');
+    expect(JSON.stringify(notices[0]?.payload)).not.toContain('next@example.test');
+    expect(dispatchEmail).toHaveBeenCalledOnce();
   });
 
   it('allows members and staff to export their own data', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { EMAIL_CHANGE_TOKEN_TTL_MS, ok, type Identity, type Language } from '#core/domain/index.js';
+import { EMAIL_CHANGE_TOKEN_TTL_MS, internal, ok, type AppError, type Identity, type Language, type Result } from '#core/domain/index.js';
 
 import type {
   AccountEmailChangeAuthPort,
@@ -63,7 +63,10 @@ const createBuckets = () => {
   return { claim, purgeExpired: vi.fn(async () => 0) };
 };
 
-const createRequests = (accounts: Map<string, string>) => {
+const createRequests = (
+  accounts: Map<string, string>,
+  enqueue: (input: EmailOutboxEnqueueInput) => Promise<Result<{ id: string }, AppError>>,
+) => {
   const rows = new Map<string, StoredRequest>();
   const discardPending = vi.fn(async (userId: string) => {
     for (const [hash, row] of rows) if (row.userId === userId) rows.delete(hash);
@@ -83,15 +86,14 @@ const createRequests = (accounts: Map<string, string>) => {
       for (const [hash] of expired) rows.delete(hash);
       return expired.length;
     },
-    apply: async ({ tokenHash, tenantId, now }): Promise<EmailChangeApplyOutcome> => {
+    apply: async ({ tokenHash, tenantId, now, notice }): Promise<EmailChangeApplyOutcome> => {
       const row = rows.get(tokenHash);
       rows.delete(tokenHash);
       if (row === undefined || row.tenantId !== tenantId) return { status: 'invalid' };
       if (Date.parse(row.expiresAt) <= Date.parse(now)) return { status: 'expired' };
       if ([...accounts.values()].includes(row.newEmail)) return { status: 'taken' };
       const previousEmail = accounts.get(row.userId) ?? '';
-      accounts.set(row.userId, row.newEmail);
-      return {
+      const changed = {
         status: 'changed',
         userId: row.userId,
         tenantId: row.tenantId,
@@ -99,7 +101,14 @@ const createRequests = (accounts: Map<string, string>) => {
         previousEmail,
         newEmail: row.newEmail,
         language: row.language,
-      };
+      } as const;
+      const queued = await enqueue(notice(changed));
+      if (!queued.ok) {
+        rows.set(tokenHash, row);
+        throw new Error(queued.error.message);
+      }
+      accounts.set(row.userId, row.newEmail);
+      return changed;
     },
   };
   return { repository, rows, discardPending };
@@ -107,7 +116,8 @@ const createRequests = (accounts: Map<string, string>) => {
 
 const harness = (options: { password?: AccountPasswordCheck; now?: () => string; customDomain?: string } = {}) => {
   const accounts = new Map([['user-1', 'member@example.test'], ['user-2', 'taken@example.test']]);
-  const requests = createRequests(accounts);
+  const enqueue = vi.fn(async (input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>> => ok({ id: input.id }));
+  const requests = createRequests(accounts, enqueue);
   const buckets = createBuckets();
   const clock = { nowIso: options.now ?? (() => NOW) };
   let tokenCounter = 0;
@@ -121,7 +131,6 @@ const harness = (options: { password?: AccountPasswordCheck; now?: () => string;
   };
   const sendEmailChangeLink = vi.fn<AccountEmailChangeAuthPort['sendEmailChangeLink']>(async () => undefined);
   const verifyPassword = vi.fn<AccountEmailChangeAuthPort['verifyPassword']>(async () => options.password ?? 'verified');
-  const enqueue = vi.fn(async (input: EmailOutboxEnqueueInput) => ok({ id: input.id }));
   const dispatchEmail = vi.fn();
   let idCounter = 0;
   const ids = { nextId: () => `id-${++idCounter}` };
@@ -150,7 +159,6 @@ const harness = (options: { password?: AccountPasswordCheck; now?: () => string;
     tokens,
     limiter: { buckets, clock },
     tenants: { findById: async () => ({ id: 'tenant-1', slug: 'acme', name: 'Acme <Courses>', plan: 'hosted', status: 'active', contentVersion: 1 }) },
-    emailOutbox: { enqueue },
     dispatchEmail,
     ids,
     clock,
@@ -322,6 +330,20 @@ describe('confirmAccountEmailChange', () => {
     expect(body).not.toContain('new.person@example.test');
     expect(body).not.toContain('#token=');
     expect(body).toContain('Acme &lt;Courses&gt;');
+    expect(h.dispatchEmail).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the address and the link and sends nothing when the notice cannot be queued', async () => {
+    const h = await requested();
+    h.enqueue.mockResolvedValueOnce({ ok: false, error: internal('outbox unavailable') });
+
+    await expect(confirmAccountEmailChange({ token: h.token }, { tenantId: 'tenant-1' }, h.confirmDeps)).rejects.toThrow('outbox unavailable');
+    expect(h.accounts.get('user-1')).toBe('member@example.test');
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+
+    expect(await confirmAccountEmailChange({ token: h.token }, { tenantId: 'tenant-1' }, h.confirmDeps))
+      .toEqual({ ok: true, value: { changed: true, signInRequired: true } });
+    expect(h.accounts.get('user-1')).toBe('new.person@example.test');
     expect(h.dispatchEmail).toHaveBeenCalledOnce();
   });
 

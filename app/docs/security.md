@@ -499,13 +499,14 @@ removes it from the address bar and history; the change happens when the page
 sends `POST /api/public/account/email-change/confirm`. That route needs no
 session, because the link may be opened in another browser, and is bound
 instead to the workspace resolved from the request host: a token issued in one
-workspace is refused on another. It is classified `auth:use`, uses the
+workspace is refused on another, before anything is consumed, and still works
+on its own workspace. It is classified `auth:use`, uses the
 `optional-session` origin policy and the public write limits per client
 address and per workspace. `confirm-email-change` is a reserved redirect root, so a
 workspace redirect row cannot shadow the page.
 
-The confirmation deletes the request row first, so a token works at most once,
-and refuses an expired one. In one transaction it then locks the account row,
+The confirmation runs in one transaction. It deletes the request row first, so
+a token works at most once, and refuses an expired one. It then locks the account row,
 checks again that no other account holds the new address (the unique index on
 the address is the final guard), writes the new address marked as verified,
 rotates the account's sign-in incarnation, copies the address into the
@@ -514,10 +515,14 @@ password-reset, verification and magic-link tokens for the old and the new
 address and its other pending change requests, and deletes every session of
 the account, including the one that confirmed. The confirming browser
 therefore has to sign in again with the new address; keeping one session
-alive would leave a session that was created on the old credential. After the
-commit the old address receives a notice in the request's language that shows
-the new address only masked (the first character of the local part and of the
-domain name, and the top-level domain), through the transactional outbox.
+alive would leave a session that was created on the old credential. The same
+transaction queues a notice to the old address in the transactional outbox,
+in the request's language, showing the new address only masked (the first
+character of the local part and of the domain name, and the top-level domain).
+Delivery starts only after the commit. If the notice cannot be queued, the
+whole transaction rolls back: the address, sessions, tokens and memberships
+stay as they were, the request row is kept, and the same link can be used again
+until it expires. An address never changes without its notice queued.
 
 Rate limits: requests are limited to five per account and three per new
 address an hour; confirmations to ten per account and ten per new address an
@@ -529,8 +534,19 @@ two-factor settings stay attached to the account id and are not changed. A pendi
 invitation addressed to the old address can no longer be accepted, because
 acceptance matches the signed-in address. A Google sign-in with the old
 address that is not linked to the account does not reach it any more and is
-treated like any other unknown Google account. Marketing contacts and
-suppressions keyed by the old address are not rewritten.
+treated like any other unknown Google account. A magic link requested for the
+old address is handled like one for any unknown address and never signs in to
+the changed account. Marketing contacts and suppressions keyed by the old
+address are not rewritten.
+
+The auth end-to-end run (`scripts/auth-e2e.ts`, through
+`scripts/email-change-e2e.ts`) drives the flow in a browser. It requests the
+change from the account page, opens the captured links and asserts that a link
+opened on another workspace changes nothing and stays pending, that an expired
+link changes nothing, that a confirmed change signs every session out and
+notifies the old address with the new one masked, that the used link is
+refused, that the old address no longer reaches the account by password or
+magic link, and that the new address does.
 
 
 ## Staff refunds

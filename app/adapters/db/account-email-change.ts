@@ -1,9 +1,10 @@
 import { and, eq, inArray, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 
 import { languageSchema, normalizeEmail } from '#core/domain/index.js';
-import type { AccountEmailChangeRepository, EmailChangeApplyOutcome } from '#core/server/index.js';
+import type { AccountEmailChangeRepository, EmailChangeApplyOutcome, EmailChangeNotice } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { uniqueViolation } from './pg-errors.js';
 import { accountEmailChangeRequests, devMagicLinks, members, memberSignInProofs, session, user, verification } from './schema.js';
 
@@ -31,7 +32,7 @@ const deleteSignInTokens = async (tx: Tx, userId: string, addresses: readonly st
 
 const applyInTransaction = async (
   tx: Tx,
-  input: { tokenHash: string; tenantId: string; now: string },
+  input: { tokenHash: string; tenantId: string; now: string; notice: EmailChangeNotice },
 ): Promise<EmailChangeApplyOutcome> => {
   const [request] = await tx.delete(accountEmailChangeRequests)
     .where(eq(accountEmailChangeRequests.tokenHash, input.tokenHash))
@@ -78,7 +79,7 @@ const applyInTransaction = async (
     eq(members.userId, request.userId),
     isNull(members.deletedAt),
   )).limit(1);
-  return {
+  const changed = {
     status: 'changed',
     userId: request.userId,
     tenantId: request.tenantId,
@@ -86,7 +87,11 @@ const applyInTransaction = async (
     previousEmail,
     newEmail,
     language: languageSchema.parse(request.language),
-  };
+  } as const;
+  const notice = input.notice(changed);
+  const queued = await createEmailOutboxRepository(tx).enqueue(notice);
+  if (!queued.ok) throw new Error(`Email change notice ${notice.id} not queued: ${queued.error.message}`);
+  return changed;
 };
 
 export const createAccountEmailChangeRepository = (db: Db): AccountEmailChangeRepository => ({

@@ -19,8 +19,8 @@ describe('email change request input', () => {
   });
 
   it('requires a password and rejects unknown fields', () => {
-    expect(emailChangeRequestInputSchema.safeParse({ newEmail: 'a@b.com', password: '' }).success).toBe(false);
-    expect(emailChangeRequestInputSchema.safeParse({ newEmail: 'a@b.com', password: 'x', userId: 'u2' }).success).toBe(false);
+    expect(emailChangeRequestInputSchema.safeParse({ newEmail: 'a@example.com', password: '' }).success).toBe(false);
+    expect(emailChangeRequestInputSchema.safeParse({ newEmail: 'a@example.com', password: 'x', userId: 'u2' }).success).toBe(false);
   });
 });
 
@@ -43,7 +43,7 @@ describe('email change token', () => {
 describe('maskEmailAddress', () => {
   it.each([
     ['new.person@example.com', 'n***@e***.com'],
-    ['a@b.co.uk', '*@b***.uk'],
+    ['a@b.example.org', '*@b***.org'],
     ['ab@localhost', 'a***@l***'],
   ])('masks %s as %s', (email, masked) => {
     expect(maskEmailAddress(email)).toBe(masked);

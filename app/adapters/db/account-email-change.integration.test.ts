@@ -1,9 +1,11 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, memberTombstone } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, emailChangedNotice, maskEmailAddress, memberTombstone, prerenderedTransactionalPayload } from '#core/domain/index.js';
+import type { EmailChangeNotice } from '#core/server/index.js';
 
 import { createAccountEmailChangeRepository } from './account-email-change.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberErasureRepository } from './repositories.js';
 import * as dbSchema from './schema.js';
@@ -35,6 +37,19 @@ const requestChange = (userId: string, newEmail: string, tokenHash: string, expi
   createAccountEmailChangeRepository(database.db).replacePending({
     id: `request-${tokenHash.slice(0, 6)}`, userId, tenantId: TENANT, newEmail, language: 'en', tokenHash, createdAt: NOW, expiresAt,
   });
+
+const noticeAs = (id: string): EmailChangeNotice => (changed) => ({
+  id,
+  tenantId: changed.tenantId,
+  owner: { memberId: changed.memberId, contactId: null },
+  to: changed.previousEmail,
+  payload: prerenderedTransactionalPayload(emailChangedNotice(changed.language, { tenantName: 'Email change', maskedEmail: maskEmailAddress(changed.newEmail) })),
+  tenantTransportRequired: false,
+  now: LATER,
+});
+
+const outboxRow = async (id: string) =>
+  (await database.db.select({ to: dbSchema.emailOutbox.to, ownerMemberId: dbSchema.emailOutbox.ownerMemberId }).from(dbSchema.emailOutbox).where(eq(dbSchema.emailOutbox.id, id)))[0];
 
 const incarnationOf = async (userId: string) =>
   (await database.db.select({ value: sql<string>`"sign_in_incarnation"::text` }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)))[0]?.value;
@@ -84,7 +99,7 @@ describe('account email change repository', () => {
     const incarnation = await incarnationOf(userId);
 
     await requestChange(userId, ` ${newEmail.toUpperCase()} `, hashOf('a'));
-    const outcome = await createAccountEmailChangeRepository(database.db).apply({ tokenHash: hashOf('a'), tenantId: TENANT, now: LATER });
+    const outcome = await createAccountEmailChangeRepository(database.db).apply({ tokenHash: hashOf('a'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-a') });
 
     expect(outcome).toEqual({ status: 'changed', userId, tenantId: TENANT, memberId: account.memberId, previousEmail: oldEmail, newEmail, language: 'en' });
     expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
@@ -103,8 +118,9 @@ describe('account email change repository', () => {
     expect(await database.db.select({ role: dbSchema.tenantAdmins.role }).from(dbSchema.tenantAdmins).where(eq(dbSchema.tenantAdmins.userId, userId))).toEqual([{ role: 'admin' }]);
     expect(await database.db.select({ email: dbSchema.tenantAdminInvitations.email }).from(dbSchema.tenantAdminInvitations).where(eq(dbSchema.tenantAdminInvitations.userId, userId))).toEqual([{ email: oldEmail }]);
     expect(await database.db.select().from(dbSchema.accountEmailChangeRequests).where(eq(dbSchema.accountEmailChangeRequests.userId, userId))).toEqual([]);
+    expect(await outboxRow('notice-a')).toEqual({ to: oldEmail, ownerMemberId: account.memberId });
 
-    expect(await createAccountEmailChangeRepository(database.db).apply({ tokenHash: hashOf('a'), tenantId: TENANT, now: LATER })).toEqual({ status: 'invalid' });
+    expect(await createAccountEmailChangeRepository(database.db).apply({ tokenHash: hashOf('a'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-a') })).toEqual({ status: 'invalid' });
   });
 
   it('keeps only the latest request and stores the token hash alone', async () => {
@@ -115,13 +131,13 @@ describe('account email change repository', () => {
 
     expect(await repository.findPending(hashOf('b'))).toBeNull();
     expect(await repository.findPending(hashOf('c'))).toEqual({ userId, tenantId: TENANT, newEmail, expiresAt: EXPIRY });
-    expect(await repository.apply({ tokenHash: hashOf('b'), tenantId: TENANT, now: LATER })).toEqual({ status: 'invalid' });
+    expect(await repository.apply({ tokenHash: hashOf('b'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-b') })).toEqual({ status: 'invalid' });
 
     await repository.discardPending(userId);
     expect(await repository.findPending(hashOf('c'))).toBeNull();
 
     await requestChange(userId, newEmail, hashOf('9'));
-    expect(await repository.apply({ tokenHash: hashOf('9'), tenantId: TENANT, now: LATER })).toMatchObject({ status: 'changed', newEmail });
+    expect(await repository.apply({ tokenHash: hashOf('9'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-9') })).toMatchObject({ status: 'changed', newEmail });
     expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
   });
 
@@ -130,17 +146,45 @@ describe('account email change repository', () => {
     const repository = createAccountEmailChangeRepository(database.db);
 
     await requestChange(userId, newEmail, hashOf('d'), LATER);
-    expect(await repository.apply({ tokenHash: hashOf('d'), tenantId: TENANT, now: LATER })).toEqual({ status: 'expired' });
+    expect(await repository.apply({ tokenHash: hashOf('d'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-d') })).toEqual({ status: 'expired' });
     expect(await repository.findPending(hashOf('d'))).toBeNull();
 
     await requestChange(userId, newEmail, hashOf('e'));
-    expect(await repository.apply({ tokenHash: hashOf('e'), tenantId: NEIGHBOUR, now: LATER })).toEqual({ status: 'invalid' });
+    expect(await repository.apply({ tokenHash: hashOf('e'), tenantId: NEIGHBOUR, now: LATER, notice: noticeAs('notice-e') })).toEqual({ status: 'invalid' });
 
     await requestChange(userId, newEmail, hashOf('f'));
     await database.db.insert(dbSchema.user).values({ id: 'user-cyd-rival', name: 'Rival', email: newEmail, emailVerified: true });
-    expect(await repository.apply({ tokenHash: hashOf('f'), tenantId: TENANT, now: LATER })).toEqual({ status: 'taken' });
+    expect(await repository.apply({ tokenHash: hashOf('f'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-f') })).toEqual({ status: 'taken' });
 
     expect(await accountOf(userId)).toEqual({ email: oldEmail, emailVerified: false });
+  });
+
+  it('rolls the whole change back and keeps the link usable when the notice cannot be queued', async () => {
+    const { userId, oldEmail, newEmail, memberId } = await seedAccount('dee', true);
+    await database.db.insert(dbSchema.session).values({ id: 'session-dee', token: 'token-dee', userId, expiresAt: new Date(EXPIRY), updatedAt: new Date(NOW) });
+    await database.db.insert(dbSchema.verification).values({ id: 'v-dee-reset', identifier: 'reset-password:dee', value: userId, expiresAt: new Date(EXPIRY), updatedAt: new Date(NOW) });
+    const occupied = await createEmailOutboxRepository(database.db).enqueue({
+      id: 'notice-dee', tenantId: TENANT, owner: { memberId, contactId: null }, to: oldEmail,
+      payload: prerenderedTransactionalPayload({ subject: 'Earlier message', html: '<p>Earlier</p>', text: 'Earlier' }), now: NOW,
+    });
+    expect(occupied.ok).toBe(true);
+    const incarnation = await incarnationOf(userId);
+    const repository = createAccountEmailChangeRepository(database.db);
+    await requestChange(userId, newEmail, hashOf('4'));
+
+    await expect(repository.apply({ tokenHash: hashOf('4'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-dee') })).rejects.toThrow('not queued');
+
+    expect(await accountOf(userId)).toEqual({ email: oldEmail, emailVerified: true });
+    expect((await database.db.select({ email: dbSchema.members.email }).from(dbSchema.members).where(eq(dbSchema.members.userId, userId))).map(({ email }) => email))
+      .toEqual([oldEmail, oldEmail]);
+    expect(await incarnationOf(userId)).toBe(incarnation);
+    expect((await database.db.select({ id: dbSchema.session.id }).from(dbSchema.session).where(eq(dbSchema.session.userId, userId)))).toEqual([{ id: 'session-dee' }]);
+    expect((await database.db.select({ id: dbSchema.verification.id }).from(dbSchema.verification).where(eq(dbSchema.verification.value, userId)))).toEqual([{ id: 'v-dee-reset' }]);
+    expect(await repository.findPending(hashOf('4'))).toEqual({ userId, tenantId: TENANT, newEmail, expiresAt: EXPIRY });
+
+    expect(await repository.apply({ tokenHash: hashOf('4'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-dee-retry') })).toMatchObject({ status: 'changed', newEmail });
+    expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
+    expect(await outboxRow('notice-dee-retry')).toEqual({ to: oldEmail, ownerMemberId: memberId });
   });
 
   it('removes pending requests in the workspace that erases the member', async () => {

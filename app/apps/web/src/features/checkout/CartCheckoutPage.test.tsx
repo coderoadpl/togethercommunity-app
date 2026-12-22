@@ -124,7 +124,7 @@ const serve = (input: {
     http.get('/api/public/payment-config', ({ request }) => {
       record(request);
       return HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: analyticsConfig,
+        stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, analytics: analyticsConfig,
         shippingRates: rates.filter((rate) => input.onlyRate === undefined || rate.id === input.onlyRate).map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
         checkoutReturnOrigins: input.checkoutReturnOrigins ?? [],
         inpostGeowidgetToken: input.token ?? null, canTest: input.canTest ?? false,
@@ -647,6 +647,7 @@ describe('hosted cart checkout', () => {
       lines: [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }],
       attribution: { utmSource: 'meta' },
       email: 'buyer@example.org',
+      inline: true,
       language: 'en',
       marketingConsentDefinitionIds: ['news'],
       termsAccepted: true,

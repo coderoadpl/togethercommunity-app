@@ -38,11 +38,13 @@ const StripeConfiguration = ({
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [restrictedKey, setRestrictedKey] = useState('');
+  const [publishableKey, setPublishableKey] = useState('');
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const configure = useMutation({
     ...actions.configureStripe,
     onSuccess: async () => {
       setRestrictedKey('');
+      setPublishableKey('');
       await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       await queryClient.invalidateQueries(actions.publicPaymentConfig);
     },
@@ -60,7 +62,7 @@ const StripeConfiguration = ({
   const remove = slot === 'test' ? removeTest : removeLive;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    configure.mutate({ restrictedKey, mode: slot });
+    configure.mutate({ restrictedKey, mode: slot, ...(publishableKey.trim() === '' ? {} : { publishableKey }) });
   };
 
   return (
@@ -96,6 +98,16 @@ const StripeConfiguration = ({
       <Typography variant="caption" component="p">
         {t.integrations.stripeRestrictedPermissions}
       </Typography>
+      <FormLabel htmlFor={`stripe-${slot}-publishable-key`}>{t.integrations.publishableKeyLabel}</FormLabel>
+      <OutlinedInput
+        id={`stripe-${slot}-publishable-key`}
+        type="password"
+        value={publishableKey}
+        placeholder={t.integrations.publishableKeyPlaceholder}
+        onChange={(event) => setPublishableKey(event.target.value)}
+        inputProps={{ 'data-testid': `stripe-${slot === 'test' ? 'test-' : ''}publishable-key` }}
+        autoComplete="off"
+      />
       <Box>
         <Button
           type="submit"

@@ -124,7 +124,7 @@ it('puts the gross price on the line name row and the tax detail and delivery in
 it.each([true, false])('shows the sales-link test success notice only to staff: %s', async (canTest) => {
   window.history.replaceState(null, '', '/offer/complete-bundle?status=success&test_purchase=1');
   server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-    stripeConfigured: true, simulatedPaymentsEnabled: false, canTest, testConfigured: canTest, testEnabled: canTest,
+    stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, canTest, testConfigured: canTest, testEnabled: canTest,
   } })));
   renderOffer();
   expect(await screen.findByText(canTest ? en.checkout.testPurchaseBody : en.checkout.successBody)).toBeVisible();
@@ -145,7 +145,7 @@ it('resubmits attribution after cancellation on the manual sales-link checkout',
   let payload: unknown;
   server.use(
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       payload = await request.json();
       return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Checkout unavailable' } }, { status: 400 });
@@ -164,7 +164,7 @@ it('does not show or submit a shop return address on the sales-link checkout for
   server.use(
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, checkoutReturnOrigins: ['https://shop.example.test'],
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, checkoutReturnOrigins: ['https://shop.example.test'],
     } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       payload = await request.json();
@@ -189,7 +189,7 @@ it('keeps staff test checkout and cancellation retries on the manual checkout pa
   server.use(
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, canTest: true,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, canTest: true,
       testConfigured: true, testEnabled,
     } })),
     http.post('/api/checkout/stripe-test-session', () => {

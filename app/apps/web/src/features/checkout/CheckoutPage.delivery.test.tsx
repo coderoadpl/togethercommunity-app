@@ -49,7 +49,7 @@ const serve = (input: {
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(input.deliveryMethod ?? 'shipping') })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
       shippingRates: shippingRates.filter((rate) => (!input.inpostOnly || rate.carrier === 'inpost') && (input.onlyRate === undefined || rate.id === input.onlyRate))
         .map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
       canTest: input.canTest ?? false, testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,

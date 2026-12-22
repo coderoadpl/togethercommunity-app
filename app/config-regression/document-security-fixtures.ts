@@ -1,10 +1,11 @@
 import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
 export const geowidget = 'https://geowidget.inpost.pl';
+export const stripeJs = 'https://js.stripe.com';
 export const baseline = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 export const extended = baseline.replace("script-src 'self'", "script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net");
 export const checkoutForm = baseline
-  .replace("script-src 'self'", `script-src 'self' ${geowidget}`)
+  .replace("script-src 'self'", `script-src 'self' ${geowidget} ${stripeJs}`)
   .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget}`);
 export const securityHeaders = (policy: string) => [
   { key: 'Content-Security-Policy', value: policy },

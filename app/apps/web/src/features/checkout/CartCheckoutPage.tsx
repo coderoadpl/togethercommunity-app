@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -62,6 +62,7 @@ import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
+const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
@@ -277,6 +278,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const { couponVisible, couponCode } = checkoutState;
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingConsentDefinitionIds, setMarketingConsentDefinitionIds] = useState<string[]>([]);
+  const inlineConfirm = useRef<(() => Promise<void>) | null>(null);
+  const inlineSessionRequestKey = useRef<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
     const product = offer.data?.products.find((candidate) => candidate.id === productId);
@@ -328,7 +332,10 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
-    onSuccess: (data) => window.location.assign(data.url),
+    onSuccess: (data) => {
+      if (data.url !== undefined) window.location.assign(data.url);
+      else setInlineError(null);
+    },
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
@@ -365,10 +372,12 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     ...consent,
     ...invoice.request,
     ...shipping,
+    ...(inlineAvailable ? { inline: true as const } : {}),
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const startCheckout = () => {
     const code = checkoutState.pickupPointCode;
+    inlineSessionRequestKey.current = checkoutRequestKey;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
@@ -382,6 +391,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
   const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
   const payableCents = productsPayableCents + deliveryCents;
+  const inlineAvailable = payableCents > 0 && stripeConfigured && typeof paymentConfig.data?.stripePublishableKey === 'string';
+  const checkoutRequestKey = JSON.stringify(checkoutRequest());
+  const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
+  const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  useEffect(() => {
+    if (inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    if (checkoutSession.data?.clientSecret !== undefined) checkoutSession.reset();
+    setInlineError(null);
+  }, [checkoutRequestKey, checkoutSession]);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
@@ -396,6 +416,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
     couponValidation.reset();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    setInlineError(null);
     checkoutSession.reset();
   };
 
@@ -473,8 +496,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
             : t.checkout.payBlockedLockerRejected;
 
+  const inlineUnavailable = payableCents > 0 && stripeConfigured && !paymentConfig.data.simulatedPaymentsEnabled && typeof paymentConfig.data.stripePublishableKey !== 'string';
   const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
-    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+    couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && (!stripeConfigured || inlineUnavailable));
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
   const payLabel = currency === null ? t.checkout.cartPay : payableCents === 0
@@ -482,6 +506,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (inlineSessionMatches) {
+      if (inlineConfirm.current === null) setInlineError('Payment form is still loading');
+      else void inlineConfirm.current();
+      return;
+    }
     if (!payDisabled) lockerHold.submit();
   };
   const summary = (
@@ -595,6 +624,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       payDisabled={payDisabled}
     >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
+      {inlineClientSecret !== undefined && typeof paymentConfig.data.stripePublishableKey === 'string' ? (
+        <Suspense fallback={null}>
+          <LazyInlineStripePayment
+            clientSecret={inlineClientSecret}
+            publishableKey={paymentConfig.data.stripePublishableKey}
+            returnUrl={(() => { const url = new URL(window.location.href); url.searchParams.set('status', 'success'); url.searchParams.set('purchase_kind', 'one_time'); return url.toString(); })()}
+            onConfirmReady={(confirm) => { inlineConfirm.current = confirm; }}
+            onError={setInlineError}
+          />
+        </Suspense>
+      ) : null}
       <Typography variant="h2">{t.checkout.contactTitle}</Typography>
       <FormControl fullWidth>
         <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
@@ -655,7 +695,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         reason={payReason === null ? null : <span data-testid="cart-pay-reason">{payReason}</span>}
         note={payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
       />
-      {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+      {currency !== null && payableCents > 0 && (!stripeConfigured || inlineUnavailable) ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+      {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
     </CheckoutLayout>
   );

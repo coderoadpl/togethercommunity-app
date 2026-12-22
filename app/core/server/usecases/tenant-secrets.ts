@@ -4,6 +4,7 @@ import {
   ok,
   setTenantSecretInputSchema,
   stripeModeFromKey,
+  stripePublishableKeyMode,
   validation,
   type AppError,
   type Result,
@@ -108,6 +109,12 @@ export const setTenantSecret = async (
     const expected = parsed.data.key === 'stripe.testRestrictedKey' ? 'test' : 'live';
     if (stripeModeFromKey(parsed.data.value) !== expected) {
       return err(validation(`The Stripe ${expected} slot requires a ${expected} restricted key`));
+    }
+  }
+  if (parsed.data.key === 'stripe.publishableKey' || parsed.data.key === 'stripe.testPublishableKey') {
+    const expected = parsed.data.key === 'stripe.testPublishableKey' ? 'test' : 'live';
+    if (stripePublishableKeyMode(parsed.data.value) !== expected) {
+      return err(validation(`The Stripe ${expected} slot requires a ${expected} publishable key`));
     }
   }
   const stored = await deps.tenantSecrets.upsert(

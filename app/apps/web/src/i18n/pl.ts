@@ -3014,6 +3014,8 @@ export const pl: Messages = {
     stripeDescription:
       'Podaj klucz ograniczony (restricted key). Together automatycznie utworzy webhook i zapisze jego sekret podpisu.',
     restrictedKeyLabel: 'Klucz ograniczony (restricted key)',
+    publishableKeyLabel: 'Klucz publiczny do płatności inline',
+    publishableKeyPlaceholder: 'Opcjonalny klucz pk_live_ lub pk_test_',
     stripeProbePermissions: 'Sprawdź uprawnienia klucza',
     stripeProbeNote: 'Sprawdzenie tworzy i natychmiast usuwa próbny kupon oraz wygasza próbną sesję płatności. Na koncie Stripe pozostaje jeden nieaktywny kod promocyjny TOGETHER-PROBE-…. Subskrypcje sprawdzamy tylko pod kątem odczytu; sprawdzenie zapisu wymaga klienta.',
     stripeProbeRead: 'odczyt',
@@ -4913,6 +4915,7 @@ export const pl: Messages = {
     cancelledBody: 'Nie pobraliśmy opłaty. Możesz bezpiecznie spróbować ponownie.',
     retry: 'Spróbuj ponownie',
     paymentUnavailable: 'Płatności są teraz niedostępne. Spróbuj ponownie później.',
+    inlineWalletDivider: 'LUB',
     termsOnPageFallbackEmail: 'Wpisz adres e-mail i zaakceptuj regulamin poniżej, a potem przejdź do płatności.',
     termsOnPageFallbackTerms: 'Zaakceptuj regulamin poniżej, a potem przejdź do płatności.',
     soldOut: 'Wyprzedane',

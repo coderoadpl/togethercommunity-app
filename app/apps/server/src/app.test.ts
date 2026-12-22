@@ -5701,7 +5701,7 @@ describe('server edge security baseline', () => {
     };
     for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
-      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
+      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com']));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
       expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
       expect(directives.has('worker-src'), path).toBe(false);
@@ -5751,7 +5751,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://js.stripe.com']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -5788,7 +5788,7 @@ describe('server edge security baseline', () => {
       const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://js.stripe.com'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
       expect(directives.get('connect-src')).toEqual(new Set([

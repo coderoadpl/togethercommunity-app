@@ -1636,7 +1636,8 @@ export interface PaymentProvider {
     perUnitCoupon?: { couponId: string; code: string; discountCents: number; redeemBy: string };
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+    inline?: boolean;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url?: string; clientSecret?: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;

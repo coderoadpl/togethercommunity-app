@@ -236,7 +236,7 @@ describe('direct sales-link page', () => {
     expect(staticPolicy?.source).toContain('|offer/');
     const checkoutFormHeaders = staticPolicy?.headers.map((header) => header.key === 'Content-Security-Policy'
       ? { ...header, value: header.value
-        .replace("script-src 'self'", "script-src 'self' https://geowidget.inpost.pl")
+        .replace("script-src 'self'", "script-src 'self' https://geowidget.inpost.pl https://js.stripe.com")
         .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl") }
       : header);
     const notSuccess = [{ type: 'query', key: 'status', value: 'success' }];

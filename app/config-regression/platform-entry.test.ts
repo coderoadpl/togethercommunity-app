@@ -15,6 +15,7 @@ import {
   formDocuments,
   geowidget,
   hostedCartFormDocuments,
+  stripeJs,
   hostedCartSuccessDocuments,
   nearSuccessDocument,
   securityHeaders,
@@ -177,6 +178,19 @@ describe('Vercel platform entry boundary', () => {
 
     it('lists the parcel locker map origin only in entries that exclude the success document', () => {
       const withOrigin = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.includes('geowidget.inpost.pl')));
+      expect(withOrigin.map(({ source, has }) => ({ source, has }))).toEqual([
+        { source: '/checkout/(.*)', has: undefined },
+        { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }] },
+        { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'cancelled' }] },
+      ]);
+      for (const entry of withOrigin) {
+        expect(entry.missing, entry.source).toEqual(notSuccess);
+        expect(entry.headers.find(({ key }) => key === 'Content-Security-Policy')?.value).toBe(checkoutForm);
+      }
+    });
+
+    it('lists the Stripe.js origin only in checkout form entries', () => {
+      const withOrigin = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.includes(stripeJs)));
       expect(withOrigin.map(({ source, has }) => ({ source, has }))).toEqual([
         { source: '/checkout/(.*)', has: undefined },
         { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }] },

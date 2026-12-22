@@ -18,6 +18,12 @@ export const stripeModeFromKey = (restrictedKey: string): StripeMode | null => {
   return null;
 };
 
+export const stripePublishableKeyMode = (publishableKey: string): StripeMode | null => {
+  if (publishableKey.startsWith('pk_test_')) return 'test';
+  if (publishableKey.startsWith('pk_live_')) return 'live';
+  return null;
+};
+
 // A stored key may carry no recognisable prefix, so only a positively
 // identified opposite mode counts as a conflict when the key is read back.
 export const stripeKeyModeConflicts = (restrictedKey: string, mode: StripeMode): boolean => {
@@ -28,6 +34,7 @@ export const stripeKeyModeConflicts = (restrictedKey: string, mode: StripeMode):
 export const configureStripeInputSchema = z.object({
   mode: stripeModeSchema.default('live'),
   restrictedKey: z.string().trim().min(1),
+  publishableKey: z.string().trim().min(1).optional(),
 });
 
 export type ConfigureStripeInput = z.input<typeof configureStripeInputSchema>;

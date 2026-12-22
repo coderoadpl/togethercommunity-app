@@ -2972,6 +2972,8 @@ export const en: Messages = {
     stripeDescription:
       'Enter a restricted key. Together creates the webhook automatically and stores its signing secret.',
     restrictedKeyLabel: 'Restricted key',
+    publishableKeyLabel: 'Publishable key for inline checkout',
+    publishableKeyPlaceholder: 'Optional pk_live_ or pk_test_ key',
     stripeProbePermissions: 'Check key permissions',
     stripeProbeNote: 'This check creates and immediately removes a probe coupon and expires a probe checkout session. It leaves one deactivated promotion code in your Stripe account: TOGETHER-PROBE-…. Subscriptions are checked for read access only; write access requires a customer.',
     stripeProbeRead: 'read',
@@ -4855,6 +4857,7 @@ export const en: Messages = {
     cancelledBody: 'You were not charged. You can safely try again.',
     retry: 'Try again',
     paymentUnavailable: 'Payments are not available right now. Please try again later.',
+    inlineWalletDivider: 'OR',
     termsOnPageFallbackEmail: 'Enter your email and accept the terms below, then go to payment.',
     termsOnPageFallbackTerms: 'Accept the terms below, then go to payment.',
     soldOut: 'Sold out',

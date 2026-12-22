@@ -35,7 +35,7 @@ const serve = ({ mapKey = true, stripeConfigured = true, testEnabled = false, ca
         coverUrl: null, priceCents: 3500, currency: 'PLN', prices: [{ id: 'poster-price', kind: 'one_time', interval: null, amountCents: 3500, currency: 'PLN' }] }],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured, simulatedPaymentsEnabled: !stripeConfigured, shippingRates,
+      stripeConfigured, stripePublishableKey: stripeConfigured ? 'pk_test_story' : null, simulatedPaymentsEnabled: !stripeConfigured, shippingRates,
       canTest, testEnabled, testConfigured: testEnabled || canTest,
       ...(mapKey ? { furgonetkaMap: { apiKey: 'example-map-key' } } : {}),
     } })),

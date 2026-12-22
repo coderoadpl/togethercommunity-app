@@ -4125,6 +4125,7 @@ export interface Messages {
     cancelledBody: string;
     retry: string;
     paymentUnavailable: string;
+    inlineWalletDivider: string;
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;

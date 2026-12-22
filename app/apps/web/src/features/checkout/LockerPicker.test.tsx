@@ -30,7 +30,7 @@ const serve = (input: { token?: string | null; onSession?: (body: unknown) => vo
       }],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, inpostGeowidgetWithheld: false, canTest: false, testConfigured: false, testEnabled: false,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, inpostGeowidgetWithheld: false, canTest: false, testConfigured: false, testEnabled: false,
       inpostGeowidgetToken: input.token === undefined ? 'public-map-token' : input.token,
       shippingRates: [
         { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },

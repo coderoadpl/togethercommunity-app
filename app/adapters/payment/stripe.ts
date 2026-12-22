@@ -253,8 +253,9 @@ export const stripeCheckoutSessionParams = (
       billing_address_collection: 'required' as const,
       ...(input.promotionCodeId === undefined && perUnitCouponId === undefined ? { allow_promotion_codes: false } : {}),
     }),
-    success_url: input.successUrl,
-    cancel_url: input.cancelUrl,
+    ...(input.inline === true
+      ? { ui_mode: 'custom' as const, return_url: input.successUrl }
+      : { success_url: input.successUrl, cancel_url: input.cancelUrl }),
     ...(input.expiresAt === undefined ? {} : { expires_at: Math.floor(Date.parse(input.expiresAt) / 1000) }),
     ...(input.customerEmail === undefined ? {} : { customer_email: input.customerEmail }),
     ...(locale === undefined ? {} : { locale }),
@@ -980,9 +981,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           sessionRequestOptions = { idempotencyKey: `per-unit-checkout:${input.couponCheckoutSessionId}` };
         }
         const session = await client.value.client.checkout.sessions.create(stripeCheckoutSessionParams(input, discountCouponId), sessionRequestOptions);
-        if (session.url === null) {
-          return err(validation('Stripe did not return a checkout URL'));
+        if (input.inline === true) {
+          if (session.client_secret === null) return err(validation('Stripe did not return a Checkout Session client secret'));
+          return ok({ clientSecret: session.client_secret, sessionId: session.id });
         }
+        if (session.url === null) return err(validation('Stripe did not return a checkout URL'));
         return ok({ url: session.url, sessionId: session.id });
       } catch (cause) {
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {

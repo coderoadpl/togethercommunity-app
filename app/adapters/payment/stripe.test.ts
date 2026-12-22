@@ -456,6 +456,25 @@ describe('stripeCheckoutSessionParams', () => {
     expect(JSON.stringify(params.metadata)).not.toContain('5555555555');
   });
 
+  it('uses custom UI with a return URL instead of hosted checkout URLs', () => {
+    const params = stripeCheckoutSessionParams({
+      tenantId: 'tenant-a',
+      productId: 'product-1',
+      productName: 'Course One',
+      priceCents: 4900,
+      currency: 'PLN',
+      successUrl: 'https://alpha.example.com/checkout/product-1?status=success',
+      cancelUrl: 'https://alpha.example.com/checkout/product-1?status=cancelled',
+      inline: true,
+    });
+    expect(params).toMatchObject({
+      ui_mode: 'custom',
+      return_url: 'https://alpha.example.com/checkout/product-1?status=success',
+    });
+    expect(params).not.toHaveProperty('success_url');
+    expect(params).not.toHaveProperty('cancel_url');
+  });
+
   it('keeps every metadata value inside the Stripe 500-character cap', () => {
     const params = stripeCheckoutSessionParams({
       tenantId: 'tenant-a',
@@ -1338,6 +1357,44 @@ describe('verifyWebhookEvent', () => {
       },
     });
   });
+});
+
+it('returns a custom Checkout Session client secret', async () => {
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({
+        id: 'cs_test_inline',
+        client_secret: 'cs_test_client_secret',
+        url: null,
+      })),
+    }),
+  }));
+  const result = await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', inline: true,
+  });
+  expect(result).toEqual(ok({ clientSecret: 'cs_test_client_secret', sessionId: 'cs_test_inline' }));
+});
+
+it('rejects a custom Checkout Session without a client secret', async () => {
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({
+        id: 'cs_test_inline',
+        client_secret: null,
+        url: null,
+      })),
+    }),
+  }));
+  const result = await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel', inline: true,
+  });
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
 });
 
 it('uses a supplied checkout credential for creation and cleanup without resolving it again', async () => {

@@ -38,7 +38,7 @@ const serve = (personalization: typeof engraving | null, bodies: unknown[], pric
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(personalization, prices) })),
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: bundle })),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       bodies.push(await request.text());
       return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Stop before redirect' } }, { status: 400 });

@@ -69,7 +69,7 @@ const serve = (input: { pageTerms?: boolean; map?: boolean; longWarning?: boolea
       products: [new URL(request.url).searchParams.get('productRef') === walnut.slug ? walnut : input.longWarning === true ? longWarningProduct : product],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates,
       inpostGeowidgetToken: input.map === true ? 'public-map-token' : null, inpostGeowidgetWithheld: false,
     } })),
     http.post('/api/public/checkout/coupon', async ({ request }) => {

@@ -19,6 +19,7 @@ import {
   resolveCheckoutBranding,
   resolveSellableOneTimePrice,
   stripeKeyModeConflicts,
+  stripePublishableKeyMode,
   validation,
   type AppError,
   type CheckoutCartInput,
@@ -107,12 +108,25 @@ const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaym
 const paymentsConfigured = (tenantId: string, source: PaymentSource, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> =>
   source.source === 'organization' ? Promise.resolve(organizationCheckoutReady(source, mode)) : workspacePaymentsConfigured(tenantId, deps, mode);
 
+const workspacePublishableKey = async (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<string | null> => {
+  const stored = await deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testPublishableKey' : 'stripe.publishableKey');
+  if (stored === null || deps.secretCrypto === undefined) return null;
+  const decrypted = deps.secretCrypto.decrypt(stored);
+  return decrypted.ok && stripePublishableKeyMode(decrypted.value) === mode ? decrypted.value : null;
+};
+
 export const getPaymentConfig = async (
   tenantId: string,
   deps: Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto' | 'paymentSource'>,
   mode: StripeMode = 'live',
-): Promise<Result<{ stripeConfigured: boolean }, AppError>> =>
-  ok({ stripeConfigured: await paymentsConfigured(tenantId, await deps.paymentSource.read(tenantId, mode), deps, mode) });
+): Promise<Result<{ stripeConfigured: boolean; stripePublishableKey?: string }, AppError>> => {
+  const source = await deps.paymentSource.read(tenantId, mode);
+  const publishableKey = source.source === 'organization' ? null : await workspacePublishableKey(tenantId, deps, mode);
+  return ok({
+    stripeConfigured: await paymentsConfigured(tenantId, source, deps, mode),
+    ...(publishableKey === null ? {} : { stripePublishableKey: publishableKey }),
+  });
+};
 
 // A workspace without Stripe still completes free orders, so only an inherited configuration is refused ahead of the free-order and coupon branches.
 const inheritedPaymentsRefusal = (source: PaymentSource, mode: StripeMode): AppError | null =>
@@ -374,6 +388,9 @@ export const startCheckoutSession = async (
   if (input.couponCode === undefined) {
     if (!await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
   }
+  if (input.inline === true && (paymentSource.source === 'organization' || await workspacePublishableKey(tenant.id, deps, mode) === null)) {
+    return err(validation('Inline Stripe checkout is not configured for this tenant'));
+  }
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
@@ -429,6 +446,7 @@ export const startCheckoutSession = async (
       cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
       ...(input.email === undefined ? {} : { customerEmail: input.email }),
       ...(input.language === undefined ? {} : { language: input.language }),
+      ...(input.inline === undefined ? {} : { inline: input.inline }),
       ...(price === null ? {} : { priceId: price.id }),
       ...(price !== null && price.kind === 'recurring' && (price.interval === 'month' || price.interval === 'year')
         ? { recurringInterval: price.interval }
@@ -495,7 +513,8 @@ export const startCheckoutSession = async (
     }
   }
   return ok({
-    url: created.value.url,
+    ...(created.value.url === undefined ? {} : { url: created.value.url }),
+    ...(created.value.clientSecret === undefined ? {} : { clientSecret: created.value.clientSecret }),
     ...(testSession === undefined ? {} : { sessionId: created.value.sessionId }),
     ...(applied === undefined ? {} : { coupon: applied.breakdown }),
     ...(applied === undefined ? {} : { couponCheckoutSessionId: applied.checkoutSessionId }),
@@ -509,7 +528,8 @@ export const createCheckoutSession = async (
   input: CheckoutSessionInput,
   deps: CheckoutDeps,
 ): Promise<Result<{
-  url: string;
+  url?: string;
+  clientSecret?: string;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
   checkoutSnapshotId?: string;

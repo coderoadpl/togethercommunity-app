@@ -93,7 +93,7 @@ it('shows the common fixed currencies and sends EUR through a sales-link checkou
       return HttpResponse.json({ ok: true, data: { ...offer, currency: 'EUR', totalCents: 1000,
         currencies: ['PLN', 'EUR'], prices: [{ currency: 'PLN', totalCents: 2460 }, { currency: 'EUR', totalCents: 1000 }] } });
     }),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       payload = await request.json();
       return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Example refusal' } }, { status: 400 });
@@ -163,7 +163,7 @@ it.each(['simulate', 'checkout', 'coupon', 'auto-coupon'] as const)('passes effe
       query = new URL(request.url).searchParams.getAll('variant');
       return HttpResponse.json({ ok: true, data: { ...offer, lines: [{ ...line, productId: 'white', name: 'White stand' }, offer.lines[1]] } });
     }),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: mode !== 'simulate', simulatedPaymentsEnabled: mode === 'simulate' } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: mode !== 'simulate', stripePublishableKey: mode === 'simulate' ? null : 'pk_test_story', simulatedPaymentsEnabled: mode === 'simulate' } })),
     http.post(path, async ({ request }) => {
       payload = await request.json();
       return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Invalid sales link selection' } }, { status: 400 });
@@ -196,7 +196,7 @@ it('drops a product-scoped coupon unlock when equal-price bundle variants change
     http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: {
       ...offer, lines: [{ ...line, productId, deliveryMethod: 'shipping' }], totalCents: 1230,
     } })),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [] } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates: [] } })),
     http.post('/api/public/checkout/coupon', async ({ request }) => {
       expect(await request.json()).not.toHaveProperty('variantSelections');
       return HttpResponse.json({ ok: true, data: {

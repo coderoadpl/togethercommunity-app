@@ -22,7 +22,7 @@ export interface ConfigureStripeResult {
 }
 
 export const configureStripeSlot = async (
-  slot: { tenantId: string; tenantSlug: string | null; mode: StripeMode; restrictedKey: string },
+  slot: { tenantId: string; tenantSlug: string | null; mode: StripeMode; restrictedKey: string; publishableKey?: string },
   deps: ConfigureStripeDeps,
 ): Promise<Result<ConfigureStripeResult, AppError>> => {
   const { tenantId, mode, restrictedKey } = slot;
@@ -54,6 +54,7 @@ export const configureStripeSlot = async (
     const records = [
       { key: mode === 'test' ? 'stripe.testWebhookSecret' as const : 'stripe.webhookSecret' as const, value: configured.value.webhookSecret },
       { key: mode === 'test' ? 'stripe.testRestrictedKey' as const : 'stripe.restrictedKey' as const, value: restrictedKey },
+      ...(slot.publishableKey === undefined ? [] : [{ key: mode === 'test' ? 'stripe.testPublishableKey' as const : 'stripe.publishableKey' as const, value: slot.publishableKey }]),
       { key: mode === 'test' ? 'stripe.testWebhookEndpointId' as const : 'stripe.webhookEndpointId' as const, value: configured.value.webhookEndpointId },
     ].map((secret) => buildTenantSecret(tenantId, secret.key, secret.value, deps));
     await deps.tenantSecrets.upsertMany(tenantId, records);

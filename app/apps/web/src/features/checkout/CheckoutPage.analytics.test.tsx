@@ -48,7 +48,7 @@ beforeEach(() => {
     tenant: { slug: 'acme', name: 'Acme' }, contentVersion: 1, products: [],
   } })));
   server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-    stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: config,
+    stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, analytics: config,
   } })));
 });
 afterEach(() => {
@@ -146,7 +146,7 @@ it.each(['&test_purchase=1', ''])('ignores test sessions even when the visitor c
 
 it('does not load in an active staff test session', async () => {
   server.use(http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-    stripeConfigured: true, simulatedPaymentsEnabled: false, canTest: true, testEnabled: true, analytics: config,
+    stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, canTest: true, testEnabled: true, analytics: config,
   } })));
   await renderCheckout('/checkout/course-1?status=success');
   expect(analytics.loadGoogleTag).not.toHaveBeenCalled();
@@ -167,7 +167,7 @@ it('loads and tracks when only Meta Pixel is configured', async () => {
   analytics.loadMetaPixel.mockReturnValue(true);
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: meta,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, analytics: meta,
     } })),
     http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: true, data: { status: 'paid', analytics: purchase } })),
   );
@@ -184,7 +184,7 @@ it('waits for paid click attribution before initializing Meta', async () => {
   analytics.loadMetaPixel.mockReturnValue(true);
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: meta,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, analytics: meta,
     } })),
     http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: true, data:
       paid ? { status: 'paid', analytics: attributed } : { status: 'pending' },

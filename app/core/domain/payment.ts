@@ -20,6 +20,7 @@ export const checkoutSessionStatusInputSchema = z.object({
 
 export const checkoutSessionInputSchema = z.object({
   attribution: attributionSchema,
+  inline: z.boolean().optional(),
   productId: z.string().min(1),
   salesLinkId: z.string().min(1).optional(),
   salesLinkSlug: z.string().min(1).optional(),

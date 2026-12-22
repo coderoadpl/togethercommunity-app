@@ -46,7 +46,7 @@ const serve = (input: { product?: Record<string, unknown>; couponValid?: boolean
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
       tenant: { slug: 'acme', name: 'Acme School', legal }, contentVersion: 1, products: [product(input.product)],
     } })),
-    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates } })),
     http.post('/api/public/checkout/coupon', () => input.couponValid === true
       ? HttpResponse.json(coupon)
       : HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } }, { status: 400 })),
@@ -323,7 +323,7 @@ describe('checkout content', () => {
     server.use(
       anonymousMe(),
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School', legal }, contentVersion: 1, products: [product()] } })),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: [{ ...shippingRates[0], amountCents: 0 }] } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates: [{ ...shippingRates[0], amountCents: 0 }] } })),
     );
     renderCheckout();
     expect(await screen.findByTestId('checkout-delivery-price-locker')).toHaveTextContent(exact(pln(0)));
@@ -369,7 +369,7 @@ describe('sales-link checkout content', () => {
       anonymousMe(),
       http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1, products: [] } })),
       http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
-      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates } })),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false, shippingRates } })),
     );
   });
 

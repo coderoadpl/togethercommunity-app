@@ -1145,6 +1145,24 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['apps/web/src/theme-mode.tsx'],
     rules: {
       'no-restricted-globals': ['error', ...HTTP_GLOBALS],

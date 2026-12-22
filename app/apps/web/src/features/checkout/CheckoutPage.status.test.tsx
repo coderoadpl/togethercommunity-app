@@ -255,7 +255,7 @@ it('keeps the no-email guidance throughout a staff test purchase, including time
   let paid = false;
   server.use(
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false,
+      stripeConfigured: true, stripePublishableKey: 'pk_test_story', simulatedPaymentsEnabled: false,
       canTest: true, testConfigured: true, testEnabled: false,
     } })),
     http.get('/api/public/checkout/session-status', () =>

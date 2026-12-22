@@ -521,6 +521,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   testConfigured: z.boolean().default(false),
   testEnabled: z.boolean().default(false),
   stripeConfigured: z.boolean(),
+  stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
@@ -541,7 +542,8 @@ export const isCheckoutCartRequest = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && Object.hasOwn(body, 'lines');
 
 export const checkoutSessionOutputSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().optional(),
+  clientSecret: z.string().min(1).optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
 });

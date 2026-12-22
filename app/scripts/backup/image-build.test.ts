@@ -75,6 +75,13 @@ describe('backup root filesystem', () => {
     expect(policy(files)).toEqual({ files: files.size, packages: 4 });
   });
 
+  it.each([0o4755, 0o2755])('rejects setuid or setgid modes preserved by the archive reader: %o', (mode) => {
+    const files = rootfs();
+    const path = 'usr/local/bin/node';
+    files.set(path, file(path, 'synthetic executable', { mode }));
+    expect(() => policy(readImageArchive(archive(files.values())))).toThrow(`Setuid or setgid image entry: ${path}`);
+  });
+
   it.each(['usr/local/bin/age', 'usr/share/licenses/NOTICE', 'usr/share/licenses/ca-certificates', 'usr/share/common-licenses/GPL-3'])(
     'rejects a missing or empty required file: %s', (path) => {
       const files = rootfs();

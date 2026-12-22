@@ -39,12 +39,13 @@ function userMode(file: ImageFile): number {
 export function assertBackupRootfs(files: Map<string, ImageFile>, inspect: unknown, imageId: string, allowlist: string): { files: number; packages: number } {
   const image = imageSchema.parse(inspect)[0];
   if (image?.Id !== imageId) throw new Error('Inspected backup image ID changed');
+  for (const [path, entry] of files) {
+    if ((entry.mode & 0o6000) !== 0) throw new Error(`Setuid or setgid image entry: ${path}`);
+    if (forbiddenPrograms.has(posix.basename(path))) throw new Error(`Forbidden image program: ${path}`);
+  }
   for (const program of backupPrograms) {
     const binary = nonemptyFile(files, `usr/local/bin/${program}`);
     if ((userMode(binary) & 1) === 0) throw new Error(`Backup program is not executable: ${program}`);
-  }
-  for (const path of files.keys()) {
-    if (forbiddenPrograms.has(posix.basename(path))) throw new Error(`Forbidden image program: ${path}`);
   }
   const work = imageFile(files, 'work');
   if (work.type !== 'directory' || (userMode(work) & 3) !== 3) throw new Error('Image working directory is not writable by its user');

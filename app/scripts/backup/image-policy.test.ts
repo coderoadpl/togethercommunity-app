@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
-import { assertBackupBuilderCertificatePolicy } from './image-policy.js';
+import type { ImageFile } from './image-archive.js';
+import { assertBackupBuilderCertificatePolicy, assertBackupRootfs } from './image-policy.js';
+
+const imageId = `sha256:${'a'.repeat(64)}`;
+const inspect = [{ Id: imageId, Architecture: 'amd64', Os: 'linux', Config: { User: '65532:65532', WorkingDir: '/work' } }];
+
+describe('backup root filesystem entry modes', () => {
+  it.each<ImageFile['type']>(['file', 'directory', 'symlink', 'hardlink'])('rejects setuid and setgid bits on a %s entry', (type) => {
+    for (const mode of [0o4755, 0o2755]) {
+      const entry: ImageFile = { path: 'usr/synthetic', mode, uid: 0, gid: 0, type, link: '', data: Buffer.from('synthetic') };
+      expect(() => assertBackupRootfs(new Map([[entry.path, entry]]), inspect, imageId, ''))
+        .toThrow(`Setuid or setgid image entry: ${entry.path}`);
+    }
+  });
+});
 
 const builder = [
   'FROM synthetic-base AS builder',

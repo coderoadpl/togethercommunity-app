@@ -39,6 +39,7 @@ import type { MemberSignIn, MemberSignInBinding } from '#adapters/db/member-even
 import { account, devMagicLinks, passkey as passkeyTable, session, twoFactor as twoFactorTable, user, verification } from '#adapters/db/schema.js';
 
 import { withoutBrowserSessionToken } from './browser-session-token.js';
+import { magicLinkConsumptionRestore } from './magic-link-restore.js';
 import { twoFactorChallengeUrl } from './two-factor-challenge.js';
 
 const incarnation = Symbol('authenticated account incarnation');
@@ -1224,6 +1225,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       hostScopedCredentials(settings),
       passwordSessionGuard(db),
       magicLinkMailboxProof(db, settings),
+      magicLinkConsumptionRestore((message) => (settings.logger ?? console).warn(message)),
       bearer(),
       resetRedirectConfinement(),
       // Magic-link auto-signup intentionally defers consent until first checkout because enrollment and login share this path.

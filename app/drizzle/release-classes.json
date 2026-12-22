@@ -719,5 +719,8 @@
   },
   "0198_organization_furgonetka.sql": {
     "class": "window"
+  },
+  "0202_marketing_outbox_uncertain_resolution.sql": {
+    "class": "window"
   }
 }

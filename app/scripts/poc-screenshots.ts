@@ -186,8 +186,7 @@ const captureCreatorPanel = async (context: BrowserContext, studioBaseUrl: strin
   await shoot(page, '02-creator-panel-products.png');
 
   await page.getByTestId('section-members').click();
-  await page.getByTestId('export-csv').waitFor({ state: 'visible', timeout: 20000 });
-  await page.getByTestId('export-json').waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('members-more-actions').waitFor({ state: 'visible', timeout: 20000 });
   await page.getByText('student1@together.dev').first().waitFor({ state: 'visible', timeout: 20000 });
   await shoot(page, '03-creator-panel-members.png');
 

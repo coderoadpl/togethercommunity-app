@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import {
   Button,
-  Chip,
   FormControl,
   FormLabel,
   OutlinedInput,
+  Stack,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,11 +16,20 @@ import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { FilterChip, FilterChips } from '../../../components/ui/FilterChips.js';
-import { ListCover, ListRow } from '../../../components/ui/ListRow.js';
 import { ListPagination, usePagedList } from '../../../components/ui/ListPagination.js';
 import { matchesQuery, SearchField, useDebouncedValue } from '../../../components/ui/SearchField.js';
-import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
-import { formatDate } from '../../../lib/format.js';
+import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import {
+  StudioCourseBody,
+  StudioCourseCover,
+  StudioCourseFooter,
+  StudioCourseGrid,
+  StudioCourseCard,
+  StudioCourseTitle,
+  ListRowSecondary,
+  StudioNewCourseLink,
+  StatusPill,
+} from '../../../theme.js';
 import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { MutationError } from './feedback.js';
@@ -93,9 +102,10 @@ const CreateCourseForm = ({ onCreated }: { onCreated: (courseId: string) => void
   );
 };
 
+type VisibilityFilter = 'all' | 'public' | 'not-public';
+
 export const CoursesListPanel = () => {
   const t = useTranslations();
-  const { language } = useLanguage();
   const [archived, setArchived] = useState(false);
   const courses = useQuery(actions.coursesByStatus(archived));
   const queryClient = useQueryClient();
@@ -113,32 +123,33 @@ export const CoursesListPanel = () => {
   });
   const modules = useQuery(actions.modules);
   const [search, setSearch] = useState('');
-  const [structureFilter, setStructureFilter] = useState<'all' | 'with-modules' | 'without-modules'>('all');
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('all');
   const query = useDebouncedValue(search);
 
-  const moduleCount = (course: Course): number =>
-    modules.data ? modules.data.modules.filter((module) => module.courseIds.includes(course.id)).length : 0;
+  const courseModules = (course: Course) => (modules.data?.modules ?? []).filter((module) => module.courseIds.includes(course.id));
+  const lessonCount = (course: Course) => new Set(courseModules(course).flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
+  const matchesVisibility = (course: Course, value: VisibilityFilter) => value === 'all' || (value === 'public') === course.publiclyVisible;
 
-  const lessonCount = (course: Course) => new Set((modules.data?.modules ?? []).filter((module) => module.courseIds.includes(course.id)).flatMap((module) => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId)))).size;
-
-  const visibleCourses = (courses.data?.courses ?? [])
+  const loadedCourses = courses.data?.courses ?? [];
+  const visibleCourses = loadedCourses
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((course) => matchesQuery(query, course.name))
-    .filter((course) => {
-      if (structureFilter === 'all') return true;
-      return structureFilter === 'with-modules' ? moduleCount(course) > 0 : moduleCount(course) === 0;
-    });
-  const paged = usePagedList(visibleCourses, `${query}|${structureFilter}|${archived}`);
-  const loadedCourses = courses.data?.courses ?? [];
-  const structureCount = (value: 'all' | 'with-modules' | 'without-modules') => {
-    if (value === 'all') return loadedCourses.length;
-    if (!modules.isSuccess) return undefined;
-    return loadedCourses.filter((course) => (value === 'with-modules' ? moduleCount(course) > 0 : moduleCount(course) === 0)).length;
-  };
-  const addCourse = <Button component={Link} to="/panel/courses/new" variant="contained">+ {t.common.add}</Button>;
+    .filter((course) => matchesVisibility(course, visibilityFilter));
+  const paged = usePagedList(visibleCourses, `${query}|${visibilityFilter}|${archived}`);
+  const visibilityCount = (value: VisibilityFilter) => loadedCourses.filter((course) => matchesVisibility(course, value)).length;
 
   return (
-    <PanelPage width="studio" title={t.sections.courses}>
+    <PanelPage
+      width="studio"
+      title={t.sections.courses}
+      description={t.courses.pageDescription}
+      action={(
+        <Stack direction="row" useFlexGap sx={{ gap: 1, flexWrap: 'wrap' }}>
+          <Button component={Link} to="/panel/lessons/new" variant="outlined">{t.lessons.createLesson}</Button>
+          <Button component={Link} to="/panel/courses/new" variant="contained">{t.courses.newCourse}</Button>
+        </Stack>
+      )}
+    >
       {modules.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(modules.error, t), retry: { label: t.common.retry, onRetry: () => void modules.refetch() } }} /> : null}
       {restoreCourse.isError ? <MutationError error={restoreCourse.error} /> : null}
       <PanelListSection
@@ -155,19 +166,18 @@ export const CoursesListPanel = () => {
           filters: (
             <>
               <FilterChips
-                label={t.courses.structureFilterAria}
-                value={structureFilter}
-                onChange={setStructureFilter}
+                label={t.courses.visibilityFilterAria}
+                value={visibilityFilter}
+                onChange={setVisibilityFilter}
                 options={[
-                  { value: 'all', label: t.courses.filterAll, count: structureCount('all') },
-                  { value: 'with-modules', label: t.courses.filterWithModules, count: structureCount('with-modules') },
-                  { value: 'without-modules', label: t.courses.filterWithoutModules, count: structureCount('without-modules') },
+                  { value: 'all', label: t.courses.filterAll, count: visibilityCount('all') },
+                  { value: 'public', label: t.courses.filterPublic, count: visibilityCount('public') },
+                  { value: 'not-public', label: t.courses.filterNotPublic, count: visibilityCount('not-public') },
                 ]}
               />
               <FilterChip pressed={archived} label={t.courses.archived} onClick={() => setArchived(!archived)} />
             </>
           ),
-          actions: addCourse,
         }}
         status={courses.isPending
           ? { kind: 'loading', label: t.courses.loading }
@@ -176,31 +186,49 @@ export const CoursesListPanel = () => {
             : undefined}
         pagination={visibleCourses.length > 0 ? <ListPagination paged={paged} testId="courses-pagination" /> : undefined}
         isEmpty={courses.isSuccess && loadedCourses.length === 0}
-        empty={<StatusView surface={false} state={{ kind: 'empty', title: archived ? t.courses.emptyArchived : t.courses.empty, action: archived ? undefined : <Button component={Link} to="/panel/courses/new">+ {t.common.add}</Button> }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: archived ? t.courses.emptyArchived : t.courses.empty }} />}
         noMatches={visibleCourses.length > 0 ? undefined : <Typography variant="body1">{t.courses.noMatches}</Typography>}
       >
-        {paged.pageItems.map((course) => (
-          <ListRow
-            key={course.id}
-            data-testid="course-row"
-            cover={<ListCover src={course.imageUrl ?? null} name={course.name} />}
-            title={archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</PanelTextLink>}
-            secondary={<>
-              {moduleCount(course)} {t.courses.moduleNoun({ count: moduleCount(course) })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'} ·{' '}
-              <time dateTime={course.createdAt}>{formatDate(course.createdAt, language)}</time>
-            </>}
-            status={<Chip size="small" label={archived ? t.courses.archived : course.publiclyVisible ? t.products.listed : t.products.unlisted} />}
-            actions={archived ? (
-              <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
-                {t.courses.restore}
-              </Button>
-            ) : (
-              <Button size="small" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
-                {t.courses.manage}
-              </Button>
-            )}
-          />
-        ))}
+        <StudioCourseGrid>
+          {paged.pageItems.map((course) => (
+            <StudioCourseCard component="article" key={course.id} data-testid="course-row">
+              <StudioCourseCover>
+                {course.imageUrl === null
+                  ? <span aria-hidden>{course.name.trim().charAt(0).toLocaleUpperCase()}</span>
+                  : <img src={course.imageUrl} alt="" loading="lazy" />}
+                <StatusPill className="CourseCard-status" tone={!archived && course.publiclyVisible ? 'positive' : 'neutral'}>
+                  {archived ? t.courses.archived : course.publiclyVisible ? t.courses.statusPublic : t.courses.statusNotPublic}
+                </StatusPill>
+              </StudioCourseCover>
+              <StudioCourseBody>
+                <StudioCourseTitle component="h2">
+                  {archived ? course.name : <PanelTextLink to="/panel/courses/$courseId" params={{ courseId: course.id }}>{course.name}</PanelTextLink>}
+                </StudioCourseTitle>
+                <StudioCourseFooter>
+                  <ListRowSecondary component="p">
+                    {courseModules(course).length} {t.courses.moduleNoun({ count: courseModules(course).length })} · {modules.isSuccess ? t.courseOverview.lessonCount({ count: lessonCount(course) }) : '—'}
+                  </ListRowSecondary>
+                  {archived ? (
+                    <Button size="small" disabled={restoreCourse.isPending} onClick={() => restoreCourse.mutate({ courseId: course.id })}>
+                      {t.courses.restore}
+                    </Button>
+                  ) : (
+                    <Button size="small" component={Link} to={`/panel/courses/${encodeURIComponent(course.id)}`}>
+                      {t.courses.manage}
+                    </Button>
+                  )}
+                </StudioCourseFooter>
+              </StudioCourseBody>
+            </StudioCourseCard>
+          ))}
+          {archived ? null : (
+            <StudioNewCourseLink component={Link} to="/panel/courses/new">
+              <span className="NewCourseCard-icon" aria-hidden>+</span>
+              <span className="NewCourseCard-title">{t.courses.newCourse}</span>
+              <span>{t.courses.newCourseHint}</span>
+            </StudioNewCourseLink>
+          )}
+        </StudioCourseGrid>
       </PanelListSection>
     </PanelPage>
   );

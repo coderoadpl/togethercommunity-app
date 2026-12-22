@@ -1232,6 +1232,7 @@ export interface Messages {
       personalization: string;
       variantGroup: string;
       variantLabel: string;
+      variantPosition: string;
       vatRate: string;
       vatExemptionBasis: string;
       accessItems: string;
@@ -1609,6 +1610,14 @@ export interface Messages {
     showMore: string;
     showLess: string;
   };
+  billingLookup: {
+    action: string;
+    loading: string;
+    found: string;
+    notFound: string;
+    rateLimited: string;
+    unavailable: string;
+  };
   billingCorrection: {
     action: string;
     edit: string;
@@ -1684,6 +1693,8 @@ export interface Messages {
     groupHint: string;
     label: string;
     labelHint: string;
+    position: string;
+    positionHint: string;
     offerLabel: string;
     soldOut: string;
   };

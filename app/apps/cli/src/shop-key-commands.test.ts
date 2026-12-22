@@ -261,6 +261,15 @@ describe('shop key CLI', () => {
     expect(h.clientOptions).toEqual([{ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret-from-env', tenant: 'acme' }]);
   });
 
+  it('sends variant positions on product create and update', async () => {
+    await run('shop', 'products', 'create', '--title', 'Front booklet', '--price', '9', '--variant-group', 'booklets', '--variant-label', 'Front', '--variant-position', '0');
+    await run('shop', 'products', 'update', 'product-1', '--variant-position', '7');
+    expect(calls.map(({ path, body }) => ({ path, body }))).toEqual([
+      { path: '/api/m2m/shop/products', body: expect.objectContaining({ variantGroup: 'booklets', variantLabel: 'Front', variantPosition: 0 }) },
+      { path: '/api/m2m/shop/products/update', body: { id: 'product-1', variantPosition: 7 } },
+    ]);
+  });
+
   it('sends --sales-channel on product create and update and refuses an unknown channel before any request', async () => {
     await run('shop', 'products', 'create', '--title', 'Bonus booklet', '--price', '9', '--sales-channel', 'sales_links_only');
     await run('shop', 'products', 'update', 'product-1', '--sales-channel', 'any');

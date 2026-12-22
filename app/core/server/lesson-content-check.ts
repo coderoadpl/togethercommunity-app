@@ -107,9 +107,10 @@ export const readLessonHtml = (html: string): LessonHtmlReading => {
   const nodes: LessonHtmlNode[] = [];
   const tree = childrenProblem(fragment.childNodes, hrefs, nodes);
   if (tree !== null) return refused(tree);
-  if (serialize(fragment) !== html) return refused({ message: 'write the HTML in its canonical form' });
   const address = textProblem(hrefProblem(hrefs));
-  return address === null ? { accepted: true, nodes } : refused(address);
+  if (address !== null) return refused(address);
+  if (serialize(fragment) !== html) return refused({ message: 'write the HTML in its canonical form' });
+  return { accepted: true, nodes };
 };
 
 export const htmlBlockProblem = (html: string): LessonContentProblem | null => {

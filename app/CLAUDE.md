@@ -20,6 +20,17 @@ provenance trail lives in the private notes.
 Before proposing or adding a shop or e-commerce feature, read
 [`app/docs/decisions/2026-12-21-shop-scope-boundary.md`](docs/decisions/2026-12-21-shop-scope-boundary.md), the canonical dated owner decision for the built-in shop's scope and non-goals.
 
+## Surface domains and the built-in storefront
+
+Before building per-surface domains, host isolation or the built-in storefront,
+read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
+decisions D1–D11 of the
+[PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
+separately deployed storefronts with the Phase 6 closure criterion, and the
+questions still open. The owner approves it on the pull request that promotes
+it to `main`; its status line says whether that has happened. Changing a
+decision needs a new dated owner decision.
+
 ## The two gates
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +

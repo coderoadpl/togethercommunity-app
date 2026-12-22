@@ -120,6 +120,7 @@ export const tenants = pgTable(
     ksefSubmissionMode: text('ksef_submission_mode', { enum: ['automatic', 'manual'] }).notNull().default('automatic'),
     invoiceSellerName: text('invoice_seller_name'),
     invoiceSellerAddress: text('invoice_seller_address'),
+    crossBorderVat: jsonb('cross_border_vat'),
     organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'restrict' }),
   },
   (table) => [
@@ -756,6 +757,25 @@ export const ksefInvoiceSeries = pgTable(
   },
   (table) => [
     check('ksef_invoice_series_series_check', sql`${table.series} ~ '^[A-Z0-9]{1,12}$'`),
+  ],
+);
+
+export const orderVatDecisions = pgTable(
+  'order_vat_decisions',
+  {
+    orderId: text('order_id').primaryKey().references(() => orders.id),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    taxYear: integer('tax_year').notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }).notNull(),
+    thresholdNetPlnCents: bigint('threshold_net_pln_cents', { mode: 'number' }),
+    decision: jsonb('decision').notNull(),
+  },
+  (table) => [
+    index('order_vat_decisions_tenant_year_idx').on(table.tenantId, table.taxYear),
+    check('order_vat_decisions_decision_object_check', sql`jsonb_typeof(${table.decision}) = 'object'`),
+    check('order_vat_decisions_threshold_check', sql`${table.thresholdNetPlnCents} IS NULL OR ${table.thresholdNetPlnCents} >= 0`),
   ],
 );
 

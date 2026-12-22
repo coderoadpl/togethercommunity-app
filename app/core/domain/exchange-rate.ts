@@ -51,3 +51,6 @@ export const wdtTaxPointDate = (supplyDate: string, issueDate: string): string =
   const cap = `${String(next.year)}-${String(next.month).padStart(2, '0')}-15`;
   return issueDate < cap ? issueDate : cap;
 };
+
+export const warsawCalendarDate = (iso: string): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));

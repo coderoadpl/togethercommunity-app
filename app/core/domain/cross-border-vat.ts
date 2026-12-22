@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { type CourseSupplyClassification, type CrossBorderVatSettings } from './cross-border-settings.js';
 import { destinationStandardRate } from './destination-vat-rates.js';
 import { invoiceVatTreatmentSchema, type InvoiceVatTreatment } from './tenant.js';
 
@@ -22,25 +23,6 @@ export const vatPrefixForCountry = (country: string): string => country === 'GR'
 export const countryForVatPrefix = (prefix: string): string => prefix === 'EL' ? 'GR' : prefix;
 
 export const OSS_THRESHOLD_PLN_CENTS = 4_200_000;
-
-export const COURSE_SUPPLY_CLASSIFICATIONS = ['electronic_service', 'virtual_education'] as const;
-export const courseSupplyClassificationSchema = z.enum(COURSE_SUPPLY_CLASSIFICATIONS);
-export type CourseSupplyClassification = z.infer<typeof courseSupplyClassificationSchema>;
-
-export const crossBorderVatSettingsSchema = z.object({
-  enabled: z.boolean(),
-  ossOptIn: z.boolean(),
-  courseSupplyClassification: courseSupplyClassificationSchema,
-  vatUeRegistered: z.boolean(),
-});
-export type CrossBorderVatSettings = z.infer<typeof crossBorderVatSettingsSchema>;
-
-export const CROSS_BORDER_VAT_DISABLED: CrossBorderVatSettings = {
-  enabled: false,
-  ossOptIn: false,
-  courseSupplyClassification: 'electronic_service',
-  vatUeRegistered: false,
-};
 
 export type SupplyKind = 'electronic_service' | 'virtual_education' | 'goods';
 
@@ -77,6 +59,7 @@ export const CROSS_BORDER_FLAGS = [
   'location_evidence_conflict',
   'location_evidence_incomplete',
   'threshold_value_unconverted',
+  'destination_rate_missing',
 ] as const;
 export const crossBorderFlagSchema = z.enum(CROSS_BORDER_FLAGS);
 export type CrossBorderFlag = z.infer<typeof crossBorderFlagSchema>;

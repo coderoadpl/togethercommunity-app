@@ -21,6 +21,13 @@ describe('VIES consultation', () => {
     expect(requests[0]?.body).toBe('{"countryCode":"DE","vatNumber":"123456789","requesterMemberStateCode":"PL","requesterNumber":"5555555555"}');
   });
 
+  it('leaves the requester out when the seller NIP is not known', async () => {
+    const requests: RequestInit[] = [];
+    await createVies(answering(200, { valid: true }, requests), clock).checkVatNumber({ ...query, requesterNip: null });
+
+    expect(requests[0]?.body).toBe('{"countryCode":"DE","vatNumber":"123456789"}');
+  });
+
   it('reports an unregistered VAT id as invalid', async () => {
     expect((await createVies(answering(200, { valid: false }), clock).checkVatNumber(query)).status).toBe('invalid');
   });

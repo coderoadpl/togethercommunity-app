@@ -725,5 +725,8 @@
   },
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
+  },
+  "0204_cross_border_vat.sql": {
+    "class": "alone"
   }
 }

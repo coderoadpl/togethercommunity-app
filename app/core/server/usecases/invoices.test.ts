@@ -4,6 +4,7 @@ import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
   appError,
   err,
+  exchangeRateUnavailable,
   integrationUnavailable,
   ok,
   renderFa3Invoice,
@@ -12,6 +13,7 @@ import {
   type InvoiceEvent,
   type InvoicePosition,
   type OrderListItem,
+  type OrderVatDecision,
 } from '#core/domain/index.js';
 
 import type { InvoiceDeps } from './invoices.js';
@@ -1653,5 +1655,114 @@ describe('controlled KSeF submission', () => {
       expect(h.invoices).toEqual([]);
       expect(h.calls()).toBe(0);
     }
+  });
+});
+
+describe('cross-border KSeF invoices', () => {
+  const foreignBilling = { nip: null, companyName: '', address: 'Beispielstrasse 1', postalCode: '10115', city: 'Berlin', country: 'DE' };
+  const crossBorderHarness = (options: {
+    provider?: 'ksef' | 'ifirma';
+    enabled?: boolean;
+    rate?: 'ok' | 'down';
+    previousYearNetPlnCents?: number;
+  } = {}) => {
+    const h = harness({ provider: options.provider ?? 'ksef' });
+    const stored: OrderVatDecision[] = [];
+    const findSettings = h.deps.tenants.findSettings;
+    h.deps.tenants.findSettings = async (tenantId) => {
+      const settings = await findSettings(tenantId);
+      return settings === null ? null : {
+        ...settings,
+        crossBorderVat: { enabled: options.enabled ?? true, ossOptIn: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
+      };
+    };
+    h.deps.crossBorder = {
+      settings: h.deps.tenants,
+      decisions: {
+        record: async (_tenantId, decision) => {
+          stored.push(decision);
+          return decision;
+        },
+        findByOrder: async (_tenantId, orderId) => stored.find((decision) => decision.orderId === orderId) ?? null,
+        thresholdTotals: async () => ({ currentYearNetPlnCents: 0, previousYearNetPlnCents: options.previousYearNetPlnCents ?? 0, unconvertedOrders: 0 }),
+      },
+      exchangeRates: {
+        midRateBefore: async (currency, taxPointDate) => options.rate === 'down'
+          ? err(exchangeRateUnavailable('NBP did not answer'))
+          : ok({ source: 'NBP_A', currency, tableNumber: '143/A/NBP/2026', effectiveDate: '2026-07-24', rate: '4.2512', rateScaled: 42_512, taxPointDate, fetchedAt: now }),
+      },
+      vies: {
+        checkVatNumber: async ({ prefix, number }) => ({ status: 'valid', countryCode: prefix, vatNumber: number, requestIdentifier: 'WAPI1', checkedAt: now }),
+      },
+    };
+    h.deps.orderDetails.findById = async () => ({ ...order(foreignBilling), currency: 'EUR', amountCents: 10_000, paidAt: '2026-07-27T08:00:00.000Z' });
+    return { ...h, stored };
+  };
+
+  it('issues a euro invoice with the NBP rate and stores the decision in the frozen event', async () => {
+    const h = crossBorderHarness();
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.frozenXml()).toContain('<KodWaluty>EUR</KodWaluty>');
+    expect(h.frozenXml()).toContain('<KursWaluty>4.2512</KursWaluty>');
+    expect(h.events.find((event) => event.type === 'frozen')?.meta.crossBorder).toMatchObject({
+      currency: 'EUR',
+      exchangeRate: { tableNumber: '143/A/NBP/2026', taxPointDate: '2026-07-27' },
+      decision: { lines: [{ row: 'E1' }] },
+    });
+    expect(h.stored).toHaveLength(1);
+  });
+
+  it('taxes a consumer in the destination country under OSS after the threshold', async () => {
+    const h = crossBorderHarness({ previousYearNetPlnCents: 5_000_000 });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.frozenXml()).toContain('<P_13_5>84.03</P_13_5><P_14_5>15.97</P_14_5><P_15>100.00</P_15>');
+    expect(h.frozenXml()).toContain('<P_12_XII>19</P_12_XII><KursWaluty>4.2512</KursWaluty>');
+  });
+
+  it('applies reverse charge with the buyer EU VAT id after a valid VIES consultation', async () => {
+    const h = crossBorderHarness();
+    h.deps.orderDetails.findById = async () => ({
+      ...order({ ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' }), currency: 'EUR', amountCents: 10_000, paidAt: '2026-07-27T08:00:00.000Z',
+    });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.frozenXml()).toContain('<KodUE>DE</KodUE><NrVatUE>123456789</NrVatUE>');
+    expect(h.frozenXml()).toContain('<P_18>1</P_18>');
+  });
+
+  it('fails retryably without allocating a number when the NBP rate is unavailable', async () => {
+    const h = crossBorderHarness({ rate: 'down' });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(h.allocationCount()).toBe(0);
+    expect(h.frozenXml()).toBeNull();
+    expect(h.stored).toEqual([]);
+  });
+
+  it('blocks a destination sale without a maintained rate before allocating a number', async () => {
+    const h = crossBorderHarness({ previousYearNetPlnCents: 5_000_000 });
+    h.deps.orderDetails.findById = async () => ({
+      ...order(foreignBilling), currency: 'EUR', amountCents: 10_000, paidAt: '2026-07-27T08:00:00.000Z',
+      lines: [{ productId: 'p1', name: 'Ebook', productType: 'digital_download', quantity: 1, grossCents: 10_000, netCents: 9259, vatCents: 741, vatRate: 8, vatExemptionBasis: null, issuedCount: 0 }],
+    });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_rate_missing' } });
+    expect(h.allocationCount()).toBe(0);
+  });
+
+  it('refuses cross-border invoices through iFirma', async () => {
+    const h = crossBorderHarness({ provider: 'ifirma' });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF')));
+    expect(h.calls()).toBe(0);
+  });
+
+  it('keeps refusing foreign-currency orders while the workspace has cross-border VAT off', async () => {
+    const h = crossBorderHarness({ enabled: false });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(err(validation('KSeF invoices require an order ledger amount in PLN')));
+    expect(h.stored).toEqual([]);
   });
 });

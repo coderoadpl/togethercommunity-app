@@ -122,6 +122,7 @@ export * from './fa3.js';
 export * from './invoice-positions.js';
 export * from './exchange-rate.js';
 export * from './destination-vat-rates.js';
+export * from './cross-border-settings.js';
 export * from './cross-border-vat.js';
 export * from './ksef.js';
 export * from './versioning.js';

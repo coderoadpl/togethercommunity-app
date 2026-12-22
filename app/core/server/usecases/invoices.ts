@@ -12,6 +12,7 @@ import {
   invoiceAllowsKsefPreview,
   invoiceVatTreatmentsEqual,
   lineInvoicePositions,
+  orderLineVatTreatment,
   linesNeedInvoicePositions,
   notFound,
   ok,
@@ -22,7 +23,14 @@ import {
   summarizeFa3Invoice,
   validateFa3Structure,
   validation,
+  invoiceCurrencySchema,
+  warsawCalendarDate,
+  wdtTaxPointDate,
   type AppError,
+  type CrossBorderVatSettings,
+  type ExchangeRateSnapshot,
+  type InvoiceCurrency,
+  type OrderVatDecision,
   type BillingData,
   type Fa3InvoiceInput,
   type Invoice,
@@ -37,6 +45,14 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import {
+  crossBorderSettingsOf,
+  decideStoredOrderVat,
+  invoiceRateAt,
+  isCrossBorderOrder,
+  orderTaxPointDate,
+  type CrossBorderVatDeps,
+} from './cross-border-vat.js';
 import { authorizeTenant, organizationSuspendedError } from '../authorize.js';
 import {
   readEffectiveInvoicing,
@@ -69,15 +85,13 @@ const invoicePositions = (order: Order, fallback: InvoiceVatTreatment): InvoiceP
   const lines = order.lines;
   if (lines === undefined) return undefined;
   const amounts = allocatePaidOrderLineGross(lines, order.amountCents);
-  return lines.flatMap((line, index) => {
-    const vat: InvoiceVatTreatment = line.vatRate === 'exempt'
-      ? { kind: 'exempt', basisKind: line.vatExemptionBasisKind ?? (fallback.kind === 'exempt' ? fallback.basisKind : 'other'), basis: line.vatExemptionBasis ?? (fallback.kind === 'exempt' ? fallback.basis : '') }
-      : line.vatRate === null ? fallback : { kind: 'rate', percent: line.vatRate };
-    return lineInvoicePositions({ name: line.name, quantity: orderLineQuantity(line), grossCents: amounts[index] ?? 0, vat });
-  });
+  return lines.flatMap((line, index) =>
+    lineInvoicePositions({ name: line.name, quantity: orderLineQuantity(line), grossCents: amounts[index] ?? 0, vat: orderLineVatTreatment(line, fallback) }));
 };
 
 const itemizedInvoice = (order: Order): boolean => linesNeedInvoicePositions(order.lines ?? []);
+
+type InvoiceCrossBorderDeps = Omit<CrossBorderVatDeps, 'clock'> & { settings: Pick<TenantRepository, 'findSettings'> };
 
 export interface InvoiceDeps {
   invoices: InvoiceRepository;
@@ -89,6 +103,7 @@ export interface InvoiceDeps {
   configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing'>;
   ids: IdGenerator;
   clock: Clock;
+  crossBorder?: InvoiceCrossBorderDeps;
   ksef?: {
     environment: KsefEnvironment;
     credentials: KsefCredentialResolver;
@@ -131,13 +146,44 @@ const eventFor = (
   occurredAt: deps.clock.nowIso(),
 });
 
-const warsawDate = (iso: string): string =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Warsaw',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(iso));
+interface CrossBorderInvoice {
+  decision: OrderVatDecision;
+  exchangeRate: ExchangeRateSnapshot | null;
+  currency: InvoiceCurrency;
+  positions: InvoicePosition[];
+}
+
+const crossBorderPositions = (order: OrderListItem, decision: OrderVatDecision, vat: InvoiceVatTreatment): InvoicePosition[] =>
+  decision.lines.map((line) => {
+    const orderLine = order.lines?.[line.index];
+    return {
+      name: orderLine?.name ?? order.productTitle,
+      ...(orderLine === undefined ? {} : { quantity: orderLineQuantity(orderLine) }),
+      grossCents: line.grossCents,
+      netCents: line.netCents,
+      vatCents: line.vatCents,
+      vat: line.treatment.kind === 'domestic' ? line.treatment.vat : vat,
+      treatment: line.treatment,
+    };
+  });
+
+const viesBuyerVatId = ({ vies }: OrderVatDecision) =>
+  vies.status === 'valid' && vies.countryCode !== null && vies.vatNumber !== null
+    ? { prefix: vies.countryCode, number: vies.vatNumber }
+    : null;
+
+const assembledPositions = (
+  order: OrderListItem,
+  vat: InvoiceVatTreatment,
+  crossBorder: CrossBorderInvoice | null,
+): Pick<Fa3InvoiceInput, 'positions' | 'currency' | 'exchangeRate'> => {
+  if (crossBorder === null) return itemizedInvoice(order) ? { positions: invoicePositions(order, vat) ?? [] } : {};
+  return {
+    positions: crossBorder.positions,
+    currency: crossBorder.currency,
+    ...(crossBorder.exchangeRate === null ? {} : { exchangeRate: crossBorder.exchangeRate }),
+  };
+};
 
 const assembleFa3Invoice = (
   order: OrderListItem,
@@ -146,10 +192,11 @@ const assembleFa3Invoice = (
   vat: InvoiceVatTreatment,
   invoiceNumber: string,
   generatedAt: string,
+  crossBorder: CrossBorderInvoice | null = null,
 ): Fa3InvoiceInput => ({
   invoiceNumber,
-  issueDate: warsawDate(generatedAt),
-  saleDate: warsawDate(order.paidAt ?? order.createdAt),
+  issueDate: warsawCalendarDate(generatedAt),
+  saleDate: warsawCalendarDate(order.paidAt ?? order.createdAt),
   generatedAt,
   seller,
   buyer: billing === null
@@ -159,12 +206,13 @@ const assembleFa3Invoice = (
         name: billing.companyName,
         addressLine: [billing.address, [billing.postalCode, billing.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
         country: billing.country,
+        ...(crossBorder === null ? {} : { vatId: viesBuyerVatId(crossBorder.decision) }),
       },
   productName: order.lines?.length === 1 ? order.lines[0]?.name ?? order.productTitle : order.productTitle,
   grossAmountCents: order.amountCents,
   discountCents: order.discountCents,
   vat,
-  ...(itemizedInvoice(order) ? { positions: invoicePositions(order, vat) ?? [] } : {}),
+  ...assembledPositions(order, vat, crossBorder),
 });
 
 const invoicingConfig = async (
@@ -349,9 +397,10 @@ const checkKsefInvoice = (
   order: OrderListItem,
   billing: BillingData | null,
   { settings, credentials }: Pick<KsefInvoiceConfiguration, 'settings' | 'credentials'>,
+  crossBorder: boolean,
 ) => {
-  if (order.currency !== 'PLN') return ksefCheckFailure(validation('KSeF invoices require an order ledger amount in PLN'));
-  if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
+  if (order.currency !== 'PLN' && !crossBorder) return ksefCheckFailure(validation('KSeF invoices require an order ledger amount in PLN'));
+  if (billing !== null && !(billing.nip === null || crossBorder ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
     return ksefCheckFailure(validation('Invoicing requires complete billing details and a Polish billing address'), 'incomplete_billing');
   }
   if (settings === null) {
@@ -372,6 +421,43 @@ const checkKsefInvoice = (
     vat: vatResolution.treatment,
     manual: settings.ksefSubmissionMode === 'manual',
   });
+};
+
+interface CrossBorderContext {
+  settings: CrossBorderVatSettings;
+  deps: InvoiceCrossBorderDeps;
+}
+
+const crossBorderContext = async (
+  tenantId: string,
+  order: OrderListItem,
+  crossBorder: InvoiceCrossBorderDeps | undefined,
+): Promise<CrossBorderContext | null> => {
+  if (crossBorder === undefined || !isCrossBorderOrder(order)) return null;
+  const settings = crossBorderSettingsOf(await crossBorder.settings.findSettings(tenantId));
+  return settings.enabled ? { settings, deps: crossBorder } : null;
+};
+
+const prepareCrossBorderInvoice = async (
+  tenantId: string,
+  order: OrderListItem,
+  context: CrossBorderContext | null,
+  { vat, seller, issueDate }: { vat: InvoiceVatTreatment; seller: Fa3InvoiceInput['seller']; issueDate: string },
+  clock: InvoiceDeps['clock'],
+): Promise<Result<CrossBorderInvoice | null, AppError>> => {
+  if (context === null) return ok(null);
+  const currency = invoiceCurrencySchema.safeParse(order.currency);
+  if (!currency.success) return err(validation(`Invoices in ${order.currency} are not supported`));
+  const decision = await decideStoredOrderVat(
+    { tenantId, order, settings: context.settings, fallbackVat: vat, requesterNip: seller.nip },
+    { ...context.deps, clock },
+  );
+  if (!decision.ok) return decision;
+  const supplyDate = orderTaxPointDate(order);
+  const taxPointDate = decision.value.lines.some((line) => line.treatment.kind === 'wdt') ? wdtTaxPointDate(supplyDate, issueDate) : supplyDate;
+  const rate = await invoiceRateAt(order.currency, taxPointDate, context.deps.exchangeRates);
+  if (!rate.ok) return rate;
+  return ok({ decision: decision.value, exchangeRate: rate.value, currency: currency.data, positions: crossBorderPositions(order, decision.value, vat) });
 };
 
 const prepareKsefInvoice = (
@@ -401,7 +487,8 @@ const issueKsef = async (
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.provider !== 'ksef') return ok(existing);
   if (existing !== null && (existing.ksef?.state !== 'held' || actorId === undefined)) return ok(existing);
-  const checked = checkKsefInvoice(order, billing, configuration);
+  const crossBorderOrder = await crossBorderContext(tenantId, order, deps.crossBorder);
+  const checked = checkKsefInvoice(order, billing, configuration, crossBorderOrder !== null);
   if (!checked.ok) {
     if (checked.reason === 'incomplete_billing') {
       await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, existing?.id ?? null, 'failed', checked.error.code, { message: checked.error.message }));
@@ -434,7 +521,9 @@ const issueKsef = async (
     const winner = await deps.invoices.findCurrentByOrder(tenantId, order.id);
     return winner === null ? err(validation('KSeF invoice request could not be claimed')) : ok(winner);
   }
-  const issueDate = warsawDate(createdAt);
+  const issueDate = warsawCalendarDate(createdAt);
+  const crossBorder = await prepareCrossBorderInvoice(tenantId, order, crossBorderOrder, { vat, seller, issueDate }, deps.clock);
+  if (!crossBorder.ok) return crossBorder;
   const allocation = await deps.ksef.numbers.allocate(tenantId, {
     orderId: order.id,
     environment,
@@ -446,7 +535,7 @@ const issueKsef = async (
   if (!allocation.ok) return allocation;
   const allocated = allocation.value;
   const invoiceId = existing?.id ?? deps.ids.nextId();
-  const xml = renderFa3Invoice(assembleFa3Invoice(order, billing, seller, vat, allocated.p2, createdAt));
+  const xml = renderFa3Invoice(assembleFa3Invoice(order, billing, seller, vat, allocated.p2, createdAt, crossBorder.value));
   const structural = validateFa3Structure(xml);
   if (!structural.ok) return err(validation('Generated FA(3) failed local validation', structural.errors));
   const xsd = await deps.ksef.validator.validate(xml);
@@ -509,7 +598,10 @@ const issueKsef = async (
     p2: allocated.p2,
     xmlSha256,
     vat,
-    positions: invoicePositions(order, vat),
+    positions: crossBorder.value?.positions ?? invoicePositions(order, vat),
+    ...(crossBorder.value === null ? {} : {
+      crossBorder: { decision: crossBorder.value.decision, exchangeRate: crossBorder.value.exchangeRate, currency: crossBorder.value.currency },
+    }),
   });
   const stored = await deps.invoices.createFrozenKsef(
     tenantId,
@@ -542,6 +634,24 @@ const issueKsef = async (
   return winner === null ? err(validation('KSeF invoice request could not be claimed')) : ok(winner);
 };
 
+export const recordCrossBorderDecision = async (
+  tenantId: string,
+  order: OrderListItem,
+  deps: Pick<InvoiceDeps, 'crossBorder' | 'configSources' | 'secretCrypto' | 'clock'>,
+  prefetched?: EffectiveInvoicing,
+): Promise<Result<OrderVatDecision | null, AppError>> => {
+  const context = await crossBorderContext(tenantId, order, deps.crossBorder);
+  if (context === null) return ok(null);
+  const effective = prefetched ?? await readEffectiveInvoicing(deps, tenantId);
+  const vat = resolveOrderVat(order, effective.settings);
+  if (!vat.ok) return ok(null);
+  const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
+  return decideStoredOrderVat(
+    { tenantId, order, settings: context.settings, fallbackVat: vat.treatment, requesterNip: credentials.ok ? credentials.value.contextNip : null },
+    { ...context.deps, clock: deps.clock },
+  );
+};
+
 const issue = async (
   tenantId: string,
   order: OrderListItem,
@@ -555,8 +665,15 @@ const issue = async (
     return err(missingInvoiceProvider());
   }
   if (order.mode === 'test' && provider !== 'ksef') return err(validation('Test orders cannot be invoiced'));
-  if (provider !== 'ksef') return issueIfirma(tenantId, order, deps, effective);
+  if (provider !== 'ksef') {
+    if (await crossBorderContext(tenantId, order, deps.crossBorder) !== null) {
+      return err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF'));
+    }
+    return issueIfirma(tenantId, order, deps, effective);
+  }
   const configuration = prepareKsefInvoice(tenantId, order, deps, effective);
+  const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
+  if (!decided.ok) return decided;
   if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
     return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
@@ -683,7 +800,7 @@ const cancelledOutOfStockRefusal = (): AppError => appError(
   { invoiceRefusal: 'order_cancelled_out_of_stock' },
 );
 
-type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'secretCrypto' | 'configSources' | 'clock'> & {
+type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'secretCrypto' | 'configSources' | 'clock' | 'crossBorder'> & {
   invoices: Pick<InvoiceRepository, 'listInvoiceRecordsByOrder'>;
   ksef?: { credentials?: KsefCredentialResolver; validator?: Fa3Validator; pdf?: KsefInvoicePdf };
 };
@@ -709,11 +826,16 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   }
   const billing = effectiveInvoiceBilling(order);
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
-  const checked = checkKsefInvoice(order, billing, { settings, credentials });
+  const crossBorderOrder = await crossBorderContext(tenantId, order, deps.crossBorder);
+  const checked = checkKsefInvoice(order, billing, { settings, credentials }, crossBorderOrder !== null);
   if (!checked.ok) return err(checked.error);
   const issueInstant = deps.clock.nowIso();
-  const placeholder = `PREVIEW/${warsawDate(issueInstant).slice(0, 4)}/000000`;
-  const input = assembleFa3Invoice(order, billing, checked.value.seller, checked.value.vat, placeholder, issueInstant);
+  const issueDate = warsawCalendarDate(issueInstant);
+  const { seller, vat } = checked.value;
+  const crossBorder = await prepareCrossBorderInvoice(tenantId, order, crossBorderOrder, { vat, seller, issueDate }, deps.clock);
+  if (!crossBorder.ok) return crossBorder;
+  const placeholder = `PREVIEW/${issueDate.slice(0, 4)}/000000`;
+  const input = assembleFa3Invoice(order, billing, seller, vat, placeholder, issueInstant, crossBorder.value);
   return ok({ input, xml: renderFa3Invoice(input) });
 };
 

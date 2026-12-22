@@ -37,7 +37,11 @@ export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = 
         redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ countryCode: prefix, vatNumber: number, requesterMemberStateCode: 'PL', requesterNumber: requesterNip }),
+        body: JSON.stringify({
+          countryCode: prefix,
+          vatNumber: number,
+          ...(requesterNip === null ? {} : { requesterMemberStateCode: 'PL', requesterNumber: requesterNip }),
+        }),
       });
       if (response.status !== 200 && response.status !== 400) return consultation('unavailable');
       const body = await readJson(response);
@@ -56,13 +60,15 @@ export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = 
 
 export const createFakeVies = (options: { valid: ReadonlySet<string>; down?: boolean }, clock: () => Date = () => new Date()): ViesPort => ({
   checkVatNumber: async ({ prefix, number }) => {
+    const checkedAt = clock().toISOString();
+    if (options.down === true) return { status: 'unavailable', countryCode: prefix, vatNumber: number, requestIdentifier: null, checkedAt };
     const valid = options.valid.has(`${prefix}${number}`);
     return {
-      status: options.down === true ? 'unavailable' : valid ? 'valid' : 'invalid',
+      status: valid ? 'valid' : 'invalid',
       countryCode: prefix,
       vatNumber: number,
-      requestIdentifier: options.down !== true && valid ? `FAKE${prefix}${number}` : null,
-      checkedAt: clock().toISOString(),
+      requestIdentifier: valid ? `FAKE${prefix}${number}` : null,
+      checkedAt,
     };
   },
 });

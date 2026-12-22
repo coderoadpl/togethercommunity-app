@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { createNbpInvoiceRates, fakeNbpRatesFetch, type PublishedNbpRate } from './nbp-invoice-rate.js';
+import { ok } from '#core/domain/index.js';
+
+import { createFakeNbpInvoiceRates, createNbpInvoiceRates, fakeNbpRatesFetch, type PublishedNbpRate } from './nbp-invoice-rate.js';
 
 const EUR: readonly PublishedNbpRate[] = [
   { no: '243/A/NBP/2026', effectiveDate: '2026-12-16', mid: 4.2401 },
@@ -93,5 +95,13 @@ describe('NBP table A rate for an invoice', () => {
       ok: false,
       error: { code: 'exchange_rate_unavailable', message: `No NBP table A rate for EUR before 2026-12-21: ${reason}. Retry later.` },
     });
+  });
+});
+
+describe('development NBP rates', () => {
+  it('publishes a fixed rate on every weekday so the Friday table serves a Monday tax point', async () => {
+    expect(await createFakeNbpInvoiceRates({ EUR: 4.25, USD: 3.95, GBP: 5.05 }, () => new Date('2026-12-21T10:00:00.000Z')).midRateBefore('EUR', '2026-12-21')).toEqual(ok({
+      source: 'NBP_A', currency: 'EUR', tableNumber: 'FAKE/A/NBP/2026-12-18', effectiveDate: '2026-12-18', rate: '4.2500', rateScaled: 42_500, taxPointDate: '2026-12-21', fetchedAt: '2026-12-21T10:00:00.000Z',
+    }));
   });
 });

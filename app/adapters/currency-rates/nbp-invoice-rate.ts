@@ -102,3 +102,21 @@ export const fakeNbpRatesFetch = (
     : JSON.stringify({ table: 'A', currency: 'fake', code, rates });
   return { status: rates.length === 0 ? 404 : 200, bytes: async () => new TextEncoder().encode(body) };
 };
+
+const weekdaysBetween = (from: string, to: string): string[] => {
+  const days: string[] = [];
+  for (let day = new Date(`${from}T00:00:00.000Z`); day.toISOString().slice(0, 10) <= to; day.setUTCDate(day.getUTCDate() + 1)) {
+    if (day.getUTCDay() !== 0 && day.getUTCDay() !== 6) days.push(day.toISOString().slice(0, 10));
+  }
+  return days;
+};
+
+export const createFakeNbpInvoiceRates = (
+  mid: Readonly<Record<ForeignInvoiceCurrency, number>> = { EUR: 4.25, USD: 3.95, GBP: 5.05 },
+  clock: () => Date = () => new Date(),
+): InvoiceExchangeRatePort => createNbpInvoiceRates(async (url) => {
+  const match = /\/rates\/a\/[a-z]{3}\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})\//u.exec(url);
+  const days = weekdaysBetween(match?.[1] ?? '', match?.[2] ?? '');
+  const series = (rate: number) => days.map((effectiveDate) => ({ no: `FAKE/A/NBP/${effectiveDate}`, effectiveDate, mid: rate }));
+  return fakeNbpRatesFetch({ EUR: series(mid.EUR), USD: series(mid.USD), GBP: series(mid.GBP) })(url);
+}, clock);

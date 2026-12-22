@@ -23,6 +23,7 @@ import {
   downloadInvoice,
   downloadInvoiceUpo,
   downloadMemberInvoice,
+  issueAutoInvoiceOnPayment,
   previewKsefInvoice,
   refreshInvoiceStatus,
   requestInvoice,
@@ -1741,6 +1742,32 @@ describe('cross-border KSeF invoices', () => {
     expect(h.stored).toEqual([]);
   });
 
+  it('asks the automatic invoice job to retry while the NBP rate is unavailable', async () => {
+    const h = crossBorderHarness({ rate: 'down' });
+    const findSettings = h.deps.tenants.findSettings;
+    h.deps.tenants.findSettings = async (tenantId) => {
+      const settings = await findSettings(tenantId);
+      return settings === null ? null : { ...settings, autoIssueInvoices: true, autoIssueInvoiceScope: 'all' };
+    };
+    const paid = await h.deps.orderDetails.findById('tenant-1', 'order-1');
+    if (paid === null) throw new Error('Expected the order');
+
+    expect(await issueAutoInvoiceOnPayment('tenant-1', paid, h.deps)).toEqual({ status: 'retry', reason: expect.stringContaining('NBP did not answer') });
+    expect(h.events).toMatchObject([{ type: 'failed', error: 'exchange_rate_unavailable' }]);
+    expect(h.allocationCount()).toBe(0);
+  });
+
+  it('records the decision at payment even when invoices are not issued automatically', async () => {
+    const h = crossBorderHarness();
+    const paid = await h.deps.orderDetails.findById('tenant-1', 'order-1');
+    if (paid === null) throw new Error('Expected the order');
+
+    expect(await issueAutoInvoiceOnPayment('tenant-1', paid, h.deps)).toEqual({ status: 'done' });
+    expect(h.stored).toMatchObject([{ orderId: 'order-1', taxYear: 2026, thresholdNetPlnCents: 34_562 }]);
+    expect(h.events).toEqual([]);
+    expect(h.allocationCount()).toBe(0);
+  });
+
   it('blocks a destination sale without a maintained rate before allocating a number', async () => {
     const h = crossBorderHarness({ previousYearNetPlnCents: 5_000_000 });
     h.deps.orderDetails.findById = async () => ({
@@ -1750,6 +1777,7 @@ describe('cross-border KSeF invoices', () => {
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_rate_missing' } });
     expect(h.allocationCount()).toBe(0);
+    expect(h.events).toMatchObject([{ type: 'failed', error: 'cross_border_rate_missing' }]);
   });
 
   it('refuses cross-border invoices through iFirma', async () => {

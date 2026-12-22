@@ -1358,6 +1358,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             configSources: deps.configSources,
             ids: deps.ids,
             clock: deps.clock,
+            ...(deps.crossBorder === undefined ? {} : { crossBorder: deps.crossBorder }),
           });
         }
       }
@@ -3240,6 +3241,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         ids: deps.ids,
         clock: deps.clock,
         ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
+        ...(deps.crossBorder === undefined ? {} : { crossBorder: deps.crossBorder }),
       },
     );
     if (result.ok && result.value.provider === 'ksef' && result.value.ksef?.state === 'queued' && deps.ksef !== undefined) {

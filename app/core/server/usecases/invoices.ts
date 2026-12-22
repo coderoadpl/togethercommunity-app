@@ -91,7 +91,7 @@ const invoicePositions = (order: Order, fallback: InvoiceVatTreatment): InvoiceP
 
 const itemizedInvoice = (order: Order): boolean => linesNeedInvoicePositions(order.lines ?? []);
 
-type InvoiceCrossBorderDeps = Omit<CrossBorderVatDeps, 'clock'> & { settings: Pick<TenantRepository, 'findSettings'> };
+export type InvoiceCrossBorderDeps = Omit<CrossBorderVatDeps, 'clock'> & { settings: Pick<TenantRepository, 'findSettings'> };
 
 export interface InvoiceDeps {
   invoices: InvoiceRepository;
@@ -673,7 +673,10 @@ const issue = async (
   }
   const configuration = prepareKsefInvoice(tenantId, order, deps, effective);
   const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
-  if (!decided.ok) return decided;
+  if (!decided.ok) {
+    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', decided.error.code, { message: decided.error.message }));
+    return decided;
+  }
   if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
     return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
@@ -980,11 +983,16 @@ type AutoInvoiceOutcome = { status: 'done' } | { status: 'retry'; reason: string
 
 export const issueAutoInvoiceOnPayment = async (
   tenantId: string,
-  order: Order,
+  order: OrderListItem,
   deps: InvoiceDeps,
 ): Promise<AutoInvoiceOutcome> => {
   const effective = await readEffectiveInvoicing(deps, tenantId);
   const { settings } = effective;
+  const decided = await recordCrossBorderDecision(tenantId, order, deps, effective);
+  if (!decided.ok) {
+    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, null, 'failed', decided.error.code, { message: decided.error.message }));
+    return decided.error.code === 'exchange_rate_unavailable' ? { status: 'retry', reason: decided.error.message } : { status: 'done' };
+  }
   if (settings?.autoIssueInvoices !== true) return { status: 'done' };
   const skip = async (reason: string) => {
     const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
@@ -1019,7 +1027,7 @@ export const issueAutoInvoiceOnPayment = async (
 
 export const autoIssueOnPayment = async (
   tenantId: string,
-  order: Order,
+  order: OrderListItem,
   deps: InvoiceDeps,
 ): Promise<void> => {
   try {

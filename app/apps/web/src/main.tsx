@@ -49,6 +49,7 @@ import { HOSTED_CART_PATH } from '#core/domain/index.js';
 import { TenantBrandingBoundary } from './branding.js';
 import { AppChromeProvider } from './components/ui/app-chrome.js';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
+import { NativeValidationMessages } from './components/ui/NativeValidationMessages.js';
 import { LanguageSwitcher } from './components/ui/LanguageSwitcher.js';
 import { ToastProvider } from './components/ui/Toast.js';
 import { LanguageProvider } from './i18n/index.js';
@@ -670,6 +671,7 @@ createRoot(container).render(
       <LanguageProvider>
         <AppChromeProvider>
           <CssBaseline />
+          <NativeValidationMessages />
           <ErrorBoundary fallback={renderRootErrorFallback} onError={reportError}>
             <QueryClientProvider client={queryClient}>
               <ToastProvider>

@@ -59,6 +59,12 @@ export const formatOfferPriceTerms = (
   return labels.oneTime({ price: formatted });
 };
 
+export const formatNumber = (value: number, language: string): string =>
+  new Intl.NumberFormat(localeFor(language), { maximumFractionDigits: 20 }).format(value);
+
+export const formatMonth = (value: string, language: string, timeZone?: string): string =>
+  new Intl.DateTimeFormat(localeFor(language), { month: 'long', year: 'numeric', timeZone }).format(new Date(value));
+
 export const formatDate = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeZone }).format(new Date(value));
 

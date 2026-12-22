@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { apiKeyCreateInputSchema } from '#core/contract/index.js';
 import { checkoutAppearanceSchema, type CheckoutAppearance } from '#core/domain/index.js';
-import type { StripeMode, TenantApiKeyPublic, TenantSecretMasked } from '#core/domain/index.js';
+import type { StripeMode, TenantApiKeyPublic, TenantSecretMasked, WorkspaceStorageSourceStatus } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
@@ -48,6 +48,7 @@ const renderPanel = (
   staffRole: 'owner' | 'admin' = 'owner',
   initialTestLastEventAt: string | null = null,
   effectivePayment?: { stripeConfigured: boolean; testConfigured: boolean },
+  storageSource: WorkspaceStorageSourceStatus = { source: 'workspace', subfolder: null, organization: null, configured: false },
 ) => {
   let secrets = [...initial];
   let settings = { ...initialSettings };
@@ -196,6 +197,7 @@ const renderPanel = (
       return HttpResponse.json({ ok: true, data: { key } });
     }),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant/config-sources/storage', () => HttpResponse.json({ ok: true, data: storageSource })),
     http.get('/api/tenant/routing', () => HttpResponse.json({
       ok: true,
       data: {
@@ -948,6 +950,38 @@ describe('IntegrationsPanel', () => {
     expect(await screen.findByTestId('storage-provider-minio')).toBeInTheDocument();
     expect(screen.getByTestId('storage-test-connection')).toBeDisabled();
     expect(screen.getByTestId('storage-test-hint')).toHaveTextContent(en.integrations.s3SaveFirst);
+  });
+
+  it('shows the organization storage and its subfolder instead of the wizard', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel([], defaultSettings, null, 'success', [], 'owner', null, undefined, {
+      source: 'organization', subfolder: 'shop', organization: { slug: 'holding', name: 'Holding' }, configured: true,
+    });
+
+    const storage = await screen.findByTestId('connection-storage');
+    await waitFor(() => expect(within(storage).getByText(en.integrations.configured)).toBeInTheDocument());
+    await openTab(en.integrations.tabStorage);
+    const notice = await screen.findByTestId('storage-inherited-notice');
+    expect(notice).toHaveTextContent(en.integrations.storageInheritedNotice({ organization: 'Holding' }));
+    expect(notice).toHaveTextContent(en.integrations.storageInheritedFolder({ subfolder: 'shop' }));
+    expect(notice).not.toHaveTextContent(en.integrations.storageInheritedUnconfigured);
+    expect(screen.queryByTestId('storage-provider-minio')).not.toBeInTheDocument();
+    expect(screen.getByTestId('storage-test-connection')).toBeEnabled();
+    expect(screen.queryByTestId('storage-test-hint')).not.toBeInTheDocument();
+  });
+
+  it('warns when the organization storage is not usable for the workspace', async () => {
+    renderPanel(
+      [{ key: 's3.configuration', maskedPreview: '••••', updatedAt: '1998-07-12T10:00:00.000Z' }],
+      defaultSettings, null, 'success', [], 'owner', null, undefined,
+      { source: 'organization', subfolder: null, organization: { slug: 'holding', name: 'Holding' }, configured: false },
+    );
+
+    await openTab(en.integrations.tabStorage);
+    expect(await screen.findByTestId('storage-inherited-notice')).toHaveTextContent(en.integrations.storageInheritedUnconfigured);
+    expect(screen.getByTestId('storage-test-connection')).toBeDisabled();
+    await openTab(en.integrations.tabConnections);
+    expect(within(await screen.findByTestId('connection-storage')).getByText(en.integrations.notConfigured)).toBeInTheDocument();
   });
 
   it('runs storage, email and payment through one diagnostic contract', async () => {

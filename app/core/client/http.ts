@@ -35,6 +35,11 @@ import {
   paymentSourceChangeSchema,
   shippingSourceChangeSchema,
   furgonetkaSourceChangeSchema,
+  organizationStorageConfigureOutputSchema,
+  organizationStorageProbeOutputSchema,
+  organizationStorageStatusSchema,
+  storageSourceChangeSchema,
+  workspaceStorageSourceStatusSchema,
   workspacePaymentSourcesSchema,
   emailSourceChangeSchema,
   workspaceEmailSourceSchema,
@@ -46,6 +51,10 @@ import {
   type OrganizationWorkspacePaymentSourceInput,
   type OrganizationWorkspaceShippingSourceInput,
   type OrganizationWorkspaceFurgonetkaSourceInput,
+  type OrganizationStorageConfigurationInput,
+  type OrganizationStorageConfigureInput,
+  type OrganizationWorkspaceStorageSourceInput,
+  type WorkspaceStorageSourceInput,
   type WorkspacePaymentSourceInput,
   type OrganizationWorkspaceEmailSourceInput,
   type WorkspaceEmailSourceInput,
@@ -1056,6 +1065,36 @@ export const createApiClient = (options: ApiClientOptions) => ({
   restoreWorkspaceFurgonetkaSource: (input: WorkspaceFurgonetkaSourceInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
       furgonetkaSourceChangeSchema, { group: input.group, source: input.source }, signal),
+  switchOrganizationWorkspaceStorageSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspaceStorageSourceInput, signal?: AbortSignal) => {
+    const { organizationId, tenantId, ...change } = input;
+    return request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(organizationId))
+        .replace(':tenantId', encodeURIComponent(tenantId)),
+      storageSourceChangeSchema, change, signal);
+  },
+  restoreWorkspaceStorageSource: (input: WorkspaceStorageSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      storageSourceChangeSchema, input, signal),
+  getWorkspaceStorageSource: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantStorageSource.method, API_ROUTES.tenantStorageSource.path,
+      workspaceStorageSourceStatusSchema, undefined, signal),
+  getOrganizationStorage: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStorage.method,
+      API_ROUTES.organizationStorage.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStorageStatusSchema, undefined, signal),
+  probeOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigurationInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageProbe.method,
+      API_ROUTES.organizationStorageProbe.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageProbeOutputSchema, configuration, signal);
+  },
+  configureOrganizationStorage: (input: { organizationId: string } & OrganizationStorageConfigureInput, signal?: AbortSignal) => {
+    const { organizationId, ...configuration } = input;
+    return request(options, API_ROUTES.organizationStorageConfigure.method,
+      API_ROUTES.organizationStorageConfigure.path.replace(':organizationId', encodeURIComponent(organizationId)),
+      organizationStorageConfigureOutputSchema, configuration, signal);
+  },
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

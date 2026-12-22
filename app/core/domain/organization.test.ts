@@ -56,7 +56,6 @@ describe('organization secret allow-list', () => {
       'bunny.apiKey',
       'bunny.securityKey',
       's3.accessKeyId',
-      's3.configuration',
       's3.secretAccessKey',
       'stripe.testLastEventAt',
       'stripe.testWebhookEndpointId',
@@ -119,14 +118,14 @@ describe('organization settings input', () => {
       .toEqual({ invoicingProvider: null, shipxEnvironment: 'production' });
   });
 
-  it('knows exactly the seven inheritable configuration groups', () => {
-    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka']);
-    for (const group of ['branding', 'vat', 'storage', 'analytics']) expect(configGroupSchema.safeParse(group).success, group).toBe(false);
+  it('knows exactly the eight inheritable configuration groups', () => {
+    expect(configGroupSchema.options).toEqual(['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage']);
+    for (const group of ['branding', 'vat', 'video', 'analytics']) expect(configGroupSchema.safeParse(group).success, group).toBe(false);
   });
 
   it('reports every group, defaulting to the workspace source', () => {
     expect(workspaceConfigSourcesOf([
-      { tenantId: 'acme', group: 'invoicing', source: 'organization', updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' },
+      { tenantId: 'acme', group: 'invoicing', source: 'organization', subfolder: null, updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' },
     ])).toEqual(CONFIG_GROUPS.map((group) => group === 'invoicing'
       ? { group, source: 'organization', updatedAt: '2026-11-15T10:00:00.000Z', updatedByUserId: 'owner-1' }
       : { group, source: 'workspace', updatedAt: null, updatedByUserId: null }));
@@ -147,7 +146,7 @@ describe('configuration group policy', () => {
     'bunny.securityKey': 'workspace',
     's3.accessKeyId': 'workspace',
     's3.secretAccessKey': 'workspace',
-    's3.configuration': 'workspace',
+    's3.configuration': 'storage',
     'shipx.sandbox.organizationId': 'shipping_carrier',
     'shipx.sandbox.token': 'shipping_carrier',
     'shipx.production.organizationId': 'shipping_carrier',

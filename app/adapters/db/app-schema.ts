@@ -1345,9 +1345,10 @@ export const tenantConfigSources = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
     configGroup: text('config_group', {
-      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka'],
+      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage'],
     }).notNull(),
     source: text('source', { enum: ['organization'] }).notNull(),
+    subfolder: text('subfolder'),
     updatedAt: text('updated_at').notNull(),
     updatedByUserId: text('updated_by_user_id').notNull(),
   },
@@ -1355,9 +1356,19 @@ export const tenantConfigSources = pgTable(
     primaryKey({ columns: [table.tenantId, table.configGroup] }),
     check(
       'tenant_config_sources_config_group_check',
-      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka')`,
+      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage')`,
     ),
     check('tenant_config_sources_source_check', sql`${table.source} = 'organization'`),
+    check(
+      'tenant_config_sources_subfolder_check',
+      sql`${table.subfolder} IS NULL OR (
+        ${table.configGroup} = 'storage'
+        AND length(${table.subfolder}) <= 128
+        AND ${table.subfolder} ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'
+        AND position('..' in ${table.subfolder}) = 0
+        AND ${table.subfolder} !~* '(^|/)workspaces(/|$)'
+      )`,
+    ),
   ],
 );
 

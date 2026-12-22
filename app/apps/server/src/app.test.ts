@@ -174,6 +174,7 @@ import {
 } from '#core/server/testing/marketing-fakes.js';
 import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceInvoicingConfigReader, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fakes.js';
+import { unconfiguredOrganizationStorage, unlinkedWorkspaceStorageSources } from '#core/server/testing/storage-source-fake.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -310,6 +311,8 @@ const deps = (input: {
     },
     workspaceInvoicingSources: unlinkedWorkspaceInvoicingSources,
     workspaceShippingSources: unlinkedWorkspaceShippingSources,
+    workspaceStorageSources: unlinkedWorkspaceStorageSources,
+    organizationStorage: unconfiguredOrganizationStorage,
     workspaceFurgonetkaSources: { change: async () => ({ status: 'unchanged' }) },
     configSources: {
       ...workspaceOnlyConfigSources,

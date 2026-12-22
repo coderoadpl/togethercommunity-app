@@ -2569,6 +2569,9 @@ export interface Messages {
     s3AccessKeyIdLabel: string;
     s3SecretAccessKeyLabel: string;
     s3SaveFirst: string;
+    storageInheritedNotice: (input: { organization: string }) => string;
+    storageInheritedFolder: (input: { subfolder: string }) => string;
+    storageInheritedUnconfigured: string;
     storageConfigured: string;
     storageProviderStep: string;
     storageConnectionStep: string;

@@ -33,8 +33,8 @@ import {
   type KeyDownloadStagedFileView,
   type KeyDownloadUploadInput,
   type KeyDownloadUploadRecord,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
 } from '#core/domain/index.js';
 
 import { authorizeTenant } from '../authorize.js';
@@ -73,7 +73,7 @@ const stagingKey = (ctx: Ctx): Result<StagingKey, AppError> => {
   return tenant.ok ? ok({ tenantId: tenant.value, keyId: actor.apiKeyId }) : tenant;
 };
 
-const credentialsOf = (configuration: StorageConfiguration) => ({
+const credentialsOf = (configuration: ResolvedStorageConfiguration) => ({
   accessKeyId: configuration.accessKeyId,
   secretAccessKey: configuration.secretAccessKey,
   region: configuration.region,
@@ -85,7 +85,7 @@ const logFailure = (deps: { logger: { error(message: string): void } }, tenantId
 
 const deleteObjects = (
   tenantId: string,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   deps: Pick<KeyDownloadStagingDeps, 'storage' | 'logger'>,
   budget: SweepBudget = UNBOUNDED,
 ) => async (objectKeys: readonly string[]): Promise<boolean> => {
@@ -179,7 +179,7 @@ interface StagingAttempt {
   attemptAt: string;
   destination: string;
   sourceKey: string;
-  configuration: StorageConfiguration;
+  configuration: ResolvedStorageConfiguration;
 }
 
 const leaseEnd = (attemptAt: string): string => new Date(Date.parse(attemptAt) + KEY_DOWNLOAD_FILE_LIMITS.completionDeadlineMs).toISOString();
@@ -429,7 +429,7 @@ export const discardKeyDownloadFile = async (
 export const finishOwedDeletion = async (
   tenantId: string,
   objectKey: string,
-  configuration: StorageConfiguration,
+  configuration: ResolvedStorageConfiguration,
   deps: Pick<KeyDownloadStagingDeps, 'storage' | 'clock' | 'logger'> & { keyDownloadFiles: Pick<KeyDownloadFileRepository, 'finishDeletion'> },
 ): Promise<void> => {
   try {

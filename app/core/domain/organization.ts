@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { StaffGrantSource, StaffRole } from './identity.js';
 import { operatorTenantSlugSchema } from './operator-tenant.js';
 import { shipxEnvironmentSchema, shipxOrganizationIdSchema, shipxSenderSchema, shipxTokenSchema } from './shipx.js';
+import { storageFolderSchema } from './storage.js';
 import { isReservedTenantSlug, tenantSchema } from './tenant.js';
 import { tenantSecretKeySchema, type TenantSecretKey } from './tenant-secret.js';
 
@@ -125,6 +126,7 @@ const organizationAuditEventKindSchema = z.enum([
   'furgonetka.connected',
   'furgonetka.disconnected',
   'furgonetka.webhook_rotated',
+  'storage.configured',
   'api_key.created',
   'api_key.revoked',
 ]);
@@ -161,6 +163,7 @@ export const CONFIG_GROUPS = [
   'telemetry',
   'shipping_carrier',
   'shipping_furgonetka',
+  'storage',
 ] as const;
 
 export const configGroupSchema = z.enum(CONFIG_GROUPS);
@@ -198,6 +201,7 @@ export const organizationSecretKeySchema = tenantSecretKeySchema.extract([
   'furgonetka.production.clientId',
   'furgonetka.production.clientSecret',
   'telemetry.mongodb',
+  's3.configuration',
 ]);
 
 export type OrganizationSecretKey = z.infer<typeof organizationSecretKeySchema>;
@@ -233,6 +237,7 @@ export const ORGANIZATION_SECRET_GROUP: Readonly<Record<OrganizationSecretKey, C
   'furgonetka.production.clientId': 'shipping_furgonetka',
   'furgonetka.production.clientSecret': 'shipping_furgonetka',
   'telemetry.mongodb': 'telemetry',
+  's3.configuration': 'storage',
 };
 
 export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup | 'workspace'>> = {
@@ -247,7 +252,6 @@ export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup |
   'bunny.securityKey': 'workspace',
   's3.accessKeyId': 'workspace',
   's3.secretAccessKey': 'workspace',
-  's3.configuration': 'workspace',
 };
 
 export const NEVER_INHERIT_SECRET_KEYS: readonly TenantSecretKey[] = tenantSecretKeySchema.options
@@ -263,6 +267,7 @@ const DEDICATED_FLOW_SECRET_KEYS: Readonly<Partial<Record<OrganizationSecretKey,
   'furgonetka.sandbox.clientSecret': 'The organization Furgonetka credentials are stored only by the organization Furgonetka configuration flow',
   'furgonetka.production.clientId': 'The organization Furgonetka credentials are stored only by the organization Furgonetka configuration flow',
   'furgonetka.production.clientSecret': 'The organization Furgonetka credentials are stored only by the organization Furgonetka configuration flow',
+  's3.configuration': 'The organization storage connection is stored only by the organization storage configuration flow',
 };
 
 const ORGANIZATION_SECRET_VALUE_SCHEMAS: Readonly<Partial<Record<OrganizationSecretKey, z.ZodType<string>>>> = {
@@ -343,6 +348,7 @@ export const tenantConfigSourceSchema = z.object({
   tenantId: z.string().min(1),
   group: configGroupSchema,
   source: z.literal('organization'),
+  subfolder: storageFolderSchema.nullable(),
   updatedAt: z.string().datetime(),
   updatedByUserId: z.string().min(1),
 });
@@ -352,6 +358,7 @@ export type TenantConfigSource = z.infer<typeof tenantConfigSourceSchema>;
 export const workspaceConfigSourceSchema = z.object({
   group: configGroupSchema,
   source: configSourceSchema,
+  subfolder: storageFolderSchema.optional(),
   updatedAt: z.string().datetime().nullable(),
   updatedByUserId: z.string().min(1).nullable(),
 });
@@ -361,7 +368,12 @@ export type WorkspaceConfigSource = z.infer<typeof workspaceConfigSourceSchema>;
 export const workspaceConfigSourcesOf = (rows: readonly TenantConfigSource[]): WorkspaceConfigSource[] =>
   CONFIG_GROUPS.map((group) => {
     const row = rows.find((candidate) => candidate.group === group);
-    return row === undefined
-      ? { group, source: 'workspace', updatedAt: null, updatedByUserId: null }
-      : { group, source: row.source, updatedAt: row.updatedAt, updatedByUserId: row.updatedByUserId };
+    if (row === undefined) return { group, source: 'workspace', updatedAt: null, updatedByUserId: null };
+    return {
+      group,
+      source: row.source,
+      ...(row.subfolder === null ? {} : { subfolder: row.subfolder }),
+      updatedAt: row.updatedAt,
+      updatedByUserId: row.updatedByUserId,
+    };
   });

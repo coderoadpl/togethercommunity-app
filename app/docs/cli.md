@@ -1131,10 +1131,11 @@ Unlinking ends every organization-derived role in the workspace on the next
 request; derived staff cannot be removed one by one (`organization_managed`).
 
 Unlinking is a `conflict` on both routes while the workspace takes any
-configuration group from the organization. `org workspace sources` lists the seven groups of a linked
+configuration group from the organization. `org workspace sources` lists the eight groups of a linked
 workspace (`payments_live`, `payments_test`, `invoicing`, `email_transport`,
-`telemetry`, `shipping_carrier`, `shipping_furgonetka`) and whether each comes from the `workspace`
-(the default) or the `organization`; owners and admins can read it:
+`telemetry`, `shipping_carrier`, `shipping_furgonetka`, `storage`) and whether each comes from the `workspace`
+(the default) or the `organization`; the `storage` row also prints the workspace's
+subfolder when it has one. Owners and admins can read it:
 
 ```bash
 pnpm --silent run cli org workspace sources acme --org holding
@@ -1172,9 +1173,11 @@ ShipX keys of each environment (`shipx.sandbox.organizationId`,
 app credentials (`furgonetka.<slot>.clientId` and
 `furgonetka.<slot>.clientSecret`), the telemetry connection
 and the single-connection `shipx.organizationId` and `shipx.token`, which can
-only be deleted. Stripe keys and Furgonetka credentials use their
-dedicated organization flows below; workspace webhook secrets and endpoint ids,
-storage, video and Meta conversions credentials stay per workspace. Each
+only be deleted. It also refuses the organization storage connection
+(`s3.configuration`), which can only be deleted. Stripe keys, Furgonetka
+credentials and the storage connection use their dedicated organization flows
+below; workspace webhook secrets and endpoint ids, the workspace storage access
+keys, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace inherits that key's group
 from the organization. A Stripe key also requires `org stripe remove` while
@@ -1406,7 +1409,7 @@ means the workspace moved to another organization meanwhile; retry. The reason
 is printed on stderr in human mode and in `error.details.reason` in JSON mode.
 Switching back needs nothing from the workspace: without its own connection,
 label creation then answers `credentials_missing`. `org workspace sources`
-shows the group with the other six.
+shows the group with the other seven.
 
 ### Organization Furgonetka configuration and source
 
@@ -1434,6 +1437,70 @@ grant, company ID, and sender/parcel defaults. While inherited,
 suspended) and workspace credential or defaults writes return `409` with
 `config_inherited`. See
 [Organization Furgonetka connection](shop.md#organization-furgonetka-connection).
+
+### Organization storage and source
+
+```bash
+pnpm --silent run cli org storage show --org holding
+pnpm --silent run cli org storage probe --org holding --provider cloudflare_r2 --endpoint https://account.r2.example.test \
+  --region auto --bucket holding-files --access-key-id <id> --root-prefix shops --value-env STORAGE_SECRET_KEY
+pnpm --silent run cli org storage configure --org holding --provider cloudflare_r2 --endpoint https://account.r2.example.test \
+  --region auto --bucket holding-files --access-key-id <id> --root-prefix shops --value-env STORAGE_SECRET_KEY
+pnpm --silent run cli --json org workspace source storage acme --org holding --source organization --subfolder acme-shop
+pnpm --silent run cli --json org workspace source storage acme --org holding --source workspace
+pnpm --silent run cli tenant config-source storage
+pnpm --silent run cli --json tenant config-source storage-set --source workspace
+```
+
+`org storage show` (owners and admins) prints the provider, endpoint, region,
+bucket and root prefix of the organization's S3-compatible storage, the folder
+layout of its workspaces and how many workspaces take it; it never prints the
+access key id or the secret access key. `org storage probe` and
+`org storage configure` are for owners. Both run the write, read and delete
+probe under the root prefix; `configure` then stores the connection encrypted
+and records `storage.configured` with the provider, endpoint, region, bucket
+and root prefix, never the access keys. The secret
+access key is read from the environment variable named by `--value-env` or,
+without it, from stdin, and never from a command-line argument.
+`--root-prefix` is optional and names a folder of the bucket that holds every
+workspace of the organization.
+
+While a workspace takes the storage, `configure` refuses a change of provider,
+endpoint, bucket or root prefix with `conflict` and the reason
+`inheriting_workspaces_present`: copy the objects of those workspaces to the
+new location and repeat the command with `--objects-copied`. Replacing only the
+access keys needs no confirmation. `org secret delete s3.configuration` removes
+the connection and is a `conflict` while a workspace takes it.
+
+`org workspace source storage` (organization owners) switches a linked
+workspace. `--subfolder` is optional and allowed only with
+`--source organization`. A root prefix or subfolder has at most four segments
+separated by `/`, each starting with a letter or digit and holding only
+letters, digits, `.`, `_` and `-`; `..`, the reserved segment `workspaces` and
+a total length above 128 characters are a `validation` error. Leading and
+trailing `/` are dropped. A direct workspace owner returns the workspace to its
+own storage with `tenant config-source storage-set --source workspace`;
+`tenant config-source storage` (staff with secret access) shows the source, the
+subfolder and whether the storage in force is usable.
+
+A switch is refused with `conflict` and one of these reasons:
+
+- `organization_storage_unconfigured`: the organization has no usable storage
+  connection.
+- `stored_objects_present`: the storage the workspace uses now already holds
+  files of this workspace. Copy them to the new location and repeat the command
+  with `--objects-copied`.
+- `stored_objects_unverified`: the current storage could not be listed. Retry,
+  or repeat with `--objects-copied`.
+- `configuration_changed`: the source changed meanwhile; retry.
+
+A suspended organization answers `organization_suspended`; a workspace that is
+not linked to the organization answers `not_found`. The reason is printed on
+stderr in human mode and in `error.details.reason` in JSON mode. While the
+storage is inherited, `storage configure` and the Studio storage wizard answer
+`409` with `config_inherited`, and the workspace's own saved connection stays
+stored and unused. See [Organization storage](storage.md#organization-storage)
+for the object key layout and the copy command.
 
 ## Buyer timeline
 

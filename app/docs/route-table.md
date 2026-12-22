@@ -401,6 +401,10 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/furgonetka/disconnect` | authenticated | mutating | organization furgonetka disconnect |
 | `GET /api/organizations/:organizationId/furgonetka/webhook` | authenticated | read | organization furgonetka webhook |
 | `POST /api/organizations/:organizationId/furgonetka/webhook` | authenticated | mutating | organization furgonetka webhook rotate |
+| `GET /api/organizations/:organizationId/storage` | authenticated | read | organization storage |
+| `POST /api/organizations/:organizationId/storage/probe` | authenticated | mutating | organization storage probe |
+| `POST /api/organizations/:organizationId/storage/configure` | authenticated | mutating | organization storage configure |
+| `GET /api/tenant/config-sources/storage` | authenticated | read | tenant storage source |
 | `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | mutating | organization workspace source set |
 | `GET /api/tenant/config-sources` | authenticated | read | tenant config sources |
 | `POST /api/tenant/config-sources` | authenticated | mutating | tenant config source set |

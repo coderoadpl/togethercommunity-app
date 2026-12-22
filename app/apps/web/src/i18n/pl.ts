@@ -3111,6 +3111,11 @@ export const pl: Messages = {
     s3AccessKeyIdLabel: 'Identyfikator klucza (access key ID)',
     s3SecretAccessKeyLabel: 'Tajny klucz (secret access key)',
     s3SaveFirst: 'Najpierw ukończ kreator magazynu plików, aby przetestować zapisane połączenie.',
+    storageInheritedNotice: ({ organization }) =>
+      `Ten obszar roboczy zapisuje pliki w magazynie organizacji ${organization}. Połączeniem i jego kluczami zarządza się w organizacji.`,
+    storageInheritedFolder: ({ subfolder }) => `Podkatalog tego obszaru roboczego: ${subfolder}`,
+    storageInheritedUnconfigured:
+      'Magazyn organizacji nie jest jeszcze gotowy dla tego obszaru roboczego. Wysyłanie i pobieranie plików pozostaje niedostępne, dopóki właściciel organizacji go nie skonfiguruje.',
     storageConfigured: 'Magazyn plików jest skonfigurowany. Uruchom kreator ponownie, aby zastąpić zaszyfrowane ustawienia.',
     storageProviderStep: 'Dostawca',
     storageConnectionStep: 'Połączenie',

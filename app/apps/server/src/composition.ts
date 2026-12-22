@@ -24,6 +24,8 @@ import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-p
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import { createWorkspaceFurgonetkaSourceRepository } from '#adapters/db/workspace-furgonetka-source.js';
+import { createWorkspaceStorageSourceRepository } from '#adapters/db/workspace-storage-source.js';
+import { createOrganizationStorageRepository } from '#adapters/db/organization-storage.js';
 import {
   createEffectiveKsefCredentialResolver,
   type OrganizationAuditRepository,
@@ -38,6 +40,8 @@ import {
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
   type WorkspaceFurgonetkaSourceRepository,
+  type WorkspaceStorageSourceRepository,
+  type OrganizationStorageRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -278,6 +282,7 @@ import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-code
 import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
 import type { ErasureBackfillDeps } from '#core/server/index.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
+import { effectiveSecretResolverOver } from '#adapters/db/effective-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
 import { createFakePaymentProvider } from '#adapters/payment/fake.js';
@@ -686,8 +691,10 @@ export interface AppDeps extends SignInClientDeps {
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
   workspaceFurgonetkaSources: WorkspaceFurgonetkaSourceRepository;
+  workspaceStorageSources: WorkspaceStorageSourceRepository;
+  organizationStorage: OrganizationStorageRepository;
   tenantConfigSources: TenantConfigSourceRepository;
-  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret' | 'findInheritedStorage'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -1208,6 +1215,7 @@ export const createDeps = (
   };
   const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
   const configSources = createEffectiveTenantConfigReader(db);
+  const effectiveSecretResolver = effectiveSecretResolverOver(secretCrypto);
   const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
@@ -1321,11 +1329,7 @@ export const createDeps = (
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
       tenants: connectionTenants,
-      secrets: createEffectiveTenantSecretResolver(
-        createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
-        createEffectiveTenantConfigReader(connection),
-        secretCrypto,
-      ),
+      secrets: effectiveSecretResolver(connection),
       resolveOrigin: createTenantOriginResolver({
         tenants: connectionTenants, tenantDomains: createTenantDomainRepository(connection), appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
       }),
@@ -1661,7 +1665,7 @@ export const createDeps = (
   const changeProposalTransaction = createChangeProposalTransaction(
     db,
     logger,
-    (connection) => createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
+    effectiveSecretResolver,
     options.changeProposalBounds,
   );
   const tenantDomainDeps = {
@@ -1950,6 +1954,8 @@ export const createDeps = (
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     workspaceFurgonetkaSources: createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock),
+    workspaceStorageSources: createWorkspaceStorageSourceRepository(db, secretCrypto),
+    organizationStorage: createOrganizationStorageRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,

@@ -1,6 +1,6 @@
 {
-  "hash": "ada236543adcb7693c1d0afdef45feda93038467ac38405d2a139dbb14536683",
-  "shortId": "ada236543adc",
+  "hash": "e67350bd5dceae937b1e59d7f5b84f6820e74f6c8358dad6e059afe4bc82aae8",
+  "shortId": "e67350bd5dce",
   "schema": {
     "constraints": [
       {
@@ -304,6 +304,11 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
+        "name": "tenant_config_sources_subfolder_check",
+        "table": "tenant_config_sources"
+      },
+      {
         "definition": "CHECK (((sweep_attempted_at IS NULL) OR (sweep_attempted_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_download_deletions_sweep_attempted_at_check",
         "table": "change_proposal_download_deletions"
@@ -414,7 +419,7 @@
         "table": "shop_management_key_events"
       },
       {
-        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text, 'shipping_furgonetka'::text])))",
+        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text, 'shipping_furgonetka'::text, 'storage'::text])))",
         "name": "tenant_config_sources_config_group_check",
         "table": "tenant_config_sources"
       },
@@ -16922,6 +16927,14 @@
             "identity": "",
             "name": "source",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "subfolder",
+            "notNull": false,
             "type": "text"
           },
           {

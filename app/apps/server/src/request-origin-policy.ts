@@ -246,6 +246,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.organizationSecretDelete,
     API_ROUTES.organizationStripeConfigure,
     API_ROUTES.organizationStripeRemove,
+    API_ROUTES.organizationStorageProbe,
+    API_ROUTES.organizationStorageConfigure,
     API_ROUTES.organizationFurgonetkaConfigure,
     API_ROUTES.organizationFurgonetkaOAuthStart,
     API_ROUTES.organizationFurgonetkaDisconnect,

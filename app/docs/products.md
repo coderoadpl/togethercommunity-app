@@ -63,7 +63,7 @@ storefronts fell back to `coverUrl`. The gallery release wrote product snapshot
 version 12, which the older version 11 reader refused to open or restore,
 leaving the rows intact.
 
-Current rollback: migration 0201 adds nullable `products.variant_position`
+Current rollback: migration 0202 adds nullable `products.variant_position`
 with a `0..9999` constraint. Keep the column and constraint in place when
 rolling the application back. The previous application ignores the position,
 preserves it in stored product rows, and uses the original sibling order in

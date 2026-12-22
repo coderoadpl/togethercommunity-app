@@ -364,6 +364,7 @@ export const pl: Messages = {
     unsavedChangesConfirm: 'Masz niezapisane zmiany. Opuścić stronę i je odrzucić?',
     saving: 'Zapisywanie…',
     saved: 'Zapisano.',
+    rowActions: ({ name }) => format('Akcje: {name}', { name }),
   },
   copyField: {
     copy: 'Kopiuj',
@@ -3599,7 +3600,6 @@ export const pl: Messages = {
     moveDown: ({ index }) => format('Przenieś blok {index} w dół', { index }),
     removeBlock: ({ index }) => format('Usuń blok {index}', { index }),
     delete: 'Usuń',
-    deleteAria: ({ name }) => format('Usuń lekcję {name}', { name }),
     deleteConfirmTitle: 'Usunąć lekcję?',
     deleteConfirmIntro: ({ name }) => format('Zaraz usuniesz lekcję „{name}”. Tej operacji nie można cofnąć.', { name }),
     deleteReferencesNone: 'Żadne treści nie odwołują się do tej lekcji.',

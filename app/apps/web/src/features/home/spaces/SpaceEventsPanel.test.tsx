@@ -261,6 +261,7 @@ describe('space events panel', () => {
     const user = userEvent.setup();
     await renderPanel('/panel/spaces/s1/events');
 
+    await user.click(await screen.findByTestId('panel-event-actions-e1'));
     await user.click(await screen.findByTestId('panel-event-delete-e1'));
     await user.click(await screen.findByTestId('panel-event-delete-confirm-e1'));
 

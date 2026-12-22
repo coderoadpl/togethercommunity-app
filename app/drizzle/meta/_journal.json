@@ -1429,6 +1429,13 @@
       "when": 1797937610440,
       "tag": "0203_product_variant_position",
       "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1797937610441,
+      "tag": "0204_surface_assignments",
+      "breakpoints": true
     }
   ]
 }

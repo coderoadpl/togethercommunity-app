@@ -202,5 +202,6 @@
   "0200_shipment_tracking_event_scope.sql": "unknown-needs-review",
   "0201_organization_storage.sql": "window",
   "0202_marketing_outbox_uncertain_resolution.sql": "window",
-  "0203_product_variant_position.sql": "unknown-needs-review"
+  "0203_product_variant_position.sql": "unknown-needs-review",
+  "0204_surface_assignments.sql": "unknown-needs-review"
 }

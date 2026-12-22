@@ -7,7 +7,7 @@ components:
 images:
   - name: ghcr.io/coderoadpl/togethercommunity-app
     newName: ghcr.io/coderoadpl/togethercommunity-app-staging
-    digest: sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 configMapGenerator:
   - name: together-site-config
     namespace: together

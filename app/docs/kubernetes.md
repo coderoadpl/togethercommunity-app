@@ -58,6 +58,16 @@ browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
 
+## Offline staging overlay
+
+The [staging preparation guide](../../deploy/k8s/overlays/staging/README.md)
+describes the separate, undeployed staging workloads. Their application and
+PostgreSQL image digests remain unresolved until the operator selects verified
+build inputs. PostgreSQL retains a read-only root filesystem and uses a bounded,
+writable `emptyDir` at `/var/run/postgresql`, so the server and the image
+entrypoint's initialization client use the same default socket directory.
+This does not verify database startup or storage behavior on a cluster.
+
 ## Database backup runner
 
 The alerting and backup image exceptions were approved by the repository owner

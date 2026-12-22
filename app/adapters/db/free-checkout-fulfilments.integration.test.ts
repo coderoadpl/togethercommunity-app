@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { FreeCheckoutEvent } from '#core/domain/index.js';
 
+import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
 import { freeCheckoutFulfilments, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -97,6 +98,36 @@ describe('free checkout fulfilments', () => {
     expect(await repository.countDue({ now: later })).toBe(1);
     expect(await repository.claimDue({ now: later, leaseMs })).toMatchObject({
       intent: { attempts: 2, lastError: 'internal', event: { checkoutSession: { email: 'buyer@example.org' } } },
+    });
+  });
+
+  it('fails and scrubs the erased buyer\'s pending intents so no retry recreates them, and leaves other buyers and tenants alone', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    const erased = await repository.open('tenant-a', { event: freeEvent('tenant-a', 'capture-erased'), now, leaseMs });
+    const otherTenant = await repository.open('tenant-b', { event: freeEvent('tenant-b', 'capture-other-tenant'), now, leaseMs });
+    const otherBuyerEvent = freeEvent('tenant-a', 'capture-other-buyer');
+    await repository.open('tenant-a', {
+      event: { ...otherBuyerEvent, checkoutSession: { ...otherBuyerEvent.checkoutSession, email: 'other@example.org', metadata: { ...otherBuyerEvent.checkoutSession.metadata, memberEmail: 'other@example.org' } } },
+      now,
+      leaseMs,
+    });
+    if (erased === null || otherTenant === null) throw new Error('intent not opened');
+
+    await failPendingFreeCheckoutsOfErasedBuyer(database.db, 'tenant-a', { email: ' Buyer@Example.org ', now });
+
+    expect(await repository.settle('tenant-a', 'event_free_capture-erased', erased.lease, {
+      status: 'completed', nextAttemptAt: null, lastError: null, now,
+    })).toBe(false);
+    const claimed = await Promise.all([repository.claimDue({ now: later, leaseMs }), repository.claimDue({ now: later, leaseMs })]);
+    expect(claimed.map((claim) => claim?.intent.eventId).toSorted()).toEqual(['event_free_capture-other-buyer', 'event_free_capture-other-tenant']);
+    expect(await repository.claimDue({ now: later, leaseMs })).toBeNull();
+    const rows = await database.db.select().from(freeCheckoutFulfilments);
+    expect(rows.find((row) => row.eventId === 'event_free_capture-erased')).toMatchObject({
+      status: 'failed',
+      lastError: 'member_erased',
+      lockedAt: null,
+      nextAttemptAt: null,
+      event: { checkoutSession: { email: null, metadata: { memberEmail: null } } },
     });
   });
 });

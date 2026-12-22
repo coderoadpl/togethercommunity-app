@@ -476,7 +476,9 @@ marked failed, the hold is released and the server logs
 `[free-checkout] fulfilment failed for good`. A refusal marks the row failed, releases the hold
 and keeps its own answer. The row keeps only the error code; the reason is in
 the server log. Once the row is final, the buyer e-mail is removed from its
-stored event.
+stored event. Member erasure marks the member's pending rows failed with
+`member_erased` and removes the e-mail in the same transaction, so no retry
+recreates an erased buyer; the hold then expires on its own.
 A coupon without a per-member limit no longer needs an email before a
 paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and

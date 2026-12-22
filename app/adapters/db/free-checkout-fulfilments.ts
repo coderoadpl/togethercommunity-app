@@ -1,17 +1,16 @@
-import { and, asc, count, eq, lte, sql } from 'drizzle-orm';
+import { and, asc, count, eq, lte } from 'drizzle-orm';
 
 import { freeCheckoutEventSchema, freeCheckoutFulfilmentSchema, type FreeCheckoutFulfilment } from '#core/domain/index.js';
 import type { FreeCheckoutFulfilmentRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { withoutBuyerEmail } from './free-checkout-fulfilment-erasure.js';
 import { freeCheckoutFulfilments } from './free-checkout-fulfilment-schema.js';
 import { isoOrNull } from './order-refund-jobs.js';
 
 const isDue = (now: string) => and(eq(freeCheckoutFulfilments.status, 'pending'), lte(freeCheckoutFulfilments.nextAttemptAt, now));
 
 const leaseUntil = (now: string, leaseMs: number) => new Date(Date.parse(now) + leaseMs).toISOString();
-
-const withoutBuyerEmail = sql`jsonb_set(jsonb_set(${freeCheckoutFulfilments.event}, '{checkoutSession,email}', 'null'::jsonb), '{checkoutSession,metadata,memberEmail}', 'null'::jsonb)`;
 
 const toIntent = (row: typeof freeCheckoutFulfilments.$inferSelect): FreeCheckoutFulfilment => freeCheckoutFulfilmentSchema.parse({
   ...row,

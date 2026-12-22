@@ -1,4 +1,5 @@
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
+import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -3148,6 +3149,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
       await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
+      await failPendingFreeCheckoutsOfErasedBuyer(tx, tenantId, { email: member.email, now: input.deletedAt });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })

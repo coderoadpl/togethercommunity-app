@@ -446,7 +446,9 @@ order itself is recorded through the ordinary payment-event claim. The
 dispatcher claims one due pending row at a time with `FOR UPDATE SKIP LOCKED`,
 so concurrent dispatchers never take the same row, and a settle succeeds only
 while `locked_at` still matches the lease it claimed. A lease that runs out
-makes the row due again with the same event id.
+makes the row due again with the same event id. Member erasure fails the
+member's pending rows inside its own transaction; a settle that still holds an
+old lease then finds no pending row and changes nothing.
 
 ## Sales links and order lines
 

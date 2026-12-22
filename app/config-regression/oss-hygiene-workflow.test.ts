@@ -120,8 +120,13 @@ describe('independent OSS hygiene workflow', () => {
       const canary = job.steps.find((entry) => entry.name?.includes('canaries'))?.run ?? '';
       expect(canary).toContain('test "$bad" = 1');
       expect(canary).toContain('test "$good" = 0');
-      const result = runShell(canary, { GITHUB_OUTPUT: join(mkdtempSync(join(tmpdir(), 'hygiene-canary-')), 'output') });
-      expect(result.status, result.stderr).toBe(0);
+      const output = mkdtempSync(join(tmpdir(), 'hygiene-canary-'));
+      try {
+        const result = runShell(canary, { GITHUB_OUTPUT: join(output, 'output') });
+        expect(result.status, result.stderr).toBe(0);
+      } finally {
+        rmSync(output, { recursive: true, force: true });
+      }
     }
     const deterministic = workflow.jobs['oss-hygiene-deterministic'];
     expect(deterministic?.steps.at(-1)?.env?.COMPLETED).toBe('${{ steps.scan.outputs.completed }}');

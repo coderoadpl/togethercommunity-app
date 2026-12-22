@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import { collectDiff, collectTree, globMatches, InvalidPathError, logPath, parsePolicy, publicFindings, scanLines } from './oss-hygiene.js';
 import type { Detector, Policy } from './oss-hygiene.js';
@@ -30,8 +30,18 @@ const save = (root: string, message: string) => {
   return run(root, ['rev-parse', 'HEAD']);
 };
 
+const temporaryDirectories: string[] = [];
+const temporaryDirectory = (prefix: string) => {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  temporaryDirectories.push(directory);
+  return directory;
+};
+afterAll(() => {
+  for (const directory of temporaryDirectories) rmSync(directory, { recursive: true, force: true });
+});
+
 const repository = () => {
-  const root = mkdtempSync(join(tmpdir(), 'oss-hygiene-test-'));
+  const root = temporaryDirectory('oss-hygiene-test-');
   run(root, ['init', '-q']);
   writeFileSync(join(root, 'sample.txt'), 'https://example.com 192.0.2.1\n');
   return { root, base: save(root, 'Generic example') };
@@ -496,7 +506,7 @@ describe('OSS hygiene path bytes', () => {
   const review = (root: string, mode: string, env: Record<string, string>) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene-review.ts'), mode], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
   const c0 = Buffer.from([0x62, 0x61, 0x64, 0xc0, 0x2e, 0x74, 0x78, 0x74]);
   const c1 = Buffer.from([0x62, 0x61, 0x64, 0xc1, 0x2e, 0x74, 0x78, 0x74]);
-  const blocked = (form: string) => `OSS hygiene: a commit in this change adds or modifies a path that is not valid UTF-8; use a valid name in each such commit. Path bytes: ${form}\n`;
+  const blocked = (form: string) => `OSS hygiene: the change or one of its commits adds or changes the entry of a path that is not valid UTF-8; give it a valid name. Path bytes: ${form}\n`;
   const treeBlocked = (form: string) => `OSS hygiene: the scanned tree holds a path that is not valid UTF-8; rename it. Path bytes: ${form}\n`;
 
   it('fails closed on two names that decode to the same replacement text and names each by its bytes', () => {
@@ -541,7 +551,7 @@ describe('OSS hygiene path bytes', () => {
     const head = commitNames(root, base, [c0]);
     mkdirSync(join(root, '.github', 'oss-hygiene'), { recursive: true });
     copyFileSync(join(import.meta.dirname, '..', '..', '.github', 'oss-hygiene', 'policy.json'), join(root, '.github', 'oss-hygiene', 'policy.json'));
-    const temp = mkdtempSync(join(tmpdir(), 'oss-hygiene-runner-'));
+    const temp = temporaryDirectory('oss-hygiene-runner-');
     const eventPath = join(temp, 'event.json');
     const output = join(temp, 'output');
     writeFileSync(eventPath, JSON.stringify({ pull_request: { title: 'Generic title', body: '', head: { repo: { full_name: 'example/product' } }, base: { repo: { full_name: 'example/product' } } } }));
@@ -612,6 +622,16 @@ describe('OSS hygiene path bytes', () => {
         const result = cli(root, ['--diff', base, head]);
         expect([result.status, result.stdout, result.stderr]).toEqual([1, '', blocked(String.raw`"bad\xc0.txt"`)]);
       }
+    });
+
+    it('fails closed on a merge that takes an older entry from a parent in the base history', () => {
+      const { root, base: start } = repository();
+      const old = commitChange(root, start, [[c0, 'Generic content\n', '100755']]);
+      const base = commitChange(root, old, [[c0, 'Generic content\n']]);
+      const head = plumbing(root, ['commit-tree', `${old}^{tree}`, '-p', base, '-p', old, '-m', 'Generic merge']);
+      expect(plumbing(root, ['ls-tree', head]).split(' ')[0]).toBe('100755');
+      const result = cli(root, ['--diff', base, head]);
+      expect([result.status, result.stdout, result.stderr]).toEqual([1, '', blocked(String.raw`"bad\xc0.txt"`)]);
     });
 
     it('fails closed in tree mode', () => {

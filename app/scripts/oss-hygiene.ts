@@ -412,7 +412,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
       const bytes = records[index + 1] ?? Buffer.alloc(0);
       if (isUtf8(bytes)) changed.push(bytes.toString('utf8'));
       else if (status !== 'D' && !unchangedEntry(bytes)) {
-        throw invalidPath('a commit in this change adds or modifies a path that is not valid UTF-8; use a valid name in each such commit', bytes);
+        throw invalidPath('the change or one of its commits adds or changes the entry of a path that is not valid UTF-8; give it a valid name', bytes);
       }
     }
     const currentObjects = new Map(netDiff ? [] : treeEntries(root, to).map((entry) => [entry.path, entry.oid]));

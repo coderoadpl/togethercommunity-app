@@ -140,10 +140,11 @@ labels such as `<pull-request>` unquoted and files quoted, so a file literally n
 `<pull-request>` appears quoted in the log. When the model reports a finding on a
 fixed label's name and the change also holds a file of that name, the AI job cannot
 tell which was meant and prints both readings, as in
-`<pull-request> or "<pull-request>"`; the change stays blocked either way. The job summary shows paths as raw text, where a label and
-a file of the same name, or two look-alike names, can coincide; the job log, not the
-summary, is the authoritative form of a blocked path. When a blocked file name is
-itself sensitive, cleanup includes deleting the affected workflow runs and their logs.
+`<pull-request> or "<pull-request>"`; the change stays blocked either way. The job
+summary shows paths as raw text, where a label and a file of the same name, or two
+look-alike names, can coincide; the job log, not the summary, is the authoritative
+form of a blocked path. When a blocked file name is itself sensitive, cleanup
+includes deleting the affected workflow runs and their logs.
 A non-image binary or a lockfile without its manifest in the skipped inventory
 requires the model to block.
 

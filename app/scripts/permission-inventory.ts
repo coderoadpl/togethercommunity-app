@@ -189,7 +189,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
   if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/checkout/billing-lookup' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
   if (path === '/api/public/checkout/session' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
-  if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve') return 'auth:use';
+  if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve' || path === '/api/public/account/email-change/confirm') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
   if (path === '/api/public/meta-capi/consent') return 'marketing:consent:write';
   if (path.startsWith('/u/')) return method === 'GET' ? 'marketing:consent:read' : 'marketing:consent:write';
@@ -202,6 +202,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/public/surveys/')) return 'offer:read';
   if (path === '/api/surveys' || path.startsWith('/api/surveys/')) return method === 'GET' ? 'survey:read' : 'survey:write';
   if (path === '/api/panel/list-layouts/:listId') return 'order:read';
+  if (path === '/api/push/devices') return 'order:read';
+  if (path === '/api/push/devices/remove') return 'tenant:list-own';
   if (path.startsWith('/legal/')) return 'legal:read';
   if (path.startsWith('/courses/')) return 'offer:read';
   if (
@@ -266,6 +268,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/me/avatar/')) return 'member:profile:self-write';
   if (path === '/api/me/sessions') return 'account:session:self-read';
   if (path.startsWith('/api/me/sessions/')) return 'account:session:self-revoke';
+  if (path === '/api/me/email-change') return 'account:email:self-change';
   if (path === '/api/member/navigation') return 'space:read';
   if (path === '/api/member/home-feed') return 'space:read';
   if (path === '/api/member/upcoming-events') return 'event:read';
@@ -430,14 +433,14 @@ const beforeForRoute = (
     if (selfAuthenticatingEntry.mechanism.includes('session')) return authenticated;
     return publicPrincipal;
   }
-  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations' || path === '/api/push/devices/remove') return allHumans;
   if (path.startsWith('/api/organizations/')) {
     const capability = capabilityForRoute(method, path);
     return capability === null ? [] : principalsForCapability(capability);
   }
   if (path === '/api/meta-capi/events') return owner;
   if (path.startsWith('/api/me/meta-capi/')) return tenantActors;
-  if (path.startsWith('/api/me/sessions')) return tenantActors;
+  if (path.startsWith('/api/me/sessions') || path === '/api/me/email-change') return tenantActors;
   if (path === '/api/me/billing-orders' || path === '/api/me/data-export' || path === '/api/me/erasure-request' || path === '/api/me/profile' || path.startsWith('/api/me/avatar/') || path.startsWith('/api/my/products') || path.startsWith('/api/me/invoices/')) return tenantActors;
   if (path === '/api/member/settings') return tenantActors;
   if (path === '/api/member/navigation') return tenantActors;
@@ -495,7 +498,7 @@ const reachableForRoute = (
   if (publicEntry !== undefined) return beforeForRoute(method, path);
   const selfAuthenticatingEntry = selfAuthenticatingRouteManifestEntry(route);
   if (selfAuthenticatingEntry !== undefined) return beforeForRoute(method, path);
-  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations' || path === '/api/push/devices/remove') return allHumans;
   if (path.startsWith('/api/organizations/')) return ORGANIZATION_PRINCIPALS;
   if (path === '/api/platform/data-reset') return platformOwner;
   return tenantActors;
@@ -1056,7 +1059,7 @@ const beforeForUseCase = (
   }
   if (file === 'provision-tenant.ts' || file === 'operator-tenant-readiness.ts' || file === 'operator-organizations.ts' || file === 'erasure-backfill.ts') return operatorSecret;
   if (file === 'create-tenant.ts') return allHumans;
-  if (file === 'account-sessions.ts') return tenantActors;
+  if (file === 'account-sessions.ts' || file === 'account-email-change.ts') return tenantActors;
   if (file === 'member-billing-orders.ts' || file === 'member-data-export.ts' || file === 'member-erasure-requests.ts' || file === 'member-profile.ts' || file === 'my-products.ts' || capability === 'invoice:member-read') return tenantActors;
   if (file === 'entitlements.ts') {
     return tenantActors;

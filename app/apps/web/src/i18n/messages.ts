@@ -4088,7 +4088,6 @@ export interface Messages {
     paymentTitle: string;
     optionalEmail: string;
     hostedEmailHint: string;
-    hostedAddressHint: string;
     productsVat: string;
     suggestions: string;
     addItem: string;
@@ -4115,7 +4114,6 @@ export interface Messages {
     stepDetailsAndPayment: string;
     itemCount: (params: { count: number }) => string;
     summaryDetails: string;
-    summaryDetailsShort: string;
     summaryShow: string;
     summaryHide: string;
     breakdownProducts: string;
@@ -4138,6 +4136,7 @@ export interface Messages {
     cartLineSoldOut: string;
     cartPayBlockedLines: string;
     cartDeliveryNotChosen: string;
+    deliveryDetailsPending: string;
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {

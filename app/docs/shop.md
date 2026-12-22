@@ -347,9 +347,10 @@ not pinned to the viewport.
 The summary groups the items, available variant and price choices, discount
 code and totals. **Details and VAT** opens product information and photos
 when available, including per-line amounts for a sales link. The delivery row
-says **Not chosen yet** until delivery is ready, rather than promising free
-shipping. **VAT included in products** excludes delivery. A standalone product
-uses the discounted gross amount. Sales links and carts omit the aggregate VAT
+says **Not chosen yet** when no rate is selected and **Details needed** when
+pickup details are missing or rejected. It shows the fee only once ready.
+**VAT included in products** excludes delivery. A standalone product uses
+the discounted gross amount. Sales links and carts omit the aggregate VAT
 when a coupon applies or a rate is missing; the cart also requires all lines
 to be ready. Exempt products contribute zero VAT.
 
@@ -363,9 +364,12 @@ The buyer form groups contact and applicable marketing choices, delivery,
 personalisation where offered, and payment. Together collects invoice details
 in the payment section, not in Stripe. The delivery cards include the locker
 picker and the Polish mobile number for InPost. Stripe still asks for a phone
-during the rollback window. The product and sales-link forms show product
-safety information and explain what Stripe asks for next or why payment is
-blocked. Staff test controls appear only when available.
+during the rollback window. The invoice option precedes any on-page terms
+checkbox. Paid hosted checkouts show **Go to payment** with the amount and
+explain what Stripe asks for next. The cart collects email and any required
+consent on this page. The product and sales-link forms show product safety
+information and explain why payment is blocked. Staff test controls appear
+only when available.
 
 A ready, single-currency cart can suggest up to two other catalogue products.
 Each must be in stock, have a known VAT rate and an unambiguous positive

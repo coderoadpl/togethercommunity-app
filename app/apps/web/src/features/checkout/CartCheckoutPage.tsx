@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useReducer, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useReducer, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -46,17 +46,17 @@ import { actions } from '../../api.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
-import { CheckoutPriceBreakdown } from '../../components/ui/CheckoutStepParts.js';
+import { CheckoutPayBar, CheckoutPriceBreakdown } from '../../components/ui/CheckoutStepParts.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutThumb, CheckoutTitle, DataValue, EmberCtaButton, FinePrint } from '../../theme.js';
+import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutLineTitle, CheckoutThumb, CheckoutTitle, DataValue, FinePrint } from '../../theme.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { CheckoutPage } from './CheckoutPage.js';
-import { checkoutRefusal, checkoutSessionError, completeEmail, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { DeliveryStep } from './DeliveryStep.js';
 import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
@@ -197,7 +197,7 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
         gridTemplateColumns: '3.75rem minmax(0, 1fr) auto',
         gridTemplateAreas: cartLineAreas(stepper),
         columnGap: '0.75rem',
-        rowGap: '0.35rem',
+        rowGap: stepper ? 0 : '0.35rem',
       }}>
         <CheckoutThumb sx={{ gridArea: 'cover' }}>
           {hasGalleryImages(product.images)
@@ -206,7 +206,7 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
           <output aria-hidden="true">{quantity}</output>
         </CheckoutThumb>
         <Stack useFlexGap spacing="0.35rem" sx={{ gridArea: 'info', minWidth: 0 }}>
-          <Typography variant="subtitle1" component="h2">{product.title}</Typography>
+          <CheckoutLineTitle component="h2">{product.title}</CheckoutLineTitle>
           {product.variants.length > 1 ? <FinePrint>{product.variants.find((variant) => variant.productId === item.productId)?.label}</FinePrint> : null}
           <Typography variant="body2" color="text.secondary">
             {t.checkout.cartUnitPrice({ price: formatPrice(item.unitCents, item.currency, language) })}
@@ -240,7 +240,7 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
           {t.checkout.cartRemoveLine}
         </Button>
         {note === null ? null : (
-          <Note component="p" variant="caption" sx={{ gridArea: 'note', alignSelf: { xs: stepper ? 'center' : 'start', sm: 'start' } }}>{note}</Note>
+          <Note component="p" variant="caption" sx={{ gridArea: 'note', alignSelf: 'start', mt: stepper ? '-0.25rem' : 0 }}>{note}</Note>
         )}
         <Box sx={{ gridArea: 'amount', alignSelf: 'start', justifySelf: 'end' }}>
           <DataValue data-testid={`cart-line-total-${item.productId}`}>
@@ -277,7 +277,6 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const { couponVisible, couponCode } = checkoutState;
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingConsentDefinitionIds, setMarketingConsentDefinitionIds] = useState<string[]>([]);
-  const payReasonId = useId();
 
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
     const product = offer.data?.products.find((candidate) => candidate.id === productId);
@@ -450,7 +449,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, discount: true, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'cart-summary-discount' }]),
         ...(delivery.status === 'not_required' ? [] : [{
           label: t.checkout.breakdownDelivery,
-          amount: delivery.status === 'ready' ? money(deliveryCents) : t.checkout.cartDeliveryNotChosen,
+          amount: deliverySummary(delivery, money(deliveryCents), t),
           testId: 'cart-summary-delivery',
         }]),
         ...(vat === null ? [] : [{ label: t.checkout.productsVat, amount: money(vat), testId: 'cart-summary-vat' }]),
@@ -473,6 +472,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
 
   const payDisabled = !allReady || currency === null || delivery.status === 'incomplete' || testSession.isPending || pending ||
     couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
+  const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
+  const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
+  const payLabel = currency === null ? t.checkout.cartPay : payableCents === 0
+    ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
+    : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!payDisabled) lockerHold.submit();
@@ -580,7 +584,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   return (
     <CheckoutLayout
       summary={summary}
-      summaryTotal={!allReady || currency === null ? '—' : formatPrice(payableCents, currency, language)}
+      summaryTotal={allReady ? price : '—'}
       summaryNeedsAttention={blockedByLines || currency === null || readyItems.some((item) => item.quantityLowered) || couponValidation.isError}
       footer={socialFooter}
       onSubmit={submit}
@@ -631,7 +635,6 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           disabled={pending}
         />
       ) : null}
-      {shippingRequired && payableCents > 0 && stripeConfigured ? <FinePrint>{t.checkout.hostedAddressHint}</FinePrint> : null}
       <Typography variant="h2">{t.checkout.paymentTitle}</Typography>
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
@@ -642,21 +645,13 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       /> : null}
       <InvoiceFields invoice={invoice} />
       {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
-      <EmberCtaButton
-        type="submit"
-        variant="contained"
-        fullWidth
-        data-testid="checkout-pay-cta"
-        aria-describedby={payReason === null ? undefined : payReasonId}
+      <CheckoutPayBar
+        testId="checkout-pay-cta"
+        label={payLabel}
         disabled={payDisabled}
-      >
-        {currency === null ? t.checkout.cartPay : payableCents === 0
-          ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price: formatPrice(payableCents, currency, language) })
-          : pending ? t.checkout.payPending : t.checkout.payIdle({ price: formatPrice(payableCents, currency, language) })}
-      </EmberCtaButton>
-      {payReason === null ? null : (
-        <Typography id={payReasonId} variant="body2" color="text.secondary" data-testid="cart-pay-reason">{payReason}</Typography>
-      )}
+        reason={payReason === null ? null : <span data-testid="cart-pay-reason">{payReason}</span>}
+        note={hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
+      />
       {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
     </CheckoutLayout>

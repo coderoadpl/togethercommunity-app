@@ -578,7 +578,7 @@ describe('checkout state kept across neighbouring edits', () => {
     const everythingKept = async () => {
       await waitFor(() => expect(pay()).toBeEnabled());
       expect(pay()).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920 + 1499) })));
-      expect(screen.getByTestId('checkout-coupon-reveal')).toHaveTextContent(en.checkout.couponAppliedRow({ code: 'SAVE' }));
+      expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(en.checkout.couponAppliedLine({ code: 'SAVE' }));
       expect(screen.getByRole('radio', { name: rateName('Parcel locker', 1499) })).toBeChecked();
       expect(screen.getByTestId('checkout-pickup-point-selected')).toHaveTextContent('KRA010 · Next to the shop');
       expect(screen.getByTestId('checkout-pickup-point-selected')).toHaveTextContent('Main Street 1, 30-001 Cracow');
@@ -689,7 +689,7 @@ describe('checkout state kept across neighbouring edits', () => {
     await waitFor(() => expect(calls.coupons.at(-1)).toMatchObject({ couponCode: 'SAVE', priceId: 'price-b' }));
     await waitFor(() => expect(pay()).toBeEnabled());
     expect(pay()).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920 + 1999) })));
-    expect(screen.getByTestId('checkout-coupon-reveal')).toHaveTextContent(en.checkout.couponAppliedRow({ code: 'SAVE' }));
+    expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(en.checkout.couponAppliedLine({ code: 'SAVE' }));
     await userEvent.click(pay());
     await submitted(calls);
     expect(calls.sessions[0]).toMatchObject({ couponCode: 'SAVE', priceId: 'price-b' });

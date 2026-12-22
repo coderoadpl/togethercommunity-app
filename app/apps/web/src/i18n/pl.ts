@@ -4872,7 +4872,6 @@ export const pl: Messages = {
     paymentTitle: 'Płatność',
     optionalEmail: 'E-mail (opcjonalnie)',
     hostedEmailHint: 'Adres e-mail możesz też podać na stronie płatności Stripe.',
-    hostedAddressHint: 'Adres dostawy podasz na stronie Stripe.',
     productsVat: 'W tym VAT od produktów',
     suggestions: 'Dodaj do zamówienia',
     addItem: 'Dodaj',
@@ -4899,7 +4898,6 @@ export const pl: Messages = {
     stepDetailsAndPayment: 'Dane i płatność',
     itemCount: ({ count }) => plural(count, `${count} pozycja`, `${count} pozycje`, `${count} pozycji`),
     summaryDetails: 'Szczegóły i VAT',
-    summaryDetailsShort: 'Szczegóły',
     summaryShow: 'Pokaż podsumowanie zamówienia',
     summaryHide: 'Ukryj podsumowanie zamówienia',
     breakdownProducts: 'Produkty',
@@ -4926,6 +4924,7 @@ export const pl: Messages = {
     cartLineSoldOut: 'Wyprzedane. Usuń ten produkt, aby kontynuować.',
     cartPayBlockedLines: 'Usuń produkty oznaczone powyżej, aby kontynuować.',
     cartDeliveryNotChosen: 'Jeszcze nie wybrano',
+    deliveryDetailsPending: 'Uzupełnij dane',
     cartStockRefusal: ({ title }) => format('Produktu „{title}” nie ma już w takiej ilości. Koszyk pokazuje teraz aktualny stan.', { title }),
   },
   directory: {

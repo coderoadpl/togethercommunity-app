@@ -1,11 +1,12 @@
 import { useId, useRef, useState, type FormEventHandler, type ReactNode } from 'react';
-import { Box, Button, IconButton, Stack, SvgIcon, useMediaQuery } from '@mui/material';
+import { Box, IconButton, Stack, SvgIcon, useMediaQuery } from '@mui/material';
 
 import { BrandMark } from '../../branding.js';
+import { ChevronDownIcon } from '../../components/ui/account-icons.js';
 import { closesOnEscape } from '../../components/ui/CheckoutStepParts.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
 import { useTranslations } from '../../i18n/index.js';
-import { CheckoutColumns, checkoutDesktopQuery, CheckoutRail, CheckoutSummaryTotal } from '../../theme.js';
+import { CheckoutColumns, checkoutDesktopQuery, CheckoutInlineToggle, CheckoutRail, CheckoutSummaryTotal } from '../../theme.js';
 import { checkoutFormKeyDown } from './checkout-keys.js';
 
 export const CheckoutLayout = ({ children, summary, summaryTotal, summaryNeedsAttention, footer, onSubmit, disabled, payDisabled }: {
@@ -50,17 +51,16 @@ export const CheckoutLayout = ({ children, summary, summaryTotal, summaryNeedsAt
           <CheckoutRail ref={rail} id={id} tabIndex={-1} aria-label={t.checkout.cartTitle} {...(mobile ? closesOnEscape : {})}>
             {mobile ? (
               <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
-                <Button
+                <CheckoutInlineToggle
                   type="button"
-                  variant="text"
                   data-testid="checkout-summary-toggle"
                   aria-expanded={expanded}
                   aria-controls={summaryPanelId}
                   onClick={() => setExpanded(!expanded)}
-                  sx={{ px: 0, minHeight: '2.75rem' }}
                 >
                   {expanded ? t.checkout.summaryHide : t.checkout.summaryShow}
-                </Button>
+                  <ChevronDownIcon />
+                </CheckoutInlineToggle>
                 <CheckoutSummaryTotal data-testid="checkout-mobile-summary-total" aria-live="polite" aria-atomic="true">
                   {summaryTotal}
                 </CheckoutSummaryTotal>

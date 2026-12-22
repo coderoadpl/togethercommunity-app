@@ -2857,7 +2857,7 @@ export const CheckoutColumns = styled('fieldset')(({ theme }) => ({
   '& .MuiOutlinedInput-root': { backgroundColor: theme.palette.background.paper },
   '& .MuiOutlinedInput-input': { padding: '0.8125rem' },
   '& .MuiButton-contained': { minHeight: '3.25rem', fontWeight: 650, fontSize: '1rem' },
-  '& #checkout-delivery-label, & h2': { color: theme.palette.text.primary, fontSize: '1.125rem', fontWeight: 650, letterSpacing: '-0.02em' },
+  '& #checkout-delivery-label, & .MuiTypography-h2': { color: theme.palette.text.primary, fontSize: '1.125rem', fontWeight: 650, letterSpacing: '-0.02em' },
   '& h1': { fontSize: '1.125rem', lineHeight: 1.4, fontWeight: 650, letterSpacing: '-0.02em' },
   [checkoutDesktop]: {
     '--split': 'calc(50% + min(4vw, 3rem))',
@@ -2879,7 +2879,6 @@ export const CheckoutRail = styled('aside')(({ theme }) => ({
   padding: '0.875rem var(--gutter)',
   minWidth: 0,
   '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' },
-  '& .MuiTypography-subtitle1': { lineHeight: 1.3, fontSize: '1rem' },
   [checkoutDesktop]: {
     alignSelf: 'start',
     position: 'sticky',
@@ -2891,6 +2890,15 @@ export const CheckoutRail = styled('aside')(({ theme }) => ({
     scrollbarWidth: 'thin',
   },
 }));
+
+export const CheckoutConsentLabel = styled('span')({
+  display: 'flex', flexDirection: 'column', gap: '0.2rem', paddingTop: '0.5625rem', lineHeight: '1.5rem',
+  '& a': { alignSelf: 'flex-start', textDecorationColor: 'currentColor', textUnderlineOffset: '0.15em' },
+});
+
+export const CheckoutLineTitle = styled(Typography)<AsElement>({
+  fontSize: '1rem', fontWeight: 650, lineHeight: 1.3, letterSpacing: '-0.02em', overflowWrap: 'anywhere',
+});
 
 export const CheckoutThumb = styled('div')(({ theme }) => ({
   width: '3.75rem',

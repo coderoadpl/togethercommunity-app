@@ -499,6 +499,8 @@ describe('checkout step one', () => {
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(exact(en.checkout.payBlockedDelivery));
     const locker = screen.getByRole('radio', { name: new RegExp(`^Parcel locker — ${pln(1499).replace('.', '\\.')}`, 'u') });
     await userEvent.click(locker);
+    const deliveryAmount = within(screen.getByTestId('checkout-breakdown-delivery')).getByRole('definition');
+    expect(deliveryAmount).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(exact(en.checkout.payBlockedLocker));
     const code = screen.getByLabelText(en.shipping.lockerCodeLabel);
     expect(locker.closest('.MuiPaper-root')?.nextElementSibling?.contains(code)).toBe(true);
@@ -506,7 +508,9 @@ describe('checkout step one', () => {
     await userEvent.type(code, 'waw01m');
     expect(pay).toBeDisabled();
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.payBlockedLockerPhone);
+    expect(deliveryAmount).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
     await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+    expect(deliveryAmount).toHaveTextContent(exact(pln(1499)));
     expect(pay).toBeEnabled();
     expect(screen.getByTestId('checkout-pay-reason')).toBeEmptyDOMElement();
     expect(pay).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(6399) })));

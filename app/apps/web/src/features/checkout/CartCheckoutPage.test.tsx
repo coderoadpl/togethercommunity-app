@@ -234,9 +234,11 @@ describe('hosted cart checkout', () => {
     const total = screen.getByTestId('checkout-mobile-summary-total');
     const email = screen.getByLabelText(en.checkout.emailLabel);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(panel).not.toBeVisible();
     expect(screen.queryByRole('button', { name: /^Add: /u })).not.toBeInTheDocument();
     expect(total).toHaveTextContent(exact(pln(2500)));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveAccessibleDescription(en.checkout.nextStep({ email: false, address: false, terms: false }));
     expect(email).toBeVisible();
     await userEvent.type(email, 'buyer@example.test');
     toggle.focus();
@@ -613,7 +615,7 @@ describe('hosted cart checkout', () => {
     expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
     await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(11499) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(11499) })));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
 
     await waitFor(() => expect(bodies).toHaveLength(1));
@@ -755,6 +757,7 @@ describe('hosted cart checkout', () => {
       `${en.checkout.breakdownTotal} ${pln(11499)}`,
     ]);
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(11499)));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveAccessibleDescription(en.checkout.nextStep({ email: false, address: true, terms: false }));
   });
 
   it('preselects and prices the only delivery option of the cart without a click', async () => {
@@ -796,7 +799,7 @@ describe('hosted cart checkout', () => {
     expect(screen.getByRole('radio', { name: exact(`Courier — ${en.common.free}`) })).toBeChecked();
     expect(screen.queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(9500) })))).not.toBeInTheDocument();
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(0)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(8550) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(8550) })));
   });
 
   it.each(['en', 'pl'] as const)('shows the computed per-unit cart discount and unchanged delivery in %s', async (language) => {
@@ -817,7 +820,7 @@ describe('hosted cart checkout', () => {
     expect(summaryAmount('discount')).toHaveTextContent(exact(`−${money(3000)}`));
     expect(summaryAmount('products')).toHaveTextContent(exact(money(13000)));
     expect(summaryAmount('delivery')).toHaveTextContent(exact(money(1999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.payIdle({ price: money(11999) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(t.checkout.goToPayment({ price: money(11999) })));
   });
 
   it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {
@@ -835,7 +838,7 @@ describe('hosted cart checkout', () => {
     expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
     expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1999)));
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(1999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(1999) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(1999) })));
   });
 
   it('shows no delivery row for a cart that ships nothing', async () => {
@@ -998,7 +1001,7 @@ describe('hosted cart checkout', () => {
     await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
     expect(await screen.findByTestId('cart-summary-discount')).toBeInTheDocument();
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(10549) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(10549) })));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
 
     expect(await screen.findByText(en.checkout.cartStockRefusal({ title: 'Poster' }))).toBeInTheDocument();
@@ -1007,7 +1010,7 @@ describe('hosted cart checkout', () => {
     expect(screen.queryByTestId('checkout-coupon-breakdown')).not.toBeInTheDocument();
     expect(summaryAmount('products')).toHaveTextContent(exact(pln(6000)));
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(7999)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(7999) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(7999) })));
   });
 
   it.each([
@@ -1141,7 +1144,7 @@ describe('hosted cart checkout', () => {
 
     await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
     await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(10549) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(10549) })));
     expect(summaryRows()).toEqual([
       `${en.checkout.breakdownProducts} ${pln(9500)}`,
       `${en.checkout.breakdownDiscount} −${pln(950)}`,
@@ -1191,7 +1194,8 @@ describe('hosted cart checkout', () => {
       const requests: string[] = [];
       serve({ requests });
       renderCheckoutRoutes(path);
-      expect(await screen.findByRole('heading', { name: 'Cart Organizer', level: 1 })).toBeVisible();
+      expect(await screen.findByRole('heading', { name: en.checkout.orderEyebrow, level: 1 })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Cart Organizer', level: 2 })).toBeVisible();
       expect(requests).toContain('GET /api/public/offer?productRef=cart');
       expect(screen.queryByRole('heading', { name: en.checkout.cartTitle })).not.toBeInTheDocument();
       expect(screen.queryByTestId(`cart-line-${poster}`)).not.toBeInTheDocument();
@@ -1214,7 +1218,9 @@ describe('hosted cart checkout', () => {
       await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.org');
       await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
       await userEvent.click(screen.getByRole('radio', { name: lockerOption }));
+      expect(summaryAmount('delivery')).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
       fireEvent.change(screen.getByLabelText(en.shipping.lockerCodeLabel), { target: { value: 'ABC01M' } });
+      expect(summaryAmount('delivery')).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
       const phone = screen.getByLabelText(en.shipping.lockerPhoneLabel);
       const pay = screen.getByTestId('checkout-pay-cta');
       expect(pay).toBeDisabled();
@@ -1226,6 +1232,7 @@ describe('hosted cart checkout', () => {
       fireEvent.change(phone, { target: { value: '500000000' } });
       await userEvent.click(pay);
       expect(await screen.findByRole('alert')).toHaveTextContent(en.shipping.lockerPhoneInvalid);
+      expect(summaryAmount('delivery')).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
       expect(screen.getAllByText(en.shipping.lockerPhoneInvalid)).toHaveLength(1);
       expect(pay).toBeDisabled();
       expect(bodies[0]).toMatchObject({ shipping: { phone: '+48500000000' } });
@@ -1373,10 +1380,12 @@ describe('hosted cart checkout', () => {
       expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
       expect(screen.getByTestId('cart-pay-reason')).toHaveTextContent(en.checkout.payBlockedLockerRejected);
       expect(screen.getByTestId('checkout-pay-cta')).toHaveAccessibleDescription(en.checkout.payBlockedLockerRejected);
+      expect(summaryAmount('delivery')).toHaveTextContent(exact(en.checkout.deliveryDetailsPending));
       await userEvent.clear(field);
       await userEvent.type(field, 'waw01m');
       await userEvent.tab();
       await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent('WAW01M · Next to the main entrance'));
+      expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1499)));
       await userEvent.click(screen.getByTestId('checkout-pay-cta'));
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(lookups).toEqual(['MISSING1', 'WAW01M']);

@@ -23,11 +23,18 @@ import { ApiError } from '#core/client/index.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
 import { CheckoutDisclosureRow } from '../../components/ui/CheckoutStepParts.js';
-import { FinePrint } from '../../theme.js';
+import { CheckoutConsentLabel, FinePrint } from '../../theme.js';
+import type { DeliverySelection } from './index.web.js';
 import { rowAction } from './checkout-keys.js';
 
 type Translations = ReturnType<typeof useTranslations>;
 type InvoiceField = { id: string; label: string; value: string; setValue: (value: string) => void; autoComplete?: string };
+
+export const deliverySummary = (delivery: DeliverySelection, amount: string, t: Translations): string => {
+  if (delivery.status === 'ready') return amount;
+  if (delivery.status !== 'incomplete' || delivery.missing === 'rate') return t.checkout.cartDeliveryNotChosen;
+  return t.checkout.deliveryDetailsPending;
+};
 
 export const completeEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -369,6 +376,8 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
         {consents.map((definition) => (
           <FormControlLabel
             key={definition.definitionId}
+            disableTypography
+            sx={{ alignItems: 'flex-start' }}
             control={(
               <Checkbox
                 checked={selected.includes(definition.definitionId)}
@@ -376,17 +385,17 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
               />
             )}
             label={(
-              <Stack useFlexGap spacing="0.2rem">
-                <Typography>{definition.label}</Typography>
+              <CheckoutConsentLabel>
+                <span>{definition.label}</span>
                 {definition.documentUrl === null ? null : (
-                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer">
+                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer" underline="always">
                     {t.checkout.marketingConsentDocument}
                   </MuiLink>
                 )}
                 {definition.doubleOptIn ? (
                   <FinePrint component="span" variant="caption">{t.checkout.marketingConsentDoiHint}</FinePrint>
                 ) : null}
-              </Stack>
+              </CheckoutConsentLabel>
             )}
           />
         ))}

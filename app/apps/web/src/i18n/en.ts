@@ -4814,7 +4814,6 @@ export const en: Messages = {
     paymentTitle: 'Payment',
     optionalEmail: 'Email (optional)',
     hostedEmailHint: 'You can also enter your email on the Stripe payment page.',
-    hostedAddressHint: 'You’ll enter your delivery address on Stripe.',
     productsVat: 'VAT included in products',
     suggestions: 'Add to your order',
     addItem: 'Add',
@@ -4841,7 +4840,6 @@ export const en: Messages = {
     stepDetailsAndPayment: 'Details and payment',
     itemCount: ({ count }) => plural(count, `${count} item`, `${count} items`),
     summaryDetails: 'Details and VAT',
-    summaryDetailsShort: 'Details',
     summaryShow: 'Show order summary',
     summaryHide: 'Hide order summary',
     breakdownProducts: 'Products',
@@ -4868,6 +4866,7 @@ export const en: Messages = {
     cartLineSoldOut: 'Sold out. Remove it to continue.',
     cartPayBlockedLines: 'Remove the products marked above to continue.',
     cartDeliveryNotChosen: 'Not chosen yet',
+    deliveryDetailsPending: 'Details needed',
     cartStockRefusal: ({ title }) => format('Not enough of “{title}” is left for this order. The cart now shows the current stock.', { title }),
   },
   directory: {

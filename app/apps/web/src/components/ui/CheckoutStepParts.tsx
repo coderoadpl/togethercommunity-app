@@ -32,11 +32,10 @@ export const CheckoutSteps = ({ label, steps, current }: { label: string; steps:
   </CheckoutStepList>
 );
 
-export const CheckoutSummaryRow = ({ items, total, detailsLabel, detailsShortLabel, children }: {
+export const CheckoutSummaryRow = ({ items, total, detailsLabel, children }: {
   items: string;
   total?: string;
   detailsLabel: string;
-  detailsShortLabel: string;
   children?: ReactNode;
 }) => {
   const [open, setOpen] = useState(false);
@@ -55,8 +54,7 @@ export const CheckoutSummaryRow = ({ items, total, detailsLabel, detailsShortLab
             aria-label={detailsLabel}
             onClick={() => setOpen((current) => !current)}
           >
-            <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>{detailsShortLabel}</Box>
-            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{detailsLabel}</Box>
+            {detailsLabel}
             <ChevronDownIcon />
           </CheckoutInlineToggle>
         )}

@@ -165,12 +165,19 @@ describe('checkout content', () => {
     expect(applied).not.toHaveTextContent(pln(980));
     expect(screen.queryByLabelText(en.checkout.couponLabel)).not.toBeInTheDocument();
     expect(screen.queryByTestId('checkout-coupon-apply')).not.toBeInTheDocument();
-    const row = screen.getByRole('button', { name: `${en.checkout.couponAppliedRow({ code: 'SAVE' })} −${pln(980)}` });
+    const row = screen.getByTestId('checkout-coupon-reveal');
+    expect(row).toHaveAccessibleName(en.checkout.couponLabel);
+    expect(row).not.toHaveTextContent('SAVE');
+    expect(within(screen.getByTestId('checkout-coupon-breakdown')).getByText(exact(en.checkout.omnibusLowest({ price: pln(4500) })))).toBeVisible();
+    await userEvent.click(row);
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    expect(row).toHaveAccessibleName(exact(`${en.checkout.couponAppliedRow({ code: 'SAVE' })} −${pln(980)}`));
+    expect(screen.queryByTestId('checkout-coupon-applied')).not.toBeInTheDocument();
     const amount = within(row).getByText((_, element) => element?.tagName === 'SPAN' && element.textContent === `−${pln(980)}`);
     expect(amount).toHaveStyle({ whiteSpace: 'nowrap' });
     await userEvent.click(row);
-    expect(row).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(row);
+    expect(row).not.toHaveTextContent('SAVE');
+    expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(exact(en.checkout.couponAppliedLine({ code: 'SAVE' })));
 
     await userEvent.click(screen.getByRole('button', { name: en.checkout.couponRemoveLabel({ code: 'SAVE' }) }));
     expect(screen.getByLabelText(en.checkout.couponLabel)).toHaveValue('');
@@ -269,13 +276,13 @@ describe('checkout content', () => {
     expect(screen.queryByRole('button', { name: en.checkout.couponReveal })).not.toBeInTheDocument();
   });
 
-  it('asks for the email and the terms before the optional invoice row when the page collects the buyer', async () => {
+  it('puts the optional invoice row between email and terms when the page collects the buyer', async () => {
     serve({ product: { priceCents: 0, deliveryMethod: 'pickup' } });
     renderCheckout();
     const email = await screen.findByLabelText(en.checkout.emailLabel);
     const invoice = screen.getByRole('button', { name: en.checkout.invoiceReveal });
     expect(following(email, invoice)).toBe(true);
-    expect(following(screen.getByTestId('terms-consent'), invoice)).toBe(true);
+    expect(following(invoice, screen.getByTestId('terms-consent'))).toBe(true);
   });
 
   it('fills the invoice fields from the browser and puts the postal code and the city in one row', async () => {
@@ -291,21 +298,25 @@ describe('checkout content', () => {
     expect(within(locality).getAllByRole('textbox')).toEqual([screen.getByLabelText(en.checkout.postalCodeLabel), screen.getByLabelText(en.checkout.cityLabel)]);
   });
 
-  it('shows a Polish eyebrow that does not name payment above the product', async () => {
+  it('heads the Polish summary with the order and names the product below it', async () => {
     languagePreference.save('pl');
     serve();
     renderCheckout(<LanguageProvider><CheckoutPage productRef="stand" /></LanguageProvider>);
-    expect(await screen.findByText(pl.checkout.orderEyebrow)).toBeInTheDocument();
-    expect(screen.queryByText(pl.checkout.checkoutEyebrow)).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: pl.checkout.orderEyebrow })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 2, name: 'Printed stand' })).toBeVisible();
+    expect(within(screen.getByTestId('checkout-summary')).queryByText(pl.checkout.checkoutEyebrow)).not.toBeInTheDocument();
   });
 
-  it('names the summary toggle in full while showing a short label', async () => {
+  it('keeps the full Details and VAT label in both disclosure states', async () => {
     serve();
     renderCheckout();
     const summary = await screen.findByTestId('checkout-summary');
     const toggle = within(summary).getByRole('button', { name: en.checkout.summaryDetails });
-    expect(within(toggle).getByText(en.checkout.summaryDetailsShort)).toBeInTheDocument();
-    expect(en.checkout.summaryDetailsShort.length).toBeLessThan(en.checkout.summaryDetails.length);
+    expect(toggle).toHaveTextContent(exact(en.checkout.summaryDetails));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveTextContent(exact(en.checkout.summaryDetails));
   });
 
   it('keeps the amount of a free delivery option in its price column', async () => {
@@ -400,6 +411,8 @@ describe('sales-link checkout content', () => {
     await userEvent.click(await screen.findByRole('radio', { name: new RegExp(`^Courier — ${pln(1999).replace('.', '\\.')}`, 'u') }));
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(8149) })));
     const summary = screen.getByTestId('checkout-summary');
+    expect(within(summary).getByRole('heading', { level: 1, name: offer.salesLink.heading })).toBeVisible();
+    for (const line of offer.lines) expect(within(summary).getByRole('heading', { level: 2, name: line.name })).toBeVisible();
     expect(within(summary).getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(8149)));
     await userEvent.click(within(summary).getByRole('button', { name: en.checkout.summaryDetails }));
     expect(breakdownRows(within(summary).getByTestId('checkout-price-breakdown'))).toEqual([

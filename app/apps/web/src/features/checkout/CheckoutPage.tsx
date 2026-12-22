@@ -1,6 +1,6 @@
 import { MetaCapiConsent } from './MetaCapiConsent.js';
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
-import { checkoutSessionError, completeEmail, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { DeliveryStep } from './DeliveryStep.js';
@@ -47,6 +47,7 @@ import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js
 import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import {
   CardTitle,
+  CheckoutLineTitle,
   CheckoutThumb,
   CheckoutNoWrap,
   CheckoutPriceOption,
@@ -648,7 +649,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     lines: [
       { label: t.checkout.breakdownProducts, amount: money(appliedCoupon?.breakdown.originalCents ?? selectedAmountCents), testId: 'checkout-breakdown-products' },
       ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, discount: true, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'checkout-breakdown-discount' }]),
-      ...(shippingRequired ? [{ label: t.checkout.breakdownDelivery, amount: delivery.status === 'ready' ? money(deliveryCents) : t.checkout.cartDeliveryNotChosen, testId: 'checkout-breakdown-delivery' }] : []),
+      ...(shippingRequired ? [{ label: t.checkout.breakdownDelivery, amount: deliverySummary(delivery, money(deliveryCents), t), testId: 'checkout-breakdown-delivery' }] : []),
       ...(productTax === null ? [] : [{ label: t.checkout.productsVat, amount: money(productTax), testId: 'checkout-breakdown-vat' }]),
     ],
     total: { label: t.checkout.breakdownTotal, amount: formattedPayable, testId: 'checkout-breakdown-total' },
@@ -729,8 +730,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   );
 
   const summary = (
-    <Stack data-testid="checkout-summary" useFlexGap spacing="0.875rem">
-      <Typography variant="overline" component="p">{t.checkout.orderEyebrow}</Typography>
+    <Stack data-testid="checkout-summary" useFlexGap spacing="1.125rem">
+      <CheckoutTitle variant="h1">{bundle?.salesLink.heading ?? t.checkout.orderEyebrow}</CheckoutTitle>
       {bundle?.soldOut === true ? (() => {
         const soldOutLines = bundle.lines.filter((line) => line.maxQuantity === 0);
         const takenProducts = new Set(bundle.lines.map((line) => line.productId));
@@ -748,18 +749,17 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         );
       })() : null}
       {bundle === undefined ? (
-        <Stack direction="row" spacing="1rem" sx={{ alignItems: 'center' }}>
+        <Stack direction="row" spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
           <CheckoutThumb><Cover src={product.coverUrl ?? offerProduct?.images?.[0]?.url ?? null} title={product.title} alt="" /></CheckoutThumb>
-          <CheckoutTitle variant="h1" sx={{ flex: 1 }}>{product.title}</CheckoutTitle>
+          <CheckoutLineTitle component="h2" sx={{ flex: 1 }}>{product.title}</CheckoutLineTitle>
           <strong>{priceBlocked ? '—' : selectedPrice?.kind === 'recurring' ? priceLabel(selectedPrice, itemPrice, t) : itemPrice}</strong>
         </Stack>
       ) : (
         <Stack useFlexGap spacing="0.875rem">
-          <CheckoutTitle variant="h1">{bundle.salesLink.heading}</CheckoutTitle>
           {bundle.lines.map((line) => (
-            <Stack key={line.productId} direction="row" spacing="1rem" sx={{ alignItems: 'center' }}>
+            <Stack key={line.productId} direction="row" spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
               <CheckoutThumb><Cover src={line.coverUrl ?? line.images?.[0]?.url ?? null} title={line.name} alt="" /></CheckoutThumb>
-              <Typography sx={{ flex: 1 }}>{line.name}</Typography>
+              <CheckoutLineTitle component="h2" sx={{ flex: 1 }}>{line.name}</CheckoutLineTitle>
               <strong>{money(line.grossCents)}</strong>
             </Stack>
           ))}
@@ -768,7 +768,6 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       <CheckoutSummaryRow
         items={t.checkout.itemCount({ count: bundle?.lines.length ?? 1 })}
         detailsLabel={t.checkout.summaryDetails}
-        detailsShortLabel={t.checkout.summaryDetailsShort}
       >
         {bundle === undefined ? !singleProductDetails ? null : (
           <Stack useFlexGap spacing="0.75rem">
@@ -913,7 +912,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       ) : null}
       {couponOffered ? (
         <CheckoutDisclosureRow
-          label={appliedCoupon === undefined ? t.checkout.couponReveal : (
+          label={appliedCoupon === undefined ? t.checkout.couponReveal : couponVisible ? t.checkout.couponLabel : (
             <>
               {t.checkout.couponAppliedRow({ code: appliedCoupon.breakdown.code })}{' '}
               <CheckoutNoWrap>{`−${money(appliedCoupon.breakdown.discountCents)}`}</CheckoutNoWrap>
@@ -1013,12 +1012,12 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       ) : null}
       <PersonalizationField state={personalization} disabled={pending} />
       <Typography variant="h2">{t.checkout.paymentTitle}</Typography>
+      <InvoiceFields invoice={invoice} />
       {termsOnPage ? (
         <TermsFallbackLead line={termsFallbackLed && emailPlacement !== 'details' ? t.checkout.termsOnPageFallbackTerms : null}>
           <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} />
         </TermsFallbackLead>
       ) : null}
-      <InvoiceFields invoice={invoice} />
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
         testEnabled={testEnabled}

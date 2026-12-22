@@ -15,6 +15,7 @@ import type { CourseStructureWithAccess } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { stylesAt } from '../../lib/stylesheet.js';
+import { mockCourseTreeLayout } from '../../test/course-tree-layout.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createThemeForMode } from '../../theme.js';
@@ -691,48 +692,8 @@ describe('CourseTree', () => {
     expect(treeItem('module-toggle-m2')).toHaveAttribute('aria-expanded', 'false');
   });
 
-  const mockTreeLayout = (initialScrollTop: number, rowTops: Record<string, number>) => {
-    let scrollTop = initialScrollTop;
-    const isScroller = (element: Element) => element.hasAttribute('data-course-tree-scroll');
-    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    const originalScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return isScroller(this) ? 400 : 44;
-      },
-    });
-    Object.defineProperty(Element.prototype, 'scrollTop', {
-      configurable: true,
-      get(this: Element) {
-        return isScroller(this) ? scrollTop : 0;
-      },
-      set(this: Element, value: number) {
-        if (isScroller(this)) scrollTop = value;
-      },
-    });
-    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: Element) {
-      if (isScroller(this)) return new DOMRect(0, 0, 320, 400);
-      if (this.hasAttribute('data-course-tree-module-header')) return new DOMRect(0, 0, 320, 46);
-      const top = rowTops[this.getAttribute('data-testid') ?? ''];
-      return new DOMRect(0, top === undefined ? -1000 : top - scrollTop, 320, 44);
-    });
-    const restore = (name: 'clientHeight' | 'scrollTop', target: object, descriptor: PropertyDescriptor | undefined) => {
-      if (descriptor === undefined) Reflect.deleteProperty(target, name);
-      else Object.defineProperty(target, name, descriptor);
-    };
-    return {
-      scrollTop: () => scrollTop,
-      restore: () => {
-        rects.mockRestore();
-        restore('clientHeight', HTMLElement.prototype, originalClientHeight);
-        restore('scrollTop', Element.prototype, originalScrollTop);
-      },
-    };
-  };
-
   it('centres the focused lesson in the tree without scrolling the page', async () => {
-    const layout = mockTreeLayout(0, { 'lesson-button-l3': 600 });
+    const layout = mockCourseTreeLayout(0, { 'lesson-button-l3': 600 });
     const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
 
     try {
@@ -748,7 +709,7 @@ describe('CourseTree', () => {
   });
 
   it('keeps the focused lesson and the row above it clear of the pinned module header', async () => {
-    const layout = mockTreeLayout(500, { 'lesson-button-l3': 540, 'chapter-toggle-c2': 386 });
+    const layout = mockCourseTreeLayout(500, { 'lesson-button-l3': 540, 'chapter-toggle-c2': 386 });
 
     try {
       await renderFocusedTree('l3');

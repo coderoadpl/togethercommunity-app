@@ -91,6 +91,7 @@ export * from './usecases/dispatch-ksef-job.js';
 export * from './usecases/public-rate-limit.js';
 export * from './usecases/dispatch-auto-invoice-jobs.js';
 export * from './usecases/dispatch-order-refund-jobs.js';
+export * from './usecases/free-checkout-fulfilment.js';
 export * from './usecases/staff-refunds.js';
 export * from './usecases/member-billing-orders.js';
 export * from './usecases/member-data-export.js';

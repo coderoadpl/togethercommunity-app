@@ -7,6 +7,9 @@ import type { ShippingSourceChoice } from '../domain/workspace-shipping-source.j
 import type { FurgonetkaSourceChoice } from '../domain/workspace-furgonetka-source.js';
 
 import type {
+  FreeCheckoutEvent,
+  FreeCheckoutFulfilment,
+  FreeCheckoutFulfilmentStatus,
   OrganizationStripeEndpoint,
   PaymentSourceChoice,
   PurchaseSmokeReceipt,
@@ -1850,6 +1853,23 @@ export interface OrderRefundJobRepository {
     staffAlerts?: readonly EmailOutboxEnqueueInput[],
   ): Promise<OrderRefundJob | null>;
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderRefundJob | null>;
+}
+
+export interface ClaimedFreeCheckoutFulfilment {
+  intent: FreeCheckoutFulfilment;
+  lease: { lockedAt: string };
+}
+
+export interface FreeCheckoutFulfilmentRepository {
+  open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
+  claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
+  countDue(input: { now: string }): Promise<number>;
+  settle(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    update: { status: FreeCheckoutFulfilmentStatus; nextAttemptAt: string | null; lastError: string | null; now: string },
+  ): Promise<boolean>;
 }
 
 export interface RefundJobQueue {

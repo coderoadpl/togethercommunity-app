@@ -101,6 +101,8 @@ export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLi
 
 const WEBHOOK_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
+export const PAYMENT_EVENT_IN_PROGRESS = 'Payment event is being processed';
+
 export const CHECKOUT_SESSION_EVENT_TYPES = new Set<string>([
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
@@ -1494,7 +1496,7 @@ export const fulfillStripeWebhook = async (
     return ok({ processed: retried.value.processed });
   }
   if (claimed === 'in_progress') {
-    return err(appError('conflict', 'Payment event is being processed'));
+    return err(appError('conflict', PAYMENT_EVENT_IN_PROGRESS));
   }
 
   const applyEvent = (settledCancellation?: PaymentAdjustmentCancellation) =>

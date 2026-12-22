@@ -79,6 +79,7 @@ import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
+import { forwardedPathNotFound } from './forwarded-paths.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
@@ -7842,7 +7843,7 @@ describe('tenant redirects', () => {
         },
       }),
     });
-    const storefrontRedirects: TenantRedirect[] = ['/shop', '/p/old-product', '/cart'].map((fromPath) => ({
+    const storefrontRedirects: TenantRedirect[] = ['/shop', '/shop/previous-product', '/p/old-product', '/cart'].map((fromPath) => ({
       id: `redirect-${fromPath}`,
       tenantId: owner.id,
       fromPath,
@@ -7902,6 +7903,21 @@ describe('tenant redirects', () => {
       expect(response.status).toBe(302);
       expect(response.headers.get('location')).toBe('/my?ref=old&campaign=one');
     }
+  });
+
+  it('answers a stored storefront redirect before the Node forwarded-path not-found handler', async () => {
+    const app = redirectApp();
+    app.get('*', forwardedPathNotFound);
+    app.get('*', (c) => c.html('<div id="root"></div>'));
+    const headers = { host: 'acme.localhost:48730' };
+
+    const stored = await app.request('/shop/previous-product?ref=old', { headers });
+    expect(stored.status).toBe(302);
+    expect(stored.headers.get('location')).toBe('/my?ref=old');
+
+    const missing = await app.request('/shop/missing-product', { headers });
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe('404 Not Found');
   });
 
   it('redirects a permanent entry for good', async () => {

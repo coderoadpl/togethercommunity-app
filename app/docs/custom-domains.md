@@ -228,11 +228,13 @@ refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/forgot-password`, `/reset-password`, `/shop`, `/p` and `/cart`, each with
 everything below it.
 
-The same reservation applies to imports and import validation. Existing rows
-under reserved roots keep answering until removed and appear in Studio with a
-reserved-path conflict badge. They can still be retargeted, unlocked and deleted;
-a locked row must first be unlocked. Once deleted, a reserved source cannot be
-recreated manually or by import.
+The same reservation applies to imports and import validation. An existing
+imported row can be repeated or retargeted with the same import identity and
+normalized source path; a new identity or a move to a reserved source is refused.
+Existing rows under reserved roots keep answering until removed and appear in
+Studio with a reserved-path conflict badge. They can still be retargeted,
+unlocked and deleted; import requires the row to be unlocked. Once deleted, a
+reserved source cannot be recreated manually or by import.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a
@@ -259,7 +261,7 @@ record. Deleting an unlocked manual row hands the path back to the import.
 Retargeting an unlocked imported row in the studio preserves its `import`
 origin. The next import overwrites the studio edit when its payload differs.
 Deleting an imported row is safe — the next import carrying its `importKey`
-writes it again.
+writes it again only if its source is not reserved.
 
 ## Limits
 

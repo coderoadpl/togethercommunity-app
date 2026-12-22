@@ -5,8 +5,7 @@
   "regions": ["fra1"],
   "functions": {
     "api/index.ts": {
-      "maxDuration": 60,
-      "includeFiles": "dist/web/index.html"
+      "maxDuration": 60
     }
   },
   "rewrites": [
@@ -48,10 +47,6 @@
     },
     {
       "source": "/link/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/",
       "destination": "/api/index"
     },
     {

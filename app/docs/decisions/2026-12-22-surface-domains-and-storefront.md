@@ -162,8 +162,9 @@ off and has no external address (PRD section 4.4).
 - No workspace loses its current home page.
 - A dedicated shop address shows the catalogue at its root.
 - T-20's [proposed forwarded-path decision](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
-  forwards exact `/` to the server, with a root-only web-app fallback after
-  application routes. The later catalogue renderer can answer directly at `/`,
+  does not change root routing. On the static edge, the web-app document answers
+  `/` before rewrites; Kubernetes already sends `/` to Node. T-22 must settle
+  a different static-edge mechanism for the dedicated-host catalogue at `/`,
   without a `/` ↔ `/shop` redirect loop. Owner approval is reserved for promotion.
 
 **Alternatives rejected.** The catalogue replaces the anonymous home
@@ -375,8 +376,10 @@ These are not decided by this record.
      a splitter cannot fall back on a `404` from one side to choose the other.
 2. **Forwarded paths for the storefront** (PRD section 15). T-20 supplies the
    [dated proposal in `app/CLAUDE.md`](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
-   for `/shop`, `/p/`, `/cart`, `/brand.css` (FR-16) and the static-edge root.
-   Implementation proceeds on the integration branch under the owner's
+   for `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16). The static-edge root
+   remains a static web-app response; T-22 must settle the dedicated-host root
+   mechanism before its catalogue can answer there. Implementation proceeds
+   on the integration branch under the owner's
    2026-12-22 instruction. Approval requires the owner's personal approving
    review on the later promotion pull request to `main`, not integration merge,
    AI review or checks. The proposal also acknowledges FR-11's widening of

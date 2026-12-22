@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import deployment from '../../../vercel.json' with { type: 'json' };
-
 const harness = vi.hoisted(() => {
-  const app = { fetch: vi.fn(), get: vi.fn() };
+  const app = { fetch: vi.fn() };
   const deps = { auth: { flushAuthEmails: vi.fn() }, marker: 'deps' };
   const flush = vi.fn();
   const listener = vi.fn();
@@ -16,7 +14,6 @@ const harness = vi.hoisted(() => {
     listener,
     request,
     response,
-    serveStatic: vi.fn(() => async () => undefined),
     completeFlush: vi.fn(),
     buildApp: vi.fn(() => app),
     createDeps: vi.fn(() => deps),
@@ -29,7 +26,6 @@ const harness = vi.hoisted(() => {
 vi.mock('@hono/node-server', () => ({
   getRequestListener: harness.getRequestListener,
 }));
-vi.mock('@hono/node-server/serve-static', () => ({ serveStatic: harness.serveStatic }));
 vi.mock('./app.js', () => ({ buildApp: harness.buildApp }));
 vi.mock('./composition.js', () => ({ createDeps: harness.createDeps }));
 vi.mock('./env.js', () => ({ loadEnv: harness.loadEnv }));
@@ -54,14 +50,6 @@ describe('entry.vercel composition', () => {
 
     expect(harness.getRequestListener).toHaveBeenCalledOnce();
     expect(harness.getRequestListener).toHaveBeenCalledWith(harness.app.fetch);
-  });
-
-  it('adds only an exact root fallback after server composition and bundles its document', async () => {
-    await importEntry();
-    expect(harness.serveStatic).toHaveBeenCalledWith({ path: 'dist/web/index.html' });
-    expect(harness.app.get).toHaveBeenCalledExactlyOnceWith('/', expect.any(Function));
-    expect(harness.buildApp.mock.invocationCallOrder[0]).toBeLessThan(harness.app.get.mock.invocationCallOrder[0] ?? 0);
-    expect(deployment.functions['api/index.ts'].includeFiles).toBe('dist/web/index.html');
   });
 
   it('passes keepAlive into dependency composition for coalesced runs and background work', async () => {

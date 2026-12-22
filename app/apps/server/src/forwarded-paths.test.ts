@@ -24,9 +24,9 @@ describe('server-forwarded paths', () => {
     expect([...SERVER_FORWARDED_PREFIXES].sort()).toEqual([...new Set(forwarded)].sort());
   });
 
-  it('forwards the root and every exact storefront path before the static fallback', () => {
+  it('forwards every exact storefront path before the static fallback', () => {
     const fallbackIndex = rewrites.findIndex(({ source, destination }) => source === '/(.*)' && destination === '/index.html');
-    for (const source of ['/', ...SERVER_FORWARDED_PATHS]) {
+    for (const source of SERVER_FORWARDED_PATHS) {
       const index = rewrites.findIndex((rewrite) => rewrite.source === source && rewrite.destination === '/api/index' && rewrite.has === undefined);
       expect(index).toBeGreaterThanOrEqual(0);
       expect(index).toBeLessThan(fallbackIndex);

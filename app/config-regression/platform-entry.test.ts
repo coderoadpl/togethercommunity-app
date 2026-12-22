@@ -135,7 +135,6 @@ describe('Vercel platform entry boundary', () => {
       { source: '/sitemap.xml', destination: '/api/index' },
       { source: '/courses/(.*)', destination: '/api/index' },
       { source: '/link/(.*)', destination: '/api/index' },
-      { source: '/', destination: '/api/index' },
       { source: '/shop', destination: '/api/index' },
       { source: '/shop/(.*)', destination: '/api/index' },
       { source: '/p', destination: '/api/index' },

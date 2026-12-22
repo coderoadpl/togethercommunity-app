@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   capabilitiesForApiKey,
+  canonicalImportPayload,
+  importRedirectRecordSchema,
+  normalizeRedirectPath,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -178,6 +181,40 @@ const redirectRecord = (overrides: Record<string, unknown> = {}) => ({
   permanent: true,
   ...overrides,
 });
+
+const legacyRedirectHarness = (fromPath: string) => {
+  const h = validationHarness();
+  const record = importRedirectRecordSchema.parse(redirectRecord({ fromPath }));
+  const stored: TenantRedirect = {
+    id: 'legacy-redirect',
+    tenantId: TENANT_ID,
+    fromPath: normalizeRedirectPath(fromPath),
+    targetKind: 'course',
+    targetId: course.id,
+    targetPath: `/my/courses/${course.id}`,
+    targetAnchor: null,
+    permanent: true,
+    locked: false,
+    hitCount: 9,
+    lastHitAt: NOW,
+    origin: 'import',
+    createdBy: null,
+    createdAt: NOW,
+  };
+  h.redirects.set(stored.id, stored);
+  h.audits.set(`redirect:${record.importKey}`, {
+    id: 'audit-legacy-redirect',
+    tenantId: TENANT_ID,
+    apiKeyId: apiKey.id,
+    kind: 'redirect',
+    importKey: record.importKey,
+    resourceId: stored.id,
+    action: 'created',
+    payloadHash: h.deps.hash.sha256(canonicalImportPayload(record)),
+    at: NOW,
+  });
+  return { ...h, record, stored };
+};
 
 describe('m2m redirect import', () => {
   it('resolves a course target to its member page and stores the normalised path', async () => {
@@ -456,6 +493,56 @@ describe('m2m redirect import', () => {
     });
     expect(h.redirects.size).toBe(0);
     expect([...h.audits.values()].filter((event) => event.kind === 'redirect')).toEqual([]);
+  });
+
+  it.each(['/shop', '/Shop/old-product/', '/p/old-product', '/cart'])('repeats and retargets the existing reserved import %s with matching validation plans', async (fromPath) => {
+    const h = legacyRedirectHarness(fromPath);
+    const auditsBefore = [...h.audits.values()];
+    expect(await validateM2mImport(ctx, write([{ kind: 'redirect', ...h.record }]), h.deps)).toMatchObject({
+      ok: true, value: { valid: true, plan: { unchanged: { redirect: 1 } } },
+    });
+    expect(h.redirects.get(h.stored.id)).toEqual(h.stored);
+    expect([...h.audits.values()]).toEqual(auditsBefore);
+    expect(await importM2mRedirects(ctx, apiKey, write([h.record]), h.writeDeps)).toMatchObject({
+      ok: true, value: { summary: { unchanged: 1, failed: 0 } },
+    });
+
+    const retargeted = { ...h.record, fromPath: `${h.stored.fromPath}/`, target: { kind: 'path', path: '/my' } };
+    const auditsAfterRepeat = [...h.audits.values()];
+    expect(await validateM2mImport(ctx, write([{ kind: 'redirect', ...retargeted }]), h.deps)).toMatchObject({
+      ok: true, value: { valid: true, plan: { update: { redirect: 1 } } },
+    });
+    expect(h.redirects.get(h.stored.id)).toEqual(h.stored);
+    expect([...h.audits.values()]).toEqual(auditsAfterRepeat);
+    expect(await importM2mRedirects(ctx, apiKey, write([retargeted]), h.writeDeps)).toMatchObject({
+      ok: true, value: { summary: { updated: 1, failed: 0 } },
+    });
+    expect(h.redirects.get(h.stored.id)).toMatchObject({
+      id: h.stored.id, fromPath: h.stored.fromPath, targetKind: 'path', targetPath: '/my',
+      hitCount: 9, lastHitAt: NOW, createdAt: NOW,
+    });
+    expect(h.redirects.size).toBe(1);
+  });
+
+  it.each(['deleted', 'different-source', 'different-identity', 'missing-audit', 'locked'] as const)('refuses a reserved import with %s in writing and validation', async (scenario) => {
+    const h = legacyRedirectHarness('/shop/old-product');
+    if (scenario === 'deleted') h.redirects.delete(h.stored.id);
+    if (scenario === 'different-source') h.redirects.set(h.stored.id, { ...h.stored, fromPath: '/course/old-product' });
+    if (scenario === 'missing-audit') h.audits.delete(`redirect:${h.record.importKey}`);
+    if (scenario === 'locked') h.redirects.set(h.stored.id, { ...h.stored, locked: true });
+    const record = scenario === 'different-identity' ? { ...h.record, importKey: 'other-import' } : h.record;
+    const redirectsBefore = [...h.redirects.values()];
+    const auditsBefore = [...h.audits.values()];
+    const code = scenario === 'locked' ? 'conflict' : 'validation';
+
+    expect(await validateM2mImport(ctx, write([{ kind: 'redirect', ...record }]), h.deps)).toMatchObject({
+      ok: true, value: { valid: false, errors: [{ error: { code } }] },
+    });
+    expect(await importM2mRedirects(ctx, apiKey, write([record]), h.writeDeps)).toMatchObject({
+      ok: true, value: { summary: { failed: 1 }, results: [{ action: 'error', error: { code } }] },
+    });
+    expect([...h.redirects.values()]).toEqual(redirectsBefore);
+    expect([...h.audits.values()]).toEqual(auditsBefore);
   });
 
   it('plans a redirect during validation without writing it', async () => {

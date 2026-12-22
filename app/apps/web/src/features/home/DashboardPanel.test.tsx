@@ -42,6 +42,7 @@ const setup = (manual = false) => {
       return HttpResponse.json({ ok: true, data: { orders: [], total: url.searchParams.get('invoice') === 'with' ? 501 : 3, page: Number(url.searchParams.get('page') ?? 1), pageSize: Number(url.searchParams.get('pageSize') ?? 1) } });
     }),
     http.get('/api/reports', () => HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 2 } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: manual ? 'ksef' : null, ksefSubmissionMode: 'manual' } } })),
   );
   return pages;
@@ -62,10 +63,11 @@ describe('DashboardPanel', () => {
     expect(tiles.children).toHaveLength(4);
     expect(screen.getAllByTestId('dashboard-revenue-currency')).toHaveLength(2);
     expect(screen.getByTestId('dashboard-tile-revenue')).not.toHaveTextContent('+');
-    expect(screen.getByTestId('dashboard-tile-grants')).toHaveTextContent('6');
+    expect(screen.getByTestId('dashboard-tile-members')).toHaveTextContent(en.dashboard.membersTotal({ count: 6 }));
     expect(screen.getByTestId('dashboard-tile-members')).toHaveTextContent(en.dashboard.membersRemoved({ count: 1 }));
     expect(screen.getByTestId('dashboard-tile-orders')).toHaveTextContent('4');
     expect(screen.getByTestId('dashboard-tile-subscriptions')).toHaveTextContent('2');
+    expect(await screen.findByTestId('dashboard-tile-spaces')).toHaveTextContent(`0 ${en.dashboard.spacesNoun({ count: 0 })}`);
   });
 
   it('links recent participants and quick actions, keeping configuration full width', async () => {

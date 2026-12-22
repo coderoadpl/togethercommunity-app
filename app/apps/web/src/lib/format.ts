@@ -68,6 +68,9 @@ export const formatMonth = (value: string, language: string, timeZone?: string):
 export const formatDate = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeZone }).format(new Date(value));
 
+export const formatLongDate = (value: string, language: string, timeZone?: string): string =>
+  new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'full', timeZone }).format(new Date(value));
+
 export const formatTime = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { timeStyle: 'short', timeZone }).format(new Date(value));
 

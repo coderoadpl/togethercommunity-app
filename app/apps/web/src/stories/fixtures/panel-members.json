@@ -252,6 +252,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -279,6 +280,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -311,6 +313,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -343,6 +346,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -378,6 +382,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -424,6 +429,7 @@
             "type": "course",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -460,6 +466,7 @@
             "type": "membership",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"
@@ -487,6 +494,7 @@
             "type": "digital_download",
             "variantGroup": null,
             "variantLabel": null,
+            "variantPosition": null,
             "vatExemptionBasis": null,
             "vatRate": null,
             "visibility": "listed"

@@ -1,14 +1,37 @@
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
+import type { OrganizationAuditEvent } from '#core/domain/index.js';
 
 export type FurgonetkaTrackingBinding = { slot: FurgonetkaSlot; companyId: number; generation: string };
-type FurgonetkaTrackingSignal = { tenantId: string; binding: FurgonetkaTrackingBinding };
-export type FurgonetkaTrackingJob = FurgonetkaTrackingSignal & { orderId: string };
+type FurgonetkaTrackingTarget =
+  | { scope: 'workspace'; tenantId: string; binding: FurgonetkaTrackingBinding }
+  | { scope: 'organization'; organizationId: string; binding: FurgonetkaTrackingBinding };
+export type FurgonetkaTrackingJob = {
+  source: 'workspace' | 'organization';
+  organizationId: string | null;
+  tenantId: string;
+  orderId: string;
+  binding: FurgonetkaTrackingBinding;
+};
+
+type FurgonetkaWebhookRecord = FurgonetkaTrackingBinding & { nonce: string | null; hash: string | null };
+type FurgonetkaWebhookReadResult = 'inherited' | FurgonetkaWebhookRecord | null;
+type FurgonetkaWebhookRotateResult = 'rotated' | 'conflict' | 'inherited';
+
+type FurgonetkaNotification = { providerEventId: string; rawStatus: string; occurredAt: string; event: string | null };
 
 export interface FurgonetkaTrackingRepository {
-  readWebhook(tenantId: string, slot: FurgonetkaSlot): Promise<(FurgonetkaTrackingBinding & { nonce: string | null; hash: string | null }) | null>;
-  rotateWebhook(tenantId: string, binding: FurgonetkaTrackingBinding, nonce: string, hash: string): Promise<boolean>;
-  findWebhook(hash: string): Promise<FurgonetkaTrackingSignal | null>;
-  enqueue(tenantId: string, binding: FurgonetkaTrackingBinding, hash: string, packageId: string | null, now: string): Promise<void>;
+  readWebhook(tenantId: string, slot: FurgonetkaSlot): Promise<FurgonetkaWebhookReadResult>;
+  rotateWebhook(tenantId: string, binding: FurgonetkaTrackingBinding, nonce: string, hash: string): Promise<FurgonetkaWebhookRotateResult>;
+  readOrganizationWebhook?(organizationId: string, slot: FurgonetkaSlot): Promise<FurgonetkaWebhookRecord | null>;
+  rotateOrganizationWebhook?(
+    organizationId: string,
+    binding: FurgonetkaTrackingBinding,
+    nonce: string,
+    hash: string,
+    audit?: Omit<OrganizationAuditEvent, 'organizationId'>,
+  ): Promise<boolean>;
+  findWebhook(hash: string): Promise<FurgonetkaTrackingTarget | null>;
+  enqueue(target: FurgonetkaTrackingTarget, hash: string, packageId: string | null, now: string, notification?: FurgonetkaNotification): Promise<void>;
   listDue(now: string): Promise<FurgonetkaTrackingJob[]>;
   settle(tenantId: string, job: FurgonetkaTrackingJob, token: string, startedAt: string, retryAt: string | null): Promise<void>;
 }

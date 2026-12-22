@@ -194,7 +194,9 @@ are added. Entry, cancellation, handoff
 and other documents retain the baseline script policy, except that checkout form
 documents allow the InPost parcel locker map origin as described below.
 
-The hosted deployment serves these SPA returns statically. In `vercel.json`,
+The hosted deployment serves these SPA returns statically. In `vercel.json`
+(and the generated Kubernetes Caddy edge rules compiled from it; see
+[Routing](kubernetes.md#routing)),
 the `/offer/(.*)` and `/checkout/(.*)` success header entries both require
 `status=success` and allow
 `script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net`.
@@ -387,8 +389,10 @@ flow. Staff can [complete billing details for eligible business orders](invoicin
 
 Purchase emails are dispatched immediately after the payment transaction commits.
 The opportunistic dispatcher runs one bounded batch without delaying the webhook
-response, and Vercel keeps the function alive until the dispatch loop finishes.
-The `dispatch-email` cron runs every minute as a safety net behind immediate
+response; on legacy Vercel deployments `waitUntil` keeps the function alive
+until the dispatch loop finishes, while on Node/Kubernetes the server process
+continues running. The `dispatch-email` cron (Vercel cron or Kubernetes
+`CronJob`) runs every minute as a safety net behind immediate
 post-commit dispatch: purchase emails must not wait if opportunistic dispatch
 does not complete.
 
@@ -418,9 +422,14 @@ Together page and cannot restart the automatic redirect.
 
 ### Terms acceptance on the Together checkout page
 
-When the workspace has both a terms URL and a privacy URL, the Together page
-(`/checkout/<productRef>` and `/offer/<slug>?checkout=together`) does not ask for
-the terms or the email before a paid order. Stripe collects both: the session sets
+When the workspace has both a terms URL and a privacy URL, a paid hosted
+checkout (`/checkout/<productRef>` or `/offer/<slug>?checkout=together`)
+normally leaves terms acceptance to Stripe. Anonymous buyers can enter an
+optional email under **Contact** to prefill Stripe or leave it blank for
+Stripe to collect. Prefill is not page consent and does not send
+`termsAccepted`. Marketing choices and invoice details stay on the form;
+the code and totals sit in the [order summary](shop.md#layout-of-the-together-checkout-page).
+The session sets
 `consent_collection.terms_of_service: 'required'`, the same
 `custom_text.terms_of_service_acceptance` links as the direct handoff (in the
 checkout language, falling back to the workspace default language), and
@@ -664,9 +673,10 @@ the same Stripe subscription. The choice does not control invoice issuance.
 Order lists, details and JSON exports, including the shop-key API, carry
 `invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with
 `invoiceRequested=yes|no|unknown` or the CLI flag `--invoice-requested`.
-Studio shows an **Invoice requested** column (a caption under the invoice
-state below the widest screens), an **Invoice requested** quick filter, and
-the choice beside the invoice status on the order page.
+Studio offers an optional **Invoice requested** column (hidden by default and
+shown as a caption under the invoice state while hidden), an **Invoice
+requested** order view, and the choice beside the invoice status on the order
+page.
 
 On rollback, older session-authenticated routes ignore the filter and older
 shop-key routes reject it; omit the flag when using a shop key against an
@@ -1201,13 +1211,15 @@ Known limitations of an inherited mode:
 
 ## Switching the payment source
 
-An organization owner switches one payment mode of a linked workspace with
+An organization owner with a verified e-mail address switches one payment mode
+of a linked workspace with
 `org workspace source set <workspace> --org <slug> --group <group> --source
 <organization|workspace>` or
 `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` with the
-strict body `{ "group": "payments_live" | "payments_test", "source":
-"organization" | "workspace" }`. The capability is
-`organization:config-source:write`, held by organization owners only. The route
+strict body `{ "group": "payments_live" | "payments_test" | "shipping_carrier",
+"source": "organization" | "workspace" }`. The capability is
+`organization:config-source:write`, held by organization owners with a verified
+e-mail address only. The route
 needs the owner's own session; a key, an impersonated view and a suspended
 organization are refused. A workspace that is not linked to that organization
 is answered `not_found`; its link is checked first, in the same database
@@ -1215,7 +1227,8 @@ snapshot, so none of its credential rows is read.
 
 A direct owner of the workspace switches a mode back with `tenant config-source
 set --group <group> --source workspace` or `POST /api/tenant/config-sources`
-with the strict body `{ "group": ..., "source": "workspace" }`. The capability is
+with the strict body `{ "group": "payments_live" | "payments_test" |
+"shipping_carrier", "source": "workspace" }`. The capability is
 `tenant:config-source:write`. It needs the owner's own session with a verified
 e-mail address and an owner grant made in the workspace itself; an owner role
 derived from the organization, an admin, a key and an impersonated view are
@@ -1225,8 +1238,12 @@ choose the organization.
 
 Both answer `{ "changed": true }` when they insert or delete the source row and
 `{ "changed": false }` when the requested source was already in force; a repeated
-request writes nothing. Other groups (invoicing, e-mail transport, telemetry,
-shipping) are refused with `validation`. No body carries a key, an id of the
+request writes nothing. Both routes accept `payments_live`, `payments_test`, and
+`shipping_carrier` ([Organization connection](shop.md#organization-connection))
+and refuse every other group with `validation`; `invoicing` and
+`email_transport` switch through their own routes
+([invoicing.md](invoicing.md#switching-the-invoicing-source),
+[deliverability.md](deliverability.md#organization-e-mail-source)). No body carries a key, an id of the
 payment provider or a workspace id other than the one in the path or the
 session.
 
@@ -1405,7 +1422,7 @@ grant commits. Every other workspace adopts as before.
   Sales alert.
 - Adoption cursors are not redacted; adoption is refused instead.
 - A workspace configuration that uses the organization's own key is not refused.
-- Invoicing and the other groups cannot be switched.
+- Telemetry cannot be switched; invoicing, e-mail transport and shipping have their own switches ([invoicing.md](invoicing.md#switching-the-invoicing-source), [deliverability.md](deliverability.md#organization-e-mail-source), [shop.md](shop.md#organization-connection)).
 
 ### Webhook delivery during a switch
 

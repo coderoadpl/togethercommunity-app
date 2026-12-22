@@ -428,6 +428,7 @@ export const products = pgTable(
     personalization: jsonb('personalization').$type<ProductPersonalization>(),
     variantGroup: text('variant_group'),
     variantLabel: text('variant_label'),
+    variantPosition: integer('variant_position'),
     accessItems: jsonb('access_items').$type<AccessItem[]>().notNull().default([]),
     checkoutConsentDefinitionIds: jsonb('checkout_consent_definition_ids').$type<string[]>().notNull().default([]),
     legacyId: text('legacy_id'),
@@ -442,6 +443,7 @@ export const products = pgTable(
     check('products_sales_channel_check', sql`${table.salesChannel} in ('any', 'sales_links_only')`),
     check('products_delivery_method_check', sql`${table.deliveryMethod} in ('pickup', 'shipping')`),
     check('products_parcel_template_check', sql`${table.parcelTemplate} in ('small', 'medium', 'large')`),
+    check('products_variant_position_check', sql`${table.variantPosition} is null or ${table.variantPosition} between 0 and 9999`),
     uniqueIndex('products_tenant_slug_uidx').on(table.tenantId, table.slug),
     uniqueIndex('products_tenant_legacy_uidx')
       .on(table.tenantId, table.legacyId)
@@ -739,6 +741,21 @@ export const ksefNumberSequences = pgTable(
   (table) => [
     uniqueIndex('ksef_number_sequences_tenant_type_year_uidx')
       .on(table.tenantId, table.invoiceType, table.year),
+  ],
+);
+
+export const ksefInvoiceSeries = pgTable(
+  'ksef_invoice_series',
+  {
+    series: text('series').primaryKey(),
+    tenantId: text('tenant_id')
+      .unique('ksef_invoice_series_tenant_id_key')
+      .references(() => tenants.id, { onDelete: 'set null' }),
+    reservedAt: text('reserved_at').notNull(),
+    reservedByUserId: text('reserved_by_user_id').notNull(),
+  },
+  (table) => [
+    check('ksef_invoice_series_series_check', sql`${table.series} ~ '^[A-Z0-9]{1,12}$'`),
   ],
 );
 
@@ -1328,9 +1345,10 @@ export const tenantConfigSources = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
     configGroup: text('config_group', {
-      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier'],
+      enum: ['payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage'],
     }).notNull(),
     source: text('source', { enum: ['organization'] }).notNull(),
+    subfolder: text('subfolder'),
     updatedAt: text('updated_at').notNull(),
     updatedByUserId: text('updated_by_user_id').notNull(),
   },
@@ -1338,9 +1356,19 @@ export const tenantConfigSources = pgTable(
     primaryKey({ columns: [table.tenantId, table.configGroup] }),
     check(
       'tenant_config_sources_config_group_check',
-      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier')`,
+      sql`${table.configGroup} IN ('payments_live', 'payments_test', 'invoicing', 'email_transport', 'telemetry', 'shipping_carrier', 'shipping_furgonetka', 'storage')`,
     ),
     check('tenant_config_sources_source_check', sql`${table.source} = 'organization'`),
+    check(
+      'tenant_config_sources_subfolder_check',
+      sql`${table.subfolder} IS NULL OR (
+        ${table.configGroup} = 'storage'
+        AND length(${table.subfolder}) <= 128
+        AND ${table.subfolder} ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'
+        AND position('..' in ${table.subfolder}) = 0
+        AND ${table.subfolder} !~* '(^|/)workspaces(/|$)'
+      )`,
+    ),
   ],
 );
 
@@ -2768,11 +2796,20 @@ export const marketingOutbox = pgTable('marketing_outbox', {
   lockedBy: text('locked_by'), lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'string' }),
   claimVersion: integer('claim_version').notNull().default(0),
   sesMessageId: text('ses_message_id'), lastError: text('last_error'),
+  uncertainAt: timestamp('uncertain_at', { withTimezone: true, mode: 'string' }),
+  uncertainCause: text('uncertain_cause'),
+  transientFailures: integer('transient_failures').notNull().default(0),
+  resolution: text('resolution', { enum: ['expired', 'operator_not_sent', 'operator_retry', 'feedback'] }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true, mode: 'string' }),
+  resolvedBy: text('resolved_by'),
+  operatorRetries: integer('operator_retries').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => [
   uniqueIndex('marketing_outbox_send_uidx').on(table.tenantId, table.campaignSendId),
   index('marketing_outbox_worker_idx').on(table.tenantId, table.status, table.nextAttemptAt, table.lockedUntil),
+  index('marketing_outbox_uncertain_idx').on(table.tenantId, table.uncertainAt).where(sql`${table.status} = 'uncertain'`),
+  index('marketing_outbox_resolution_idx').on(table.tenantId, table.resolution).where(sql`${table.resolution} IS NOT NULL`),
 ]);
 
 export const marketingSnsInbox = pgTable('marketing_sns_inbox', {

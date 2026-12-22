@@ -7,11 +7,15 @@ import { EMAIL_TRANSPORT_KEYS, ORGANIZATION_SECRET_GROUP } from '#core/domain/in
 const appRoot = join(import.meta.dirname, '..');
 const sqlOwners = new Set([
   'adapters/db/organizations.ts',
+  'adapters/db/workspace-email-source.ts',
   'adapters/db/workspace-payment-source.ts',
   'adapters/db/organization-stripe.ts',
   'adapters/db/repositories.ts',
   'adapters/db/marketing-repositories.ts',
   'adapters/db/furgonetka-settings.ts',
+  'adapters/db/workspace-furgonetka-source.ts',
+  'adapters/db/organization-storage.ts',
+  'adapters/db/workspace-storage-source.ts',
 ]);
 const literalOwners = new Set([
   'core/server/usecases/tenant-secrets.ts',

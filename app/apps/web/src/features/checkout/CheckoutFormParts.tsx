@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { z } from 'zod';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
@@ -13,27 +14,33 @@ import {
   OutlinedInput,
   Paper,
   Stack,
-  SvgIcon,
   Switch,
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, lookupNipSchema, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
+import type { BillingLookupOutput } from '#core/contract/index.js';
+
+import { actions } from '../../api.js';
+import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
+import { CheckoutDisclosureRow } from '../../components/ui/CheckoutStepParts.js';
+import { CheckoutConsentLabel, FinePrint } from '../../theme.js';
+import type { DeliverySelection } from './index.web.js';
+import { clearLookupFill, mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
 import { rowAction } from './checkout-keys.js';
 
 type Translations = ReturnType<typeof useTranslations>;
 type InvoiceField = { id: string; label: string; value: string; setValue: (value: string) => void; autoComplete?: string };
 
-const DisclosureIcon = ({ expanded }: { expanded: boolean }) => (
-  <SvgIcon fontSize="small" aria-hidden>
-    <path d={expanded ? 'M5 11h14v2H5z' : 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z'} />
-  </SvgIcon>
-);
+export const deliverySummary = (delivery: DeliverySelection, amount: string, t: Translations): string => {
+  if (delivery.status === 'ready') return amount;
+  if (delivery.status !== 'incomplete' || delivery.missing === 'rate') return t.checkout.cartDeliveryNotChosen;
+  return t.checkout.deliveryDetailsPending;
+};
 
 export const completeEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -76,47 +83,67 @@ export const checkoutSessionError = (error: unknown, t: Translations): string =>
   return (error instanceof ApiError ? checkoutRefusal(error.appError.message, t) : null) ?? localizeError(error, t);
 };
 
+const blankInvoiceDraft = { nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' };
+
 export const useInvoiceFields = () => {
   const t = useTranslations();
   const [visible, setVisible] = useState(false);
-  const [nip, setNip] = useState('');
-  const [companyName, setCompanyName] = useState('');
-  const [billingAddress, setBillingAddress] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [city, setCity] = useState('');
-  const [country, setCountry] = useState('PL');
+  const [draft, setDraft] = useState(blankInvoiceDraft);
+  const pendingLookup = useRef<{ nip: string; edited: Set<BillingLookupField> } | null>(null);
+  const lookupFill = useRef<{ nip: string; found: BillingLookupOutput } | null>(null);
+  const replacedLookupFill = (nip: string) => {
+    const fill = lookupFill.current;
+    return fill !== null && lookupNipSchema.safeParse(nip).data !== fill.nip ? fill : null;
+  };
+  const fieldState = (field: keyof typeof draft) => ({
+    value: draft[field],
+    setValue: (value: string) => {
+      const stale = field === 'nip' ? replacedLookupFill(value) : null;
+      if (field === 'nip') pendingLookup.current = null;
+      else pendingLookup.current?.edited.add(field);
+      if (stale !== null) lookupFill.current = null;
+      setDraft((current) => {
+        const updated = { ...current, [field]: value };
+        return stale === null ? updated : clearLookupFill(updated, stale.found, blankInvoiceDraft);
+      });
+    },
+  });
   const fields = {
-    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, value: nip, setValue: setNip },
-    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, value: companyName, setValue: setCompanyName, autoComplete: 'organization' },
-    address: { id: 'checkout-address', label: t.checkout.addressLabel, value: billingAddress, setValue: setBillingAddress, autoComplete: 'street-address' },
-    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, value: postalCode, setValue: setPostalCode, autoComplete: 'postal-code' },
-    city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
-    country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
+    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, ...fieldState('nip') },
+    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, ...fieldState('companyName'), autoComplete: 'organization' },
+    address: { id: 'checkout-address', label: t.checkout.addressLabel, ...fieldState('address'), autoComplete: 'street-address' },
+    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, ...fieldState('postalCode'), autoComplete: 'postal-code' },
+    city: { id: 'checkout-city', label: t.checkout.cityLabel, ...fieldState('city'), autoComplete: 'address-level2' },
+    country: { id: 'checkout-country', label: t.checkout.countryLabel, ...fieldState('country'), autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
+  const parsedNip = lookupNipSchema.safeParse(draft.nip);
   const request: { invoiceRequested: boolean; billing?: BillingData } = visible
-    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
+    ? { invoiceRequested: true, billing: { ...draft, nip: parsedNip.success ? parsedNip.data : draft.nip || null } }
     : { invoiceRequested: false };
-  return { visible, toggle: () => setVisible((current) => !current), fields, request };
+  const startLookup = () => { pendingLookup.current = { nip: draft.nip, edited: new Set() }; };
+  const fillBilling = (billing: BillingLookupOutput) => {
+    const pending = pendingLookup.current;
+    pendingLookup.current = null;
+    if (pending === null) return;
+    const filledNip = lookupNipSchema.safeParse(pending.nip);
+    if (filledNip.success) lookupFill.current = { nip: filledNip.data, found: billing };
+    setDraft((current) => mergeBillingLookup(current, pending, billing));
+  };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, startLookup, fillBilling };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        startIcon={<DisclosureIcon expanded={invoice.visible} />}
-        onClick={invoice.toggle}
-        aria-expanded={invoice.visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.invoiceReveal}
-      </CheckoutDisclosureButton>
-      {invoice.visible ? <InvoiceInputs invoice={invoice} /> : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.invoiceReveal}
+      open={invoice.visible}
+      onToggle={invoice.toggle}
+      collapseOnEscape={false}
+      testId="checkout-invoice-reveal"
+    >
+      <InvoiceInputs invoice={invoice} />
+    </CheckoutDisclosureRow>
   );
 };
 
@@ -138,14 +165,20 @@ const InvoiceInput = ({ field, required = true, inputProps }: {
   </FormControl>
 );
 
-export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
-  const { fields } = invoice;
+const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
+  const { fields, lookupNip } = invoice;
+  const { mutateAsync } = useMutation(actions.lookupCheckoutBilling);
   return (
     <Stack useFlexGap spacing="0.75rem">
-      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '[0-9]{10}' }} />
+      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '(?:[\\s\\-]*[0-9]){10}[\\s\\-]*' }} />
+      <BillingLookupButton key={fields.nip.value} disabled={lookupNip === null}
+        lookup={(signal) => {
+          invoice.startLookup();
+          return mutateAsync({ nip: lookupNip ?? '', signal });
+        }} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
-      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>
+      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)' }}>
         <InvoiceInput field={fields.postalCode} />
         <InvoiceInput field={fields.city} />
       </Box>
@@ -202,27 +235,17 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
 }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        disabled={testEnabled}
-        startIcon={<DisclosureIcon expanded={visible} />}
-        data-testid="checkout-coupon-reveal"
-        onClick={() => onVisibilityChange(!visible)}
-        aria-expanded={visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.couponReveal}
-      </CheckoutDisclosureButton>
-      {testEnabled ? <CouponTestModeNote /> : null}
-      {visible && !testEnabled ? (
-        <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
-          showLowestPrice={showLowestPrice} breakdown={breakdown} />
-      ) : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.couponReveal}
+      open={visible && !testEnabled}
+      disabled={testEnabled}
+      onToggle={() => onVisibilityChange(!visible)}
+      testId="checkout-coupon-reveal"
+      after={testEnabled ? <CouponTestModeNote /> : null}
+    >
+      <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
+        showLowestPrice={showLowestPrice} breakdown={breakdown} />
+    </CheckoutDisclosureRow>
   );
 };
 
@@ -283,20 +306,6 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
         if (canApply && !isApplied) apply();
       }}
     >
-      {applied === undefined ? (
-        <FormControl fullWidth>
-          <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
-          <OutlinedInput
-            id="checkout-coupon"
-            inputRef={inputRef}
-            inputProps={{ 'data-testid': 'checkout-coupon-input' }}
-            value={code}
-            onChange={(event) => onCodeChange(event.target.value)}
-          />
-        </FormControl>
-      ) : null}
-      {children}
-      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {row !== null && applied !== undefined ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', columnGap: '0.75rem' }}>
           <Typography role="status" data-testid="checkout-coupon-applied" sx={{ overflowWrap: 'anywhere' }}>
@@ -318,8 +327,22 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             {t.checkout.couponRemove}
           </Button>
         </Box>
-      ) : (
-        <>
+      ) : null}
+      <Box sx={{ display: isApplied && children == null ? 'none' : 'grid', gridTemplateColumns: children == null ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)', alignItems: 'end', gap: '0.625rem' }}>
+        {!isApplied ? (
+          <FormControl fullWidth>
+            <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
+            <OutlinedInput
+              id="checkout-coupon"
+              inputRef={inputRef}
+              inputProps={{ 'data-testid': 'checkout-coupon-input' }}
+              value={code}
+              onChange={(event) => onCodeChange(event.target.value)}
+            />
+          </FormControl>
+        ) : null}
+        {children}
+        {!isApplied ? (
           <Button
             type="button"
             variant="outlined"
@@ -327,13 +350,15 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             data-testid="checkout-coupon-apply"
             disabled={!canApply}
             aria-describedby={emptyReason ? emptyReasonId : undefined}
+            sx={{ minHeight: '3rem' }}
             onClick={apply}
           >
             {validation.isPending ? t.checkout.couponApplying : t.checkout.couponApply}
           </Button>
-          {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
-        </>
-      )}
+        ) : null}
+      </Box>
+      {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
+      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {validation.data === undefined ? null : (
         <Paper variant="outlined" sx={{ p: '0.75rem' }} data-testid="checkout-coupon-breakdown">
           <Stack useFlexGap spacing="0.25rem">
@@ -389,6 +414,8 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
         {consents.map((definition) => (
           <FormControlLabel
             key={definition.definitionId}
+            disableTypography
+            sx={{ alignItems: 'flex-start' }}
             control={(
               <Checkbox
                 checked={selected.includes(definition.definitionId)}
@@ -396,17 +423,17 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
               />
             )}
             label={(
-              <Stack useFlexGap spacing="0.2rem">
-                <Typography>{definition.label}</Typography>
+              <CheckoutConsentLabel>
+                <span>{definition.label}</span>
                 {definition.documentUrl === null ? null : (
-                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer">
+                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer" underline="always">
                     {t.checkout.marketingConsentDocument}
                   </MuiLink>
                 )}
                 {definition.doubleOptIn ? (
                   <FinePrint component="span" variant="caption">{t.checkout.marketingConsentDoiHint}</FinePrint>
                 ) : null}
-              </Stack>
+              </CheckoutConsentLabel>
             )}
           />
         ))}

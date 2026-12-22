@@ -1,5 +1,15 @@
 import { z } from 'zod';
-import { configureFurgonetkaSchema, FURGONETKA_CALLBACK_PATH, furgonetkaServiceSchema, furgonetkaSettingsViewSchema, furgonetkaSlotSchema, furgonetkaSlotViewSchema } from '#core/domain/furgonetka.js';
+import {
+  configureFurgonetkaSchema,
+  FURGONETKA_CALLBACK_PATH,
+  furgonetkaServiceSchema,
+  furgonetkaSettingsViewSchema,
+  furgonetkaSlotSchema,
+  furgonetkaSlotViewSchema,
+  organizationFurgonetkaConfigureSchema,
+  organizationFurgonetkaSettingsViewSchema,
+  organizationFurgonetkaSlotViewSchema,
+} from '#core/domain/furgonetka.js';
 
 import { furgonetkaBuyInputSchema, furgonetkaConsentInputSchema, furgonetkaOrderInputSchema, furgonetkaQuoteInputSchema, furgonetkaQuoteSchema, furgonetkaRefreshInputSchema, furgonetkaSendingCodeSchema, furgonetkaShipmentViewSchema } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -61,6 +71,15 @@ export const furgonetkaContracts = {
   disconnect: { input: furgonetkaSlotInputSchema, output: z.object({ disconnected: z.literal(true), providerRevocation: z.literal('unconfirmed') }) },
   webhook: { output: z.object({ url: z.string().url().nullable() }) },
   mapClient: { input: furgonetkaSlotInputSchema, output: furgonetkaSlotViewSchema },
+} as const;
+
+export const organizationFurgonetkaContracts = {
+  settings: { output: organizationFurgonetkaSettingsViewSchema },
+  configure: { input: organizationFurgonetkaConfigureSchema, output: organizationFurgonetkaSlotViewSchema },
+  services: { input: furgonetkaSlotInputSchema, output: z.array(furgonetkaServiceSchema) },
+  start: furgonetkaContracts.start,
+  disconnect: furgonetkaContracts.disconnect,
+  webhook: furgonetkaContracts.webhook,
 } as const;
 
 

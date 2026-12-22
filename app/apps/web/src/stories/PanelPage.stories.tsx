@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Box, Button, Stack } from '@mui/material';
+import { Box, Button, Stack, Tab, Tabs } from '@mui/material';
 
 import { PanelPage } from '../components/layout/PanelPage.js';
+import { PageTabsProvider } from '../components/layout/page-tabs.js';
 import { SectionCard } from '../components/layout/SectionCard.js';
+import { PanelTabCount, PanelTabsBar } from '../theme.js';
 
 const meta = {
   title: 'Layout/PanelPage',
@@ -65,4 +67,37 @@ export const EmptyState: Story = {
       body: 'When someone buys your course, the transaction appears here.',
     },
   },
+};
+
+export const WithTabs: Story = {
+  name: 'Title above section tabs',
+  args: {
+    title: 'Community',
+    description: 'Spaces, members and reports in one place.',
+    children: <SectionCard title="Spaces">Space list.</SectionCard>,
+  },
+  decorators: [
+    (Story) => (
+      <PageTabsProvider
+        tabs={
+          <PanelTabsBar>
+            <Tabs aria-label="Section navigation" value="spaces">
+              <Tab value="spaces" label="Spaces" />
+              <Tab value="members" label="Members" />
+              <Tab
+                value="reports"
+                label={
+                  <>
+                    Reports<PanelTabCount aria-hidden>3</PanelTabCount>
+                  </>
+                }
+              />
+            </Tabs>
+          </PanelTabsBar>
+        }
+      >
+        <Story />
+      </PageTabsProvider>
+    ),
+  ],
 };

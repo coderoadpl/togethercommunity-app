@@ -8,6 +8,14 @@ the trusted operator route to provision missing workspaces. Only
 Stripe webhooks. The tool never uploads images, creates payments or purchases
 shipments.
 
+## Delivery destinations
+
+A manual address rate can set `shipsTo` to `"all"` or a distinct list of
+supported ISO alpha-2 codes. No field means Poland only; integrated carriers
+stay Poland only. The strict schema preserves this field through `shop plan`,
+`shop apply` and `shop drift`. A full replacement of `shippingRates` that omits
+it deliberately returns that rate to Poland only. There are at most five rates.
+
 ## Coupon-gated delivery options
 
 The strict `settings.shippingRates` objects, both company defaults and workspace
@@ -533,7 +541,7 @@ a stored credential is not detected. A server-side check is a later change.
 | `shipx.sandbox.organizationIdEnv` | Numeric ShipX organization ID of the sandbox connection | Same route |
 | `shipx.production.tokenEnv` | ShipX API token of the production connection (paid orders) | Same route |
 | `shipx.production.organizationIdEnv` | Numeric ShipX organization ID of the production connection | Same route |
-| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the organization data | Same route |
+| `shipx.sender` | Optional sender object shared by both connections, or `null` to clear it so InPost uses the InPost account's own data | Same route |
 | `parcelLocker.tokenEnv` | Public InPost Geowidget token | `POST /api/tenant/settings` as `inpostGeowidgetToken` |
 
 ShipX fields are optional individually; at least one field must be supplied in
@@ -543,7 +551,10 @@ earlier format (`environment`, and `tokenEnv` or `organizationIdEnv` directly
 under `shipx`) are refused. Sender fields are `name`, nullable `company`,
 `email`, Polish `phone`, `street`, `buildingNumber`, `city`, and `postCode`.
 The existing route's
-validation applies. Omitted fields preserve stored settings. This manifest does
+validation applies (including `409 conflict` with `config_inherited` when the
+workspace inherits `shipping_carrier` from its organization and the apply writes
+credentials or the sender; see
+[Organization connection](shop.md#organization-connection)). Omitted fields preserve stored settings. This manifest does
 not expose credential deletion or shipment creation. The `integrations.shipx`
 block does not declare sending methods yet. Configure both workspace defaults
 separately in Studio or with the [ShipX CLI flags](cli.md#inpost-labels-and-dispatch).
@@ -595,7 +606,13 @@ error; the tool does not convert product types or rename slugs.
 
 The metadata fields follow the existing physical product routes: `description`,
 `vatRate`, `vatExemptionBasis`, `deliveryMethod`, `parcelTemplate`, `salesChannel`,
-`compliance`, `personalization`, `variantGroup`, `variantLabel`, `images`, and `coverUrl`. Only the metadata fields an
+`compliance`, `personalization`, `variantGroup`, `variantLabel`, `variantPosition`,
+`images`, and `coverUrl`. `variantPosition` accepts an integer from `0` to `9999`
+or `null`. Lower positions appear first within the public variant group; unset
+positions follow, and ties retain creation order. Omit it to preserve the stored
+position, or set it to `null` to clear the position without clearing the group or
+label. Plan and drift report a changed position under `fields`, and apply writes
+it as ordinary product metadata. Only the metadata fields an
 entry specifies are managed: an omitted field of an existing product is not
 compared or written and keeps its stored value. When the tool creates a product,
 the product route's defaults fill omitted fields: an empty description, delivery

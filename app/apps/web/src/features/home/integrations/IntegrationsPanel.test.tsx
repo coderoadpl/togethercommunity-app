@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { apiKeyCreateInputSchema } from '#core/contract/index.js';
 import { checkoutAppearanceSchema, type CheckoutAppearance } from '#core/domain/index.js';
-import type { StripeMode, TenantApiKeyPublic, TenantSecretMasked } from '#core/domain/index.js';
+import type { StripeMode, TenantApiKeyPublic, TenantSecretMasked, WorkspaceStorageSourceStatus } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
@@ -48,6 +48,7 @@ const renderPanel = (
   staffRole: 'owner' | 'admin' = 'owner',
   initialTestLastEventAt: string | null = null,
   effectivePayment?: { stripeConfigured: boolean; testConfigured: boolean },
+  storageSource: WorkspaceStorageSourceStatus = { source: 'workspace', subfolder: null, organization: null, configured: false },
 ) => {
   let secrets = [...initial];
   let settings = { ...initialSettings };
@@ -196,6 +197,7 @@ const renderPanel = (
       return HttpResponse.json({ ok: true, data: { key } });
     }),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant/config-sources/storage', () => HttpResponse.json({ ok: true, data: storageSource })),
     http.get('/api/tenant/routing', () => HttpResponse.json({
       ok: true,
       data: {
@@ -344,18 +346,19 @@ const renderPanel = (
   };
 };
 
+const backToConnections = async () => {
+  await screen.findByRole('heading', { level: 1 });
+  const breadcrumbs = screen.queryByRole('navigation', { name: en.common.breadcrumbs });
+  if (breadcrumbs !== null) await userEvent.click(within(breadcrumbs).getByRole('link', { name: en.integrations.heading }));
+};
+
 const openTab = async (label: string) => {
+  await backToConnections();
   if (label === en.integrations.tabApiKeys || label === en.integrations.tabConnections) {
     await userEvent.click(await screen.findByRole('tab', { name: label }));
-    if (label === en.integrations.tabConnections) {
-      const back = screen.queryByRole('button', { name: en.integrations.backConnections });
-      if (back !== null) await userEvent.click(back);
-    }
     return;
   }
   await userEvent.click(await screen.findByRole('tab', { name: en.integrations.tabConnections }));
-  const back = screen.queryByRole('button', { name: en.integrations.backConnections });
-  if (back !== null) await userEvent.click(back);
   await userEvent.click((await screen.findAllByRole('link', { name: (name) => name.startsWith(label) }))[0] ?? document.body);
 };
 
@@ -524,6 +527,7 @@ describe('IntegrationsPanel', () => {
     const submissions: unknown[] = [];
     server.use(
       http.get('/api/integrations/furgonetka', () => HttpResponse.json({ ok: true, data: {
+        source: 'workspace',
         redirectUri: 'https://example.test/api/furgonetka/callback', slots: { production: emptySlot, sandbox: emptySlot },
       } })),
       http.post('/api/integrations/furgonetka/configure', async ({ request }) => {
@@ -597,7 +601,13 @@ describe('IntegrationsPanel', () => {
   ])('opens the preserved %s provider address', async (hash, testId) => {
     window.history.replaceState(null, '', `/panel/integrations${hash}`);
     renderPanel();
-    expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    if (hash === '#unknown') {
+      expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    } else {
+      const breadcrumbs = await screen.findByRole('navigation', { name: en.common.breadcrumbs });
+      expect(within(breadcrumbs).getByRole('link', { name: en.integrations.heading })).toHaveAttribute('href', '/panel/integrations#connections');
+      expect(screen.queryByRole('tab', { name: en.integrations.tabConnections })).not.toBeInTheDocument();
+    }
     if (testId === 'email-test-connection') {
       const expected = hash === '#ses' ? en.marketing.campaignsHeading : en.marketing.transactionalHeading;
       expect(await screen.findByRole('tab', { name: expected })).toHaveAttribute('aria-selected', 'true');
@@ -634,7 +644,7 @@ describe('IntegrationsPanel', () => {
     window.history.replaceState(null, '', '/panel/integrations#telemetry');
     renderPanel();
     await userEvent.click(await screen.findByRole('button', { name: en.telemetryStore.probe }));
-    await userEvent.click(screen.getByRole('button', { name: en.integrations.backConnections }));
+    await backToConnections();
     const row = await screen.findByTestId('connection-telemetry');
     expect(row).toHaveTextContent(en.integrations.sessionTestFailed);
     expect(row).not.toHaveTextContent(en.integrations.testPassed);
@@ -642,7 +652,7 @@ describe('IntegrationsPanel', () => {
     probeResult = 'ok';
     await userEvent.click(within(row).getByRole('link', { name: en.telemetryStore.title }));
     await userEvent.click(await screen.findByRole('button', { name: en.telemetryStore.probe }));
-    await userEvent.click(screen.getByRole('button', { name: en.integrations.backConnections }));
+    await backToConnections();
     expect(await screen.findByTestId('connection-telemetry')).toHaveTextContent(en.integrations.testPassed);
   });
 
@@ -661,8 +671,20 @@ describe('IntegrationsPanel', () => {
 
     await router.navigate({ to: '/panel/integrations', hash: 'ksef' });
 
-    expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { level: 1, name: en.integrations.tabInvoicing })).toBeInTheDocument();
     expect(await screen.findByTestId('ifirma-test-connection')).toBeInTheDocument();
+  });
+
+  it('heads the e-mail subsection with its breadcrumb, active transport and send journal', async () => {
+    window.history.replaceState(null, '', '/panel/integrations#email');
+    renderPanel();
+
+    const breadcrumbs = await screen.findByRole('navigation', { name: en.common.breadcrumbs });
+    expect(within(breadcrumbs).getByText(en.integrations.tabEmail)).toHaveAttribute('aria-current', 'page');
+    expect(within(breadcrumbs).getByRole('link', { name: en.integrations.heading })).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('heading', { level: 1, name: en.integrations.tabEmail })).toBeInTheDocument();
+    expect(await screen.findByText(en.marketing.poolTransport, { selector: 'header p' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: en.marketing.sendsLink })).toHaveAttribute('href', '/panel/marketing/sends');
   });
 
   it('gathers the whole sending configuration under the e-mail tab', async () => {
@@ -670,9 +692,9 @@ describe('IntegrationsPanel', () => {
     renderPanel();
 
     expect(await screen.findByTestId('email-test-connection')).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('button', { name: `1. ${en.marketing.ownSes}` }));
-    await userEvent.click(screen.getByRole('button', { name: `2. ${en.marketing.ownSmtp}` }));
-    await userEvent.click(screen.getByRole('button', { name: `3. ${en.marketing.ownResend}` }));
+    await userEvent.click(await screen.findByRole('button', { name: new RegExp(en.marketing.ownSes) }));
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(en.marketing.ownSmtp) }));
+    await userEvent.click(screen.getByRole('button', { name: new RegExp(en.marketing.ownResend) }));
     expect(screen.getByLabelText(en.marketing.accessKeyLabel)).toBeVisible();
     expect(screen.getByLabelText(en.marketing.smtpHostLabel)).toBeVisible();
     expect(screen.getByLabelText(en.marketing.resendApiKeyLabel)).toBeVisible();
@@ -947,6 +969,38 @@ describe('IntegrationsPanel', () => {
     expect(await screen.findByTestId('storage-provider-minio')).toBeInTheDocument();
     expect(screen.getByTestId('storage-test-connection')).toBeDisabled();
     expect(screen.getByTestId('storage-test-hint')).toHaveTextContent(en.integrations.s3SaveFirst);
+  });
+
+  it('shows the organization storage and its subfolder instead of the wizard', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel([], defaultSettings, null, 'success', [], 'owner', null, undefined, {
+      source: 'organization', subfolder: 'shop', organization: { slug: 'holding', name: 'Holding' }, configured: true,
+    });
+
+    const storage = await screen.findByTestId('connection-storage');
+    await waitFor(() => expect(within(storage).getByText(en.integrations.configured)).toBeInTheDocument());
+    await openTab(en.integrations.tabStorage);
+    const notice = await screen.findByTestId('storage-inherited-notice');
+    expect(notice).toHaveTextContent(en.integrations.storageInheritedNotice({ organization: 'Holding' }));
+    expect(notice).toHaveTextContent(en.integrations.storageInheritedFolder({ subfolder: 'shop' }));
+    expect(notice).not.toHaveTextContent(en.integrations.storageInheritedUnconfigured);
+    expect(screen.queryByTestId('storage-provider-minio')).not.toBeInTheDocument();
+    expect(screen.getByTestId('storage-test-connection')).toBeEnabled();
+    expect(screen.queryByTestId('storage-test-hint')).not.toBeInTheDocument();
+  });
+
+  it('warns when the organization storage is not usable for the workspace', async () => {
+    renderPanel(
+      [{ key: 's3.configuration', maskedPreview: '••••', updatedAt: '1998-07-12T10:00:00.000Z' }],
+      defaultSettings, null, 'success', [], 'owner', null, undefined,
+      { source: 'organization', subfolder: null, organization: { slug: 'holding', name: 'Holding' }, configured: false },
+    );
+
+    await openTab(en.integrations.tabStorage);
+    expect(await screen.findByTestId('storage-inherited-notice')).toHaveTextContent(en.integrations.storageInheritedUnconfigured);
+    expect(screen.getByTestId('storage-test-connection')).toBeDisabled();
+    await openTab(en.integrations.tabConnections);
+    expect(within(await screen.findByTestId('connection-storage')).getByText(en.integrations.notConfigured)).toBeInTheDocument();
   });
 
   it('runs storage, email and payment through one diagnostic contract', async () => {

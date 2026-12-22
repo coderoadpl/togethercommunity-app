@@ -198,6 +198,7 @@ const VERIFIED_EMAIL_CAPABILITIES: readonly Capability[] = [
   'sign-in-client:read',
   'sign-in-client:write',
   'tenant:config-source:write',
+  'organization:config-source:write',
 ];
 
 export const requiresVerifiedEmail = (capability: Capability): boolean =>

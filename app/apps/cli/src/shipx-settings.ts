@@ -75,6 +75,7 @@ export const shipxSenderLine = (sender: ShipxSender | null, whenEmpty = NOT_SET)
 };
 
 export const shipxSettingsLines = (view: ShipxSettingsView): string => [
+  ...(view.source === 'organization' ? ['source: organization'] : []),
   ...SHIPX_ENVIRONMENTS.map((slot) => {
     const connection = view[slot];
     return `${slot}: ${connection.configured ? 'connected' : 'not connected'}, organization id ${connection.organizationId?.maskedPreview ?? '(not set)'}, token ${connection.token?.maskedPreview ?? '(not set)'}`;

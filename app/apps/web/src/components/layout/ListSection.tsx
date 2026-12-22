@@ -30,7 +30,7 @@ export const ResponsiveTable = ({
   children: ReactNode;
   'data-testid'?: string;
 }) => (
-  <ResponsiveTableRoot data-testid={testId}>
+  <ResponsiveTableRoot className="ResponsiveTable-root" data-testid={testId}>
     {children}
   </ResponsiveTableRoot>
 );

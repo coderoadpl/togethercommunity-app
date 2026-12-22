@@ -2,6 +2,7 @@ import {
   err,
   integrationUnavailable,
   ok,
+  sanitizeSesProviderError,
   transactionalSesConfigurationSetName,
   TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
   type AppError,
@@ -14,7 +15,7 @@ export const ensureTransactionalSesConfiguration = async (
   settings: { configurationSet: string | null; snsTopicArn: string | null },
   controlPlane: Pick<SesOnboardingControlPlane, 'ensureConfigurationSet' | 'ensureEventDestination'>,
 ): Promise<Result<string, AppError>> => {
-  const failure = (message: string) => err(integrationUnavailable(`${TRANSACTIONAL_SES_CONFIGURATION_FAILURE}${message}`));
+  const failure = (message: string) => err(integrationUnavailable(sanitizeSesProviderError(`${TRANSACTIONAL_SES_CONFIGURATION_FAILURE}${message}`)));
   if (settings.configurationSet === null || settings.snsTopicArn === null) {
     return failure('Complete SES onboarding and retry');
   }

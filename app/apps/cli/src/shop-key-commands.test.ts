@@ -97,6 +97,7 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
+  source: 'workspace',
   lockerSendingMethod: 'parcel_locker',
   courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },
@@ -258,6 +259,15 @@ describe('shop key CLI', () => {
     expect(calls[0]?.headers.get('x-tenant')).toBe('acme');
     expect(calls[0]?.headers.has('authorization')).toBe(false);
     expect(h.clientOptions).toEqual([{ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret-from-env', tenant: 'acme' }]);
+  });
+
+  it('sends variant positions on product create and update', async () => {
+    await run('shop', 'products', 'create', '--title', 'Front booklet', '--price', '9', '--variant-group', 'booklets', '--variant-label', 'Front', '--variant-position', '0');
+    await run('shop', 'products', 'update', 'product-1', '--variant-position', '7');
+    expect(calls.map(({ path, body }) => ({ path, body }))).toEqual([
+      { path: '/api/m2m/shop/products', body: expect.objectContaining({ variantGroup: 'booklets', variantLabel: 'Front', variantPosition: 0 }) },
+      { path: '/api/m2m/shop/products/update', body: { id: 'product-1', variantPosition: 7 } },
+    ]);
   });
 
   it('sends --sales-channel on product create and update and refuses an unknown channel before any request', async () => {

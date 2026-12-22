@@ -9,7 +9,9 @@ import {
   checkoutShippingInputSchema,
   checkoutShippingSnapshotFieldsSchema, checkoutShippingSnapshotSchema,
   effectiveShippingCents,
+  normalizeInternationalPhone,
   normalizeLockerPhone,
+  normalizeManualOrderPhone,
   deliveryMethodAllowed,
   hasActiveParcelLockerRate,
   inpostPointRejection,
@@ -24,6 +26,9 @@ import {
   SHIPPING_ALLOWED_COUNTRIES,
   shippingRateSchema,
   shippingRatesSchema,
+  simulatedShippingDetails,
+  shippingRateTermsFrom,
+  shippingRateTermsMatch,
   type CheckoutShippingSelection,
   type InpostPoint,
   type ShippingRate,
@@ -35,6 +40,41 @@ const rate = (overrides: Partial<ShippingRate> = {}): ShippingRate => ({
 });
 
 describe('shipping rates', () => {
+  it('keeps international destinations independent of coupon access and exposes only effective countries', () => {
+    const manual = rate({ carrier: 'other', pickupPoint: 'none', shipsTo: ['DE', 'GB'], unlockedByCouponIds: ['coupon-a'] });
+    const saved = shippingRateSchema.parse(manual);
+    expect(saved.shipsTo).toEqual(['DE', 'GB']);
+    expect(publicShippingRates([saved])).toEqual([]);
+    expect(publicShippingRates([saved], undefined, 'coupon-a')[0]).toMatchObject({ deliveryCountries: ['DE', 'GB'] });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [saved], { rateId: saved.id }, 1000, undefined, 'coupon-a'))
+      .toMatchObject({ ok: true, value: { allowedCountries: ['DE', 'GB'] } });
+  });
+
+  it.each([[[]], [['de']], [['DE', 'DE']], [['XX']], [['XK']], [['ZZ']], [['KP']]])('refuses invalid delivery country list %j', (shipsTo) => {
+    expect(shippingRateSchema.safeParse({ ...rate({ carrier: 'other', pickupPoint: 'none' }), shipsTo }).success).toBe(false);
+  });
+
+  it('rejects country settings on integrated rates and keeps tampered integrated snapshots Poland only', () => {
+    const integrated = rate({ shipsTo: ['DE'] });
+    expect(shippingRateSchema.safeParse(integrated).success).toBe(false);
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [integrated], { rateId: integrated.id, phone: '500000000', pickupPoint: { provider: 'inpost', code: 'ABC01M' } }, 1000))
+      .toMatchObject({ ok: true, value: { allowedCountries: ['PL'] } });
+    expect(shippingRateSchema.safeParse({ ...integrated, carrier: 'other' }).success).toBe(false);
+  });
+
+  it('includes the destinations in the rate terms so a destination-only change makes them differ', () => {
+    const manual = shippingRateSchema.parse(rate({ carrier: 'other', pickupPoint: 'none', shipsTo: ['DE', 'GB'] }));
+    const terms = shippingRateTermsFrom(manual);
+    expect(terms.shipsTo).toEqual(['DE', 'GB']);
+    expect(terms.shipsTo).not.toBe(manual.shipsTo);
+    expect(shippingRateTermsMatch(manual, terms)).toBe(true);
+    expect(shippingRateTermsMatch({ ...manual, shipsTo: ['DE'] }, terms)).toBe(false);
+    expect(shippingRateTermsMatch({ ...manual, shipsTo: 'all' }, terms)).toBe(false);
+    expect(shippingRateTermsMatch({ ...manual, shipsTo: undefined }, terms)).toBe(false);
+    expect(shippingRateTermsFrom({ ...manual, shipsTo: undefined })).not.toHaveProperty('shipsTo');
+    expect(shippingRateTermsFrom({ ...manual, shipsTo: 'all' }).shipsTo).toBe('all');
+  });
+
   it('keeps bounded, distinct unlocking coupon ids in stored rates but never in public rates', () => {
     const gated = shippingRateSchema.parse(rate({ unlockedByCouponIds: ['coupon-a', 'coupon-b'] }));
     expect(gated.unlockedByCouponIds).toEqual(['coupon-a', 'coupon-b']);
@@ -295,6 +335,33 @@ describe('order shipping from collected details', () => {
     expect(orderShippingFrom(snapshot, details)).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
+  it('keeps the collected state of a foreign address in the stored city', () => {
+    const foreign = { ...snapshot, carrier: 'other' as const, pickupPoint: null, allowedCountries: ['US', 'PL'] };
+    const city = (details: Parameters<typeof orderShippingFrom>[1]) => {
+      const result = orderShippingFrom(foreign, details);
+      if (!result.ok) throw new Error('Expected collected shipping to be accepted');
+      return result.value.address.city;
+    };
+    const us = { ...collected, address: { ...collected.address, city: 'Springfield', country: 'US', state: 'IL' } };
+    expect(city(us)).toBe('Springfield, IL');
+    expect(city({ ...us, address: { ...us.address, city: 'Indianapolis', state: 'IN' } })).toBe('Indianapolis, IN');
+    expect(city({ ...us, address: { ...us.address, city: 'Albany', state: 'NY' } })).toBe('Albany, NY');
+    expect(city({ ...us, address: { ...us.address, state: null } })).toBe('Springfield');
+    expect(city({ ...us, address: { ...us.address, state: '  ' } })).toBe('Springfield');
+    expect(city({ ...us, address: { ...us.address, city: 'Springfield, IL' } })).toBe('Springfield, IL');
+    expect(city({ ...us, address: { ...us.address, city: '', state: 'IL' } })).toBe('IL');
+    expect(city({ ...us, address: { ...us.address, city: 'c'.repeat(200) } })).toHaveLength(120);
+    expect(city({ ...collected, address: { ...collected.address, state: 'Mazowieckie' } })).toBe('Warsaw');
+  });
+
+  it('refuses a foreign collected country for an integrated carrier even if the snapshot lists it', () => {
+    const foreignDetails = { ...collected, address: { ...collected.address, country: 'GB', postalCode: 'SW1A 1AA' } };
+    expect(orderShippingFrom({ ...snapshot, carrier: 'inpost', pickupPoint: null, allowedCountries: ['GB'] }, foreignDetails))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(orderShippingFrom({ ...snapshot, carrier: 'furgonetka', pickupPoint: null, allowedCountries: ['GB'] }, foreignDetails))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
   it('truncates overlong collected values to the stored order limits', () => {
     const result = orderShippingFrom(snapshot, {
       name: 'n'.repeat(250), phone: '+48'.padEnd(60, '1'),
@@ -405,5 +472,45 @@ describe('InPost point verdict', () => {
     expect(hasActiveParcelLockerRate([rate({ pickupPoint: 'inpost_locker', active: true })])).toBe(true);
     expect(hasActiveParcelLockerRate([rate({ pickupPoint: 'inpost_locker', active: false }), rate({ pickupPoint: 'none' })])).toBe(false);
     expect(hasActiveParcelLockerRate(null)).toBe(false);
+  });
+});
+
+describe('international phone normalization', () => {
+  it.each([
+    ['+44 20 7946 0958', '+442079460958'],
+    ['0044 20-7946-0958', '+442079460958'],
+    ['+12025550143', '+12025550143'],
+    ['+48 500 600 700', '+48500600700'],
+  ])('canonicalizes %s', (raw, expected) => {
+    expect(normalizeInternationalPhone(raw)).toBe(expected);
+  });
+
+  it.each(['500 600 700', '44 20 7946 0958', '+12345', '+1234567890123456', '0012345', '++442079460958', '+44 call me', '', '00'])('refuses %j', (raw) => {
+    expect(normalizeInternationalPhone(raw)).toBeNull();
+  });
+
+  it('reads a Polish delivery phone as Polish first and every other country as international only', () => {
+    expect(normalizeManualOrderPhone('500 600 700', 'PL')).toBe('+48500600700');
+    expect(normalizeManualOrderPhone('+44 20 7946 0958', 'PL')).toBe('+442079460958');
+    expect(normalizeManualOrderPhone('500 600 700', 'GB')).toBeNull();
+    expect(normalizeManualOrderPhone('0044 20 7946 0958', 'GB')).toBe('+442079460958');
+  });
+});
+
+describe('simulated shipping details', () => {
+  it('keeps the Polish example address whenever Poland is allowed', () => {
+    expect(simulatedShippingDetails(['DE', 'PL']).address).toMatchObject({ country: 'PL', city: 'Warsaw', postalCode: '00-001' });
+    expect(simulatedShippingDetails(['PL']).phone).toBe('+48500000000');
+  });
+
+  it('uses neutral non-Polish values under the first allowed foreign country', () => {
+    expect(simulatedShippingDetails(['DE', 'GB'])).toEqual({
+      name: 'Simulated Buyer', phone: '+442079460000',
+      address: { line1: 'Sample Road 1', line2: null, postalCode: '10000', city: 'Sample City', country: 'DE', state: null },
+    });
+  });
+
+  it('carries no country when none is allowed', () => {
+    expect(simulatedShippingDetails([]).address.country).toBeNull();
   });
 });

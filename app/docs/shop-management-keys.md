@@ -15,6 +15,15 @@ API key` for it, because those routes look keys up only in `tenant_api_keys`,
 and no session route accepts it. The shop routes look keys up only in
 `shop_management_keys`, so a legacy key never reaches them.
 
+## Delivery destinations
+
+Shop settings reads and writes preserve optional `shippingRates[].shipsTo`.
+Only a manual address option (`other` with `none`) may set `"all"` or an
+explicit supported-country list; omission means Poland only and integrated
+carriers stay Poland only. A full-list write replaces the list, so omitting the
+field deliberately returns that rate to Poland only. The existing five-rate
+maximum remains enforced by the settings schema.
+
 ## Coupon-gated delivery settings
 
 Shop settings reads return optional `shippingRates[].unlockedByCouponIds`.
@@ -2065,7 +2074,7 @@ storing their KSeF credentials.
 - **ShipX** keeps two connections: `production` serves live orders and
   `sandbox` serves test-mode orders. `configure` changes only the parts it is
   given: the shared optional `sender` (or `null` to remove it, so InPost uses
-  the organization data), the shared `lockerSendingMethod` and
+  the InPost account's own data), the shared `lockerSendingMethod` and
   `courierSendingMethod`, and per connection `production` or `sandbox` with
   `organizationId`, `token` or `"clearCredentials": true` (not together with
   new credentials). A connection left out keeps its credentials; the earlier
@@ -2080,12 +2089,18 @@ storing their KSeF credentials.
   `shipx.sandbox.organizationId`, `shipx.sandbox.token`); they are not on the
   generic allow-list above, and the route writes no other secret. Its body
   may change the sender and the sending methods together with credentials, so
-  it stays refused to a propose-mode key.
+  it stays refused to a propose-mode key. While the workspace inherits
+  `shipping_carrier` from its organization, saving or clearing credentials or
+  the sender returns `409 conflict` (`config_inherited`), while changing only
+  the sending methods still works (see
+  [Organization connection](shop.md#organization-connection)).
 - **Sender** `POST /api/m2m/shop/integrations/shipx/sender` takes only
   `{ "sender": { … } }` or `{ "sender": null }` and changes nothing else; its
   input is stricter than the configuration body (single-line values, the phone
   stored as nine digits). A direct-mode key saves the sender live with it, under
-  the same grant as `configure`, and gets `{ "sender": … }` as `data`; a propose-mode key
+  the same grant as `configure`, and gets `{ "sender": … }` as `data` (or
+  `409 conflict` with `config_inherited` while the workspace inherits
+  `shipping_carrier`); a propose-mode key
   gets a proposal receipt. `GET` on the same path answers a propose-mode key the
   sender and a configured flag per connection
   ([Integration data](change-proposals.md#integration-data)). A direct-mode key

@@ -48,6 +48,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'hasStripeTestSession',
   'listLessonEditions',
   'listPublicSalesLinks',
+  'lookupCheckoutBilling',
   'resolveCheckoutInvoiceRequest',
   'resolveIdentity',
   'resolveSignInMethods',
@@ -109,11 +110,12 @@ describe('public route manifest fail-closed probe', () => {
     ).not.toThrow();
   }, 15_000);
 
-  it('lists the Furgonetka OAuth callback as an authenticated write even though it uses GET', () => {
+  it('lists the Furgonetka OAuth callbacks as authenticated writes even though they use GET', () => {
     const callbackRows = read('docs', 'route-table.md').split('\n')
-      .filter((line) => line.includes('/api/integrations/furgonetka/oauth/callback`'));
+      .filter((line) => line.includes('/furgonetka/oauth/callback`'));
     expect(callbackRows).toEqual([
       '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | mutating | furgonetka oauth callback |',
+      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | mutating | organization furgonetka oauth callback |',
     ]);
   });
 });

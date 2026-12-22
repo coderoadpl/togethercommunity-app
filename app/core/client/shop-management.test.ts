@@ -541,7 +541,7 @@ describe('shop management client download file calls', () => {
 describe('shop management client integration calls', () => {
   it('sends every integration call to its keyed route with only the key and workspace headers', async () => {
     const masked = { maskedPreview: '••••1234', updatedAt: '2026-11-15T10:00:00.000Z' };
-    const shipxView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
+    const shipxView = { source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
     const seen: { method: string; path: string; headers: Headers; body: unknown }[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));

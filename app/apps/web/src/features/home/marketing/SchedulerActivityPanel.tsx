@@ -25,7 +25,8 @@ import { ApiError } from '#core/client/index.js';
 import type { SchedulerRunKind, SchedulerRunStatus } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { ListSection, PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
+import { PanelListSection } from '../../../components/layout/PanelListSection.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { SchedulerActivitySummary, SchedulerRunStatusChip } from './SchedulerActivitySummary.js';
@@ -147,12 +148,13 @@ export const SchedulerActivityPanel = () => {
           </Stack>
         )}
       </SectionCard>
-      <ListSection
+      <PanelListSection
+        status={activity.isPending ? { kind: 'loading', label: t.marketing.activity.loading } : activity.isError ? { kind: 'error', message: localizePanelError(activity.error, t), retry: { label: t.common.retry, onRetry: () => void activity.refetch() } } : undefined}
         data-testid="scheduler-activity-list"
         isEmpty={activity.isSuccess && allItems.length === 0 && kind === 'all' && status === 'all' && cursor === undefined}
-        empty={<StatusView state={{ kind: 'empty', title: t.marketing.activity.empty }} />}
+        empty={<StatusView surface={false} state={{ kind: 'empty', title: t.marketing.activity.empty }} />}
         noMatches={activity.isSuccess && items.length === 0
-          ? <StatusView state={{ kind: 'empty', title: t.marketing.activity.noMatches }} />
+          ? <StatusView surface={false} state={{ kind: 'empty', title: t.marketing.activity.noMatches }} />
           : undefined}
         toolbar={{
           filters: (
@@ -235,52 +237,46 @@ export const SchedulerActivityPanel = () => {
           </Stack>
         )}
       >
-        {activity.isPending ? (
-          <StatusView state={{ kind: 'loading', label: t.marketing.activity.loading }} />
-        ) : activity.isError ? (
-          <StatusView state={{ kind: 'error', message: localizePanelError(activity.error, t), retry: { label: t.common.retry, onRetry: () => void activity.refetch() } }} />
-        ) : (
-          <ResponsiveTable>
-            <Table size="small" aria-label={t.marketing.activity.title}>
-              <TableHead>
-                <TableRow>
-                  <TableCell>{t.marketing.activity.runKind}</TableCell>
-                  <TableCell>{t.marketing.activity.trigger}</TableCell>
-                  <TableCell>{t.marketing.activity.started}</TableCell>
-                  <TableCell>{t.marketing.activity.duration}</TableCell>
-                  <TableCell>{t.marketing.activity.tenantCounts}</TableCell>
-                  <TableCell>{t.marketing.statusLabel}</TableCell>
-                  <TableCell />
+        <ResponsiveTable>
+          <Table size="small" aria-label={t.marketing.activity.title}>
+            <TableHead>
+              <TableRow>
+                <TableCell>{t.marketing.activity.runKind}</TableCell>
+                <TableCell>{t.marketing.activity.trigger}</TableCell>
+                <TableCell>{t.marketing.activity.started}</TableCell>
+                <TableCell>{t.marketing.activity.duration}</TableCell>
+                <TableCell>{t.marketing.activity.tenantCounts}</TableCell>
+                <TableCell>{t.marketing.statusLabel}</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {items.map(({ run, tenant }) => (
+                <TableRow key={run.id} data-testid="scheduler-activity-row">
+                  <TableCell><Chip size="small" variant="outlined" label={t.marketing.activity.kinds[run.kind]} /></TableCell>
+                  <TableCell>{t.marketing.activity.triggers[run.trigger]}</TableCell>
+                  <TableCell>{formatSchedulerDateTime(run.startedAt, language)}</TableCell>
+                  <TableCell>{run.durationMs === null ? '—' : formatSchedulerDuration(run.durationMs, language)}</TableCell>
+                  <TableCell>{run.kind === 'consent_evidence_purge'
+                    ? t.marketing.activity.purgeCount({ purged: tenant.purged ?? 0 })
+                    : t.marketing.activity.counts(tenant)}</TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <SchedulerRunStatusChip status={run.status} label={t.marketing.activity.statuses[run.status]} />
+                      {run.idle ? <Chip size="small" variant="outlined" label={t.marketing.activity.idle} /> : null}
+                    </Stack>
+                  </TableCell>
+                  <TableCell align="right">
+                    <Button component={Link} size="small" to={`/panel/marketing/activity/${encodeURIComponent(run.id)}`}>
+                      {t.marketing.activity.details}
+                    </Button>
+                  </TableCell>
                 </TableRow>
-              </TableHead>
-              <TableBody>
-                {items.map(({ run, tenant }) => (
-                  <TableRow key={run.id} data-testid="scheduler-activity-row">
-                    <TableCell><Chip size="small" variant="outlined" label={t.marketing.activity.kinds[run.kind]} /></TableCell>
-                    <TableCell>{t.marketing.activity.triggers[run.trigger]}</TableCell>
-                    <TableCell>{formatSchedulerDateTime(run.startedAt, language)}</TableCell>
-                    <TableCell>{run.durationMs === null ? '—' : formatSchedulerDuration(run.durationMs, language)}</TableCell>
-                    <TableCell>{run.kind === 'consent_evidence_purge'
-                      ? t.marketing.activity.purgeCount({ purged: tenant.purged ?? 0 })
-                      : t.marketing.activity.counts(tenant)}</TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                        <SchedulerRunStatusChip status={run.status} label={t.marketing.activity.statuses[run.status]} />
-                        {run.idle ? <Chip size="small" variant="outlined" label={t.marketing.activity.idle} /> : null}
-                      </Stack>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Button component={Link} size="small" to={`/panel/marketing/activity/${encodeURIComponent(run.id)}`}>
-                        {t.marketing.activity.details}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </ResponsiveTable>
-        )}
-      </ListSection>
+              ))}
+            </TableBody>
+          </Table>
+        </ResponsiveTable>
+      </PanelListSection>
     </PanelPage>
   );
 };

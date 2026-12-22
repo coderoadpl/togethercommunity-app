@@ -3,6 +3,7 @@ import { Accordion, AccordionDetails, AccordionSummary, FormControlLabel, Stack,
 import {
   PRODUCT_SAFETY_WARNINGS_MAX_LENGTH,
   VARIANT_FIELD_MAX_LENGTH,
+  VARIANT_POSITION_MAX,
   productComplianceSchema,
   type ProductCompliance,
 } from '#core/domain/index.js';
@@ -145,11 +146,13 @@ export const ProductComplianceFields = ({
 export const ProductVariantFields = ({
   group,
   label,
+  position,
   onChange,
 }: {
   group: string;
   label: string;
-  onChange: (value: { group: string; label: string }) => void;
+  position: string;
+  onChange: (value: { group: string; label: string; position: string }) => void;
 }) => {
   const t = useTranslations();
   return (
@@ -163,7 +166,7 @@ export const ProductVariantFields = ({
         label={t.productVariants.group}
         value={group}
         helperText={t.productVariants.groupHint}
-        onChange={(event) => onChange({ group: event.target.value, label })}
+        onChange={(event) => onChange({ group: event.target.value, label, position })}
         slotProps={{ htmlInput: { maxLength: VARIANT_FIELD_MAX_LENGTH } }}
       />
       <TextField
@@ -171,8 +174,17 @@ export const ProductVariantFields = ({
         label={t.productVariants.label}
         value={label}
         helperText={t.productVariants.labelHint}
-        onChange={(event) => onChange({ group, label: event.target.value })}
+        onChange={(event) => onChange({ group, label: event.target.value, position })}
         slotProps={{ htmlInput: { maxLength: VARIANT_FIELD_MAX_LENGTH } }}
+      />
+      <TextField
+        id="product-variant-position"
+        label={t.productVariants.position}
+        value={position}
+        type="number"
+        helperText={t.productVariants.positionHint}
+        onChange={(event) => onChange({ group, label, position: event.target.value })}
+        slotProps={{ htmlInput: { min: 0, max: VARIANT_POSITION_MAX, step: 1 } }}
       />
     </Stack>
   );

@@ -285,14 +285,14 @@ describe('products use-cases', () => {
       manufacturerEmail: 'safety@example.com',
       modelIdentifier: 'STAND-1',
     };
-    expect(await createProduct(ctx, { title: 'Stand', type: 'physical', priceCents: 4900, compliance, variantGroup: 'stand', variantLabel: 'Black' }, deps(repo)))
-      .toMatchObject({ ok: true, value: { compliance: { ...compliance, safetyWarnings: '' }, variantGroup: 'stand', variantLabel: 'Black' } });
-    expect(await updateProduct(ctx, { id: 'p1', compliance, variantGroup: 'stand', variantLabel: 'White' }, deps(repo, ['version-1'])))
-      .toMatchObject({ ok: true, value: { compliance: { ...compliance, safetyWarnings: '' }, variantGroup: 'stand', variantLabel: 'White' } });
+    expect(await createProduct(ctx, { title: 'Stand', type: 'physical', priceCents: 4900, compliance, variantGroup: 'stand', variantLabel: 'Black', variantPosition: 3 }, deps(repo)))
+      .toMatchObject({ ok: true, value: { compliance: { ...compliance, safetyWarnings: '' }, variantGroup: 'stand', variantLabel: 'Black', variantPosition: 3 } });
+    expect(await updateProduct(ctx, { id: 'p1', compliance, variantGroup: 'stand', variantLabel: 'White', variantPosition: 3 }, deps(repo, ['version-1'])))
+      .toMatchObject({ ok: true, value: { compliance: { ...compliance, safetyWarnings: '' }, variantGroup: 'stand', variantLabel: 'White', variantPosition: 3 } });
     expect(await updateProduct(ctx, { id: 'p1', title: 'Renamed stand' }, deps(repo, ['version-2'])))
-      .toMatchObject({ ok: true, value: { compliance: { manufacturerName: 'Example Workshop' }, variantGroup: 'stand' } });
-    expect(await updateProduct(ctx, { id: 'p1', compliance: null, variantGroup: null, variantLabel: null }, deps(repo, ['version-3'])))
-      .toMatchObject({ ok: true, value: { compliance: null, variantGroup: null, variantLabel: null } });
+      .toMatchObject({ ok: true, value: { compliance: { manufacturerName: 'Example Workshop' }, variantGroup: 'stand', variantPosition: 3 } });
+    expect(await updateProduct(ctx, { id: 'p1', compliance: null, variantGroup: null, variantLabel: null, variantPosition: null }, deps(repo, ['version-3'])))
+      .toMatchObject({ ok: true, value: { compliance: null, variantGroup: null, variantLabel: null, variantPosition: null } });
   });
 
   it('stores the responsible person of a manufacturer outside the EU and names the missing field', async () => {
@@ -322,6 +322,8 @@ describe('products use-cases', () => {
     expect(await createProduct(ctx, { title: 'Stand', type: 'physical', priceCents: 4900, compliance: { manufacturerName: 'Example Workshop', manufacturerAddress: 'Street 1', manufacturerEmail: 'not-an-email', modelIdentifier: 'S-1' } }, deps(repo)))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(await createProduct(ctx, { title: 'Stand', type: 'physical', priceCents: 4900, variantGroup: 'Not A Slug' }, deps(repo)))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await createProduct(ctx, { title: 'Stand', type: 'physical', priceCents: 4900, variantPosition: 10_000 }, deps(repo)))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 

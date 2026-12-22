@@ -10,12 +10,34 @@ import {
   organizationSecretMaskedSchema,
   organizationSettingsSchema,
   organizationWorkspaceSchema,
+  organizationStorageStatusSchema,
   organizationStripeModeStatusSchema,
+  providerDiagnosticSchema,
   workspaceConfigSourceSchema,
 } from '#core/domain/index.js';
 
 export {
+  emailSourceChangeSchema,
+  organizationWorkspaceEmailSourceInputSchema,
+  workspaceEmailSourceInputSchema,
+  workspaceEmailSourceSchema,
+  invoicingSourceChangeSchema,
+  organizationWorkspaceInvoicingSourceInputSchema,
+  workspaceInvoicingSourceInputSchema,
+  workspaceInvoicingSourceSchema,
   organizationWorkspacePaymentSourceInputSchema,
+  organizationWorkspaceShippingSourceInputSchema,
+  shippingSourceChangeSchema,
+  workspaceShippingSourceInputSchema,
+  organizationWorkspaceFurgonetkaSourceInputSchema,
+  furgonetkaSourceChangeSchema,
+  workspaceFurgonetkaSourceInputSchema,
+  organizationWorkspaceStorageSourceInputSchema,
+  storageSourceChangeSchema,
+  storageSourceGroupSchema,
+  workspaceStorageSourceInputSchema,
+  workspaceStorageSourceStatusSchema,
+  organizationStorageStatusSchema,
   paymentSourceChangeSchema,
   workspacePaymentSourceInputSchema,
   workspacePaymentSourcesSchema,
@@ -32,7 +54,19 @@ export {
   updateOrganizationInputSchema,
 } from '#core/domain/index.js';
 export type {
+  OrganizationWorkspaceEmailSourceInput,
+  WorkspaceEmailSourceInput,
+  OrganizationWorkspaceInvoicingSourceInput,
+  WorkspaceInvoicingSourceInput,
   OrganizationWorkspacePaymentSourceInput,
+  OrganizationWorkspaceShippingSourceInput,
+  WorkspaceShippingSourceInput,
+  OrganizationWorkspaceFurgonetkaSourceInput,
+  WorkspaceFurgonetkaSourceInput,
+  OrganizationWorkspaceStorageSourceInput,
+  WorkspaceStorageSourceInput,
+  OrganizationStorageConfigureInput,
+  OrganizationStorageConfigurationInput,
   WorkspacePaymentSourceInput,
   OrganizationStripeConfigureInput,
   CreateOrganizationInput,
@@ -61,12 +95,30 @@ export const ORGANIZATION_ROUTES = {
   organizationWorkspaceUnlink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/unlink' },
   organizationWorkspaceSources: { method: 'GET', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
   organizationWorkspaceSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
+  organizationWorkspaceEmailSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/email-source' },
+  organizationWorkspaceInvoicingSourceSet: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources/invoicing' },
   tenantOrganizationUnlink: { method: 'POST', path: '/api/tenant/organization/unlink' },
   tenantConfigSources: { method: 'GET', path: '/api/tenant/config-sources' },
   tenantConfigSourceSet: { method: 'POST', path: '/api/tenant/config-sources' },
+  tenantEmailSource: { method: 'GET', path: '/api/tenant/email-source' },
+  tenantEmailSourceSet: { method: 'POST', path: '/api/tenant/email-source' },
+  tenantInvoicingSource: { method: 'GET', path: '/api/tenant/config-sources/invoicing' },
+  tenantInvoicingSourceSet: { method: 'POST', path: '/api/tenant/config-sources/invoicing' },
+  tenantStorageSource: { method: 'GET', path: '/api/tenant/config-sources/storage' },
   organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeStatus: { method: 'GET', path: '/api/organizations/:organizationId/stripe' },
   organizationStripeRemove: { method: 'DELETE', path: '/api/organizations/:organizationId/stripe/:mode' },
+  organizationFurgonetkaSettings: { method: 'GET', path: '/api/organizations/:organizationId/furgonetka' },
+  organizationFurgonetkaConfigure: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/configure' },
+  organizationFurgonetkaServices: { method: 'GET', path: '/api/organizations/:organizationId/furgonetka/services' },
+  organizationFurgonetkaOAuthStart: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/oauth/start' },
+  organizationFurgonetkaOAuthCallback: { method: 'GET', path: '/api/organizations/:organizationId/furgonetka/oauth/callback' },
+  organizationFurgonetkaDisconnect: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/disconnect' },
+  organizationFurgonetkaWebhook: { method: 'GET', path: '/api/organizations/:organizationId/furgonetka/webhook' },
+  organizationFurgonetkaWebhookRotate: { method: 'POST', path: '/api/organizations/:organizationId/furgonetka/webhook' },
+  organizationStorage: { method: 'GET', path: '/api/organizations/:organizationId/storage' },
+  organizationStorageProbe: { method: 'POST', path: '/api/organizations/:organizationId/storage/probe' },
+  organizationStorageConfigure: { method: 'POST', path: '/api/organizations/:organizationId/storage/configure' },
   organizationSecrets: { method: 'GET', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretSet: { method: 'POST', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretDelete: { method: 'DELETE', path: '/api/organizations/:organizationId/secrets/:key' },
@@ -74,6 +126,12 @@ export const ORGANIZATION_ROUTES = {
 
 export const organizationStripeConfigureOutputSchema = organizationStripeModeStatusSchema;
 export const organizationStripeRemoveOutputSchema = z.object({ removed: z.literal(true) }).strict();
+
+export const organizationStorageProbeOutputSchema = z.object({ diagnostic: providerDiagnosticSchema }).strict();
+export const organizationStorageConfigureOutputSchema = z.object({
+  diagnostic: providerDiagnosticSchema,
+  status: organizationStorageStatusSchema,
+}).strict();
 
 export const organizationListOutputSchema = z.object({ organizations: z.array(organizationMembershipSchema) });
 export const organizationOutputSchema = z.object({

@@ -2,18 +2,18 @@ import {
   err,
   integrationNotConfigured,
   ok,
-  storageConfigurationSchema,
+  resolvedStorageConfigurationSchema,
   type AppError,
+  type ResolvedStorageConfiguration,
   type Result,
-  type StorageConfiguration,
 } from '#core/domain/index.js';
 
-import type { TenantSecretResolver } from '../ports.js';
+import type { EffectiveTenantConfigReader, TenantSecretResolver } from '../ports.js';
 
 export const resolveStorageConfiguration = async (
   tenantId: string,
   secretResolver: TenantSecretResolver,
-): Promise<Result<StorageConfiguration, AppError>> => {
+): Promise<Result<ResolvedStorageConfiguration, AppError>> => {
   const stored = await secretResolver.resolve(tenantId, 's3.configuration');
   if (!stored.ok) {
     return stored.error.code === 'not_found'
@@ -26,10 +26,21 @@ export const resolveStorageConfiguration = async (
   } catch {
     return err(integrationNotConfigured('The stored storage configuration is invalid.'));
   }
-  const parsed = storageConfigurationSchema.safeParse(decoded);
+  const parsed = resolvedStorageConfigurationSchema.safeParse(decoded);
   return parsed.success
     ? ok(parsed.data)
     : err(integrationNotConfigured('The stored storage configuration is invalid.'));
+};
+
+export const effectiveStorageConfiguredAt = async (
+  tenantId: string,
+  workspaceConfiguredAt: string | null,
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedStorage'>,
+): Promise<string | null> => {
+  const inherited = await configSources.findInheritedStorage(tenantId);
+  if (inherited.source === 'workspace') return workspaceConfiguredAt;
+  if (inherited.secret === null) return null;
+  return Date.parse(inherited.secret.updatedAt) > Date.parse(inherited.switchedAt) ? inherited.secret.updatedAt : inherited.switchedAt;
 };
 
 export const storageFileName = (fileName: string, fallback: string): string => {

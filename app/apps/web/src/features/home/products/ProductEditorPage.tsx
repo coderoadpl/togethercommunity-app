@@ -102,7 +102,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
   const [parcelTemplate, setParcelTemplate] = useState(product.parcelTemplate ?? DEFAULT_PARCEL_TEMPLATE);
   const [compliance, setCompliance] = useState(complianceDraftFrom(product.compliance));
   const [complianceFailing, setComplianceFailing] = useState<ComplianceFailure>([]);
-  const [variant, setVariant] = useState({ group: product.variantGroup ?? '', label: product.variantLabel ?? '' });
+  const [variant, setVariant] = useState({ group: product.variantGroup ?? '', label: product.variantLabel ?? '', position: product.variantPosition == null ? '' : String(product.variantPosition) });
   const [personalization, setPersonalization] = useState(personalizationDraftFrom(product.personalization));
   const [personalizationTouched, setPersonalizationTouched] = useState(false);
   const latestPersonalization = useRef(personalization);
@@ -197,6 +197,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         compliance: parsedCompliance.value,
         variantGroup: variant.group.trim() === '' ? null : variant.group.trim(),
         variantLabel: variant.label.trim() === '' ? null : variant.label.trim(),
+        variantPosition: variant.position.trim() === '' ? null : Number(variant.position),
       } : {}),
       ...(parsedPersonalization?.ok === true ? { personalization: parsedPersonalization.value } : {}),
       description,
@@ -369,7 +370,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
       <SectionCard title={t.studioEditor.gives}>
         <DeliveryMethodField value={deliveryMethod} onChange={(value) => { resetFeedback(); setDeliveryMethod(value); }} />
         {deliveryMethod === 'shipping' ? <ParcelTemplateField value={parcelTemplate} onChange={(value) => { resetFeedback(); setParcelTemplate(value); }} /> : null}
-        <ProductVariantFields group={variant.group} label={variant.label} onChange={(value) => { resetFeedback(); setVariant(value); }} />
+        <ProductVariantFields group={variant.group} label={variant.label} position={variant.position} onChange={(value) => { resetFeedback(); setVariant(value); }} />
         <ProductComplianceFields value={compliance} failing={complianceFailing} onChange={(value) => { resetFeedback(); setComplianceFailing([]); setCompliance(value); }} />
       </SectionCard>
     ) : null}

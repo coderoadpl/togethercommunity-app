@@ -220,6 +220,7 @@ const setup = async (emails = ['member@example.test'], tenantDefault?: Language)
     throttle: new InMemoryMarketingThrottleRepository(),
     scheduler: new FakeScheduler(),
     runs: new InMemorySchedulerRunRepository(),
+    marketingDispatch: { sesTimeoutMs: 500, uncertainExpiryMinutes: 60, maxTransientFailures: 8 },
     credentials: { resolve: async () => ok({ accessKeyId: 'AKIA', secretAccessKey: 'secret', region: 'eu-central-1' }) },
     quotaReader,
     unsubscribeBaseUrl: async (tenantId: string) => {
@@ -501,7 +502,7 @@ describe('marketing e-mail use-case integration', () => {
     const send = vi.spyOn(deps.ses, 'send').mockRejectedValue(new Error('Connection reset'));
     const worker = { workerId: 'worker', deadlineAt: '1998-07-22T10:00:50.000Z', maxSends: 10 };
     expect(await dispatchMarketingOutbox(ctx, worker, deps)).toMatchObject({ ok: true, value: { uncertain: 1, sent: 0 } });
-    expect(deps.marketingOutbox.rows[0]).toMatchObject({ status: 'uncertain', lastError: 'SES acceptance could not be established' });
+    expect(deps.marketingOutbox.rows[0]).toMatchObject({ status: 'uncertain', uncertainCause: 'unknown', lastError: 'Error: Connection reset' });
     expect((await deps.sends.listAll('tenant-1'))[0]?.status).toBe('sending');
     await dispatchMarketingOutbox(ctx, worker, deps);
     expect(send).toHaveBeenCalledTimes(1);
@@ -758,11 +759,11 @@ describe('marketing e-mail use-case integration', () => {
     expect(await repository.sweepExpired('1998-07-22T10:01:01.000Z')).toBe(1);
   });
 
-  it('I7 auto-pauses after consecutive SES authentication failures and can resume from its cursor', async () => {
+  it('I7 auto-pauses after consecutive rejected sends and can resume from its cursor', async () => {
     const deps = await setup(['one@example.test', 'two@example.test', 'three@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
     await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 3 });
-    deps.ses.result = err(integrationAuth('bad SES key'));
+    deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       deps.throttle = new InMemoryMarketingThrottleRepository();
       const current = await deps.campaigns.findById('tenant-1', 'campaign-1');
@@ -772,6 +773,26 @@ describe('marketing e-mail use-case integration', () => {
     }
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'bad SES key' });
     expect((await pauseCampaign(ctx, { campaignId: 'campaign-1', resume: true }, deps)).ok).toBe(true);
+  });
+
+  it('pauses at once with a typed reason when SES rejects the credentials and keeps the send pending', async () => {
+    const deps = await setup(['one@example.test', 'two@example.test']);
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
+    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.ses.result = err({ kind: 'blocked', cause: 'auth', detail: 'The security token included in the request is invalid' });
+    await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2, errorThreshold: 99 }, withWorkspaceEmailTransport(deps));
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'ses_blocked:auth', failed: 0 });
+    expect(deps.ses.sent).toHaveLength(1);
+    expect((await deps.sends.listByCampaign('tenant-1', 'campaign-1')).map((send) => send.status)).toEqual(['pending']);
+  });
+
+  it('counts an unconfirmed acceptance as an error and pauses with the acceptance reason at the threshold', async () => {
+    const deps = await setup(['one@example.test', 'two@example.test']);
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
+    await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 2 });
+    deps.ses.result = err({ kind: 'ambiguous', cause: 'timeout', detail: 'Request timed out' });
+    await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2, errorThreshold: 1 }, withWorkspaceEmailTransport(deps));
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'paused', pausedReason: 'ses_acceptance_uncertain', failed: 0, errorCount: 1 });
   });
 
   it('pauses a running campaign before sending when critical reputation auto-pause is enabled', async () => {
@@ -823,7 +844,7 @@ describe('marketing e-mail use-case integration', () => {
     const deps = await setup(['one@example.test', 'two@example.test', 'three@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });
     await deps.campaigns.update('tenant-1', { ...campaign(), toSend: 3 });
-    deps.ses.result = err(integrationAuth('bad SES key'));
+    deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'one', tickSeconds: 2, errorThreshold: 2 }, withWorkspaceEmailTransport(deps));
     let current = await deps.campaigns.findById('tenant-1', 'campaign-1');
     if (current === null) throw new Error('Campaign fixture is missing');
@@ -834,7 +855,7 @@ describe('marketing e-mail use-case integration', () => {
     current = await deps.campaigns.findById('tenant-1', 'campaign-1');
     expect(current).toMatchObject({ status: 'running', errorCount: 0, pausedReason: null });
     if (current === null) throw new Error('Campaign fixture is missing');
-    deps.ses.result = err(integrationAuth('bad SES key'));
+    deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     await deps.campaigns.update('tenant-1', { ...current, lockedUntil: null });
     deps.throttle = new InMemoryMarketingThrottleRepository();
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'three', tickSeconds: 2, errorThreshold: 2 }, withWorkspaceEmailTransport(deps));
@@ -843,7 +864,7 @@ describe('marketing e-mail use-case integration', () => {
 
   it('I8 finalizes when all claimed rows are terminal, including failures', async () => {
     const deps = await setup();
-    deps.ses.result = err(integrationAuth('bad SES key'));
+    deps.ses.result = err({ kind: 'rejected', detail: 'bad SES key' });
     await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'worker', tickSeconds: 2, errorThreshold: 99 }, withWorkspaceEmailTransport(deps));
     expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'finished', sent: 0, failed: 1, finishedAt: NOW });
   });
@@ -2100,6 +2121,62 @@ describe('marketing e-mail use-case integration', () => {
     }]);
     expect(deps.ses.sent[0]?.html).toContain(settings.footerLegalName);
     expect(deps.ses.sent[0]?.html).toContain(settings.footerAddress);
+  });
+
+  it('refuses stale quota refresh writes in sendMarketingMessages when SES state shifts mid-call', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRefreshedAt: null });
+    let fingerprint = 'fp-before';
+    let source: 'organization' | 'workspace' = 'organization';
+    const currentBundle = async () => ({
+      source,
+      settings: await deps.sesSettings.findByTenant('tenant-1'),
+      secrets: {
+        'ses.accessKeyId': ok('AKIAORG'),
+        'ses.secretAccessKey': ok('org-secret'),
+        'ses.region': ok('eu-central-1'),
+      },
+      claimedSenderIdentities: [],
+      verifiedWorkspaceDomains: ['example.test'],
+      sesStateFingerprint: fingerprint,
+    });
+    const result = await enqueueMessages(ctx, [{
+      to: 'member@example.test',
+      memberId: 'member-1',
+      campaignId: 'campaign-1',
+      source: 'broadcast',
+      consentDefinitionId: definition.id,
+      subject: 'Hello',
+      bodyHtml: '<p>Content</p>',
+      data: {},
+    }], {
+      ...deps,
+      emailTransport: {
+        read: currentBundle,
+        status: async () => ({
+          source,
+          inheritedSesAvailable: source === 'organization',
+          credentialsConfigured: true,
+          smtpConfigured: false,
+          resendConfigured: false,
+          emailSendingConfigured: true,
+        }),
+      },
+      quotaReader: {
+        read: async () => {
+          fingerprint = 'fp-after';
+          source = 'workspace';
+          await deps.sesSettings.upsert('tenant-1', { ...settings, identityVerifiedAt: null, broadcastsEnabled: false, quotaRefreshedAt: null });
+          return ok({ ratePerSecond: 14, daily: 50_000, sentLast24Hours: 0, inSandbox: false });
+        },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(await deps.sesSettings.findByTenant('tenant-1')).toMatchObject({
+      identityVerifiedAt: null,
+      broadcastsEnabled: false,
+      quotaRefreshedAt: null,
+    });
   });
 });
 

@@ -502,3 +502,48 @@ describe('simulated shipped purchase', () => {
     expect(h.orders).toHaveLength(0);
   });
 });
+
+describe('simulated international delivery', () => {
+  const manualHarness = (shipsTo?: readonly string[]) => {
+    const shipped: Product = { ...product('accessory', 't-acme', true), type: 'physical', deliveryMethod: 'shipping', priceCents: 4900, vatRate: 23 };
+    const h = harness({ products: [shipped] });
+    h.deps.tenants = {
+      findById: async () => null, findBySlug: async () => null, findSole: async () => null,
+      findSettings: async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+        { id: 'manual', label: 'Courier', amountCents: 1999, carrier: 'other', pickupPoint: 'none', active: true, ...(shipsTo === undefined ? {} : { shipsTo }) },
+      ] }),
+      changeSettings: async () => null, createTenantWithOwnerGrant: async () => { throw new Error('Unused'); }, hasAny: async () => true,
+    };
+    h.deps.paymentTransaction = { run: async (operation) => operation({ members: h.deps.members, orders: h.deps.orders, grants: h.deps.grants, emailOutbox: { enqueue: async (message) => ok({ id: message.id }) } }) };
+    return { h, shipped };
+  };
+  const input = { email: 'buyer@example.test', productId: 'accessory', shipping: { rateId: 'manual' } };
+
+  it('stores a neutral foreign address for a manual option that excludes Poland', async () => {
+    const { h } = manualHarness(['GB']);
+    expect(await simulatePurchase('t-acme', input, h.deps)).toMatchObject({ ok: true });
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({
+      fulfilmentStatus: 'to_pack',
+      shipping: { rateId: 'manual', carrier: 'other', address: { country: 'GB', line1: 'Sample Road 1', city: 'Sample City', postalCode: '10000' }, phone: '+442079460000' },
+    });
+  });
+
+  it('keeps the Polish simulated address for a Poland-only option and for one that includes Poland', async () => {
+    for (const shipsTo of [undefined, ['DE', 'PL']]) {
+      const { h } = manualHarness(shipsTo);
+      expect(await simulatePurchase('t-acme', input, h.deps)).toMatchObject({ ok: true });
+      expect(h.orders[0]).toMatchObject({ shipping: { address: { country: 'PL', city: 'Warsaw', postalCode: '00-001' }, phone: '+48500000000' } });
+    }
+  });
+
+  it('creates no order when the destinations allow no simulated country', async () => {
+    const { h, shipped } = manualHarness(['GB']);
+    const result = await simulateValidatedPurchase('t-acme', input, { product: shipped, price: null,
+      shipping: { rateId: 'manual', label: 'Courier', amountCents: 1999, vatRatePercent: 23, carrier: 'other', pickupPoint: null, allowedCountries: [] },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.orders).toEqual([]);
+  });
+});
+

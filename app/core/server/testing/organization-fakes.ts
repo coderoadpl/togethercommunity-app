@@ -116,6 +116,14 @@ export const createOrganizationFakes = (
           .filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(before.get(field)))
           .map(([field]) => field),
       ];
+      if (
+        fields.includes('shipxSender')
+        && nextSettings.shipxSender === null
+        && configSourceRows.some((row) => row.group === 'shipping_carrier'
+          && workspaceRows.some((workspace) => workspace.id === row.tenantId && workspace.organizationId === organizationId))
+      ) {
+        return { status: 'config_inherited' };
+      }
       if (fields.length === 0) return { status: 'updated', organization: current, settings, changed: false };
       const organization = { ...current, name: update.name ?? current.name, updatedAt };
       organizationRows[index] = organization;

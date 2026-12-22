@@ -4,7 +4,7 @@ import {
   type AccessStatus,
   type CompletionStatus,
   type Course,
-  type CourseLesson,
+  type CourseLessonOutline,
   type CourseModule,
   type CourseStructureWithAccess,
   type Product,
@@ -120,7 +120,7 @@ export interface LinearContent {
 export const linearizeCourse = (
   course: Course,
   modules: CourseModule[],
-  lessonsById: Map<string, CourseLesson>,
+  lessonsById: Map<string, CourseLessonOutline>,
 ): LinearContent[] =>
   modulesForCourse(course, modules).flatMap((module) =>
     module.chapters.flatMap((chapter) =>
@@ -239,7 +239,7 @@ const cheapestUnlockingProduct = (
 export const buildCourseStructure = (
   course: Course,
   modules: CourseModule[],
-  lessonsById: Map<string, CourseLesson>,
+  lessonsById: Map<string, CourseLessonOutline>,
   lookup: AccessLookup,
   completedLessonIds: Set<string>,
   publishedProducts: Product[] = [],

@@ -129,8 +129,24 @@ describe('smoke tenant reseed', () => {
               ('AUDYT-studio', 'tenant-studio', 'AUDYT studio', '', NOW())`,
     );
 
+    for (const tenantId of ['tenant-acme', 'tenant-studio']) {
+      await client.query(
+        `INSERT INTO order_shipment_tracking_events
+         (tenant_id, order_id, environment, provider, provider_event_id, raw_status, status, occurred_at, received_at)
+         VALUES ($1, 'order-1', 'sandbox', 'inpost_shipx', 'event-1', 'delivered', 'delivered', NOW(), NOW())`,
+        [tenantId],
+      );
+      await client.query(
+        `INSERT INTO shipx_tracking_webhooks (tenant_id, environment, organization_id, nonce, hash, generation, updated_at)
+         VALUES ($1, 'sandbox', '1234', 'nonce', $2, 'generation', NOW())`,
+        [tenantId, `hash-${tenantId}`],
+      );
+    }
+
     runSucceeds('reseed-acme.ts');
 
+    expect(await idsOf('SELECT tenant_id AS id FROM order_shipment_tracking_events')).toEqual(['tenant-studio']);
+    expect(await idsOf('SELECT hash AS id FROM shipx_tracking_webhooks')).toEqual(['hash-tenant-studio']);
     expect(await idsOf(`SELECT id FROM courses WHERE tenant_id = 'tenant-acme' ORDER BY id`))
       .toEqual(['course-acme']);
     expect(await idsOf(`SELECT id FROM courses WHERE id = 'AUDYT-studio'`))

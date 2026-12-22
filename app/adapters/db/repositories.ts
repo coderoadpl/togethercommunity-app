@@ -72,6 +72,7 @@ import {
   type AppError,
   type Course,
   type CourseLesson,
+  type CourseLessonOutline,
   type LessonAttachment,
   type CourseModule,
   type CheckoutConsentCapture,
@@ -326,6 +327,13 @@ const parseLesson = (
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
+const courseLessonOutlineSchema = courseLessonSchema.omit({ contents: true });
+
+const parseLessonOutline = (
+  lesson: Omit<CourseLessonOutline, 'durationMinutes'> & { durationMinutes: number | null },
+): CourseLessonOutline =>
+  courseLessonOutlineSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
+
 export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
@@ -456,6 +464,7 @@ export const createProductRepository = (
           personalization: product.personalization ?? null,
           variantGroup: product.variantGroup ?? null,
           variantLabel: product.variantLabel ?? null,
+          variantPosition: product.variantPosition ?? null,
           priceCents: product.priceCents,
           vatRate: product.vatRate ?? null,
           vatExemptionBasis: product.vatExemptionBasis ?? null,
@@ -490,6 +499,7 @@ export const createProductRepository = (
         ...(product.personalization === undefined ? {} : { personalization: product.personalization }),
         variantGroup: product.variantGroup ?? null,
         variantLabel: product.variantLabel ?? null,
+        variantPosition: product.variantPosition ?? null,
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
@@ -695,6 +705,22 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
         .where(eq(courseLessons.tenantId, tenantId))
         .orderBy(asc(courseLessons.createdAt))
     ).map(parseLesson),
+  listOutlines: async (tenantId) =>
+    (
+      await db
+        .select({
+          id: courseLessons.id,
+          tenantId: courseLessons.tenantId,
+          name: courseLessons.name,
+          isPreview: courseLessons.isPreview,
+          durationMinutes: courseLessons.durationMinutes,
+          legacyId: courseLessons.legacyId,
+          createdAt: courseLessons.createdAt,
+        })
+        .from(courseLessons)
+        .where(eq(courseLessons.tenantId, tenantId))
+        .orderBy(asc(courseLessons.createdAt))
+    ).map(parseLessonOutline),
   listPreviews: async (tenantId) => {
     const [lessonRows, moduleRows] = await Promise.all([
       db

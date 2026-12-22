@@ -1,4 +1,5 @@
 import {
+  appError,
   err,
   ok,
   storageConfigurationSchema,
@@ -12,11 +13,12 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { StorageCorsCache, StorageProvider } from '../ports.js';
+import type { EffectiveTenantConfigReader, StorageCorsCache, StorageProvider } from '../ports.js';
 import type { TenantSecretDeps } from './tenant-secrets.js';
 
 export interface StorageConfigurationDeps extends TenantSecretDeps {
   storage: StorageProvider;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedStorage'>;
   corsOrigins?: string[] | undefined;
   storageCorsCache?: StorageCorsCache | undefined;
 }
@@ -61,6 +63,13 @@ export const configureStorageConnection = async (
   if (!tenant.ok) return tenant;
   const parsed = parseConfiguration(input);
   if (!parsed.ok) return parsed;
+  if ((await deps.configSources.findInheritedStorage(tenant.value)).source === 'organization') {
+    return err(appError(
+      'conflict',
+      'This workspace takes its storage from the organization; switch storage back to the workspace before changing it.',
+      { reason: 'config_inherited' },
+    ));
+  }
   const probed = await deps.storage.probe(parsed.value, deps.corsOrigins);
   if (!probed.ok) return probed;
   const encrypted = deps.secretCrypto.encrypt(JSON.stringify(parsed.value));

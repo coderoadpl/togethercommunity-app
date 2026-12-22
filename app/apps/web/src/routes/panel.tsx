@@ -3,7 +3,7 @@ import { useSearch } from '@tanstack/react-router';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
 import { NotificationsPage } from '../features/member/NotificationsPage.js';
-import { StudioChecklistPanel } from '../features/onboarding/index.js';
+import { OnboardingChecklist, TenantSetupChecklist } from '../features/onboarding/index.js';
 
 export { PanelLayout } from '../features/home/PanelLayout.js';
 export {
@@ -24,7 +24,6 @@ export {
   PanelProductDetailRoute,
   PanelProposalsRoute,
   PanelSalesRoute,
-  validateOrdersSearch,
   PanelOrderDetailRoute,
   PanelOrderVerificationRoute,
   PanelCouponsRoute,
@@ -39,31 +38,8 @@ export {
   PanelEventCreateRoute,
   PanelEventEditRoute,
 } from '../features/home/panel-routes.js';
-export {
-  CampaignCreatePage,
-  CampaignDetailPage,
-  CampaignsPanel,
-} from '../features/home/marketing/CampaignsPanel.js';
-export {
-  ConsentCreatePage,
-  ConsentDetailPage,
-  ConsentsPanel,
-} from '../features/home/marketing/ConsentsPanel.js';
-export {
-  DocumentCreatePage,
-  DocumentDetailPage,
-  DocumentsPanel,
-} from '../features/home/marketing/DocumentsPanel.js';
-export {
-  LayoutCreatePage,
-  LayoutDetailPage,
-  LayoutsPanel,
-} from '../features/home/marketing/LayoutsPanel.js';
-export {
-  SchedulerActivityDetailPage,
-  SchedulerActivityPanel,
-} from '../features/home/marketing/SchedulerActivityPanel.js';
-export { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
+export { SalesLinksPanel } from '../features/home/sales-links/SalesLinksPanel.js';
+export { SurveysPanel } from '../features/home/surveys/SurveysPanel.js';
 
 /**
  * The onboarding checklists are composed here, not inside the home feature:
@@ -72,7 +48,8 @@ export { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSear
  */
 export const PanelIndexRoute = () => {
   const { tenant, email } = usePanelContext();
-  return <DashboardPanel aside={<StudioChecklistPanel scope={`${tenant.id}:${email}`} />} />;
+  const scope = `${tenant.id}:${email}`;
+  return <DashboardPanel setup={<TenantSetupChecklist key={scope} />} gettingStarted={<OnboardingChecklist key={scope} />} />;
 };
 
 export const PanelNotificationsRoute = () => {
@@ -84,10 +61,3 @@ export const PanelNotificationsRoute = () => {
     />
   );
 };
-
-export { ContactsPanel } from '../features/home/marketing/ContactsPanel.js';
-export { ContactDetailPanel } from '../features/home/marketing/ContactDetailPanel.js';
-export { ContactImportWizard, validateContactImportSearch } from '../features/home/marketing/ContactImportWizard.js';
-export { ListsPanel } from '../features/home/marketing/ListsPanel.js';
-export { ListCreatePanel, ListDetailPanel } from '../features/home/marketing/ListDetailPanel.js';
-export { SignupFormsPanel } from '../features/home/marketing/SignupFormsPanel.js';

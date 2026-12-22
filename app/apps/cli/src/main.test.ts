@@ -44,6 +44,7 @@ interface Hoisted {
   ordersPackingList: ReturnType<typeof vi.fn>;
   listPaymentEventRejections: ReturnType<typeof vi.fn>;
   shipxShipment: ReturnType<typeof vi.fn>;
+  shipmentTrackingHistory: ReturnType<typeof vi.fn>;
   shipxRefresh: ReturnType<typeof vi.fn>;
   shipxCreate: ReturnType<typeof vi.fn>;
   shipxDiscard: ReturnType<typeof vi.fn>;
@@ -132,6 +133,8 @@ interface Hoisted {
   deleteOrganizationSecret: ReturnType<typeof vi.fn>;
   listOrganizationWorkspaces: ReturnType<typeof vi.fn>;
   getWorkspaceConfigSources: ReturnType<typeof vi.fn>;
+  switchOrganizationWorkspaceShippingSource: ReturnType<typeof vi.fn>;
+  restoreWorkspaceShippingSource: ReturnType<typeof vi.fn>;
   unlinkTenantFromOrganization: ReturnType<typeof vi.fn>;
   getTenantSettings: ReturnType<typeof vi.fn>;
   updateTenantSettings: ReturnType<typeof vi.fn>;
@@ -172,6 +175,7 @@ const h = vi.hoisted(
     ordersPackingList: vi.fn(),
     listPaymentEventRejections: vi.fn(),
     shipxShipment: vi.fn(),
+    shipmentTrackingHistory: vi.fn(),
     shipxRefresh: vi.fn(),
     shipxCreate: vi.fn(),
     shipxDiscard: vi.fn(),
@@ -267,6 +271,8 @@ const h = vi.hoisted(
     deleteOrganizationSecret: vi.fn(),
     listOrganizationWorkspaces: vi.fn(),
     getWorkspaceConfigSources: vi.fn(),
+    switchOrganizationWorkspaceShippingSource: vi.fn(),
+    restoreWorkspaceShippingSource: vi.fn(),
     unlinkTenantFromOrganization: vi.fn(),
     getTenantSettings: vi.fn(),
     updateTenantSettings: vi.fn(),
@@ -348,6 +354,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     ordersPackingList: h.ordersPackingList,
     listPaymentEventRejections: h.listPaymentEventRejections,
     shipxShipment: h.shipxShipment,
+    shipmentTrackingHistory: h.shipmentTrackingHistory,
     shipxRefresh: h.shipxRefresh,
     shipxCreate: h.shipxCreate,
     shipxDiscard: h.shipxDiscard,
@@ -423,6 +430,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     deleteOrganizationSecret: h.deleteOrganizationSecret,
     listOrganizationWorkspaces: h.listOrganizationWorkspaces,
     getWorkspaceConfigSources: h.getWorkspaceConfigSources,
+    switchOrganizationWorkspaceShippingSource: h.switchOrganizationWorkspaceShippingSource,
+    restoreWorkspaceShippingSource: h.restoreWorkspaceShippingSource,
     unlinkTenantFromOrganization: h.unlinkTenantFromOrganization,
     getTenantSettings: h.getTenantSettings,
     updateTenantSettings: h.updateTenantSettings,
@@ -525,13 +534,15 @@ beforeEach(() => {
   h.listPaymentEventRejections.mockReset().mockResolvedValue(ok({ rejections: [] }));
   h.ordersPackingList.mockReset().mockResolvedValue(ok({ filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number,paid_at' }));
   h.shipxShipment.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipmentTrackingHistory.mockReset().mockResolvedValue(ok({ events: [] }));
   h.shipxRefresh.mockReset().mockResolvedValue(ok(shipxOrderView));
   h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: '520000011395200025754311' } }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
   const unconnected = { organizationId: null, token: null, configured: false };
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ source: 'workspace', sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
   h.shipxConfigure.mockReset().mockResolvedValue(ok({
+    source: 'workspace',
     sender: null,
     lockerSendingMethod: 'parcel_locker',
     courierSendingMethod: 'pop',
@@ -2692,6 +2703,8 @@ describe('organization settings, secrets and sources CLI', () => {
     h.deleteOrganizationSecret.mockReset().mockResolvedValue(ok({ key: 'smtp.password' }));
     h.listOrganizationWorkspaces.mockReset().mockResolvedValue(ok({ workspaces: [{ id: 'tenant-acme', slug: 'acme', name: 'Acme', status: 'active' }] }));
     h.getWorkspaceConfigSources.mockReset().mockResolvedValue(ok({ workspace: { id: 'tenant-acme' }, sources: [] }));
+    h.switchOrganizationWorkspaceShippingSource.mockReset().mockResolvedValue(ok({ changed: true }));
+    h.restoreWorkspaceShippingSource.mockReset().mockResolvedValue(ok({ changed: true }));
   });
   afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -2705,6 +2718,8 @@ describe('organization settings, secrets and sources CLI', () => {
   it.each([
     ['stripe.restrictedKey', '--value-env', 'ORG_SMTP_PASSWORD'],
     ['s3.accessKeyId', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['shipx.organizationId', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['shipx.token', '--value-env', 'ORG_SMTP_PASSWORD'],
     ['smtp.password', '--value-env', 'ORG_UNSET_VARIABLE'],
   ])('refuses secret set %s with %s before calling the API', async (...args) => {
     vi.stubEnv('ORG_SMTP_PASSWORD', 'smtp-secret-1234');
@@ -2738,6 +2753,38 @@ describe('organization settings, secrets and sources CLI', () => {
     await run('--json', 'org', 'update', '--org', 'holding', '--shipx-sender', '{not json');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.updateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('switches and restores shipping_carrier source in JSON and human modes and appends the refusal reason', async () => {
+    await run('--json', 'org', 'workspace', 'source', 'set', 'ACME', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(h.switchOrganizationWorkspaceShippingSource).toHaveBeenCalledExactlyOnceWith({
+      organizationId: 'org-1', tenantId: 'tenant-acme', group: 'shipping_carrier', source: 'organization',
+    });
+    expect(soleJson()).toEqual({ ok: true, data: { changed: true } });
+
+    logSpy.mockClear();
+    h.switchOrganizationWorkspaceShippingSource.mockResolvedValueOnce(ok({ changed: false }));
+    await run('org', 'workspace', 'source', 'set', 'acme', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'workspace');
+    expect(logSpy).toHaveBeenCalledWith('shipping source already in force');
+
+    errorSpy.mockClear();
+    h.switchOrganizationWorkspaceShippingSource.mockResolvedValueOnce(err(appError('conflict', 'Not usable', { reason: 'organization_shipping_unconfigured' })));
+    await run('org', 'workspace', 'source', 'set', 'acme', '--org', 'holding', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('organization_shipping_unconfigured'));
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+
+    logSpy.mockClear();
+    process.exitCode = 0;
+    await run('tenant', 'config-source', 'set', '--group', 'shipping_carrier', '--source', 'workspace');
+    expect(h.restoreWorkspaceShippingSource).toHaveBeenCalledExactlyOnceWith({ group: 'shipping_carrier', source: 'workspace' });
+    expect(logSpy).toHaveBeenCalledWith('shipping source switched');
+
+    logSpy.mockClear();
+    h.restoreWorkspaceShippingSource.mockClear();
+    await run('--json', 'tenant', 'config-source', 'set', '--group', 'shipping_carrier', '--source', 'organization');
+    expect(h.restoreWorkspaceShippingSource).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
   });
 });
 
@@ -3035,12 +3082,12 @@ describe('fulfilment CLI', () => {
   it('passes product safety information and variant fields to product create and update', async () => {
     const compliance = { manufacturerName: 'Example Workshop', manufacturerAddress: 'Example Street 1', manufacturerEmail: 'safety@example.com', modelIdentifier: 'STAND-1' };
     await run('--json', 'product', 'create', '--title', 'Printed stand', '--type', 'physical', '--price-cents', '4900',
-      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA');
+      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA', '--variant-position', '3');
     expect(h.createProduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA',
+      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA', variantPosition: 3,
     }));
     await run('--json', 'product', 'update', 'product-1', '--compliance', 'null', '--clear-variant');
-    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null });
+    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null, variantPosition: null });
   });
 
   it('passes the responsible person of a manufacturer outside the EU and refuses it missing', async () => {
@@ -3286,6 +3333,37 @@ describe('InPost ShipX CLI', () => {
     h.shipxRefresh.mockResolvedValue(err(appError('forbidden', 'order:write is not permitted')));
     await run('--json', 'order', 'shipx', 'refresh', 'order-number');
     expect(process.exitCode).toBe(4);
+  });
+
+  it('shows carrier history with the tracking number and automatic dispatch outcome', async () => {
+    h.shipmentTrackingHistory.mockResolvedValueOnce(ok({ events: [{
+      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123',
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'dispatched', rawStatus: 'collected_from_sender',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true, details: {},
+    }] }));
+    await run('orders', 'tracking', 'order-number');
+    expect(h.shipmentTrackingHistory).toHaveBeenCalledWith({ orderId: 'order-number' });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('poll inpost_shipx dispatched (collected_from_sender) PARCEL123 shipped email-queued'));
+  });
+
+  it.each(['inpost_shipx', 'furgonetka'] as const)('filters internal %s identifiers from tracking JSON', async (provider) => {
+    const { createApiClient } = await vi.importActual<typeof ClientModule>('#core/client/index.js');
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const api = createApiClient({
+      baseUrl: 'https://api.example.org',
+      fetchImpl: async () => Response.json({ ok: true, data: { events: [{
+        id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+        source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+        occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+        details: { accountId },
+      }] } }),
+    });
+    h.shipmentTrackingHistory.mockResolvedValueOnce(await api.shipmentTrackingHistory({ orderId: 'order-number' }));
+    await run('--json', 'orders', 'tracking', 'order-number');
+    const output = soleJson();
+    expect(output).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, trackingNumber: 'PARCEL123' }] } });
+    expect(JSON.stringify(output)).not.toContain('providerEventId');
+    expect(JSON.stringify(output)).not.toContain(accountId);
   });
 
   it('shows the order readiness and configures the integration with a parsed sender', async () => {

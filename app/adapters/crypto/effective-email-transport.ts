@@ -9,11 +9,17 @@ export const createEffectiveEmailTransport = (
     const snapshot = await reader.readEmailTransport(tenantId);
     const secrets: Partial<Record<typeof EMAIL_TRANSPORT_KEYS[number], ReturnType<SecretCrypto['decrypt']>>> = {};
     for (const key of EMAIL_TRANSPORT_KEYS) {
-      if (snapshot.source === 'organization' && key.startsWith('ses.')) continue;
       const envelope = snapshot.secrets[key];
       if (envelope !== undefined) secrets[key] = crypto.decrypt(envelope);
     }
-    return { source: snapshot.source, settings: snapshot.settings, secrets };
+    return {
+      source: snapshot.source,
+      settings: snapshot.settings,
+      secrets,
+      claimedSenderIdentities: snapshot.claimedSenderIdentities,
+      verifiedWorkspaceDomains: snapshot.verifiedWorkspaceDomains,
+      ...(snapshot.sesStateFingerprint === undefined ? {} : { sesStateFingerprint: snapshot.sesStateFingerprint }),
+    };
   };
   return { read, status: async (tenantId) => emailTransportStatus(await read(tenantId)) };
 };

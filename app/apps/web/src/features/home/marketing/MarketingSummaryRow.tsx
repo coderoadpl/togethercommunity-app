@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
-import { Box, Chip, Paper, Stack, Typography } from '@mui/material';
+import { Chip } from '@mui/material';
 
 import type { CampaignStatus } from '#core/domain/index.js';
 
-import { EntryDate } from '../../../theme.js';
+import { ListRow } from '../../../components/ui/ListRow.js';
 
 const statusColor: Record<CampaignStatus, 'default' | 'info' | 'primary' | 'warning' | 'error' | 'success'> = {
   draft: 'default',
@@ -35,18 +35,19 @@ export const MarketingSummaryRow = ({
   children?: ReactNode;
   testId?: string;
 }) => (
-  <Paper elevation={1} sx={{ p: '1rem' }} data-testid={testId}>
-    <Stack useFlexGap spacing="0.75rem">
-      <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem" sx={{ alignItems: { sm: 'center' } }}>
-        <Typography variant="h2" component="h2">{title}</Typography>
-        {chips}
-        {actions === undefined ? null : (
-          <Box sx={{ ml: { sm: 'auto' }, '& .MuiButtonBase-root': { minHeight: '44px' } }}>{actions}</Box>
-        )}
-      </Stack>
-      {summary === undefined ? null : <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{summary}</Typography>}
-      {date === undefined ? null : <EntryDate component="div">{date}</EntryDate>}
-      {children}
-    </Stack>
-  </Paper>
+  <ListRow
+    data-testid={testId}
+    title={title}
+    secondary={summary === undefined && date === undefined ? undefined : (
+      <>
+        {summary === undefined ? null : <span>{summary}</span>}
+        {summary !== undefined && date !== undefined ? ' · ' : null}
+        {date === undefined ? null : <span>{date}</span>}
+      </>
+    )}
+    status={chips}
+    actions={actions}
+  >
+    {children}
+  </ListRow>
 );

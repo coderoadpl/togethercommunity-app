@@ -6,6 +6,7 @@ import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
+import { registerAccountEmailChangeConfirmRoute } from './account-email-change-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
 import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
@@ -324,6 +325,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerShipxWebhookReceiver(app, deps.shipxWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
+  registerAccountEmailChangeConfirmRoute(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };
 
   registerManifestRoute(app, deps);

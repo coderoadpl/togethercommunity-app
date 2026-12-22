@@ -15,6 +15,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
+| `POST /api/public/account/email-change/confirm` | public | mutating | Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace |
 | `GET /manifest.webmanifest` | public | read | PWA web app manifest with tenant name |
 | `GET /robots.txt` | public | read | Tenant crawler policy must bypass the SPA and social preview fallback |
 | `GET /sitemap.xml` | public | read | Tenant public navigation must be discoverable at its canonical origin |
@@ -313,6 +314,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/panel/list-layouts/:listId` | authenticated | read | get list layout |
 | `PUT /api/panel/list-layouts/:listId` | authenticated | mutating | save list layout |
 | `DELETE /api/panel/list-layouts/:listId` | authenticated | mutating | reset list layout |
+| `POST /api/push/devices` | authenticated | mutating | register push device |
+| `POST /api/push/devices/remove` | authenticated | mutating | remove push device |
 | `GET /api/sales-links` | authenticated | read | list sales links |
 | `GET /api/sales-links/:id` | authenticated | read | get sales link |
 | `POST /api/sales-links` | authenticated | mutating | create sales link |
@@ -345,6 +348,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/sign-in-clients/:id/rotate-secret` | authenticated | mutating | sign in client rotate secret |
 | `POST /api/sign-in-clients/:id/disable` | authenticated | mutating | sign in client disable |
 | `GET /api/orders/changes` | authenticated | read | order changes |
+| `POST /api/me/email-change` | authenticated | mutating | account email change request |
 | `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |
 | `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | Staff session: buyer timeline (order:read and marketing:contact:read) |
 | `POST /api/orders/:orderId/timeline/notes` | authenticated | mutating | Staff session: add internal note (order:write) |

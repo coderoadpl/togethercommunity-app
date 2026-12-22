@@ -211,6 +211,11 @@ const changePasswordOptionsSchema = z.object({
   newPassword: z.string().min(PASSWORD_MIN_LENGTH),
   signOutOtherSessions: z.boolean().default(false),
 });
+const changeEmailOptionsSchema = z.object({
+  newEmail: z.string().min(1),
+  currentPassword: z.string().min(1),
+});
+const confirmEmailChangeOptionsSchema = z.object({ token: z.string().min(1) });
 const tenantCreateOptionsSchema = z.object({ slug: z.string().min(1).optional() });
 const metaCapiCliSettingsSchema = z.object({
   analyticsMetaCapiEnabled: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
@@ -4058,6 +4063,35 @@ program
         () => revokedOtherSessions
           ? 'password changed and other sessions signed out'
           : 'password changed',
+      );
+    }),
+  );
+
+program
+  .command('change-email')
+  .description('Request an address change; the link goes to the new address')
+  .requiredOption('--new-email <email>')
+  .requiredOption('--current-password <password>')
+  .action(
+    withInput(z.tuple([changeEmailOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.requestAccountEmailChange({ newEmail: options.newEmail, password: options.currentPassword }),
+        ctx.json,
+        () => 'if the address can be used, a confirmation link was sent to it',
+      );
+    }),
+  );
+
+program
+  .command('confirm-email-change')
+  .description('Confirm an address change with the token from the link')
+  .requiredOption('--token <token>')
+  .action(
+    withInput(z.tuple([confirmEmailChangeOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.confirmAccountEmailChange({ token: options.token }),
+        ctx.json,
+        () => 'address changed; sign in again with the new address',
       );
     }),
   );

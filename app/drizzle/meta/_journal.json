@@ -1433,6 +1433,20 @@
     {
       "idx": 204,
       "version": "7",
+      "when": 1797937610444,
+      "tag": "0204_push_devices",
+      "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1797937610445,
+      "tag": "0205_account_email_change_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
       "when": 1797937610441,
       "tag": "0204_checkout_inline_attempts",
       "breakpoints": true

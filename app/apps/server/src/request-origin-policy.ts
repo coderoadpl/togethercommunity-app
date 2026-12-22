@@ -60,6 +60,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.deleteSurvey,
     API_ROUTES.saveListLayout,
     API_ROUTES.resetListLayout,
+    API_ROUTES.registerPushDevice,
+    API_ROUTES.removePushDevice,
     API_ROUTES.createSalesLink,
     API_ROUTES.updateSalesLink,
     API_ROUTES.deleteSalesLink,
@@ -91,6 +93,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.avatarRemove,
     API_ROUTES.accountSessionRevoke,
     API_ROUTES.accountSessionsRevokeOthers,
+    API_ROUTES.accountEmailChangeRequest,
     API_ROUTES.memberErasureRequestCreate,
     API_ROUTES.memberErasureRequestCancel,
     API_ROUTES.withdrawMetaCapiConsent,
@@ -338,6 +341,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
   ...classify('optional-session', [
     API_ROUTES.submitSurvey,
     API_ROUTES.checkoutSession,
+    API_ROUTES.accountEmailChangeConfirm,
   ]),
   ...classify('development', [
     API_ROUTES.devGrant,

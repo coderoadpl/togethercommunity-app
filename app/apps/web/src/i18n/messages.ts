@@ -3772,6 +3772,38 @@ export interface Messages {
     invalidCurrentPassword: string;
     credentialAccountMissing: string;
   };
+  changeEmail: {
+    heading: string;
+    intro: string;
+    openButton: string;
+    newEmailLabel: string;
+    passwordLabel: string;
+    passwordHint: string;
+    submitIdle: string;
+    submitPending: string;
+    sentTitle: string;
+    sentBody: (params: { email: string; minutes: number }) => string;
+    passwordRequiredNotice: string;
+    invalidEmail: string;
+    sameAddress: string;
+    invalidPassword: string;
+  };
+  confirmEmailChange: {
+    title: string;
+    intro: string;
+    submitIdle: string;
+    submitPending: string;
+    successTitle: string;
+    successBody: string;
+    goToLogin: string;
+    invalidTitle: string;
+    invalidBody: string;
+    expiredTitle: string;
+    expiredBody: (params: { minutes: number }) => string;
+    takenTitle: string;
+    takenBody: string;
+    backToAccount: string;
+  };
   forgotPassword: {
     title: string;
     intro: string;

@@ -7,7 +7,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -265,6 +265,8 @@ const deps = (input: {
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
   dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
+  pushDevices?: AppDeps['pushDevices'];
+  pushSender?: AppDeps['pushSender'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
   sanitizeStagingSecrets?: AppDeps['sanitizeStagingSecrets'];
   autoInvoiceJobs?: Parameters<Parameters<AppDeps['paymentTransaction']['run']>[0]>[0]['autoInvoiceJobs'];
@@ -676,6 +678,17 @@ const deps = (input: {
       put: async () => undefined,
       delete: async () => undefined,
     },
+    pushDevices: input.pushDevices ?? {
+      register: async () => 'registered' as const,
+      removeForUser: async () => undefined,
+      listForTenant: async () => [],
+      deleteStale: async () => undefined,
+    },
+    pushSender: input.pushSender ?? {
+      configured: false,
+      acceptsBundleId: () => true,
+      send: async () => 'failed',
+    },
     purchases: {
       createMemberGrant: async (purchase) => ({
         member: {
@@ -817,6 +830,7 @@ const deps = (input: {
     })),
     dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
     dispatchOrderRefunds: () => undefined,
+    notifyOrderPaid: () => undefined,
     dispatchEmail: () => undefined,
     emailDispatchSecret: 'test-email-dispatch-secret',
     emailDispatchCronSecret: 'test-email-dispatch-cron-secret',
@@ -1155,6 +1169,11 @@ const deps = (input: {
       read: async () => input.accountSecurity ?? { hasPassword: false, twoFactorEnabled: false },
     },
     accountIdentities: { findById: async () => null },
+    accountEmailChange: {
+      auth: { verifyPassword: async () => 'invalid', sendEmailChangeLink: async () => undefined },
+      requests: { replacePending: async () => undefined, discardPending: async () => undefined, findPending: async () => null, apply: async () => ({ status: 'invalid' }), purgeExpiredBefore: async () => 0 },
+      tokens: { issue: () => ({ token: 'token', tokenHash: 'hash' }), digest: (value) => `digest:${value}` },
+    },
     ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
@@ -6992,6 +7011,86 @@ describe('new route authorization', () => {
     ).toBe(403);
   });
 
+  it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {
+    const sendEmailChangeLink = vi.fn<AppDeps['accountEmailChange']['auth']['sendEmailChangeLink']>(async () => undefined);
+    const replacePending = vi.fn<AppDeps['accountEmailChange']['requests']['replacePending']>(async () => undefined);
+    const base = deps();
+    const accountEmailChange: AppDeps['accountEmailChange'] = {
+      ...base.accountEmailChange,
+      auth: { verifyPassword: async () => 'verified', sendEmailChangeLink },
+      requests: { ...base.accountEmailChange.requests, replacePending },
+      tokens: { issue: () => ({ token: 'opaque-token', tokenHash: 'a'.repeat(64) }), digest: (value) => `digest:${value}` },
+    };
+    const app = scopedApp('member', { overrides: { accountEmailChange } });
+    const hostileHeaders = { ...headers, origin: 'https://attacker.example', 'x-forwarded-host': 'attacker.example', referer: 'https://attacker.example/' };
+
+    const redirected = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: hostileHeaders,
+      body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret', redirect: 'https://attacker.example' }),
+    });
+    expect(redirected.status).toBe(400);
+    expect(sendEmailChangeLink).not.toHaveBeenCalled();
+
+    const response = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: { ...headers, 'x-forwarded-host': 'attacker.example' },
+      body: JSON.stringify({ newEmail: 'Next@Example.test', password: 'secret' }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { requested: true } });
+    expect(replacePending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test' }));
+    const link = sendEmailChangeLink.mock.calls[0]?.[0];
+    expect(link?.to).toBe('next@example.test');
+    expect(link?.message.html).toContain('http://acme.localhost:48730/confirm-email-change#token=opaque-token');
+    expect(JSON.stringify(link)).not.toContain('attacker.example');
+
+    expect((await scopedApp('none', { overrides: { accountEmailChange } }).request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers, body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret' }),
+    })).status).toBe(403);
+  });
+
+  it('confirms an address change only for the workspace that issued it and never redirects', async () => {
+    const notices: EmailOutboxEnqueueInput[] = [];
+    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async ({ notice }) => {
+      const changed = {
+        status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
+      } as const;
+      notices.push(notice(changed));
+      return changed;
+    });
+    const dispatchEmail = vi.fn<AppDeps['dispatchEmail']>();
+    const base = deps();
+    const overrides: Partial<AppDeps> = {
+      accountEmailChange: {
+        ...base.accountEmailChange,
+        requests: {
+          ...base.accountEmailChange.requests,
+          findPending: async () => ({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test', expiresAt: '2999-01-01T00:00:00.000Z' }),
+          apply,
+        },
+      },
+      dispatchEmail,
+    };
+    const token = 'A'.repeat(43);
+    const confirm = (host: string, extra: Record<string, string> = {}) => buildApp({ ...base, ...overrides }).request(API_PATHS.accountEmailChangeConfirm, {
+      method: 'POST', headers: { host, 'content-type': 'application/json', ...extra }, body: JSON.stringify({ token }),
+    });
+
+    const elsewhere = await confirm('globex.localhost:48730');
+    expect(elsewhere.status).toBe(404);
+    expect(apply).not.toHaveBeenCalled();
+
+    const response = await confirm('acme.localhost:48730', { origin: 'http://acme.localhost:48730' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { changed: true, signInRequired: true } });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tokenHash: `digest:${token}`, tenantId: acme.id }));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.to).toBe('user@acme.test');
+    expect(JSON.stringify(notices[0]?.payload)).not.toContain('next@example.test');
+    expect(dispatchEmail).toHaveBeenCalledOnce();
+  });
+
   it('allows members and staff to export their own data', async () => {
     expect(
       (await scopedApp('member').request(API_PATHS.memberDataExport, { headers })).status,
@@ -7390,6 +7489,7 @@ describe('public route manifest', () => {
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
       'Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only',
+      'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
     ]));
   });
 });

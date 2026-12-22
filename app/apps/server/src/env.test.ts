@@ -7,6 +7,7 @@ import {
   createMultipleTenantsReporter,
   memoizeHostCheck,
   selectAuthTrustedProxyHeader,
+  selectApnsCredentials,
   selectDatabasePoolOptions,
   selectDeploymentAuthOrigins,
   selectDeploymentIdentity,
@@ -147,6 +148,38 @@ describe('database pool size configuration', () => {
 
   it.each(['0', '-1', '2.5', '101', 'many'])('rejects %s', (value) => {
     expect(envSchema.safeParse({ DATABASE_POOL_MAX: value }).success).toBe(false);
+  });
+});
+
+describe('APNs push configuration', () => {
+  const credentials = { APNS_KEY_ID: 'ABC123DEFG', APNS_TEAM_ID: 'TEAM123456', APNS_KEY_P8: 'key-material' };
+
+  it('stays disabled when no APNs setting is present', () => {
+    expect(selectApnsCredentials(envSchema.parse({}))).toBeUndefined();
+    expect(selectApnsCredentials(envSchema.parse({ APNS_KEY_ID: '', APNS_TEAM_ID: '', APNS_KEY_P8: '' }))).toBeUndefined();
+  });
+
+  it('selects the credentials when all three are set', () => {
+    expect(selectApnsCredentials(envSchema.parse(credentials)))
+      .toEqual({ keyId: 'ABC123DEFG', teamId: 'TEAM123456', privateKeyP8: 'key-material' });
+  });
+
+  it.each(['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8'] as const)('refuses a configuration without %s', (missing) => {
+    const result = envSchema.safeParse({ ...credentials, [missing]: undefined });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([[missing]]);
+  });
+
+  it.each([
+    ['a lowercase key id', { APNS_KEY_ID: 'abc123defg' }],
+    ['a short team id', { APNS_TEAM_ID: 'TEAM' }],
+    ['a malformed bundle id', { APNS_BUNDLE_ID: 'not a bundle' }],
+  ])('rejects %s', (_label, over) => {
+    expect(envSchema.safeParse({ ...credentials, ...over }).success).toBe(false);
+  });
+
+  it('accepts a reverse-DNS bundle id', () => {
+    expect(envSchema.parse({ ...credentials, APNS_BUNDLE_ID: 'app.example.staff' }).APNS_BUNDLE_ID).toBe('app.example.staff');
   });
 });
 

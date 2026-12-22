@@ -929,6 +929,32 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/notifications/apns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/notifications/apns.test.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2', 'vitest'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/{marketing,shipx,furgonetka,currency-rates}/**/*.test.{ts,tsx}'],
     rules: {
       'boundaries/external': [

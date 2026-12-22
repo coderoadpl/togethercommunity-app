@@ -152,6 +152,9 @@ import { createAutoInvoiceJobRepository } from '#adapters/db/auto-invoice-jobs.j
 import { createOrderRefundJobRepository } from '#adapters/db/order-refund-jobs.js';
 import { createPaymentEventRejectionRepository } from '#adapters/db/payment-event-rejections.js';
 import { createStaffListLayoutRepository } from '#adapters/db/staff-list-layouts.js';
+import { createPushDeviceRepository } from '#adapters/db/push-devices.js';
+import { createApnsSender, type ApnsCredentials } from '#adapters/notifications/apns.js';
+import { notifyStaffOfPaidOrder, type PushDeviceRepository, type PushSenderPort } from '#core/server/index.js';
 import { createRefundJobQueue } from '#adapters/db/refund-job-queue.js';
 import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refunds.js';
 import { createMemberCreationTransaction } from '#adapters/db/member-creation.js';
@@ -273,7 +276,9 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
+import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
@@ -327,8 +332,11 @@ import type {
   LessonEditionTransaction,
   CourseWriteTransaction,
   ActivityReportRepository,
+  AccountEmailChangeAuthPort,
+  AccountEmailChangeRepository,
   AccountIdentityReader,
   AccountSecurityReader,
+  EmailChangeTokenCodec,
   AppErrorTelemetry,
   ApiKeyCrypto,
   AuthPort,
@@ -498,6 +506,7 @@ import {
   targetsProductionData,
   type AppError,
   type KsefEnvironment,
+  type Order,
   type ResettableEnvironment,
   type SmokeTenantPasswords,
   type Result,
@@ -578,6 +587,12 @@ interface ShipxIntegrationDeps {
 
 interface SweepTick {
   deadlineAt?: number;
+}
+
+interface AccountEmailChangeAppDeps {
+  auth: AccountEmailChangeAuthPort;
+  requests: AccountEmailChangeRepository;
+  tokens: EmailChangeTokenCodec;
 }
 
 export interface AppDeps extends SignInClientDeps {
@@ -680,6 +695,8 @@ export interface AppDeps extends SignInClientDeps {
   processedPaymentEvents: ProcessedPaymentEventRepository;
   paymentEventRejections: PaymentEventRejectionRepository;
   listLayouts: ListLayoutRepository;
+  pushDevices: PushDeviceRepository;
+  pushSender: PushSenderPort;
   purchases: PurchaseRepository;
   tenantApiKeys: TenantApiKeyRepository;
   impersonations: ImpersonationSessionRepository;
@@ -770,6 +787,7 @@ export interface AppDeps extends SignInClientDeps {
   dispatchAutoInvoices(): Promise<Result<DispatchAutoInvoiceJobsResult, AppError>>;
   dispatchOrderRefundJobs(options?: DispatchOrderRefundJobsOptions): Promise<Result<DispatchOrderRefundJobsResult, AppError>>;
   dispatchOrderRefunds(): void;
+  notifyOrderPaid(tenantId: string, order: Order): void;
   dispatchEmail(): void;
   emailDispatchSecret: string;
   emailDispatchCronSecret: string;
@@ -797,6 +815,7 @@ export interface AppDeps extends SignInClientDeps {
   signInTelemetrySecret: string;
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
+  accountEmailChange: AccountEmailChangeAppDeps;
   health: HealthPort;
   ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
@@ -1174,6 +1193,13 @@ export const stripePaymentProviderConfig = (
   resolvers: ReturnType<typeof createPaymentSecretResolvers>,
 ): StripePaymentProviderConfig => ({ resolver: resolvers.effective, workspaceResolver: resolvers.workspace });
 
+export const selectApnsCredentials = (
+  env: Pick<Env, 'APNS_KEY_ID' | 'APNS_TEAM_ID' | 'APNS_KEY_P8'>,
+): ApnsCredentials | undefined =>
+  env.APNS_KEY_ID === undefined || env.APNS_TEAM_ID === undefined || env.APNS_KEY_P8 === undefined
+    ? undefined
+    : { keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, privateKeyP8: env.APNS_KEY_P8 };
+
 /**
  * Composition root — the ONLY place where env decides which adapters run.
  * Platform names (vercel, neon) may appear here and in adapters, never in core.
@@ -1510,6 +1536,20 @@ export const createDeps = (
     const result = await drainNotificationFanoutJobs(deps);
     if (!result.ok) process.stderr.write(`[notification-fanout] opportunistic dispatch failed: ${safeLogMessage(result.error.message)}\n`);
   }, options.keepAlive);
+  const pushDevices = createPushDeviceRepository(db);
+  const pushSender = createApnsSender({
+    credentials: selectApnsCredentials(env),
+    bundleId: env.APNS_BUNDLE_ID,
+    log: isLocalDevelopmentEnvironment(env) ? undefined : writeLog,
+  });
+  const orderPaidPushDeps = { pushDevices, pushSender, members: createMemberRepository(db), tenants, tenantAccess };
+  const notifyOrderPaid: AppDeps['notifyOrderPaid'] = (tenantId, order) => {
+    if (!pushSender.configured) return;
+    const task = notifyStaffOfPaidOrder(tenantId, order, orderPaidPushDeps).catch((error: unknown) => {
+      writeLog(`[push] order-paid notification failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+    });
+    options.keepAlive?.(task);
+  };
   const refreshMarketingQuota = async (tenantId: string) => {
     const settings = await sesSettings.findByTenant(tenantId);
     if (production && settings !== null && (settings.quotaRefreshedAt === null
@@ -1958,6 +1998,8 @@ export const createDeps = (
     processedPaymentEvents: createProcessedPaymentEventRepository(db),
     paymentEventRejections: createPaymentEventRejectionRepository(db),
     listLayouts: createStaffListLayoutRepository(db),
+    pushDevices,
+    pushSender,
     purchases: createPurchaseRepository(db),
     tenantApiKeys: createTenantApiKeyRepository(db),
     impersonations,
@@ -2074,6 +2116,7 @@ export const createDeps = (
     dispatchAutoInvoices,
     dispatchOrderRefundJobs: runOrderRefundDispatch,
     dispatchOrderRefunds,
+    notifyOrderPaid,
     dispatchEmail,
     emailDispatchSecret: env.EMAIL_DISPATCH_SECRET,
     emailDispatchCronSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
@@ -2107,6 +2150,11 @@ export const createDeps = (
     signInTelemetrySecret: env.BETTER_AUTH_SECRET,
     accountSecurity,
     accountIdentities: createAccountIdentityReader(db),
+    accountEmailChange: {
+      auth: createAccountEmailChangeAuthPort(auth),
+      requests: createAccountEmailChangeRepository(db),
+      tokens: createEmailChangeTokenCodec(),
+    },
     health: createHealthPort(db),
     ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,

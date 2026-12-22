@@ -4143,6 +4143,14 @@ export interface Messages {
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;
+    contactTitle: string;
+    paymentTitle: string;
+    optionalEmail: string;
+    hostedEmailHint: string;
+    productsVat: string;
+    suggestions: string;
+    addItem: string;
+    addItemFor: (params: { title: string }) => string;
     cartTitle: string;
     cartInvalidTitle: string;
     cartInvalidBody: string;
@@ -4165,7 +4173,8 @@ export interface Messages {
     stepDetailsAndPayment: string;
     itemCount: (params: { count: number }) => string;
     summaryDetails: string;
-    summaryDetailsShort: string;
+    summaryShow: string;
+    summaryHide: string;
     breakdownProducts: string;
     breakdownDiscount: string;
     breakdownDelivery: string;
@@ -4175,6 +4184,7 @@ export interface Messages {
     emailHint: string;
     couponEmailHint: string;
     payBlockedDelivery: string;
+    payBlockedFurgonetkaPoint: string;
     payBlockedLockerPhone: string;
     payBlockedLocker: string;
     payBlockedLockerRejected: string;
@@ -4186,6 +4196,7 @@ export interface Messages {
     cartLineSoldOut: string;
     cartPayBlockedLines: string;
     cartDeliveryNotChosen: string;
+    deliveryDetailsPending: string;
     cartStockRefusal: (params: { title: string }) => string;
   };
   directory: {

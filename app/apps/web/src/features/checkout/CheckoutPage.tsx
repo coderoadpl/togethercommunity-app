@@ -1,7 +1,8 @@
 import { MetaCapiConsent } from './MetaCapiConsent.js';
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
-import { checkoutSessionError, completeEmail, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceInputs, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
-import { checkoutFormKeyDown } from './checkout-keys.js';
+import { checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { CheckoutLayout } from './CheckoutLayout.js';
+import { Cover } from '../../components/ui/Cover.js';
 import { DeliveryStep } from './DeliveryStep.js';
 import { useCouponShipping } from './use-coupon-shipping.js';
 import { PersonalizationField, usePersonalizations } from './PersonalizationField.js';
@@ -27,14 +28,14 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, resolveSellableOneTimePrice, SALES_LINK_VARIANT_PARAM, SUPPORTED_CURRENCIES, currencyParameterSchema, supportedCurrencySchema } from '#core/domain/index.js';
+import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, splitProductGross, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, resolveSellableOneTimePrice, SALES_LINK_VARIANT_PARAM, SUPPORTED_CURRENCIES, currencyParameterSchema, supportedCurrencySchema } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
-import { CheckoutDisclosureRow, CheckoutPayBar, CheckoutPriceBreakdown, CheckoutSteps, CheckoutSummaryRow } from '../../components/ui/CheckoutStepParts.js';
+import { CheckoutDisclosureRow, CheckoutPayBar, CheckoutPriceBreakdown, CheckoutSummaryRow } from '../../components/ui/CheckoutStepParts.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
 import { OfferLines } from '../../components/ui/OfferLines.js';
@@ -46,10 +47,10 @@ import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js
 import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import {
   CardTitle,
-  CheckoutFieldset,
+  CheckoutLineTitle,
+  CheckoutThumb,
   CheckoutNoWrap,
   CheckoutPriceOption,
-  CheckoutRowGroup,
   CheckoutTitle,
   CheckoutVariantGroup,
   FinePrint,
@@ -78,7 +79,8 @@ const priceLabel = (
   return t.checkout.subscribeMonthlyPrice({ price: formattedPrice });
 };
 
-const CheckoutEmailField = ({ value, onChange, hint, required }: {
+const CheckoutEmailField = ({ value, onChange, hint, required, optional = false }: {
+  optional?: boolean;
   value: string;
   onChange: (value: string) => void;
   hint: string;
@@ -88,7 +90,7 @@ const CheckoutEmailField = ({ value, onChange, hint, required }: {
   const hintId = useId();
   return (
     <FormControl fullWidth>
-      <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
+      <FormLabel htmlFor="checkout-email">{optional ? t.checkout.optionalEmail : t.checkout.emailLabel}</FormLabel>
       <OutlinedInput
         id="checkout-email"
         type="email"
@@ -122,10 +124,13 @@ const TermsFallbackLead = ({ line, children }: { line: string | null; children: 
   );
 };
 
-export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
+export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
   useSuppressGlobalChrome();
   const t = useTranslations();
   const { language } = useLanguage();
+  const [variant, setVariant] = useState<{ route: string; slug: string } | null>(null);
+  const productRef = variant?.route === routeProductRef && window.location.pathname === `/checkout/${encodeURIComponent(variant.slug)}`
+    ? variant.slug : routeProductRef;
   const search = new URLSearchParams(window.location.search);
   const currencyQuery = currencyParameterSchema.safeParse(search.getAll('currency'));
   const requestedCurrency = currencyQuery.success ? currencyQuery.data : undefined;
@@ -218,13 +223,20 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     }
     return `${window.location.pathname}?${params}`;
   }, [bundle]);
+  const changeSelection = useCallback((href: string) => {
+    window.history.replaceState(window.history.state, '', href);
+    setMarketingConsentDefinitionIds([]);
+    setTermsAccepted(false);
+    dispatchCheckout({ type: 'priceSelected', priceId: null });
+  }, []);
   const renderBundleLineVariants = useCallback((line: NonNullable<typeof bundle>['lines'][number]) =>
     bundle === undefined || (line.variants?.length ?? 0) < 2 ? null : <ProductVariantChips
       productId={line.productId} variants={line.variants ?? []}
       label={t.productVariants.offerLabelFor({ title: line.name })} ariaCurrent="true"
       takenProductIds={new Set(bundle.lines.filter((other) => other.productId !== line.productId).map((other) => other.productId))}
+      onSelect={(href) => changeSelection(href)}
       hrefFor={(variant) => bundleVariantHref(line.baseProductId ?? line.productId, variant.productId)}
-    />, [bundle, bundleVariantHref, t]);
+    />, [bundle, bundleVariantHref, changeSelection, t]);
   const product = useMemo(() => {
     const emptyPrices: OfferPrice[] = [];
     return salesLinkSlug === undefined ? singleOffer.data?.products.find(
@@ -274,6 +286,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const couponValidatedFor = (couponValidation.variables?.variantSelections ?? []).map(formatSalesLinkVariantParam).sort().join('&');
   const variantKey = variantSelections.map(formatSalesLinkVariantParam).sort().join('&');
   const appliedCoupon = !testEnabled && !priceBlocked && couponValidation.isSuccess && couponValidation.variables.couponCode === couponCode
+    && couponValidation.variables.productId === productId
     && couponValidatedFor === variantKey
     && couponValidation.variables.priceId === selectedPrice?.id
     && (couponValidation.variables.email === undefined || couponValidation.variables.email === (signedInEmail ?? email))
@@ -327,8 +340,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     : pageCollectsBuyer ? 'details'
       : couponEmailRequested ? 'coupon'
         : payableCents === 0 ? 'details' : null;
-  const typedEmail = emailPlacement === null || !completeEmail(email) ? undefined : email;
-  const buyerEmail = signedInEmail ?? (emailPlacement === 'details' ? email : typedEmail);
+  const optionalEmail = signedInEmail === null && emailPlacement === null && stripeCollectsBuyer && !testEnabled;
+  const typedEmail = (emailPlacement === null && !optionalEmail) || !completeEmail(email) ? undefined : email;
+  const buyerEmail = signedInEmail ?? (emailPlacement === 'details' || (optionalEmail && email !== '') ? email : typedEmail);
   const termsOnPage = consentRequired && !stripeCollectsBuyer;
   const consent = termsOnPage ? { termsAccepted } : {};
 
@@ -336,7 +350,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const couponEmail = signedInEmail ?? (emailMattersForCoupon ? typedEmail : undefined);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
-  const autoValidationKey = `${couponEmail ?? ''}|${selectedPrice?.id ?? ''}|${selectedCurrency}|${String(selectedAmountCents)}|${JSON.stringify(variantSelections)}`;
+  const autoValidationKey = `${productId}|${couponEmail ?? ''}|${selectedPrice?.id ?? ''}|${selectedCurrency}|${String(selectedAmountCents)}|${JSON.stringify(variantSelections)}`;
   const rememberedCode = autoCouponCode !== '' && couponCode === autoCouponCode;
   const autoValidationDue = currencyQuery.success && !priceBlocked && rememberedCode &&
     (!emailMattersForCoupon || typedEmail !== undefined) && autoValidatedFor !== autoValidationKey;
@@ -626,11 +640,17 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
 
   const formattedPayable = formatPrice(payableCents, selectedCurrency, language);
   const money = (cents: number) => formatPrice(cents, selectedCurrency, language);
+  const itemPrice = formatOfferPrice(selectedAmountCents, selectedCurrency, language, t.common.free);
+  const productTax = bundle === undefined
+    ? product.vatRate == null ? null : splitProductGross(productsPayableCents, product.vatRate).vatCents
+    : appliedCoupon !== undefined || bundle.lines.some((line) => line.vatRate === null) ? null
+      : bundle.lines.reduce((sum, line) => sum + line.vatCents, 0);
   const priceBreakdown = {
     lines: [
       { label: t.checkout.breakdownProducts, amount: money(appliedCoupon?.breakdown.originalCents ?? selectedAmountCents), testId: 'checkout-breakdown-products' },
-      ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'checkout-breakdown-discount' }]),
-      ...(delivery.status === 'ready' ? [{ label: t.checkout.breakdownDelivery, amount: money(deliveryCents), testId: 'checkout-breakdown-delivery' }] : []),
+      ...(appliedCoupon === undefined ? [] : [{ label: t.checkout.breakdownDiscount, discount: true, amount: `−${money(appliedCoupon.breakdown.discountCents)}`, testId: 'checkout-breakdown-discount' }]),
+      ...(shippingRequired ? [{ label: t.checkout.breakdownDelivery, amount: deliverySummary(delivery, money(deliveryCents), t), testId: 'checkout-breakdown-delivery' }] : []),
+      ...(productTax === null ? [] : [{ label: t.checkout.productsVat, amount: money(productTax), testId: 'checkout-breakdown-vat' }]),
     ],
     total: { label: t.checkout.breakdownTotal, amount: formattedPayable, testId: 'checkout-breakdown-total' },
   };
@@ -685,8 +705,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const payNote = payBlockedReason !== null ? null : viaStripe
     ? t.checkout.nextStep({ email: buyerEmail === undefined && !testEnabled, address: shippingRequired, terms: stripeCollectsBuyer })
     : simulatedPrimary ? t.checkout.simulatedPaymentNote : null;
-  const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null ||
-    priceBreakdown.lines.length > 1;
+  const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null;
   const couponOffered = !priceBlocked && (selectedAmountCents > 0 || couponCode.trim() !== '');
   const removeCoupon = () => {
     dispatchCheckout({ type: 'couponCodeChanged', couponCode: '' });
@@ -700,6 +719,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     <CheckoutEmailField
       value={email}
       hint={hint}
+      optional={optionalEmail}
       required={required}
       onChange={(value) => {
         setEmail(value);
@@ -709,323 +729,340 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     />
   );
 
-  return (
-    <FocusCard
-      {...frame}
-      eyebrow={t.checkout.orderEyebrow}
-      width="wide"
-      onSubmit={submit}
-      onKeyDown={checkoutFormKeyDown(payDisabled)}
-    >
-      <CheckoutFieldset role="presentation" disabled={lockerHold.holding}>
-        <Stack useFlexGap spacing="1.25rem">
-          {viaStripe ? (
-            <CheckoutSteps
-              label={t.checkout.stepsLabel}
-              steps={[shippingRequired ? t.checkout.stepDelivery : t.checkout.stepOrder, t.checkout.stepDetailsAndPayment]}
-              current={0}
-            />
-          ) : null}
+  const summary = (
+    <Stack data-testid="checkout-summary" useFlexGap spacing="1.125rem">
+      <CheckoutTitle variant="h1">{bundle?.salesLink.heading ?? t.checkout.orderEyebrow}</CheckoutTitle>
+      {bundle?.soldOut === true ? (() => {
+        const soldOutLines = bundle.lines.filter((line) => line.maxQuantity === 0);
+        const takenProducts = new Set(bundle.lines.map((line) => line.productId));
+        const variantLeft = soldOutLines.length > 0 && soldOutLines.every((line) =>
+          line.variants.some((variant) => !variant.soldOut && variant.productId !== line.productId && !takenProducts.has(variant.productId)));
+        const names = soldOutLines.map((line) => {
+          const current = line.variants.find((variant) => variant.productId === line.productId);
+          return variantLeft && current !== undefined ? `${line.name} (${current.label})` : line.name;
+        }).join(', ');
+        return (
+          <Alert severity="warning" data-testid="bundle-sold-out-notice">
+            <AlertTitle>{variantLeft ? t.salesLinks.variantSoldOutTitle : t.salesLinks.soldOutTitle}</AlertTitle>
+            {soldOutLines.length === 0 ? null : variantLeft ? t.salesLinks.variantSoldOutLines({ names }) : t.salesLinks.soldOutLines({ names })}
+          </Alert>
+        );
+      })() : null}
+      {bundle === undefined ? (
+        <Stack direction="row" spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
+          <CheckoutThumb><Cover src={product.coverUrl ?? offerProduct?.images?.[0]?.url ?? null} title={product.title} alt="" /></CheckoutThumb>
+          <CheckoutLineTitle component="h2" sx={{ flex: 1 }}>{product.title}</CheckoutLineTitle>
+          <strong>{priceBlocked ? '—' : selectedPrice?.kind === 'recurring' ? priceLabel(selectedPrice, itemPrice, t) : itemPrice}</strong>
+        </Stack>
+      ) : (
+        <Stack useFlexGap spacing="0.875rem">
+          {bundle.lines.map((line) => (
+            <Stack key={line.productId} direction="row" spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
+              <CheckoutThumb><Cover src={line.coverUrl ?? line.images?.[0]?.url ?? null} title={line.name} alt="" /></CheckoutThumb>
+              <CheckoutLineTitle component="h2" sx={{ flex: 1 }}>{line.name}</CheckoutLineTitle>
+              <strong>{money(line.grossCents)}</strong>
+            </Stack>
+          ))}
+        </Stack>
+      )}
+      <CheckoutSummaryRow
+        items={t.checkout.itemCount({ count: bundle?.lines.length ?? 1 })}
+        detailsLabel={t.checkout.summaryDetails}
+      >
+        {bundle === undefined ? !singleProductDetails ? null : (
           <Stack useFlexGap spacing="0.75rem">
-            <CheckoutTitle variant="h1">{bundle === undefined ? product.title : bundle.salesLink.heading}</CheckoutTitle>
-            {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
-            {bundle?.soldOut === true ? (() => {
-              const soldOutLines = bundle.lines.filter((line) => line.maxQuantity === 0);
-              const takenProducts = new Set(bundle.lines.map((line) => line.productId));
-              const variantLeft = soldOutLines.length > 0 && soldOutLines.every((line) =>
-                line.variants.some((variant) => !variant.soldOut && variant.productId !== line.productId && !takenProducts.has(variant.productId)));
-              const names = soldOutLines.map((line) => {
-                const current = line.variants.find((variant) => variant.productId === line.productId);
-                return variantLeft && current !== undefined ? `${line.name} (${current.label})` : line.name;
-              }).join(', ');
-              return (
-                <Alert severity="warning" data-testid="bundle-sold-out-notice">
-                  <AlertTitle>{variantLeft ? t.salesLinks.variantSoldOutTitle : t.salesLinks.soldOutTitle}</AlertTitle>
-                  {soldOutLines.length === 0 ? null : variantLeft ? t.salesLinks.variantSoldOutLines({ names }) : t.salesLinks.soldOutLines({ names })}
-                </Alert>
-              );
-            })() : null}
-            <CheckoutSummaryRow
-              items={t.checkout.itemCount({ count: bundle?.lines.length ?? 1 })}
-              total={priceBlocked ? '—' : formatOfferPrice(payableCents, selectedCurrency, language, t.common.free)}
-              detailsLabel={t.checkout.summaryDetails}
-              detailsShortLabel={t.checkout.summaryDetailsShort}
-            >
-              {bundle === undefined ? !singleProductDetails ? null : (
-                <Stack useFlexGap spacing="0.75rem">
-                  <ProductGallery
-                    coverUrl={product.coverUrl}
-                    images={offerProduct?.images}
-                    title={product.title}
-                    frame="standalone"
-                    whenMissing="omit"
-                    testId="checkout-product-cover"
-                    fallbackTestId="checkout-product-cover-fallback"
-                  />
-                  <RichTextContent html={product.description} />
-                  {product.vatRate == null ? null : (
-                    <Typography variant="body2" color="text.secondary">{t.salesLinks.vatRate}: {product.vatRate === 'exempt' ? t.salesLinks.exempt : `${product.vatRate}%`}{product.vatExemptionBasis ? ` · ${product.vatExemptionBasis}` : ''}</Typography>
-                  )}
-                  {priceBlocked ? null : <CheckoutPriceBreakdown {...priceBreakdown} />}
-                </Stack>
-              ) : (
-                <Stack useFlexGap spacing="1rem">
-                  <PostContent html={bundle.descriptionHtml} format="markdown" />
-                  <OfferLines lines={bundle.lines} currency={bundle.currency} cells="grid" />
-                  <CheckoutPriceBreakdown {...priceBreakdown} />
-                </Stack>
-              )}
-            </CheckoutSummaryRow>
-          </Stack>
-          {offerProduct === undefined || offerProduct.variants.length < 2 ? null : (
-            <CheckoutVariantGroup>
-              <Stack useFlexGap spacing="0.4rem">
-                <Typography variant="body2" color="text.secondary">{t.productVariants.offerLabel}</Typography>
-                <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} hrefFor={(variant) => {
-                  const params = attributionToSearchParams(attributionFromSearchParams(search));
-                  if (requestedCurrency !== undefined) params.set('currency', requestedCurrency);
-                  return `/checkout/${encodeURIComponent(variant.slug)}${params.size === 0 ? '' : `?${params}`}`;
-                }} />
-              </Stack>
-            </CheckoutVariantGroup>
-          )}
-          {variantLines.length === 0 ? null : (
-            <CheckoutVariantGroup>
-              <Stack useFlexGap spacing="0.75rem">
-                {variantLines.map(({ line, chips }) => (
-                  <Stack key={line.productId} useFlexGap spacing="0.4rem">
-                    <Typography variant="body2" color="text.secondary">{line.name}</Typography>
-                    {chips}
-                  </Stack>
-                ))}
-              </Stack>
-            </CheckoutVariantGroup>
-          )}
-          {currencySwitch ? (
-            <FormControl>
-              <FormLabel id="checkout-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
-              <RadioGroup
-                aria-labelledby="checkout-currency-choice"
-                value={selectedCurrency}
-                onChange={(event) => {
-                  const params = new URLSearchParams(window.location.search);
-                  params.set('currency', event.target.value);
-                  if (salesLinkSlug !== undefined) {
-                    params.delete(SALES_LINK_VARIANT_PARAM);
-                    for (const selection of variantSelections) params.append(SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(selection));
-                  }
-                  window.location.assign(`${window.location.pathname}?${params.toString()}`);
-                }}
-              >
-                {currencyPrices.map((price) => (
-                  <CheckoutPriceOption key={price.id} variant="outlined" selected={price.currency === selectedCurrency} sx={{ px: '0.75rem', my: '0.3rem' }}>
-                    <FormControlLabel
-                      value={price.currency}
-                      control={<Radio />}
-                      label={`${price.currency} — ${formatOfferPrice(price.amountCents, price.currency, language, t.common.free)}`}
-                      data-testid={`checkout-currency-${price.currency}`}
-                    />
-                  </CheckoutPriceOption>
-                ))}
-              </RadioGroup>
-            </FormControl>
-          ) : null}
-          {priceOptions.length > 0 && !currencySwitch && (product.prices.length > 1 || priceBlocked) ? (
-            <FormControl>
-              <FormLabel id="checkout-price-choice">{t.checkout.priceChoiceLabel}</FormLabel>
-              <RadioGroup
-                aria-labelledby="checkout-price-choice"
-                value={selectedPrice?.id ?? ''}
-                onChange={(event) => {
-                  const price = product.prices.find((candidate) => candidate.id === event.target.value);
-                  if (requestedCurrency !== undefined && price !== undefined) {
-                    const params = new URLSearchParams(window.location.search);
-                    if (supportedCurrencySchema.safeParse(price.currency).success) params.set('currency', price.currency);
-                    else params.delete('currency');
-                    window.history.replaceState(null, '', `${window.location.pathname}?${params}`);
-                  }
-                  dispatchCheckout({ type: 'priceSelected', priceId: event.target.value });
-                  if (appliedCoupon !== undefined) setAutoCouponCode(couponCode);
-                  discardCouponResult();
-                }}
-              >
-                {priceOptions.map((price) => (
-                  <CheckoutPriceOption
-                    key={price.id}
-                    variant="outlined"
-                    selected={price.id === selectedPrice?.id}
-                    sx={{ px: '0.75rem', my: '0.3rem' }}
-                  >
-                    <FormControlLabel
-                      value={price.id}
-                      control={<Radio />}
-                      label={priceLabel(
-                        price,
-                        formatOfferPrice(price.amountCents, price.currency, language, t.common.free),
-                        t,
-                      )}
-                      data-testid={`checkout-price-${price.id}`}
-                    />
-                  </CheckoutPriceOption>
-                ))}
-              </RadioGroup>
-            </FormControl>
-          ) : null}
-          {priceBlocked && !currencySwitch && priceOptions.length === 0 ? (
-            <Button
-              variant="text"
-              data-testid="checkout-currency-reset"
-              onClick={() => {
-                const params = new URLSearchParams(window.location.search);
-                params.delete('currency');
-                window.location.assign(`${window.location.pathname}?${params.toString()}`);
-              }}
-            >
-              {t.checkout.currencyChoiceLabel}
-            </Button>
-          ) : null}
-          {shippingRequired && !priceBlocked ? (
-            <DeliveryStep
-              rates={shippingRates}
-              unlockedRateIds={unlockedRateIds}
-              productsTotalCents={selectedAmountCents}
-              productsPayableCents={productsPayableCents}
-              state={checkoutState}
-              dispatch={dispatchCheckout}
-              checkLocker={checkLocker}
-              currency={selectedCurrency}
-              language={language}
-              geowidget={paymentConfig.data.inpostGeowidgetWithheld ? { status: 'withheld_for_staff' } : geowidgetAccess({
-                token: paymentConfig.data.inpostGeowidgetToken,
-                staffSession: paymentConfig.data.canTest,
-                testMode: testEnabled,
-              })}
-              furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
-              disabled={pending}
-              layout="cards"
+            <ProductGallery
+              coverUrl={product.coverUrl}
+              images={offerProduct?.images}
+              title={product.title}
+              frame="standalone"
+              whenMissing="omit"
+              testId="checkout-product-cover"
+              fallbackTestId="checkout-product-cover-fallback"
             />
-          ) : null}
-          <PersonalizationField state={personalization} disabled={pending} />
+            <RichTextContent html={product.description} />
+            {product.vatRate == null ? null : (
+              <Typography variant="body2" color="text.secondary">{t.salesLinks.vatRate}: {product.vatRate === 'exempt' ? t.salesLinks.exempt : `${product.vatRate}%`}{product.vatExemptionBasis ? ` · ${product.vatExemptionBasis}` : ''}</Typography>
+            )}
+          </Stack>
+        ) : (
+          <Stack useFlexGap spacing="1rem">
+            <PostContent html={bundle.descriptionHtml} format="markdown" />
+            <OfferLines lines={bundle.lines} currency={bundle.currency} cells="grid" />
+          </Stack>
+        )}
+      </CheckoutSummaryRow>
+      {offerProduct === undefined || offerProduct.variants.length < 2 ? null : (
+        <CheckoutVariantGroup>
+          <Stack useFlexGap spacing="0.4rem">
+            <Typography variant="body2" color="text.secondary">{t.productVariants.offerLabel}</Typography>
+            <ProductVariantChips productId={offerProduct.id} variants={offerProduct.variants} onSelect={(href, chosen) => {
+              setVariant({ route: routeProductRef, slug: chosen.slug });
+              if (couponCode !== initialCouponCode) {
+                removeCoupon();
+                setAutoCouponCode('');
+                setCouponEmailRequested(false);
+              }
+              changeSelection(href);
+            }} hrefFor={(variant) => {
+              const params = attributionToSearchParams(attributionFromSearchParams(search));
+              if (requestedCurrency !== undefined) params.set('currency', requestedCurrency);
+              if (returnUrl !== null) params.set(CHECKOUT_RETURN_PARAM, returnUrl);
+              const code = search.get('code');
+              if (code) params.set('code', code);
+              return `/checkout/${encodeURIComponent(variant.slug)}${params.size === 0 ? '' : `?${params}`}`;
+            }} />
+          </Stack>
+        </CheckoutVariantGroup>
+      )}
+      {variantLines.length === 0 ? null : (
+        <CheckoutVariantGroup>
+          <Stack useFlexGap spacing="0.75rem">
+            {variantLines.map(({ line, chips }) => (
+              <Stack key={line.productId} useFlexGap spacing="0.4rem">
+                <Typography variant="body2" color="text.secondary">{line.name}</Typography>
+                {chips}
+              </Stack>
+            ))}
+          </Stack>
+        </CheckoutVariantGroup>
+      )}
+      {currencySwitch ? (
+        <FormControl>
+          <FormLabel id="checkout-currency-choice">{t.checkout.currencyChoiceLabel}</FormLabel>
+          <RadioGroup
+            aria-labelledby="checkout-currency-choice"
+            value={selectedCurrency}
+            onChange={(event) => {
+              const params = new URLSearchParams(window.location.search);
+              params.set('currency', event.target.value);
+              if (salesLinkSlug !== undefined) {
+                params.delete(SALES_LINK_VARIANT_PARAM);
+                for (const selection of variantSelections) params.append(SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(selection));
+              }
+              changeSelection(`${window.location.pathname}?${params.toString()}`);
+            }}
+          >
+            {currencyPrices.map((price) => (
+              <CheckoutPriceOption key={price.id} variant="outlined" selected={price.currency === selectedCurrency} sx={{ px: '0.75rem', my: '0.3rem' }}>
+                <FormControlLabel
+                  value={price.currency}
+                  control={<Radio />}
+                  label={`${price.currency} — ${formatOfferPrice(price.amountCents, price.currency, language, t.common.free)}`}
+                  data-testid={`checkout-currency-${price.currency}`}
+                />
+              </CheckoutPriceOption>
+            ))}
+          </RadioGroup>
+        </FormControl>
+      ) : null}
+      {priceOptions.length > 0 && !currencySwitch && (product.prices.length > 1 || priceBlocked) ? (
+        <FormControl>
+          <FormLabel id="checkout-price-choice">{t.checkout.priceChoiceLabel}</FormLabel>
+          <RadioGroup
+            aria-labelledby="checkout-price-choice"
+            value={selectedPrice?.id ?? ''}
+            onChange={(event) => {
+              const price = product.prices.find((candidate) => candidate.id === event.target.value);
+              if (requestedCurrency !== undefined && price !== undefined) {
+                const params = new URLSearchParams(window.location.search);
+                if (supportedCurrencySchema.safeParse(price.currency).success) params.set('currency', price.currency);
+                else params.delete('currency');
+                window.history.replaceState(null, '', `${window.location.pathname}?${params}`);
+              }
+              dispatchCheckout({ type: 'priceSelected', priceId: event.target.value });
+              if (appliedCoupon !== undefined) setAutoCouponCode(couponCode);
+              discardCouponResult();
+            }}
+          >
+            {priceOptions.map((price) => (
+              <CheckoutPriceOption
+                key={price.id}
+                variant="outlined"
+                selected={price.id === selectedPrice?.id}
+                sx={{ px: '0.75rem', my: '0.3rem' }}
+              >
+                <FormControlLabel
+                  value={price.id}
+                  control={<Radio />}
+                  label={priceLabel(
+                    price,
+                    formatOfferPrice(price.amountCents, price.currency, language, t.common.free),
+                    t,
+                  )}
+                  data-testid={`checkout-price-${price.id}`}
+                />
+              </CheckoutPriceOption>
+            ))}
+          </RadioGroup>
+        </FormControl>
+      ) : null}
+      {priceBlocked && !currencySwitch && priceOptions.length === 0 ? (
+        <Button
+          variant="text"
+          data-testid="checkout-currency-reset"
+          onClick={() => {
+            const params = new URLSearchParams(window.location.search);
+            params.delete('currency');
+            changeSelection(`${window.location.pathname}?${params.toString()}`);
+          }}
+        >
+          {t.checkout.currencyChoiceLabel}
+        </Button>
+      ) : null}
+      {couponOffered ? (
+        <CheckoutDisclosureRow
+          label={appliedCoupon === undefined ? t.checkout.couponReveal : couponVisible ? t.checkout.couponLabel : (
+            <>
+              {t.checkout.couponAppliedRow({ code: appliedCoupon.breakdown.code })}{' '}
+              <CheckoutNoWrap>{`−${money(appliedCoupon.breakdown.discountCents)}`}</CheckoutNoWrap>
+            </>
+          )}
+          open={couponVisible && !testEnabled}
+          onToggle={() => dispatchCheckout({ type: 'couponVisibilityChanged', visible: !couponVisible })}
+          disabled={testEnabled}
+          testId="checkout-coupon-reveal"
+          after={testEnabled ? <CouponTestModeNote /> : null}
+        >
+          <CouponInputs
+            code={couponCode}
+            onCodeChange={(code) => {
+              dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
+              discardCouponResult();
+            }}
+            onApply={() => {
+              if (priceBlocked) return;
+              setAutoCouponCode(couponCode);
+              setAutoValidatedFor(autoValidationKey);
+              couponValidation.mutate({
+                productId,
+                ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
+                ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
+                ...(variantSelections.length === 0 ? {} : { variantSelections }),
+                ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
+                ...(couponEmail === undefined ? {} : { email: couponEmail }),
+                couponCode,
+              });
+            }}
+            validation={{ ...couponValidation, data: appliedCoupon }}
+            currency={selectedCurrency}
+            language={language}
+            recurring={selectedPrice?.kind === 'recurring'}
+            showLowestPrice={appliedCoupon?.breakdown.currency === selectedCurrency}
+            variant="row"
+            onRemove={removeCoupon}
+          >
+            {emailPlacement === 'coupon' ? emailField(t.checkout.couponEmailHint, false) : null}
+          </CouponInputs>
+        </CheckoutDisclosureRow>
+      ) : null}
+      {priceBlocked ? null : <CheckoutPriceBreakdown {...priceBreakdown} />}
+    </Stack>
+  );
+
+  return (
+    <CheckoutLayout
+      summary={summary}
+      summaryTotal={priceBlocked ? '—' : selectedPrice?.kind === 'recurring' ? priceLabel(selectedPrice, formattedPayable, t) : formattedPayable}
+      summaryNeedsAttention={priceBlocked || soldOut || couponValidation.isError}
+      footer={socialFooter}
+      onSubmit={submit}
+      disabled={pending}
+      payDisabled={payDisabled}
+    >
+      {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
+      {signedInEmail !== null || emailPlacement === 'details' || optionalEmail || product.marketingConsents.length > 0 ? (
+        <Stack useFlexGap spacing="0.625rem">
+          <Typography variant="h2">{t.checkout.contactTitle}</Typography>
+          {signedInEmail === null ? null : <Typography>{signedInEmail}</Typography>}
+          {optionalEmail ? emailField(t.checkout.hostedEmailHint, false) : null}
           {emailPlacement === 'details' ? (
             <TermsFallbackLead line={termsFallbackLed ? t.checkout.termsOnPageFallbackEmail : null}>
               {emailField(t.checkout.emailHint, true)}
             </TermsFallbackLead>
           ) : null}
-          {termsOnPage ? (
-            <TermsFallbackLead line={termsFallbackLed && emailPlacement !== 'details' ? t.checkout.termsOnPageFallbackTerms : null}>
-              <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} />
-            </TermsFallbackLead>
-          ) : null}
-          <CheckoutRowGroup>
-            <CheckoutDisclosureRow
-              label={t.checkout.invoiceReveal}
-              open={invoice.visible}
-              onToggle={invoice.toggle}
-              collapseOnEscape={false}
-              testId="checkout-invoice-reveal"
-            >
-              <InvoiceInputs invoice={invoice} />
-            </CheckoutDisclosureRow>
-            {couponOffered ? (
-              <CheckoutDisclosureRow
-                label={appliedCoupon === undefined ? t.checkout.couponReveal : (
-                  <>
-                    {t.checkout.couponAppliedRow({ code: appliedCoupon.breakdown.code })}{' '}
-                    <CheckoutNoWrap>{`−${money(appliedCoupon.breakdown.discountCents)}`}</CheckoutNoWrap>
-                  </>
-                )}
-                open={couponVisible && !testEnabled}
-                onToggle={() => dispatchCheckout({ type: 'couponVisibilityChanged', visible: !couponVisible })}
-                disabled={testEnabled}
-                testId="checkout-coupon-reveal"
-                after={testEnabled ? <CouponTestModeNote /> : null}
-              >
-                <CouponInputs
-                  code={couponCode}
-                  onCodeChange={(code) => {
-                    dispatchCheckout({ type: 'couponCodeChanged', couponCode: code });
-                    discardCouponResult();
-                  }}
-                  onApply={() => {
-                    if (priceBlocked) return;
-                    setAutoCouponCode(couponCode);
-                    setAutoValidatedFor(autoValidationKey);
-                    couponValidation.mutate({
-                      productId,
-                      ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
-                      ...(salesLinkSlug === undefined ? {} : { salesLinkSlug }),
-                      ...(variantSelections.length === 0 ? {} : { variantSelections }),
-                      ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
-                      ...(couponEmail === undefined ? {} : { email: couponEmail }),
-                      couponCode,
-                    });
-                  }}
-                  validation={{ ...couponValidation, data: appliedCoupon }}
-                  currency={selectedCurrency}
-                  language={language}
-                  recurring={selectedPrice?.kind === 'recurring'}
-                  showLowestPrice={appliedCoupon?.breakdown.currency === selectedCurrency}
-                  variant="row"
-                  onRemove={removeCoupon}
-                >
-                  {emailPlacement === 'coupon' ? emailField(t.checkout.couponEmailHint, false) : null}
-                </CouponInputs>
-              </CheckoutDisclosureRow>
-            ) : null}
-          </CheckoutRowGroup>
           <MarketingConsentFields
             consents={product.marketingConsents}
             selected={marketingConsentDefinitionIds}
             onChange={(definitionId, checked) => setMarketingConsentDefinitionIds((current) =>
               checked ? [...current, definitionId] : current.filter((id) => id !== definitionId))}
           />
-          {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
-            testConfigured={paymentConfig.data.testConfigured}
-            testEnabled={testEnabled}
-            disabled={testSession.isPending || checkoutSession.isPending}
-            onChange={(enabled) => testSession.mutate({ enabled })}
-            error={testSession.error}
-          /> : null}
-          <ProductSafetySummary entries={safetyEntries} multiProduct={multiProduct} />
-          <CheckoutPayBar
-            label={payLabel}
-            disabled={payDisabled}
-            reason={payBlockedReason}
-            note={payNote}
-            testId="checkout-pay-cta"
-            messages={(
-              <>
-                {paymentUnavailable ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
-                {checkoutSession.isError && !stripeTermsRefused(checkoutSession.error) && !lockerRefusalError(checkoutSession.error)
-                  ? <Alert severity="error">{checkoutSessionError(checkoutSession.error, t)}</Alert> : null}
-                {simulatePurchase.isError && !lockerRefusalError(simulatePurchase.error)
-                  ? <Alert severity="error">{checkoutSessionError(simulatePurchase.error, t)}</Alert> : null}
-              </>
-            )}
-          />
-          {simulationOffered ? (
-            <Stack useFlexGap spacing="0.35rem">
-              <Button
-                type="button"
-                variant="outlined"
-                disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
-                onClick={simulate}
-              >
-                {payableCents === 0
-                  ? simulatePurchase.isPending
-                    ? t.checkout.freePending
-                    : t.checkout.freeOrderIdle
-                  : simulatePurchase.isPending
-                    ? t.checkout.submitPending
-                    : t.checkout.submitIdle({ price: formattedPayable })}
-              </Button>
-              <FinePrint component="p" variant="caption">
-                {t.checkout.simulatedPaymentNote}
-              </FinePrint>
-            </Stack>
-          ) : null}
         </Stack>
-      </CheckoutFieldset>
-    </FocusCard>
+      ) : null}
+      {shippingRequired && !priceBlocked ? (
+        <DeliveryStep
+          rates={shippingRates}
+          unlockedRateIds={unlockedRateIds}
+          productsTotalCents={selectedAmountCents}
+          productsPayableCents={productsPayableCents}
+          state={checkoutState}
+          dispatch={dispatchCheckout}
+          checkLocker={checkLocker}
+          currency={selectedCurrency}
+          language={language}
+          geowidget={paymentConfig.data.inpostGeowidgetWithheld ? { status: 'withheld_for_staff' } : geowidgetAccess({
+            token: paymentConfig.data.inpostGeowidgetToken,
+            staffSession: paymentConfig.data.canTest,
+            testMode: testEnabled,
+          })}
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
+          disabled={pending}
+          layout="cards"
+        />
+      ) : null}
+      <PersonalizationField state={personalization} disabled={pending} />
+      <Typography variant="h2">{t.checkout.paymentTitle}</Typography>
+      <InvoiceFields invoice={invoice} />
+      {termsOnPage ? (
+        <TermsFallbackLead line={termsFallbackLed && emailPlacement !== 'details' ? t.checkout.termsOnPageFallbackTerms : null}>
+          <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} />
+        </TermsFallbackLead>
+      ) : null}
+      {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
+        testConfigured={paymentConfig.data.testConfigured}
+        testEnabled={testEnabled}
+        disabled={testSession.isPending || checkoutSession.isPending}
+        onChange={(enabled) => testSession.mutate({ enabled })}
+        error={testSession.error}
+      /> : null}
+      <ProductSafetySummary entries={safetyEntries} multiProduct={multiProduct} />
+      <CheckoutPayBar
+        label={payLabel}
+        disabled={payDisabled}
+        reason={payBlockedReason}
+        note={payNote}
+        testId="checkout-pay-cta"
+        messages={(
+          <>
+            {paymentUnavailable ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+            {checkoutSession.isError && !stripeTermsRefused(checkoutSession.error) && !lockerRefusalError(checkoutSession.error)
+              ? <Alert severity="error">{checkoutSessionError(checkoutSession.error, t)}</Alert> : null}
+            {simulatePurchase.isError && !lockerRefusalError(simulatePurchase.error)
+              ? <Alert severity="error">{checkoutSessionError(simulatePurchase.error, t)}</Alert> : null}
+          </>
+        )}
+      />
+      {simulationOffered ? (
+        <Stack useFlexGap spacing="0.35rem">
+          <Button
+            type="button"
+            variant="outlined"
+            disabled={priceBlocked || couponResolving || soldOut || delivery.status === 'incomplete' || personalization.blocked || pending}
+            onClick={simulate}
+          >
+            {payableCents === 0
+              ? simulatePurchase.isPending
+                ? t.checkout.freePending
+                : t.checkout.freeOrderIdle
+              : simulatePurchase.isPending
+                ? t.checkout.submitPending
+                : t.checkout.submitIdle({ price: formattedPayable })}
+          </Button>
+          <FinePrint component="p" variant="caption">
+            {t.checkout.simulatedPaymentNote}
+          </FinePrint>
+        </Stack>
+      ) : null}
+    </CheckoutLayout>
   );
 };

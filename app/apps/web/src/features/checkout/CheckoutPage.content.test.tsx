@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it } from 'vitest';
 
+import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { AppChromeProvider } from '../../components/ui/app-chrome.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
@@ -76,6 +77,20 @@ const renderCheckout = (page = <CheckoutPage productRef="stand" />) => {
 
 const breakdownRows = (panel: HTMLElement) => within(panel).getAllByRole('term').map((term) => `${term.textContent ?? ''} ${term.nextElementSibling?.textContent ?? ''}`);
 
+const expectProductsVat = (cents: number) => {
+  const row = within(screen.getByTestId('checkout-breakdown-vat'));
+  expect(row.getByText(en.checkout.productsVat)).toBeVisible();
+  expect(row.getByRole('definition')).toHaveTextContent(exact(pln(cents)));
+  expect(row.getByRole('definition')).toBeVisible();
+};
+
+const applyCoupon = async () => {
+  await userEvent.click(screen.getByRole('button', { name: en.checkout.couponReveal }));
+  await userEvent.type(screen.getByLabelText(en.checkout.couponLabel), 'SAVE');
+  await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+  await screen.findByTestId('checkout-coupon-applied');
+};
+
 describe('checkout content', () => {
   beforeEach(() => {
     window.history.replaceState(null, '', '/checkout/stand');
@@ -103,6 +118,26 @@ describe('checkout content', () => {
       `${en.checkout.breakdownTotal} ${pln(5919)}`,
     ]);
     expect(screen.queryByText(/^Total: /u)).not.toBeInTheDocument();
+  });
+
+  it('recalculates product VAT from the discounted gross without including delivery', async () => {
+    serve({ product: { vatRate: 23 }, couponValid: true });
+    renderCheckout();
+    await screen.findByTestId('checkout-delivery');
+    await userEvent.click(courier());
+    expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(6899)));
+    expectProductsVat(916);
+
+    await applyCoupon();
+    expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(5919)));
+    expectProductsVat(733);
+  });
+
+  it('shows zero product VAT for a paid exempt product', async () => {
+    serve({ product: { vatRate: 'exempt', vatExemptionBasis: 'Small business exemption' } });
+    renderCheckout();
+    expect(await screen.findByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(4900)));
+    expectProductsVat(0);
   });
 
   it('announces a changed summary total politely', async () => {
@@ -325,6 +360,39 @@ describe('sales-link checkout content', () => {
       http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: offer })),
       http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates } })),
     );
+  });
+
+  it('hides product VAT once a coupon applies to the sales link', async () => {
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      ...coupon.data,
+      breakdown: { ...coupon.data.breakdown, originalCents: 6150, discountCents: 1230, finalCents: 4920, lowestPriceLast30DaysCents: 6150 },
+    } })));
+    renderCheckout(<CheckoutPage productRef="" salesLinkSlug="bundle" />);
+    await screen.findByTestId('checkout-summary');
+    expectProductsVat(1150);
+
+    await applyCoupon();
+    expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(4920)));
+    expect(screen.queryByText(en.checkout.productsVat)).not.toBeInTheDocument();
+  });
+
+  it('hides product VAT when one cached sales-link line has no rate', async () => {
+    const { queryClient } = renderCheckout(<CheckoutPage productRef="" salesLinkSlug="bundle" />);
+    await userEvent.click(await screen.findByRole('button', { name: en.checkout.summaryDetails }));
+    expectProductsVat(1150);
+
+    const { queryKey } = actions.salesLinks.publicOffer('bundle');
+    const cached = queryClient.getQueryData<typeof offer>(queryKey);
+    assert.isDefined(cached);
+    act(() => {
+      queryClient.setQueryData(queryKey, {
+        ...cached,
+        lines: cached.lines.map((line) => line.productId === 'guide' ? { ...line, vatRate: null } : line),
+      });
+    });
+    expect(await within(screen.getByTestId('offer-line-guide')).findByText('—')).toBeVisible();
+    expect(screen.getByTestId('checkout-summary-total')).toHaveTextContent(exact(pln(6150)));
+    expect(screen.queryByText(en.checkout.productsVat)).not.toBeInTheDocument();
   });
 
   it('lists the products and the chosen delivery with a total equal to the pay button', async () => {

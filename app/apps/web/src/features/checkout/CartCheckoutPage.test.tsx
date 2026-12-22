@@ -155,7 +155,7 @@ const renderCart = (path: string, localized = false) => {
 };
 
 const line = (productId: string) => within(screen.getByTestId(`cart-line-${productId}`));
-const summaryAmount = (row: 'products' | 'discount' | 'delivery' | 'total') => within(screen.getByTestId(`cart-summary-${row}`)).getByRole('definition');
+const summaryAmount = (row: 'products' | 'discount' | 'delivery' | 'vat' | 'total') => within(screen.getByTestId(`cart-summary-${row}`)).getByRole('definition');
 const summaryRows = () => within(screen.getByTestId('cart-summary')).getAllByRole('term').map((term) => `${term.textContent ?? ''} ${term.nextElementSibling?.textContent ?? ''}`);
 
 const phoneStyle = (element: Element | null, property: string) => [...document.querySelectorAll('style')]
@@ -708,6 +708,33 @@ describe('hosted cart checkout', () => {
     expect(summaryAmount('products')).toHaveTextContent(exact(pln(37500)));
   });
 
+  it('hides product VAT once a coupon applies to the cart', async () => {
+    serve({ overrides: { [poster]: { vatRate: 23 }, [ebook]: { vatRate: 23 } } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
+    expect(await screen.findByText(en.checkout.productsVat)).toBeVisible();
+    expect(summaryAmount('vat')).toHaveTextContent(exact(pln(1776)));
+
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.org');
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'CART');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+    await screen.findByTestId('cart-summary-discount');
+    expect(summaryAmount('total')).toHaveTextContent(exact(pln(8550)));
+    expect(screen.queryByText(en.checkout.productsVat)).not.toBeInTheDocument();
+  });
+
+  it('hides product VAT until the cart line without a rate is removed', async () => {
+    serve({ overrides: { [poster]: { vatRate: 23 }, [ebook]: { vatRate: null } } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
+    await screen.findByTestId('cart-summary-products');
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(6000)));
+    expect(screen.queryByText(en.checkout.productsVat)).not.toBeInTheDocument();
+
+    await userEvent.click(line(ebook).getByRole('button', { name: en.checkout.cartRemove({ title: 'E-book' }) }));
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(3500)));
+    expect(summaryAmount('vat')).toHaveTextContent(exact(pln(654)));
+  });
+
   it('sums the cart in one summary rail linked to the checkout form, the total last', async () => {
     serve();
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
@@ -1011,14 +1038,17 @@ describe('hosted cart checkout', () => {
     expect(screen.getByRole('heading', { level: 1 }).parentElement).toHaveStyle({ alignItems: 'flex-start', textAlign: 'start' });
   });
 
-  it('asks to remove a product that is no longer available before paying', async () => {
-    serve({ missing: [ebook] });
+  it('hides product VAT and asks to remove a product that is no longer available before paying', async () => {
+    serve({ missing: [ebook], overrides: { [poster]: { vatRate: 23 } } });
     renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
     expect(await screen.findByText(en.checkout.cartProductMissing)).toBeInTheDocument();
     expect(screen.getByTestId('checkout-pay-cta')).toBeDisabled();
+    expect(summaryAmount('products')).toHaveTextContent(exact(pln(3500)));
+    expect(screen.queryByText(en.checkout.productsVat)).not.toBeInTheDocument();
     await userEvent.click(within(screen.getByTestId(`cart-line-${ebook}`)).getByRole('button', { name: en.checkout.cartRemoveLine }));
     expect(screen.queryByText(en.checkout.cartProductMissing)).not.toBeInTheDocument();
     expect(summaryAmount('products')).toHaveTextContent(exact(pln(3500)));
+    expect(summaryAmount('vat')).toHaveTextContent(exact(pln(654)));
   });
 
   it('takes the single one-time price of a product that also has a recurring price, as the server does', async () => {

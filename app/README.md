@@ -11,6 +11,9 @@ Recurring repository reviews are defined in the [audit roster](docs/audits/READM
 
 For a production Docker install, use the one-page [self-host guide](docs/self-host.md);
 for a Kubernetes deployment, follow the [Kubernetes contract](docs/kubernetes.md).
+The backup image's exact locks, offline binary-metadata proof, source checks,
+and owner-approved source-mirror publication procedure are documented in
+[Backup image sources](docs/backup-image-sources.md).
 Payment setup and existing Stripe subscription adoption are covered in the
 [payments guide](docs/payments.md).
 
@@ -244,7 +247,7 @@ network failures.
 constraints for every SQL migration. The existing migration lint validates them;
 they do not change the runner or authorize execution.
 
-The Vitest projects discover <!--count:test-files-->1077<!--/count-->
+The Vitest projects discover <!--count:test-files-->1079<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,

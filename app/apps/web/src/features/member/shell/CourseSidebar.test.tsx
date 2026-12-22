@@ -4,13 +4,14 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { CourseStructureWithAccess, MemberNavigation } from '#core/domain/index.js';
 
 import { en } from '../../../i18n/en.js';
+import { mockCourseTreeLayout } from '../../../test/course-tree-layout.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CourseSidebar } from './CourseSidebar.js';
@@ -275,18 +276,18 @@ describe('CourseSidebar', () => {
       })),
     };
     server.use(okStructure(lastDone), okProgress('l2', 'l3'), okNavigation(), noNotifications());
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const layout = mockCourseTreeLayout(0, { 'lesson-button-l3': 600 });
 
     try {
       await renderSidebar(null);
 
-      const next = await screen.findByTestId('lesson-button-l3');
+      await screen.findByTestId('lesson-button-l3');
       expect(screen.getByTestId('lesson-next-l3')).toBeInTheDocument();
       expect(screen.getByTestId('module-toggle-m2').closest('[role="treeitem"]')).toHaveAttribute('aria-expanded', 'true');
       expect(screen.getByTestId('module-toggle-m1').closest('[role="treeitem"]')).toHaveAttribute('aria-expanded', 'false');
-      expect(scrollIntoView.mock.instances).toEqual([next]);
+      await waitFor(() => expect(layout.scrollTop()).toBe(422));
     } finally {
-      scrollIntoView.mockRestore();
+      layout.restore();
     }
   });
 
@@ -322,14 +323,19 @@ describe('CourseSidebar', () => {
 
   it('scrolls the program to the lesson being played', async () => {
     server.use(okStructure(), okProgress(), okNavigation(), noNotifications());
+    const layout = mockCourseTreeLayout(0, { 'lesson-button-l3': 600 });
     const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
 
-    await renderSidebar('l3');
+    try {
+      await renderSidebar('l3');
 
-    const current = await screen.findByTestId('lesson-button-l3');
-    expect(scrollIntoView.mock.instances).toEqual([current]);
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
-    scrollIntoView.mockRestore();
+      await screen.findByTestId('lesson-button-l3');
+      await waitFor(() => expect(layout.scrollTop()).toBe(422));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      scrollIntoView.mockRestore();
+      layout.restore();
+    }
   });
 
   it('does not scroll the active lesson when it is already visible with padding', async () => {
@@ -367,69 +373,29 @@ describe('CourseSidebar', () => {
 
   it('scrolls when the active lesson is half cut off inside the tree scroller', async () => {
     server.use(okStructure(), okProgress(), okNavigation(), noNotifications());
-    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.hasAttribute('data-course-tree-scroll') ? 400 : 44;
-      },
-    });
-    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: Element) {
-      if (this.hasAttribute('data-course-tree-scroll')) return new DOMRect(0, 0, 320, 400);
-      if (this.getAttribute('data-testid') === 'module-toggle-m2') return new DOMRect(0, 120, 320, 44);
-      if (this.getAttribute('data-testid') === 'lesson-button-l3') return new DOMRect(0, 396, 320, 44);
-      return new DOMRect(0, 120, 320, 44);
-    });
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const layout = mockCourseTreeLayout(0, { 'lesson-button-l3': 396 });
 
     try {
       await renderSidebar('l3');
 
-      const current = await screen.findByTestId('lesson-button-l3');
-      expect(scrollIntoView.mock.instances).toEqual([current]);
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+      await screen.findByTestId('lesson-button-l3');
+      await waitFor(() => expect(layout.scrollTop()).toBe(218));
     } finally {
-      scrollIntoView.mockRestore();
-      rects.mockRestore();
-      if (originalClientHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      } else {
-        Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
-      }
+      layout.restore();
     }
   });
 
   it('scrolls when the active lesson is covered by the sticky module header', async () => {
     server.use(okStructure(), okProgress(), okNavigation(), noNotifications());
-    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.hasAttribute('data-course-tree-scroll') ? 400 : 44;
-      },
-    });
-    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: Element) {
-      if (this.hasAttribute('data-course-tree-scroll')) return new DOMRect(0, 0, 320, 400);
-      if (this.getAttribute('data-testid') === 'module-toggle-m2') return new DOMRect(0, 8, 320, 46);
-      if (this.getAttribute('data-testid') === 'lesson-button-l3') return new DOMRect(0, 40, 320, 44);
-      return new DOMRect(0, 0, 320, 44);
-    });
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const layout = mockCourseTreeLayout(300, { 'lesson-button-l3': 340 });
 
     try {
       await renderSidebar('l3');
 
-      const current = await screen.findByTestId('lesson-button-l3');
-      expect(scrollIntoView.mock.instances).toEqual([current]);
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+      await screen.findByTestId('lesson-button-l3');
+      await waitFor(() => expect(layout.scrollTop()).toBe(162));
     } finally {
-      scrollIntoView.mockRestore();
-      rects.mockRestore();
-      if (originalClientHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      } else {
-        Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
-      }
+      layout.restore();
     }
   });
 

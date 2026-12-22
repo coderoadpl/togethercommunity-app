@@ -15,6 +15,7 @@ import type { CourseStructureWithAccess } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { stylesAt } from '../../lib/stylesheet.js';
+import { mockCourseTreeLayout } from '../../test/course-tree-layout.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createThemeForMode } from '../../theme.js';
@@ -362,17 +363,18 @@ describe('CourseTree', () => {
     }
   });
 
-  it('offsets lesson scroll targets below the sticky module header', async () => {
+  it('pins the module header flush to the top and offsets focus scrolling below it', async () => {
     await renderTree();
 
     expect(screen.getByRole('tree')).toHaveStyle({ paddingTop: '0.5rem' });
     expect(screen.getByTestId('module-toggle-m1')).toHaveStyle({
       position: 'sticky',
-      top: '0.5rem',
+      top: '0px',
     });
-    expect(await screen.findByTestId('lesson-button-l1')).toHaveStyle({
-      scrollMarginTop: 'calc(46px + 0.5rem)',
-    });
+    expect(getComputedStyle(screen.getByTestId('module-toggle-m1')).backgroundColor).toMatch(/^rgb\(/);
+    await screen.findByTestId('lesson-button-l1');
+    expect(treeItem('lesson-button-l1')).toHaveStyle({ scrollMarginTop: '46px' });
+    expect(treeItem('chapter-toggle-c1')).toHaveStyle({ scrollMarginTop: '46px' });
   });
 
   it('exposes module disclosure state and toggles it from the keyboard', async () => {
@@ -690,47 +692,34 @@ describe('CourseTree', () => {
     expect(treeItem('module-toggle-m2')).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('scrolls the focused lesson into view', async () => {
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
-
-    await renderFocusedTree('l3');
-
-    const focused = await screen.findByTestId('lesson-button-l3');
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
-    expect(scrollIntoView.mock.instances).toEqual([focused]);
-    scrollIntoView.mockRestore();
-  });
-
-  it('scrolls the focused lesson when the sticky module header covers it', async () => {
-    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.hasAttribute('data-course-tree-scroll') ? 400 : 44;
-      },
-    });
-    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: Element) {
-      if (this.hasAttribute('data-course-tree-scroll')) return new DOMRect(0, 0, 320, 400);
-      if (this.getAttribute('data-testid') === 'module-toggle-m1') return new DOMRect(0, 8, 320, 46);
-      if (this.getAttribute('data-testid') === 'lesson-button-l3') return new DOMRect(0, 40, 320, 44);
-      return new DOMRect(0, 0, 320, 44);
-    });
+  it('centres the focused lesson in the tree without scrolling the page', async () => {
+    const layout = mockCourseTreeLayout(0, { 'lesson-button-l3': 600 });
     const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
 
     try {
       await renderFocusedTree('l3');
 
-      const focused = await screen.findByTestId('lesson-button-l3');
-      expect(scrollIntoView.mock.instances).toEqual([focused]);
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+      await screen.findByTestId('lesson-button-l3');
+      await waitFor(() => expect(layout.scrollTop()).toBe(422));
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       scrollIntoView.mockRestore();
-      rects.mockRestore();
-      if (originalClientHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      } else {
-        Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
-      }
+      layout.restore();
+    }
+  });
+
+  it('keeps the focused lesson and the row above it clear of the pinned module header', async () => {
+    const layout = mockCourseTreeLayout(500, { 'lesson-button-l3': 540, 'chapter-toggle-c2': 386 });
+
+    try {
+      await renderFocusedTree('l3');
+
+      await screen.findByTestId('lesson-button-l3');
+      await waitFor(() => expect(layout.scrollTop()).toBe(340));
+      expect(screen.getByTestId('chapter-toggle-c2').getBoundingClientRect().top).toBe(46);
+      expect(screen.getByTestId('lesson-button-l3').getBoundingClientRect().top).toBe(200);
+    } finally {
+      layout.restore();
     }
   });
 

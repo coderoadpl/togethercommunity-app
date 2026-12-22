@@ -101,7 +101,7 @@ const waitForFixtureCall = async (page: Page, expected: string): Promise<void> =
 
 const scrollSettingsSectionIntoView = async (page: Page, testId: string): Promise<void> => {
   const section = page.getByTestId(testId);
-  const appBar = page.locator('header').filter({ has: page.getByTestId('panel-member-view-link') });
+  const appBar = page.locator('header').filter({ has: page.getByTestId('command-palette-trigger') });
   await section.waitFor(visible);
   await appBar.waitFor(visible);
   await section.evaluate((element) => element.scrollIntoView({ block: 'start' }));

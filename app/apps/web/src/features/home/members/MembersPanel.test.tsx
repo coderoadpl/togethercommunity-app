@@ -390,7 +390,7 @@ describe('MembersPanel', () => {
       http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
     );
     const panel = await renderPanel();
-    expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#security');
+    expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#team-activity');
     expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
     await submitNewMember();
     await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));

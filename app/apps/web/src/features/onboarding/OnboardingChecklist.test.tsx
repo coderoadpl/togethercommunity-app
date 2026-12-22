@@ -33,7 +33,8 @@ describe('OnboardingChecklist', () => {
 
     expect(await screen.findByTestId('onboarding-checklist')).toBeInTheDocument();
     expect(screen.getByText(en.onboarding.title)).toBeInTheDocument();
-    expect(screen.getByText(en.onboarding.progress({ done: 1, total: 5 }))).toBeInTheDocument();
+    expect(screen.getByText(en.onboarding.count({ done: 1, total: 5 }))).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: en.onboarding.progress({ done: 1, total: 5 }) })).toHaveAttribute('aria-valuenow', '20');
     expect(screen.getByText(en.onboarding.steps.courseWithLesson)).toBeInTheDocument();
     expect(screen.getByText(en.onboarding.steps.paymentsConfigured)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: new RegExp(en.onboarding.stepOpen) })).toHaveLength(4);

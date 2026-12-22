@@ -262,6 +262,8 @@ const deps = (input: {
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
   dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
+  pushDevices?: AppDeps['pushDevices'];
+  pushSender?: AppDeps['pushSender'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
   sanitizeStagingSecrets?: AppDeps['sanitizeStagingSecrets'];
   autoInvoiceJobs?: Parameters<Parameters<AppDeps['paymentTransaction']['run']>[0]>[0]['autoInvoiceJobs'];
@@ -673,6 +675,17 @@ const deps = (input: {
       put: async () => undefined,
       delete: async () => undefined,
     },
+    pushDevices: input.pushDevices ?? {
+      register: async () => 'registered' as const,
+      removeForUser: async () => undefined,
+      listForTenant: async () => [],
+      deleteStale: async () => undefined,
+    },
+    pushSender: input.pushSender ?? {
+      configured: false,
+      acceptsBundleId: () => true,
+      send: async () => 'failed',
+    },
     purchases: {
       createMemberGrant: async (purchase) => ({
         member: {
@@ -814,6 +827,7 @@ const deps = (input: {
     })),
     dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
     dispatchOrderRefunds: () => undefined,
+    notifyOrderPaid: () => undefined,
     dispatchEmail: () => undefined,
     emailDispatchSecret: 'test-email-dispatch-secret',
     emailDispatchCronSecret: 'test-email-dispatch-cron-secret',

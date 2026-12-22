@@ -202,6 +202,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/public/surveys/')) return 'offer:read';
   if (path === '/api/surveys' || path.startsWith('/api/surveys/')) return method === 'GET' ? 'survey:read' : 'survey:write';
   if (path === '/api/panel/list-layouts/:listId') return 'order:read';
+  if (path === '/api/push/devices') return 'order:read';
+  if (path === '/api/push/devices/remove') return 'tenant:list-own';
   if (path.startsWith('/legal/')) return 'legal:read';
   if (path.startsWith('/courses/')) return 'offer:read';
   if (
@@ -431,7 +433,7 @@ const beforeForRoute = (
     if (selfAuthenticatingEntry.mechanism.includes('session')) return authenticated;
     return publicPrincipal;
   }
-  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations' || path === '/api/push/devices/remove') return allHumans;
   if (path.startsWith('/api/organizations/')) {
     const capability = capabilityForRoute(method, path);
     return capability === null ? [] : principalsForCapability(capability);
@@ -496,7 +498,7 @@ const reachableForRoute = (
   if (publicEntry !== undefined) return beforeForRoute(method, path);
   const selfAuthenticatingEntry = selfAuthenticatingRouteManifestEntry(route);
   if (selfAuthenticatingEntry !== undefined) return beforeForRoute(method, path);
-  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations' || path === '/api/push/devices/remove') return allHumans;
   if (path.startsWith('/api/organizations/')) return ORGANIZATION_PRINCIPALS;
   if (path === '/api/platform/data-reset') return platformOwner;
   return tenantActors;

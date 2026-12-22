@@ -604,12 +604,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      await page.getByTestId('studio-checklist-panel').waitFor(visible);
+      await page.getByTestId('tenant-setup-checklist').waitFor(visible);
       await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
-      await page.getByTestId('dashboard-aside').waitFor(visible);
+      await page.getByTestId('dashboard-getting-started').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
         const tiles = page.getByTestId('dashboard-tiles');
         const firstRowCount = await tiles.evaluate((grid) => {
@@ -664,7 +664,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     fixtureName: 'panel-settings-security',
     ready: async (page) => {
       await waitForFixtureCall(page, 'listTenantTeam:[]');
-      await page.getByRole('button', { name: en.common.add, exact: true }).waitFor(visible);
+      await page.getByRole('button', { name: en.tenantTeam.invite, exact: true }).waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'team-settings');
     },
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),

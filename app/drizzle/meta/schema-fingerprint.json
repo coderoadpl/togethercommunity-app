@@ -1,6 +1,6 @@
 {
-  "hash": "6a6918301d86d57eb656ba0f2a965cdf006088d335acc74647573228bd75205b",
-  "shortId": "6a6918301d86",
+  "hash": "18efe67660fa4a996211d61cab1cbf2fcc04668e512e2e2649846eaaf3600af5",
+  "shortId": "18efe67660fa",
   "schema": {
     "constraints": [
       {
@@ -1815,6 +1815,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "push_devices_tenant_id_fkey",
+        "table": "push_devices"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "sales_link_events_tenant_id_fkey",
         "table": "sales_link_events"
       },
@@ -2332,6 +2337,11 @@
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "push_devices_user_id_fkey",
+        "table": "push_devices"
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
@@ -3177,6 +3187,11 @@
         "definition": "PRIMARY KEY (tenant_id, user_id, list_id)",
         "name": "staff_list_layouts_tenant_id_user_id_list_id_pk",
         "table": "staff_list_layouts"
+      },
+      {
+        "definition": "PRIMARY KEY (token)",
+        "name": "push_devices_pkey",
+        "table": "push_devices"
       },
       {
         "definition": "PRIMARY KEY (transaction_id)",
@@ -4126,6 +4141,16 @@
         "definition": "CREATE INDEX purchase_smoke_checkouts_created_idx ON purchase_smoke_checkouts USING btree (tenant_id, created_at)",
         "name": "purchase_smoke_checkouts_created_idx",
         "table": "purchase_smoke_checkouts"
+      },
+      {
+        "definition": "CREATE INDEX push_devices_tenant_idx ON push_devices USING btree (tenant_id)",
+        "name": "push_devices_tenant_idx",
+        "table": "push_devices"
+      },
+      {
+        "definition": "CREATE INDEX push_devices_user_tenant_idx ON push_devices USING btree (user_id, tenant_id)",
+        "name": "push_devices_user_tenant_idx",
+        "table": "push_devices"
       },
       {
         "definition": "CREATE INDEX rate_limit_buckets_expiry_idx ON rate_limit_buckets USING btree (expires_at)",
@@ -11788,6 +11813,75 @@
           }
         ],
         "name": "product_price_history"
+      },
+      {
+        "columns": [
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "last_seen_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "bundle_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "platform",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "push_devices"
       },
       {
         "columns": [

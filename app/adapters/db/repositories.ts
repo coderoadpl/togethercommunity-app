@@ -235,6 +235,7 @@ import {
   salesLinks,
   products,
   spaces,
+  pushDevices,
   staffListLayouts,
   suppressions,
   spaceEventRsvps,
@@ -3153,6 +3154,11 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       await tx.delete(staffListLayouts).where(and(
         eq(staffListLayouts.tenantId, tenantId),
         eq(staffListLayouts.userId, member.userId),
+      ));
+
+      await tx.delete(pushDevices).where(and(
+        eq(pushDevices.tenantId, tenantId),
+        eq(pushDevices.userId, member.userId),
       ));
 
       await tx

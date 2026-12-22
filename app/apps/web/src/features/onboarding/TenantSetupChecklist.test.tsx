@@ -67,15 +67,25 @@ const renderChecklist = async (overrides: Partial<TenantSetupFacts> = {}) => {
 };
 
 describe('TenantSetupChecklist', () => {
-  it('lists every setup item with its consequence and deep link', async () => {
+  it('summarises progress and the next required step in a collapsed banner', async () => {
     await renderChecklist();
 
-    expect(await screen.findByTestId('tenant-setup-checklist')).toBeInTheDocument();
     expect(
-      screen.getByText(en.tenantSetup.progress({ configured: 0, total: 9 })),
+      await screen.findByRole('heading', { name: en.tenantSetup.bannerTitle({ configured: 0, total: 9 }) }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId('tenant-setup-item-stripe')).toBeInTheDocument();
-    expect(screen.queryByTestId('tenant-setup-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tenant-setup-next')).toHaveTextContent(
+      en.tenantSetup.nextStep({ label: en.tenantSetup.items.stripe.label }),
+    );
+    expect(screen.getByTestId('tenant-setup-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('tenant-setup-item-stripe')).not.toBeInTheDocument();
+  });
+
+  it('lists every setup item with its consequence and deep link after Show all', async () => {
+    await renderChecklist();
+
+    await userEvent.click(await screen.findByRole('button', { name: en.tenantSetup.showAll }));
+
+    expect(screen.getByTestId('tenant-setup-toggle')).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(en.tenantSetup.requiredHeading)).toBeInTheDocument();
     expect(screen.getByText(en.tenantSetup.optionalHeading)).toBeInTheDocument();
     expect(screen.getByText(en.tenantSetup.items.storage.impact)).toBeInTheDocument();
@@ -90,26 +100,31 @@ describe('TenantSetupChecklist', () => {
     expect(
       screen.getByTestId('tenant-setup-item-video').querySelector('a'),
     ).toHaveAttribute('href', '/panel/integrations#video');
+
+    await userEvent.click(screen.getByRole('button', { name: en.tenantSetup.hideItems }));
+    expect(screen.queryByTestId('tenant-setup-item-stripe')).not.toBeInTheDocument();
   });
 
-  it('marks configured items and keeps the outstanding ones visible', async () => {
-    await renderChecklist({ storageConfigured: true, videoConfigured: true });
+  it('marks configured items and points at the first outstanding required one', async () => {
+    await renderChecklist({ stripeConfigured: true, storageConfigured: true, videoConfigured: true });
 
-    expect(await screen.findByTestId('tenant-setup-checklist')).toBeInTheDocument();
     expect(
-      screen.getByText(en.tenantSetup.progress({ configured: 2, total: 9 })),
+      await screen.findByRole('heading', { name: en.tenantSetup.bannerTitle({ configured: 3, total: 9 }) }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(en.tenantSetup.itemConfigured)).toHaveLength(2);
+    expect(screen.getByTestId('tenant-setup-next')).toHaveTextContent(
+      en.tenantSetup.nextStep({ label: en.tenantSetup.items.emailSending.label }),
+    );
     expect(screen.queryByTestId('tenant-setup-complete')).not.toBeInTheDocument();
-    expect(screen.getByTestId('tenant-setup-item-stripe')).toBeInTheDocument();
-    expect(screen.queryByTestId('tenant-setup-toggle')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('tenant-setup-toggle'));
+    expect(screen.getAllByText(en.tenantSetup.itemConfigured)).toHaveLength(3);
   });
 
-  it('collapses to the all-configured state once every required item is green', async () => {
+  it('shows the all-configured state once every required item is green', async () => {
     await renderChecklist(REQUIRED_CONFIGURED);
 
-    expect(await screen.findByTestId('tenant-setup-complete')).toBeInTheDocument();
-    expect(screen.getByText(en.tenantSetup.allConfigured)).toBeInTheDocument();
+    expect(await screen.findByTestId('tenant-setup-complete')).toHaveTextContent(en.tenantSetup.allConfigured);
+    expect(screen.queryByTestId('tenant-setup-next')).not.toBeInTheDocument();
     expect(screen.queryByTestId('tenant-setup-item-stripe')).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId('tenant-setup-toggle'));

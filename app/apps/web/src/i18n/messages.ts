@@ -1322,6 +1322,17 @@ export interface Messages {
     scanUnstable: (params: { count: number }) => string;
     queueFailed: string;
     scanFailed: string;
+    subtitle: (params: { name: string; date: string }) => string;
+    revenueCaption: string;
+    newMembers30Days: string;
+    membersTotal: (params: { count: number }) => string;
+    publishedProductsNoun: (params: { count: number }) => string;
+    coursesNoun: (params: { count: number }) => string;
+    spacesNoun: (params: { count: number }) => string;
+    toPackHint: string;
+    invoiceRequestsHint: string;
+    contentReportsHint: string;
+    decisionsHint: string;
   };
   onboarding: {
     title: string;
@@ -1338,22 +1349,14 @@ export interface Messages {
       firstMember: string;
       paymentsConfigured: string;
     };
-  };
-  studioSetup: {
-    panelTitle: string;
-    expand: (params: { title: string }) => string;
-    collapse: (params: { title: string }) => string;
-    close: (params: { title: string }) => string;
+    count: (params: { done: number; total: number }) => string;
   };
   tenantSetup: {
-    title: string;
-    progress: (params: { configured: number; total: number }) => string;
     allConfigured: string;
     requiredHeading: string;
     optionalHeading: string;
     itemConfigured: string;
     itemMissing: string;
-    showItems: string;
     hideItems: string;
     items: {
       stripe: { label: string; impact: string };
@@ -1366,6 +1369,9 @@ export interface Messages {
       branding: { label: string; impact: string };
       invoicing: { label: string; impact: string };
     };
+    bannerTitle: (params: { configured: number; total: number }) => string;
+    nextStep: (params: { label: string }) => string;
+    showAll: string;
   };
   emailLanguageSettings: {
     heading: string;
@@ -1728,6 +1734,11 @@ export interface Messages {
     brand: string;
     security: string;
     diagnostics: string;
+    intro: string;
+    teamPeople: string;
+    teamAccount: string;
+    teamActivity: string;
+    teamTabsAria: string;
   };
   buyerTimeline: {
     addNote: string;
@@ -2462,7 +2473,6 @@ export interface Messages {
     unknown: string;
     readinessUnverified: string;
     connectionHonesty: string;
-    backConnections: string;
     salesTask: string;
     filesTask: string;
     videoTask: string;
@@ -3659,6 +3669,20 @@ export interface Messages {
     moderationHeading: string;
     moderationHint: string;
     noMatches: string;
+    headerSummary: (params: { spaces: number; posts: number }) => string;
+    openOnPlatform: string;
+    columnSpace: string;
+    columnFollowers: string;
+    columnPosts: string;
+    columnActions: string;
+    accessBuyers: (params: { products: string }) => string;
+    moderationTitle: string;
+    moderationAll: string;
+    moderationEmpty: string;
+    reportsOnPost: (params: { count: number }) => string;
+    accessInfoTitle: string;
+    accessInfoBody: string;
+    accessInfoLink: string;
   };
   account: {
     passwordDescription: string;
@@ -3965,6 +3989,14 @@ export interface Messages {
     administrator: string;
     you: string;
     removeConfirm: string;
+    count: (input: { count: number }) => string;
+    invite: string;
+    person: string;
+    role: string;
+    access: string;
+    active: string;
+    actions: string;
+    rowActions: (input: { email: string }) => string;
   };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
@@ -3997,6 +4029,7 @@ export interface Messages {
     remove: string;
     removeConfirmTitle: string;
     removeConfirm: (params: { domain: string }) => string;
+    removeConfirmCurrentAddress: string;
     removing: string;
     removedRedirect: string;
     lastChecked: (params: { at: string }) => string;
@@ -4454,6 +4487,23 @@ export interface Messages {
     emptyDirectoryTitle: string;
     emptyDirectoryBody: string;
     contactsSectionTitle: string;
+    marketingSummary: (params: { lists: number }) => string;
+    filtersToggle: (params: { count: number }) => string;
+    statusFilterAria: string;
+    statusSubscribed: string;
+    statusUnsubscribed: string;
+    statusSuppressed: string;
+    columnContact: string;
+    columnStatus: string;
+    columnAdded: string;
+    memberLink: string;
+    noName: string;
+    openContact: string;
+    pillSubscribed: string;
+    pillUnsubscribed: string;
+    pillBounced: string;
+    pillComplaint: string;
+    pillBlocked: string;
   };
   marketing: {
     transactionalHeading: string;
@@ -4467,6 +4517,19 @@ export interface Messages {
     poolTransport: string;
     ownSesRequired: string;
     sendsLink: string;
+    transportsHeading: string;
+    routeHeading: string;
+    routeOrders: string;
+    routeInvoices: string;
+    routeAccess: string;
+    routeLink: string;
+    configuredPill: string;
+    notConfiguredPill: string;
+    sesSubtitle: string;
+    sesSenderSubtitle: (input: { sender: string }) => string;
+    smtpSubtitle: string;
+    resendSubtitle: string;
+    poolSubtitle: string;
     contactProgress: (input: { candidates: number; skipped: number; queued: number; unresolved: number }) => string;
     campaignProgress: (input: { candidates: number; sent: number; waiting: number; skipped: number; failed: number }) => string;
     contactAudience: string;

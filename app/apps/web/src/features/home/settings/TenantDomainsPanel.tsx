@@ -32,7 +32,7 @@ import type { Messages } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { navigateFresh } from '../../../lib/navigation.js';
 import { Eyebrow, QuietActionLink } from '../../../theme.js';
-import { resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
+import { isOnDomain, resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
 
 const CUSTOM_DOMAIN_DOCS_URL =
   'https://github.com/coderoadpl/togethercommunity-app/blob/main/app/docs/custom-domains.md';
@@ -377,7 +377,16 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
           <ConfirmDialog
             open
             title={t.tenantDomains.removeConfirmTitle}
-            body={<Typography variant="body1">{t.tenantDomains.removeConfirm({ domain: removingDomain })}</Typography>}
+            body={(
+              <Stack useFlexGap spacing="0.75rem">
+                <Typography variant="body1">{t.tenantDomains.removeConfirm({ domain: removingDomain })}</Typography>
+                {isOnDomain(window.location, removingDomain) ? (
+                  <Typography variant="body1" data-testid="tenant-domain-remove-current-address">
+                    {t.tenantDomains.removeConfirmCurrentAddress}
+                  </Typography>
+                ) : null}
+              </Stack>
+            )}
             confirmLabel={busyWith(removeDomain, removingDomain) ? t.tenantDomains.removing : t.tenantDomains.remove}
             cancelLabel={t.common.cancel}
             pending={removeDomain.isPending}

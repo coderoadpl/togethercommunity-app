@@ -510,7 +510,9 @@ workspace redirect row cannot shadow the page.
 The confirmation runs in one transaction. It first takes the tenant erasure
 lock of the confirming workspace, which member removal in that workspace also
 takes first, so the two run one after the other there. It then deletes the
-request row, so a token works at most once, and refuses an expired one. It then
+request row, so a token works at most once, and refuses an expired one. The
+delete matches the token digest and the confirming workspace together, so a
+request of another workspace is not matched and stays pending. It then
 locks every member row of the account in all workspaces, in `tenant_id, id`
 order, and only then the account row. Member removal in another workspace holds
 that workspace's erasure lock, not this one, and locks its member row before
@@ -558,7 +560,6 @@ link changes nothing, that a confirmed change signs every session out and
 notifies the old address with the new one masked, that the used link is
 refused, that the old address no longer reaches the account by password or
 magic link, and that the new address does.
-
 
 ## Staff refunds
 

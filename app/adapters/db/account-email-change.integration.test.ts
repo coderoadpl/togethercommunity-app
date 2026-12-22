@@ -165,7 +165,7 @@ describe('account email change repository', () => {
     expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
   });
 
-  it('refuses an expired link, a link from another workspace and a taken address without changing the account', async () => {
+  it('refuses an expired link and a taken address without changing the account', async () => {
     const { userId, oldEmail, newEmail } = await seedAccount('cyd');
     const repository = createAccountEmailChangeRepository(database.db);
 
@@ -173,14 +173,24 @@ describe('account email change repository', () => {
     expect(await repository.apply({ tokenHash: hashOf('d'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-d') })).toEqual({ status: 'expired' });
     expect(await repository.findPending(hashOf('d'))).toBeNull();
 
-    await requestChange(userId, newEmail, hashOf('e'));
-    expect(await repository.apply({ tokenHash: hashOf('e'), tenantId: NEIGHBOUR, now: LATER, notice: noticeAs('notice-e') })).toEqual({ status: 'invalid' });
-
     await requestChange(userId, newEmail, hashOf('f'));
     await database.db.insert(dbSchema.user).values({ id: 'user-cyd-rival', name: 'Rival', email: newEmail, emailVerified: true });
     expect(await repository.apply({ tokenHash: hashOf('f'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-f') })).toEqual({ status: 'taken' });
 
     expect(await accountOf(userId)).toEqual({ email: oldEmail, emailVerified: false });
+  });
+
+  it('refuses a link on another workspace without consuming it, so it still works on its own', async () => {
+    const { userId, oldEmail, newEmail } = await seedAccount('ivy');
+    const repository = createAccountEmailChangeRepository(database.db);
+    await requestChange(userId, newEmail, hashOf('e'));
+
+    expect(await repository.apply({ tokenHash: hashOf('e'), tenantId: NEIGHBOUR, now: LATER, notice: noticeAs('notice-e') })).toEqual({ status: 'invalid' });
+    expect(await repository.findPending(hashOf('e'))).toEqual({ userId, tenantId: TENANT, newEmail, expiresAt: EXPIRY });
+    expect(await accountOf(userId)).toEqual({ email: oldEmail, emailVerified: false });
+
+    expect(await repository.apply({ tokenHash: hashOf('e'), tenantId: TENANT, now: LATER, notice: noticeAs('notice-e') })).toMatchObject({ status: 'changed', newEmail });
+    expect(await accountOf(userId)).toEqual({ email: newEmail, emailVerified: true });
   });
 
   it('rolls the whole change back and keeps the link usable when the notice cannot be queued', async () => {

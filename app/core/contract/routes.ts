@@ -1895,11 +1895,11 @@ export const marketingCampaignActionInputSchema = z.object({
   campaignId: z.string().min(1),
   action: z.enum(['pause', 'resume', 'cancel', 'draft']),
 });
-export const marketingCampaignUncertainInputSchema = z.discriminatedUnion('action', [
-  z.object({ campaignId: z.string().min(1), action: z.literal('mark_not_sent'), expectedCount: z.number().int().positive() }),
-  z.object({ campaignId: z.string().min(1), action: z.literal('retry'), expectedCount: z.number().int().positive(), acknowledgeDuplicateRisk: z.literal(true) }),
-]);
-export type MarketingCampaignUncertainInput = z.input<typeof marketingCampaignUncertainInputSchema>;
+export const marketingCampaignUncertainMarkNotSentInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('mark_not_sent'), expectedCount: z.number().int().positive() });
+export const marketingCampaignUncertainRetryInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('retry'), expectedCount: z.number().int().positive(), acknowledgeDuplicateRisk: z.literal(true) });
+export type MarketingCampaignUncertainInput =
+  | z.input<typeof marketingCampaignUncertainMarkNotSentInputSchema>
+  | z.input<typeof marketingCampaignUncertainRetryInputSchema>;
 export const marketingCampaignUncertainOutputSchema = z.object({
   open: z.number().int().nonnegative(),
   closed: z.number().int().nonnegative(),
@@ -2416,6 +2416,7 @@ export const API_ROUTES = {
   marketingCampaign: { method: 'GET', path: '/api/marketing/campaigns/:id' },
   marketingCampaignUncertain: { method: 'GET', path: '/api/marketing/campaigns/:id/uncertain' },
   marketingCampaignUncertainResolve: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainRetry: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain/retry' },
   marketingDocuments: { method: 'GET', path: '/api/marketing/documents' },
   marketingDocumentsCreate: { method: 'POST', path: '/api/marketing/documents' },
   marketingDocument: { method: 'GET', path: '/api/marketing/documents/:id' },

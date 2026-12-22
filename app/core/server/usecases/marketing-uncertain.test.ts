@@ -12,6 +12,7 @@ const nowIso = '2026-09-09T10:00:00.000Z';
 const minutesAgo = (minutes: number) => new Date(Date.parse(nowIso) - minutes * 60_000).toISOString();
 const identity = { userId: 'staff-1', email: 'staff@example.test', name: 'Staff', emailVerified: true, image: null, tenantAccess: 'staff', tenantId: 'tenant', tenantSlug: null, tenantName: null, staffRole: 'owner', memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false } as const;
 const owner: Ctx = { identity, capabilities: capabilitiesForPrincipal('owner') };
+const tenantBStaff: Ctx = { ...owner, identity: { ...identity, tenantId: 'tenant-b', tenantSlug: 'tenant-b', tenantName: 'Tenant B' } };
 const stranger: Ctx = { identity, capabilities: capabilitiesForPrincipal('public') };
 
 const campaign: Campaign = {
@@ -111,6 +112,21 @@ describe('unconfirmed campaign sends', () => {
     marketingOutbox.rows[0] = { ...uncertainRow('a', minutesAgo(45)), operatorRetries: 1 };
     expect(await retryCampaignUncertain(owner, { campaignId: 'campaign', expectedCount: 1, acknowledgeDuplicateRisk: true }, deps))
       .toMatchObject({ ok: false, error: { code: 'conflict', details: { gate: 'none_eligible' } } });
+  });
+
+  it('does not expose or change another tenant campaign', async () => {
+    const { deps, marketingOutbox, scheduled } = await setup([uncertainRow('a', minutesAgo(45))]);
+    const before = structuredClone(marketingOutbox.rows);
+
+    expect(await getCampaignUncertain(tenantBStaff, { campaignId: 'campaign' }, deps))
+      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await markCampaignUncertainNotSent(tenantBStaff, { campaignId: 'campaign', expectedCount: 1 }, deps))
+      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await retryCampaignUncertain(tenantBStaff, { campaignId: 'campaign', expectedCount: 1, acknowledgeDuplicateRisk: true }, deps))
+      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+    expect(marketingOutbox.rows).toEqual(before);
+    expect(scheduled).toEqual([]);
   });
 
   it('needs the send capability to retry', async () => {

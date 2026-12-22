@@ -664,7 +664,7 @@ describe('unconfirmed acceptance card', () => {
     let body: unknown = null;
     server.use(
       uncertainHandler(uncertainSummary({ retry: { eligible: 2, candidates: 2, availableAt: now, blockedBy: null } })),
-      http.post('/api/marketing/campaigns/:campaignId/uncertain', async ({ request }) => {
+      http.post('/api/marketing/campaigns/:campaignId/uncertain/retry', async ({ request }) => {
         body = await request.json();
         return HttpResponse.json({ ok: true, data: { affected: 2, remaining: 0 } });
       }),

@@ -106,6 +106,7 @@ describe('marketing throughput', () => {
       lastError: null,
       createdAt: nowIso,
       updatedAt: nowIso,
+      ...marketingOutboxUnresolved,
     });
     const deps = {
       ...repos,

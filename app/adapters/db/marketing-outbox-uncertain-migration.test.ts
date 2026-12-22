@@ -22,7 +22,7 @@ describe('marketing outbox uncertain resolution migration', () => {
           ('sent', 'tenant', 'sent', '2026-09-01T09:00:00Z'),
           ('pending', 'tenant', 'pending', '2026-09-01T10:00:00Z');
       `);
-      await client.query(readFileSync('drizzle/0197_marketing_outbox_uncertain_resolution.sql', 'utf8'));
+      await client.query(readFileSync('drizzle/0202_marketing_outbox_uncertain_resolution.sql', 'utf8'));
       const rows = await client.query(`SELECT id, uncertain_at, uncertain_cause, transient_failures, resolution, resolved_at, resolved_by, operator_retries
         FROM marketing_outbox ORDER BY id`);
       expect(rows.rows).toEqual([

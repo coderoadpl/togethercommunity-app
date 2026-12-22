@@ -209,5 +209,52 @@ describe('durable marketing outbox', () => {
     expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T13:00:00.000Z', cutoff: '2026-09-09T13:00:00.000Z', limit: 100 })).toBe(uncertainAgain);
     expect(await retry('2026-09-09T13:00:00.000Z')).toEqual(err('none_eligible'));
   }, 60000);
-});
 
+  it('does not expose or mutate another tenant campaign or outbox rows', async () => {
+    fixture = await createDeliveryFixture();
+    const campaignRows = [
+      { id: 'campaign-a', tenantId: 'delivery-a', name: 'News A', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running' as const, toSend: 1, createdAt: DELIVERY_NOW },
+      { id: 'campaign-b', tenantId: 'delivery-b', name: 'News B', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running' as const, toSend: 1, createdAt: DELIVERY_NOW },
+    ];
+    await fixture.db.insert(campaigns).values(campaignRows);
+    await fixture.db.insert(campaignSends).values(campaignRows.map((campaign) => ({
+      id: `send-${campaign.id}`, tenantId: campaign.tenantId, campaignId: campaign.id, source: 'broadcast' as const,
+      email: `${campaign.tenantId}@example.test`, subject: campaign.subject, status: 'sending' as const, createdAt: DELIVERY_NOW,
+    })));
+    await fixture.db.insert(marketingOutbox).values(campaignRows.map((campaign) => ({
+      id: `outbox-${campaign.id}`, tenantId: campaign.tenantId, campaignSendId: `send-${campaign.id}`,
+      payload: { campaignSendId: `send-${campaign.id}`, consentDefinitionId: 'consent', to: `${campaign.tenantId}@example.test`, subject: 'News', html: '<p>News</p>', text: 'News', headers: {}, from: { address: 'sender@example.test', name: 'Example' }, replyTo: 'reply@example.test', configurationSet: 'marketing' },
+      status: 'uncertain' as const, attempts: 1, nextAttemptAt: '2026-09-09T10:00:00.000Z', claimVersion: 1,
+      sesMessageId: null, lastError: 'TimeoutError', uncertainAt: '2026-09-09T09:00:00.000Z', uncertainCause: 'timeout',
+      transientFailures: 0, resolution: null, resolvedAt: null, resolvedBy: null, operatorRetries: 0,
+      createdAt: '2026-09-09T09:00:00.000Z', updatedAt: '2026-09-09T09:00:00.000Z',
+    })));
+    const beforeForeign = {
+      campaign: await fixture.db.select().from(campaigns).where(eq(campaigns.id, 'campaign-b')),
+      send: await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, 'send-campaign-b')),
+      outbox: await fixture.db.select().from(marketingOutbox).where(eq(marketingOutbox.id, 'outbox-campaign-b')),
+    };
+    const outbox = fixture.deps.marketingOutbox;
+
+    await expect(outbox.uncertainSummary('delivery-a', 'campaign-b', {
+      quarantineBefore: '2026-09-09T08:30:00.000Z', subscriptionConfirmed: true,
+    })).resolves.toMatchObject({
+      campaignStatus: null, open: 0, closed: 0, byCause: {}, oldestUncertainAt: null,
+      retryCandidates: 0, retryEligible: 0, oldestCandidateAt: null,
+    });
+    await expect(outbox.markNotSent('delivery-a', 'campaign-b', {
+      actor: 'owner', now: '2026-09-09T10:00:00.000Z', expectedCount: 1,
+    })).resolves.toEqual(err('none_eligible'));
+    await expect(outbox.retryUncertain('delivery-a', 'campaign-b', {
+      actor: 'owner', now: '2026-09-09T10:00:00.000Z', expectedCount: 1,
+      quarantineBefore: '2026-09-09T09:30:00.000Z', subscriptionConfirmed: true,
+    })).resolves.toEqual(err('campaign_state'));
+    expect(await outbox.expireUncertain('delivery-a', {
+      now: '2026-09-09T10:00:00.000Z', cutoff: '2026-09-09T10:00:00.000Z', limit: 100,
+    })).toBe(1);
+
+    await expect(fixture.db.select().from(campaigns).where(eq(campaigns.id, 'campaign-b'))).resolves.toEqual(beforeForeign.campaign);
+    await expect(fixture.db.select().from(campaignSends).where(eq(campaignSends.id, 'send-campaign-b'))).resolves.toEqual(beforeForeign.send);
+    await expect(fixture.db.select().from(marketingOutbox).where(eq(marketingOutbox.id, 'outbox-campaign-b'))).resolves.toEqual(beforeForeign.outbox);
+  }, 60000);
+});

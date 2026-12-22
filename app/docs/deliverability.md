@@ -210,10 +210,12 @@ SES send errors are classified before the worker decides what to do:
 A broadcast stays unfinished while it has an `uncertain` message younger than
 `MARKETING_UNCERTAIN_EXPIRY_MINUTES`. After that window the worker closes the message as failed
 with `acceptance_unconfirmed` and the campaign can finish. Studio shows open and closed unconfirmed
-messages on the campaign (`GET /api/marketing/campaigns/:id/uncertain`) and offers two actions
-(`POST` on the same path). Mark as not sent closes every open message at once. Retry safely queues
-each unconfirmed message for one more attempt, at most once per message, only when the message
-has no SES message id or delivery feedback, has waited
+messages on the campaign (`GET /api/marketing/campaigns/:id/uncertain`) and offers two actions:
+mark as not sent (`POST /api/marketing/campaigns/:id/uncertain`) and retry
+(`POST /api/marketing/campaigns/:id/uncertain/retry`). Each operator action processes at most
+10,000 rows per request and requires the exact count shown in Studio. Mark as not sent closes the
+selected open messages. Retry safely queues each unconfirmed message for one more attempt, at most
+once per message, only when the message has no SES message id or delivery feedback, has waited
 `MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES`, the SNS subscription is confirmed, the SNS inbox
 has no unprocessed receipts and no dead letter since the oldest such message, and the campaign is
 running, paused or finished. A retry can deliver a second copy of a message SES did accept; the

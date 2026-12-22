@@ -6,6 +6,7 @@ import {
   importRecordSchemaFor,
   importRedirectRecordSchema,
   importWriteRequestSchema,
+  isReservedRedirectPath,
   lessonPath,
   normalizeRedirectPath,
   ok,
@@ -180,9 +181,12 @@ const prepareRedirect = async (
   now: string,
   inCallRecords?: ReadonlyMap<string, ImportRecord>,
 ): Promise<Result<PreparedRedirect, AppError>> => {
+  const fromPath = normalizeRedirectPath(record.fromPath);
+  if (isReservedRedirectPath(fromPath)) {
+    return err(validation('This source path is reserved by the platform'));
+  }
   const target = await resolveTarget(tenantId, record.target, references, deps, inCallRecords);
   if (!target.ok) return target;
-  const fromPath = normalizeRedirectPath(record.fromPath);
   const audit = await deps.importAuditEvents.findLatestByImportKey(
     tenantId,
     'redirect',

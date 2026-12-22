@@ -864,9 +864,13 @@ that "Back to shop" and e-mail links use it, and may remove it from
 - **Edges.** On the Kubernetes edge every request reaches the server, so the tables in
   section 4 are enforced there. On an edge that serves the web app document statically
   and forwards only the prefix list (`vercel.json`), the web app enforces the surface
-  set (US-004) and the forwarded prefixes carry the storefront paths (FR-16). On that
-  edge, `/` on a host where the catalogue should be at `/` is handled by the web app
-  replacing the location with `/shop`.
+  set (US-004) and the forwarded prefixes carry the storefront paths (FR-16).
+  T-20 also forwards exact `/` to the server, followed by a root-only fallback
+  to the bundled web-app document. The later server renderer answers the
+  dedicated-host catalogue directly at `/`; the web app must not replace `/`
+  with `/shop`, which would loop with FR-25. This is the
+  [proposed dated decision](../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion),
+  pending the owner's approving review at promotion.
 - **Layering.** Surface types and rules belong in `core/domain`; resolution in
   `core/server`; the public surfaces route in `core/contract`; storage in `adapters/db`;
   guards and pages in `apps/server`; the link helper and route filtering in `apps/web`.

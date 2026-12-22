@@ -5,7 +5,8 @@
   "regions": ["fra1"],
   "functions": {
     "api/index.ts": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "dist/web/index.html"
     }
   },
   "rewrites": [
@@ -47,6 +48,38 @@
     },
     {
       "source": "/link/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/shop",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/shop/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/p",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/p/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/cart",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/cart/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/brand.css",
       "destination": "/api/index"
     },
     {

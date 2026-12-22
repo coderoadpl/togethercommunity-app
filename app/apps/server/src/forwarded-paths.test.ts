@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import deployment from '../../../vercel.json' with { type: 'json' };
 
-import { forwardedPathNotFound, OFFER_WEB_APP_QUERIES, SERVER_FORWARDED_PREFIXES } from './forwarded-paths.js';
+import { forwardedPathNotFound, OFFER_WEB_APP_QUERIES, SERVER_FORWARDED_PATHS, SERVER_FORWARDED_PREFIXES } from './forwarded-paths.js';
 
 const rewrites = z.array(z.object({
   source: z.string(),
@@ -22,6 +22,15 @@ describe('server-forwarded paths', () => {
       .filter((prefix) => prefix !== null);
 
     expect([...SERVER_FORWARDED_PREFIXES].sort()).toEqual([...new Set(forwarded)].sort());
+  });
+
+  it('forwards the root and every exact storefront path before the static fallback', () => {
+    const fallbackIndex = rewrites.findIndex(({ source, destination }) => source === '/(.*)' && destination === '/index.html');
+    for (const source of ['/', ...SERVER_FORWARDED_PATHS]) {
+      const index = rewrites.findIndex((rewrite) => rewrite.source === source && rewrite.destination === '/api/index' && rewrite.has === undefined);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(index).toBeLessThan(fallbackIndex);
+    }
   });
 
   it('let through to the web app exactly the conditional rewrites the hosted edge serves as the document', () => {
@@ -56,6 +65,10 @@ describe('server-forwarded paths', () => {
     '/offer/slug/nested',
     '/offer/slug/nested?status=pending',
     '/api/unknown',
+    '/shop', '/shop/', '/shop/missing', '/shop/missing?status=success',
+    '/p', '/p/', '/p/missing', '/p/missing/deeper?checkout=together',
+    '/cart', '/cart/', '/cart/missing', '/cart?status=cancelled',
+    '/brand.css', '/brand.css?version=1',
   ])('answers the not-found response for an unmatched %s', async (path) => {
     const response = await nodeEntry().request(path);
 
@@ -67,6 +80,7 @@ describe('server-forwarded paths', () => {
     '/',
     '/my/courses/course-js',
     '/u',
+    '/shopper', '/products', '/cartoon', '/brand.css.map', '/brand.css/other',
     '/offer/slug?status=success',
     '/offer/slug/nested?checkout=together',
     '/offer/slug/nested?status=cancelled',

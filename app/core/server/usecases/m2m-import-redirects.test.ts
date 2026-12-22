@@ -166,7 +166,7 @@ const validationHarness = () => {
     baseDomain: 'localhost',
     singleTenantMode: false,
   };
-  return { ...h, deps };
+  return { ...h, deps, writeDeps: h.deps };
 };
 
 const write = (records: unknown[]) => ({ datasetVersion: 'together-import/v1' as const, records });
@@ -443,6 +443,19 @@ describe('m2m redirect import', () => {
       value: { results: [{ action: 'error', error: { code: 'validation' } }] },
     });
     expect(h.redirects.size).toBe(0);
+  });
+
+  it.each(['/shop', '/Shop/old-product/', '/p', '/p/old-product', '/cart', '/cart/old', '/panel'])('rejects reserved source %s in both import and validation without writing', async (fromPath) => {
+    const h = validationHarness();
+    const record = redirectRecord({ fromPath });
+    expect(await importM2mRedirects(ctx, apiKey, write([record]), h.writeDeps)).toMatchObject({
+      ok: true, value: { summary: { failed: 1 }, results: [{ action: 'error', error: { code: 'validation' } }] },
+    });
+    expect(await validateM2mImport(ctx, write([{ kind: 'redirect', ...record }]), h.deps)).toMatchObject({
+      ok: true, value: { valid: false, errors: [{ error: { code: 'validation' } }] },
+    });
+    expect(h.redirects.size).toBe(0);
+    expect([...h.audits.values()].filter((event) => event.kind === 'redirect')).toEqual([]);
   });
 
   it('plans a redirect during validation without writing it', async () => {

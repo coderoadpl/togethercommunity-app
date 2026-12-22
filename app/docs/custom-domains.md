@@ -225,7 +225,14 @@ normalises back to its own source. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,
-`/forgot-password` and `/reset-password`, each with everything below it.
+`/forgot-password`, `/reset-password`, `/shop`, `/p` and `/cart`, each with
+everything below it.
+
+The same reservation applies to imports and import validation. Existing rows
+under reserved roots keep answering until removed and appear in Studio with a
+reserved-path conflict badge. They can still be retargeted, unlocked and deleted;
+a locked row must first be unlocked. Once deleted, a reserved source cannot be
+recreated manually or by import.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a

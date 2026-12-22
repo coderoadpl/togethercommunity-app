@@ -54,6 +54,13 @@ describe('isReservedRedirectPath', () => {
     expect(isReservedRedirectPath('/course/javascript')).toBe(false);
   });
 
+  it.each(['shop', 'p', 'cart'])('reserves %s as a whole root, including normalised descendants', (root) => {
+    for (const path of [`/${root}`, `/${root}/`, `/${root}/old-product`, `/${root.toUpperCase()}//old-product/?ref=x#part`]) {
+      expect(isReservedRedirectPath(path)).toBe(true);
+    }
+    expect(isReservedRedirectPath(`/${root}-archive`)).toBe(false);
+  });
+
   it('reserves every top-level path the single-page app routes itself', () => {
     const paths = spaRoutePaths();
 

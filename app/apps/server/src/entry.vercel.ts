@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { getRequestListener } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { getDeadline, waitUntil } from '@vercel/functions';
 
 import { buildApp } from './app.js';
@@ -26,6 +27,7 @@ const deps = createDeps({
   ...env, PERSONALISATION_MAX_BYTES: vercelPersonalisationMaxBytes(env.PERSONALISATION_MAX_BYTES),
 }, { keepAlive, trackBackgroundWork: keepAlive });
 const app = buildApp(deps);
+app.get('/', serveStatic({ path: 'dist/web/index.html' }));
 const handler = getRequestListener(app.fetch);
 
 const AUTH_EMAIL_DRAIN_CEILING_MS = 25_000;

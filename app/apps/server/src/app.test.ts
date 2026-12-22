@@ -7842,7 +7842,23 @@ describe('tenant redirects', () => {
         },
       }),
     });
-    const owned = storedRedirects.map((redirect) => ({
+    const storefrontRedirects: TenantRedirect[] = ['/shop', '/p/old-product', '/cart'].map((fromPath) => ({
+      id: `redirect-${fromPath}`,
+      tenantId: owner.id,
+      fromPath,
+      targetKind: 'path',
+      targetId: null,
+      targetPath: '/my',
+      targetAnchor: null,
+      permanent: false,
+      locked: false,
+      hitCount: 0,
+      lastHitAt: null,
+      origin: 'import',
+      createdBy: null,
+      createdAt: '1998-07-12T00:00:00.000Z',
+    }));
+    const owned = [...storedRedirects, ...storefrontRedirects].map((redirect) => ({
       ...redirect,
       tenantId: owner.id,
       targetKind: tracking?.targetKind ?? redirect.targetKind,
@@ -7879,6 +7895,14 @@ describe('tenant redirects', () => {
 
   const redirectGet = (path: string, host = 'acme.localhost:48730') =>
     redirectApp().request(path, { headers: { host } });
+
+  it.each(['/shop', '/p/old-product', '/cart'])('keeps an existing reserved source %s answering on workspace and custom hosts', async (path) => {
+    for (const host of ['acme.localhost:48730', 'course.acme.example']) {
+      const response = await redirectGet(`${path}?ref=old&campaign=one`, host);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('/my?ref=old&campaign=one');
+    }
+  });
 
   it('redirects a permanent entry for good', async () => {
     const response = await redirectGet('/course/javascript');

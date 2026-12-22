@@ -4823,6 +4823,8 @@ export const pl: Messages = {
     originImport: 'Import',
     originManual: 'Ręczne',
     locked: 'Zablokowane źródło',
+    sourceConflict: 'Konflikt z zarezerwowaną ścieżką',
+    sourceConflictHint: 'Ta ścieżka należy teraz do platformy. To przekierowanie działa, dopóki go nie usuniesz.',
     neverHit: 'Nigdy',
     lockedLabel: 'Zablokuj ścieżkę źródłową',
     lockedHint: 'Cel zablokowanej ścieżki źródłowej można zmieniać, ale samej ścieżki nie można usunąć.',

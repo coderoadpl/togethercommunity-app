@@ -555,13 +555,22 @@ fallback. There are no Vercel edge redirects; a new one needs an explicit
 translation before the generator will accept it.
 
 The server owns the paths the hosted platform forwards to its function:
-`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/` and `/offer/`
+`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/`, `/offer/`,
+`/shop/`, `/p/` and `/cart/`, plus exact `/shop`, `/p`, `/cart` and `/brand.css`
 ([`forwarded-paths.ts`](../apps/server/src/forwarded-paths.ts), checked
 against [`vercel.json`](../vercel.json)). A `GET` under one of them that no
 route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
-platform. Every other unmatched `GET` serves the web app document.
+platform. Every other unmatched `GET` serves the web app document on Node.
+
+The static edge also forwards exact `/` to the function. Its root-only static
+fallback serves the bundled `dist/web/index.html` after application routes, so
+today's home still works and a later dedicated-host catalogue can render at `/`
+without redirecting to `/shop`. Other unmatched function paths stay `404`.
+The function's `includeFiles` packages that document; assets stay on the static
+edge. Caddy needs no root or storefront rewrite because every request already
+reaches Node; regenerate its output rather than adding a second SPA fallback.
 
 On public HTTP, both production edge modes proxy only the exact, unencoded
 `/.well-known/together-domain-check` path, with or without a query, to port

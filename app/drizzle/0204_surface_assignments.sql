@@ -25,10 +25,11 @@ CREATE TABLE IF NOT EXISTS "surface_assignment_events" (
 CREATE INDEX IF NOT EXISTS "surface_assignment_events_tenant_sequence_idx" ON "surface_assignment_events" ("tenant_id", "sequence");
 --> statement-breakpoint
 WITH canonical AS (
-  SELECT DISTINCT ON (tenant_id) tenant_id, id, COALESCE(verified_at, created_at) AS assigned_at
+  SELECT DISTINCT ON (tenant_id) tenant_id, id,
+    date_trunc('milliseconds', COALESCE(verified_at, created_at)) AS assigned_at
   FROM tenant_domains
   WHERE kind = 'custom' AND verified = true
-  ORDER BY tenant_id, COALESCE(verified_at, created_at), domain COLLATE "C"
+  ORDER BY tenant_id, assigned_at, convert_to(domain, 'UTF8')
 ), inserted AS (
   INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
   SELECT tenant_id, 'main', id, assigned_at FROM canonical

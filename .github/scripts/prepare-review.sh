@@ -82,7 +82,7 @@ fi
 jq -ce '
   select(.state == "open")
   | select(.base.repo.full_name == "coderoadpl/togethercommunity-app")
-  | select(.base.ref == "staging" or .base.ref == "main")
+  | select(.base.ref == "staging" or .base.ref == "staging-next" or .base.ref == "main")
   | select(.base.sha | test("^[0-9a-f]{40}$"))
   | select(.head.sha | test("^[0-9a-f]{40}$"))
   | {
@@ -104,6 +104,9 @@ head_ref="$(jq -r .head_ref "$sanitized_metadata")"
 head_sha="$(jq -r .head_sha "$sanitized_metadata")"
 draft="$(jq -r .draft "$sanitized_metadata")"
 review_mode="$base_ref"
+if [ "$review_mode" = staging-next ]; then
+  review_mode=staging
+fi
 
 if [ "$review_mode" = main ]; then
   if [ "$(jq -r .head_repo "$sanitized_metadata")" != "$repository" ] || [ "$head_ref" != staging ]; then
@@ -455,7 +458,7 @@ for merge_sha, number in candidates:
             cache[number] = json.loads(response.stdout)
         item = cache[number]
         candidate_sha = item.get("merge_commit_sha")
-        if item.get("merged_at") and item.get("base", {}).get("ref") == "staging" and candidate_sha:
+        if item.get("merged_at") and item.get("base", {}).get("ref") in {"staging", "staging-next"} and candidate_sha:
             in_head = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, head], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
             if in_head == 0:
                 before_base = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, base], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0

@@ -1971,8 +1971,8 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
-`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the

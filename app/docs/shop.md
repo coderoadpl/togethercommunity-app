@@ -855,6 +855,37 @@ same product more than once, the purchase date, the status and the destination
 all come from the newest order. A line of that order above one unit is named
 "<units> × <title>"; one unit keeps the plain title.
 
+### Paid-order push notifications
+
+An iOS staff app can opt in to a push notification for every new paid order.
+The device registers on the workspace host with `POST /api/push/devices`
+(`token`, `platform: "ios"`, `environment: "sandbox"` or `"production"`,
+`bundleId` and an optional `tenantId` that must equal the resolved workspace).
+Only an owner or admin of that workspace, in their own session or with a bearer
+session token, can register; machine keys and impersonation are refused. The
+token is the key, so registering it again in another workspace moves the
+device there. Each person keeps at most 20 devices per workspace, and
+registering another one drops the least recently seen. `POST
+/api/push/devices/remove` with `{ token }` removes the device only when it
+belongs to the signed-in person, and answers the same when nothing matched.
+
+When a checkout order is paid, the server sends the notification to every
+registered device of a person who is still an owner or admin of the workspace,
+after the payment is recorded. Delivery never delays or rolls back the order:
+a timeout or an Apple error is logged and dropped, with no retry. Apple's
+answer that a token is no longer valid (410, or 400 `BadDeviceToken`) deletes
+that device. The title follows the staff member's language and the body is
+the buyer name (or e-mail) and the order total; the `together` object carries
+`kind: "order_paid"`, `tenantId` and `orderId`. Subscription renewals and
+orders cancelled for lack of stock send nothing.
+
+The sender uses Apple's token authentication and is off until
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_KEY_P8` (the `.p8` key as PEM or
+base64-encoded PEM) are all set; setting only some of them, or a key that is
+not a P-256 key, stops the server from starting. `APNS_BUNDLE_ID` is optional:
+when set, registration accepts only that bundle and every notification uses
+it as the topic. Erasing a member deletes their devices in that workspace.
+
 ## InPost ShipX
 
 Staff create the InPost shipment, pay for it and store the tracking number from

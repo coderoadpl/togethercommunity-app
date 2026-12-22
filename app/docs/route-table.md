@@ -312,6 +312,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/panel/list-layouts/:listId` | authenticated | read | get list layout |
 | `PUT /api/panel/list-layouts/:listId` | authenticated | mutating | save list layout |
 | `DELETE /api/panel/list-layouts/:listId` | authenticated | mutating | reset list layout |
+| `POST /api/push/devices` | authenticated | mutating | register push device |
+| `POST /api/push/devices/remove` | authenticated | mutating | remove push device |
 | `GET /api/sales-links` | authenticated | read | list sales links |
 | `GET /api/sales-links/:id` | authenticated | read | get sales link |
 | `POST /api/sales-links` | authenticated | mutating | create sales link |

@@ -80,6 +80,7 @@ import {
 
 interface OrderRefundDispatchTrigger {
   dispatchOrderRefunds?(): void;
+  notifyOrderPaid?(tenantId: string, order: Order): void;
 }
 
 export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLifecycleDeps, FulfilledCheckoutConsentDeps, OrderRefundDispatchTrigger {
@@ -117,6 +118,7 @@ interface EventApplication {
   emailsQueued?: boolean;
   consumed?: boolean;
   paidOrder?: Order;
+  newPaidOrder?: Order;
   refundEvidence?: { order: Order; advanceInState?: PurchaseSmokeRefundAdvance['status'] };
   pendingConsent?: string;
   refundQueued?: boolean;
@@ -807,10 +809,10 @@ const applyCheckoutCompleted = async (
       },
       deps,
     );
-    return ok({ processed: true, paidOrder, emailsQueued });
+    return ok({ processed: true, paidOrder, newPaidOrder: paidOrder, emailsQueued });
   }
 
-  return ok({ processed: true, paidOrder, emailsQueued });
+  return ok({ processed: true, paidOrder, newPaidOrder: paidOrder, emailsQueued });
 };
 
 const applyInvoiceEvent = async (
@@ -1597,6 +1599,7 @@ export const fulfillStripeWebhook = async (
   }
   if (applied.value.emailsQueued) deps.dispatchEmail();
   if (applied.value.refundQueued === true) deps.dispatchOrderRefunds?.();
+  if (applied.value.processed && applied.value.newPaidOrder !== undefined) deps.notifyOrderPaid?.(tenant.id, applied.value.newPaidOrder);
   if (!applied.value.processed && applied.value.consumed !== true) {
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
   }

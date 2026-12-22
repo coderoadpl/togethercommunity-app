@@ -402,6 +402,25 @@ export interface Messages {
     saved: string;
     rowActions: (params: { name: string }) => string;
   };
+  nativeValidation: {
+    requiredCheckbox: string;
+    requiredOption: string;
+    requiredFile: string;
+    email: string;
+    url: string;
+    number: string;
+    invalidValue: string;
+    pattern: string;
+    patternWithHint: (params: { hint: string }) => string;
+    tooShort: (params: { min: number; length: number }) => string;
+    tooLong: (params: { max: number; length: number }) => string;
+    rangeUnderflow: (params: { min: string }) => string;
+    rangeOverflow: (params: { max: string }) => string;
+    dateUnderflow: (params: { min: string }) => string;
+    dateOverflow: (params: { max: string }) => string;
+    stepMismatch: (params: { lower: string; upper: string }) => string;
+    stepMismatchNearest: (params: { value: string }) => string;
+  };
   copyField: {
     copy: string;
     copied: string;
@@ -498,6 +517,7 @@ export interface Messages {
     sourceOnlyHint: string;
     characterCount: (params: { used: number; limit: number }) => string;
     overLimit: string;
+    loadFailed: string;
   };
   pagination: {
     rowsPerPage: string;
@@ -3482,6 +3502,9 @@ export interface Messages {
     backToDiscussion: string;
     backToAll: string;
     loadMore: string;
+    loadingMore: string;
+    loadMoreFailed: string;
+    loadedMorePosts: (params: { count: number }) => string;
     searchLabel: string;
     searchHint: string;
     searching: string;

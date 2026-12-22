@@ -1,7 +1,5 @@
 import type { ElementType } from 'react';
 import { Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
-import { TreeItem, TreeItemContent } from '@mui/x-tree-view/TreeItem';
-import { SimpleTreeView } from '@mui/x-tree-view/SimpleTreeView';
 import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
 import { accentOnSurface, type AccentGradient } from './theme-branding.js';
@@ -3833,65 +3831,6 @@ export const CourseTreeModuleTitle = styled(TreeModuleTitle)<AsElement>({
   lineHeight: 1.4,
 });
 
-export const CourseTreeRoot = styled(SimpleTreeView)({
-  paddingTop: `${COURSE_TREE_SCROLL_PADDING_REM}rem`,
-});
-
-export const CourseTreeItemContent = styled(TreeItemContent)<{ to?: string | undefined }>({
-  color: 'inherit',
-  textDecoration: 'none',
-});
-
-export const CourseTreeItem = styled(TreeItem, {
-  shouldForwardProp: (prop) => prop !== 'kind',
-})<{ kind: 'module' | 'chapter' | 'lesson' }>(({ theme, kind }) => ({
-  '& > .MuiTreeItem-content': {
-    width: '100%',
-    margin: 0,
-    borderRadius: 0,
-    overflow: 'hidden',
-    paddingRight: '0.75rem',
-    paddingLeft: 'calc(0.75rem + 0.65rem * var(--TreeView-itemDepth))',
-    paddingTop: kind === 'module' ? '0.5rem' : kind === 'chapter' ? '0.45rem' : '0.4rem',
-    paddingBottom: kind === 'module' ? '0.5rem' : kind === 'chapter' ? '0.45rem' : '0.4rem',
-    minHeight: kind === 'module' ? 46 : 44,
-    gap: '0.4rem',
-    '&[data-focused]': {
-      ...(kind === 'module' ? { backgroundColor: theme.palette.action.focus } : {}),
-      boxShadow: `inset 0 0 0 2px ${theme.focusRing ?? theme.palette.primary.main}`,
-    },
-    '&[data-selected]': {
-      backgroundColor: alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity),
-      '&[data-focused]': {
-        backgroundColor: alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity + theme.palette.action.focusOpacity),
-      },
-      '&:hover': {
-        backgroundColor: alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity + theme.palette.action.hoverOpacity),
-        '@media (hover: none)': {
-          backgroundColor: alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity),
-        },
-      },
-    },
-    ...(kind === 'module' ? {
-      position: 'sticky',
-      top: `${COURSE_TREE_SCROLL_PADDING_REM}rem`,
-      zIndex: 1,
-      backgroundColor: theme.palette.background.paper,
-      '&:hover': { backgroundColor: theme.palette.action.hover },
-    } : {}),
-    ...(kind === 'lesson' ? {
-      scrollMarginTop: `calc(46px + ${COURSE_TREE_SCROLL_PADDING_REM}rem)`,
-      '& > .MuiTreeItem-iconContainer': { display: 'none' },
-      '&[data-disabled]': { opacity: 0.6 },
-    } : {}),
-    '& > .MuiTreeItem-label': {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '0.35rem',
-    },
-  },
-}));
-
 export const CourseTreeChapterTitle = styled(TreeChapterTitle)<AsElement>({
   fontSize: '0.875rem',
   lineHeight: 1.4,
@@ -5164,11 +5103,14 @@ export const MarkdownEditorToolbar = styled(Stack)(({ theme }) => ({
   borderBottom: `1px solid ${theme.palette.divider}`,
 }));
 
+export const markdownEditorMinHeight = (rows: number): string =>
+  `calc(${Math.max(2, rows)} * 1.5em + 1.75rem)`;
+
 export const MarkdownEditorContent = styled(Box, {
   shouldForwardProp: (prop) => prop !== 'rows',
 })<{ rows: number }>(({ theme, rows }) => ({
   '& .tiptap': {
-    minHeight: `calc(${Math.max(2, rows)} * 1.5em + 1.75rem)`,
+    minHeight: markdownEditorMinHeight(rows),
     outline: 0,
     overflowWrap: 'anywhere',
     padding: '0.875rem 1rem',

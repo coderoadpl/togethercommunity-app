@@ -1,5 +1,5 @@
 import type { ElementType } from 'react';
-import { Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
+import { Accordion, Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, MenuItem, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme, type TypographyVariantsOptions } from '@mui/material/styles';
 
 import { accentOnSurface, type AccentGradient } from './theme-branding.js';
@@ -5785,6 +5785,178 @@ export const RailFact = styled(Box)<AsElement>(({ theme }) => ({
   lineHeight: '1.25rem',
   '& > dt': { color: theme.palette.text.secondary },
   '& > dd': { margin: 0, color: theme.palette.text.primary, textAlign: 'right' },
+}));
+
+export const SegmentedTabs = styled(Tabs)(({ theme }) => ({
+  display: 'inline-flex',
+  alignSelf: 'flex-start',
+  maxWidth: '100%',
+  minHeight: 0,
+  padding: 3,
+  borderRadius: 10,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: theme.palette.action.hover,
+  '& .MuiTabs-indicator': { display: 'none' },
+  '& .MuiTabs-flexContainer': { gap: 2 },
+  '& .MuiTab-root': {
+    minHeight: 32,
+    minWidth: 0,
+    maxWidth: '18rem',
+    padding: '0 12px',
+    borderRadius: 7,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    display: 'block',
+    lineHeight: '32px',
+    color: theme.palette.text.secondary,
+  },
+  '& .MuiTab-root.Mui-selected': {
+    color: theme.palette.text.primary,
+    backgroundColor: theme.palette.background.paper,
+    boxShadow: `0 1px 2px ${alpha(theme.palette.common.black, 0.12)}`,
+  },
+}));
+
+export const IntegrationColumns = styled(Box)(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: 20,
+  alignItems: 'start',
+  [theme.breakpoints.up('lg')]: { gridTemplateColumns: 'minmax(0, 1fr) 380px' },
+  '& > .IntegrationColumns-rail': { display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 },
+}));
+
+export const TransportList = styled(Box)(({ theme }) => ({
+  backgroundColor: theme.palette.background.paper,
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: 12,
+  overflow: 'hidden',
+  '& > .TransportList-header': { padding: '16px 18px' },
+  '& > .TransportList-header > h2': { margin: 0, fontSize: '0.9375rem', fontWeight: 600 },
+  '& > .TransportList-header > p': { margin: '2px 0 0', fontSize: '0.8125rem', color: theme.palette.text.secondary },
+}));
+
+export const TransportRow = styled(Accordion)(({ theme }) => ({
+  borderTop: `1px solid ${theme.palette.divider}`,
+  borderRadius: 0,
+  boxShadow: 'none',
+  backgroundColor: 'transparent',
+  backgroundImage: 'none',
+  '&::before': { display: 'none' },
+  '&.Mui-expanded': { margin: 0, backgroundColor: theme.palette.action.hover },
+  '& > .MuiAccordion-heading': { margin: 0 },
+  '& .MuiAccordionSummary-root': { minHeight: 66, padding: '0 18px' },
+  '& .MuiAccordionSummary-root.Mui-expanded': { minHeight: 66 },
+  '& .MuiAccordionSummary-content': {
+    display: 'grid',
+    gridTemplateColumns: '24px minmax(0, 1fr) auto',
+    alignItems: 'center',
+    columnGap: 12,
+    margin: '12px 0',
+    minWidth: 0,
+  },
+  '& .TransportRow-index': {
+    display: 'grid',
+    placeItems: 'center',
+    width: 24,
+    height: 24,
+    borderRadius: '50%',
+    border: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.paper,
+    fontSize: '0.75rem',
+    color: theme.palette.text.secondary,
+  },
+  '& .TransportRow-text': { minWidth: 0 },
+  '& .TransportRow-text > strong, & .TransportRow-text > span': {
+    display: 'block',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  '& .TransportRow-text > strong': { fontSize: '0.875rem', fontWeight: 600 },
+  '& .TransportRow-text > span': { fontSize: '0.8125rem', color: theme.palette.text.secondary },
+  '& .TransportRow-pills': { display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' },
+  '& > .MuiCollapse-root .MuiAccordionDetails-root': { padding: '0 18px 18px 54px' },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiAccordionSummary-content': { gridTemplateColumns: '24px minmax(0, 1fr)', rowGap: 6 },
+    '& .TransportRow-pills': { gridColumn: 2, justifyContent: 'flex-start' },
+    '& > .MuiCollapse-root .MuiAccordionDetails-root': { padding: '0 16px 16px' },
+  },
+}));
+
+export const TransportForm = styled('form')(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: 16,
+  [theme.breakpoints.up('sm')]: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },
+  '& > .MuiAlert-root, & > .TransportForm-wide': { gridColumn: '1 / -1' },
+  '& .MuiOutlinedInput-root': { backgroundColor: theme.palette.background.paper },
+  '& > .TransportForm-footer': {
+    gridColumn: '1 / -1',
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  '& > .TransportForm-footer > p': { margin: 0, flex: '1 1 16rem', fontSize: '0.8125rem', color: theme.palette.text.secondary },
+  '& > .TransportForm-footer > .TransportForm-actions': { display: 'flex', gap: 8, marginLeft: 'auto' },
+}));
+
+export const RouteList = styled('ul')(({ theme }) => ({
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+  fontSize: '0.8125rem',
+  '& > li': { display: 'flex', gap: 8 },
+  '& > li::before': { content: '"–"', color: theme.palette.text.secondary },
+}));
+
+export const SettingsLayout = styled(Box)(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: 16,
+  alignItems: 'start',
+  [theme.breakpoints.up('lg')]: { gridTemplateColumns: '220px minmax(0, 1fr)', gap: 32 },
+  '& > .SettingsLayout-content': { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 },
+  '& > .SettingsLayout-content > h2': { ...theme.typography.h2, margin: 0 },
+}));
+
+export const SettingsNavTabs = styled(Tabs)(({ theme }) => ({
+  minHeight: 0,
+  '& .MuiTabs-indicator': { display: 'none' },
+  '& .MuiTabs-flexContainer': { gap: 4 },
+  '& .MuiTab-root': {
+    minHeight: 36,
+    minWidth: 0,
+    padding: '0 12px',
+    gap: 10,
+    borderRadius: 8,
+    justifyContent: 'flex-start',
+    whiteSpace: 'nowrap',
+    color: theme.palette.text.secondary,
+  },
+  '& .MuiTab-root > .MuiTab-iconWrapper': { margin: 0, flex: 'none' },
+  '& .MuiTab-root.Mui-selected': { color: theme.palette.text.primary, backgroundColor: theme.palette.action.selected },
+  [theme.breakpoints.up('lg')]: {
+    position: 'sticky',
+    top: 16,
+    '& .MuiTab-root': { maxWidth: 'none', width: '100%' },
+    '& .MuiTab-root > span:not(.MuiTab-iconWrapper)': { overflow: 'hidden', textOverflow: 'ellipsis' },
+  },
+}));
+
+export const RailNotice = styled(Alert)(({ theme }) => ({
+  border: 0,
+  borderRadius: 12,
+  color: theme.palette.text.primary,
+  backgroundColor: alpha(theme.palette.info.main, theme.palette.mode === 'dark' ? 0.16 : 0.08),
+  '& .MuiAlert-message': { color: theme.palette.text.primary },
+  '& .MuiAlert-icon': { color: theme.palette.text.secondary },
 }));
 
 export type KpiTone = 'revenue' | 'orders' | 'members' | 'subscriptions';

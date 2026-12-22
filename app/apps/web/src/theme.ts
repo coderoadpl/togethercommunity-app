@@ -4078,7 +4078,7 @@ export const CourseStatTile = styled(StatTile)(({ theme }) => ({
   },
 }));
 
-export const StatTileButton = styled(ButtonBase)(({ theme }) => ({
+const StatTileButton = styled(ButtonBase)(({ theme }) => ({
   display: 'flex',
   alignItems: 'stretch',
   flexDirection: 'column',
@@ -4305,21 +4305,7 @@ export const PanelRowMeta = styled(Stack)(({ theme }) => ({
   color: theme.palette.text.secondary,
 }));
 
-export const DividedList = styled(List)(({ theme }) => ({
-  '& .MuiListItem-root': {
-    border: 'none',
-    borderRadius: 0,
-    marginBottom: 0,
-    paddingLeft: 0,
-    paddingRight: 0,
-    backgroundColor: 'transparent',
-    borderBottom: `1px solid ${theme.palette.divider}`,
-  },
-  '& .MuiListItem-root:first-of-type': { borderTop: 'none' },
-  '& .MuiListItem-root:last-of-type': { borderBottom: 'none' },
-}));
-
-export const StatTileIcon = styled(SvgIcon)(({ theme }) => ({
+const StatTileIcon = styled(SvgIcon)(({ theme }) => ({
   fontSize: '1.3rem',
   color: theme.palette.text.primary,
 }));

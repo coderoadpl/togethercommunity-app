@@ -74,7 +74,7 @@ export const fulfillEnrollment = async (
   await deps.authPort.initialize();
   const emailsQueued = input.sendEmail && input.mode !== 'test';
   const completed = await deps.enrollmentTransaction.run(async (transaction) => {
-    const member = await ensureMember(tenant.id, input.email, { ...deps, members: transaction.members }, input.name);
+    const member = await ensureMember(tenant.id, input.email, { ...deps, members: transaction.members }, input.name, { requireExisting: input.mode === 'test' });
     if (!member.ok) return member;
     const grant = product.type === 'physical' ? { grantId: '', renewed: false } : await createOrRenewGrant(
       tenant.id,

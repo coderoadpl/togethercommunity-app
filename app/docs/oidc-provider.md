@@ -67,14 +67,14 @@ cannot log in to Together or authorize any other Together API.
 
 The [migration review](oidc-migration-review.md) records the SQL hash, lock and
 compatibility analysis, scheduling conditions and historical evidence. It does
-not authorize executing the reserved migration before its predecessors land.
+not authorize executing the migration before its predecessors are committed.
 
 1. Record the dated decision for the target environment. It must cover the
    exact host pairs and permanent host reservations, proof method, who will
    approve (or explicitly waived client IDs), disclosures, workspace-scoped
    subjects and the 90-day client secret with no-overlap rotation. Provision
    a separate signing key set for each environment.
-2. Apply migration `0213` with the provider disabled. Configure the canonical
+2. Apply migration `0204` with the provider disabled. Configure the canonical
    HTTPS platform origin, secure cookies in production and the exact
    [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
    pairs as `workspace-id=host`, using the immutable ID rather than the slug.
@@ -180,7 +180,7 @@ exchange codes or use UserInfo, respectively. Neither switch changes stored
 client state. To terminate a client permanently, use the current release's
 retirement operation; do not retire a client simply to suspend it.
 
-The frozen `4850db01e` binary can run its reseed against migration `0213`;
+The frozen `4850db01e` binary can run its reseed against migration `0204`;
 OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
 retire pending clients, including those with verified hosts. The old binary
 ignores the new pending-proof columns, which are tolerated on retired rows.

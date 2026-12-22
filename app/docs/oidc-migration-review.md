@@ -2,7 +2,7 @@
 
 ## Reviewed artifact and provenance
 
-`0213_oidc_provider.sql` is the unchanged SQL previously reviewed as
+`0204_oidc_provider.sql` is the unchanged SQL previously reviewed as
 `0197_oidc_provider.sql`. SHA-256:
 `c4bb188292dd85a324068a9736881258ceb70790a23442959bf884ff31cdc4f7`.
 The filename and journal position changed; the SQL bytes did not.
@@ -23,9 +23,10 @@ constraints alone already requires a window. Do not weaken the detector or class
 
 Run this migration alone in a planned quiet window on any serving database,
 with the provider disabled. Commit all predecessor migrations first. Number
-`0213` is reserved: the current base ends at `0203`, so migration lint correctly
-rejects the missing sequence. Do not add placeholder migrations, renumber this
-file again, or bypass the gate to schedule execution.
+`0204` follows the current integration base through `0203` and is provisional;
+assign the final contiguous number in the serialized merge queue. Keep the
+filename, journal index and tag, release-class snapshot and schema fingerprint
+consistent after a renumber. Do not add placeholders or bypass migration lint.
 
 Before execution, verify the target, privileges, committed predecessor journal,
 and exactly one pending tag with the reviewed hash. Measure registry row counts

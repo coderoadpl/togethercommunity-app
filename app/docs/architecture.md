@@ -68,9 +68,9 @@ without relying on the Pro column-reordering and multi-filter APIs.
 The web entry module holds the router, the theme, both dictionaries and the
 typed client. Route components load through TanStack Router's
 `lazyRouteComponent` from one facade module per area under
-`apps/web/src/routes/`; search validators and redirects stay in the entry so a
-route can validate its URL before its chunk arrives. Links preload their chunk
-on intent. The rich text editor and the QR code encoder load on first use.
+`apps/web/src/routes/`; search validators stay in the entry so a route can
+validate its URL before its chunk arrives. Links preload their chunk on intent.
+The rich text editor and the QR code encoder load on first use.
 
 After a deployment a browser tab can still hold the previous entry and ask for
 chunk files that no longer exist. `apps/web/src/lib/stale-chunk-reload.ts`

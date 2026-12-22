@@ -315,7 +315,7 @@ export const MembersPanel = () => {
         />
       ) : null}
       <ErasureRequestsSection />
-      <Button component={Link} to="/panel/settings" hash="security">{t.members.auditSettingsLink}</Button>
+      <Button component={Link} to="/panel/settings" hash="team-activity">{t.members.auditSettingsLink}</Button>
       {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected, true)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
       {grantSearch.open ? <GrantAccessDrawer bulk={bulkGrant} members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); setGrantTargets((ids) => bulkGrant ? ids?.filter((entry) => entry !== id) : ids); }} /> : null}
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}

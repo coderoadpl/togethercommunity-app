@@ -11,12 +11,12 @@ import {
   Link,
   Chip,
   useMediaQuery,
+  useTheme,
   OutlinedInput,
   Select,
   Stack,
   Switch,
   Tab,
-  Tabs,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,7 +40,9 @@ import {
   isBuildMismatch,
   shortSha,
 } from '../../../lib/build-info.js';
+import { SegmentedTabs, SettingsLayout, SettingsNavTabs } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
+import { settingsNavIcons } from '../studio-nav-icons.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 import { ShippingSettingsPanel } from './ShippingSettingsPanel.js';
 import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
@@ -65,6 +67,7 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
     case 'shipping':
       return 'shipping';
     case 'team':
+    case 'team-activity':
     case 'security':
     case 'email-verification':
       return 'security';
@@ -83,6 +86,24 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
     case 'public-access':
     default:
       return 'platform';
+  }
+};
+
+type SecurityTab = 'people' | 'account' | 'activity';
+
+const SECURITY_TAB_HASH: Record<SecurityTab, string> = { people: 'team', account: 'security', activity: 'team-activity' };
+
+const securityTabFromHash = (hash: string): SecurityTab | null => {
+  switch (hash.replace(/^#/, '')) {
+    case 'team':
+      return 'people';
+    case 'team-activity':
+      return 'activity';
+    case 'security':
+    case 'email-verification':
+      return 'account';
+    default:
+      return null;
   }
 };
 
@@ -590,16 +611,58 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const SecuritySection = ({ hash }: { hash: string }) => {
+  const { tenant } = usePanelContext();
+  const t = useTranslations();
+  const navigate = useNavigate();
+  const canManageTeam = tenant.staffRole === 'owner';
+  const tabs: { value: SecurityTab; label: string }[] = [
+    ...(canManageTeam ? [{ value: 'people' as const, label: t.settingsNavigation.teamPeople }] : []),
+    { value: 'account', label: t.settingsNavigation.teamAccount },
+    ...(tenant.staffRole === 'owner' || tenant.staffRole === 'admin' ? [{ value: 'activity' as const, label: t.settingsNavigation.teamActivity }] : []),
+  ];
+  const requested = securityTabFromHash(hash) ?? (canManageTeam ? 'people' : 'account');
+  const tab = tabs.some((entry) => entry.value === requested) ? requested : 'account';
+  return (
+    <>
+      <SegmentedTabs
+        value={tab}
+        onChange={(_event, value: SecurityTab) => void navigate({ hash: SECURITY_TAB_HASH[value] })}
+        aria-label={t.settingsNavigation.teamTabsAria}
+        variant="scrollable"
+        scrollButtons={false}
+      >
+        {tabs.map((entry) => (
+          <Tab key={entry.value} id={`security-tab-${entry.value}`} aria-controls={`security-panel-${entry.value}`} value={entry.value} label={entry.label} />
+        ))}
+      </SegmentedTabs>
+      <Stack id={`security-panel-${tab}`} role="tabpanel" aria-labelledby={`security-tab-${tab}`} useFlexGap spacing="1.5rem">
+        {tab === 'people' ? <Box id="team"><TeamSettingsPanel /></Box> : null}
+        {tab === 'account' ? (
+          <>
+            <Box id="email-verification" sx={{ scrollMarginTop: '1rem' }}>
+              <EmailVerificationPanel />
+            </Box>
+            <SecurityPanel />
+          </>
+        ) : null}
+        {tab === 'activity' ? <TenantAuditLogSection /> : null}
+      </Stack>
+    </>
+  );
+};
+
 export const SettingsPanel = () => {
   const { tenant } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
-  const rail = useMediaQuery('(min-width:1440px)');
+  const theme = useTheme();
+  const rail = useMediaQuery(theme.breakpoints.up('lg'));
   const canEdit = tenant.staffRole === 'owner';
 
   const changeSection = (_event: SyntheticEvent, value: SettingsSection) => {
-    void navigate({ hash: value });
+    void navigate({ hash: value === 'security' && canEdit ? 'team' : value });
   };
 
   if (isRetiredBillingHash(hash)) {
@@ -607,31 +670,36 @@ export const SettingsPanel = () => {
   }
 
   const section = settingsSectionFromHash(hash);
+  const sections: { value: SettingsSection; label: string }[] = [
+    { value: 'platform', label: t.settingsNavigation.company },
+    { value: 'brand', label: t.settingsNavigation.brand },
+    { value: 'sales-invoicing', label: t.settingsNavigation.salesInvoicing },
+    { value: 'shipping', label: t.shipping.settingsHeading },
+    { value: 'legal', label: t.settingsNavigation.legal },
+    { value: 'analytics', label: t.analyticsSettings.heading },
+    { value: 'addresses', label: t.settingsNavigation.addresses },
+    { value: 'security', label: t.settingsNavigation.security },
+    { value: 'diagnostics', label: t.settingsNavigation.diagnostics },
+  ];
 
   return (
-    <PanelPage title={t.sections.settings}>
-      <Stack direction={rail ? 'row' : 'column'} spacing={3} sx={{ minWidth: 0 }}>
-      <Tabs
+    <PanelPage width="studio" title={t.sections.settings} description={t.settingsNavigation.intro}>
+      <SettingsLayout>
+      <SettingsNavTabs
         value={section}
         onChange={changeSection}
         aria-label={t.settingsNavigation.aria}
         variant="scrollable"
-        scrollButtons="auto"
-        allowScrollButtonsMobile
+        scrollButtons={false}
         orientation={rail ? 'vertical' : 'horizontal'}
-        sx={{ width: rail ? 220 : '100%', flexShrink: 0, '& .MuiTab-root': { alignItems: rail ? 'flex-start' : 'center' } }}
       >
-        <Tab id="settings-tab-platform" aria-controls="settings-panel-platform" value="platform" label={t.settingsNavigation.company} />
-        <Tab id="settings-tab-brand" aria-controls="settings-panel-brand" value="brand" label={t.settingsNavigation.brand} />
-        <Tab id="settings-tab-sales-invoicing" aria-controls="settings-panel-sales-invoicing" value="sales-invoicing" label={t.settingsNavigation.salesInvoicing} />
-        <Tab id="settings-tab-shipping" aria-controls="settings-panel-shipping" value="shipping" label={t.shipping.settingsHeading} />
-        <Tab id="settings-tab-legal" aria-controls="settings-panel-legal" value="legal" label={t.settingsNavigation.legal} />
-        <Tab id="settings-tab-analytics" aria-controls="settings-panel-analytics" value="analytics" label={t.analyticsSettings.heading} />
-        <Tab id="settings-tab-addresses" aria-controls="settings-panel-addresses" value="addresses" label={t.settingsNavigation.addresses} />
-        <Tab id="settings-tab-security" aria-controls="settings-panel-security" value="security" label={t.settingsNavigation.security} />
-        <Tab id="settings-tab-diagnostics" aria-controls="settings-panel-diagnostics" value="diagnostics" label={t.settingsNavigation.diagnostics} />
-      </Tabs>
-      <Box sx={{ flex: 1, minWidth: 0, maxWidth: 760 }}>
+        {sections.map(({ value, label }) => {
+          const Icon = settingsNavIcons[value];
+          return <Tab key={value} id={`settings-tab-${value}`} aria-controls={`settings-panel-${value}`} value={value} label={label} icon={<Icon />} iconPosition="start" />;
+        })}
+      </SettingsNavTabs>
+      <div className="SettingsLayout-content">
+      <h2>{sections.find((entry) => entry.value === section)?.label}</h2>
       {section === 'platform' ? (
         <Stack id="settings-panel-platform" role="tabpanel" aria-labelledby="settings-tab-platform" useFlexGap spacing="1.5rem">
           <Box id="sign-in" sx={{ scrollMarginTop: '1rem' }}>
@@ -692,13 +760,8 @@ export const SettingsPanel = () => {
         </Stack>
       ) : null}
       {section === 'security' ? (
-        <Stack id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" useFlexGap spacing="1.5rem">
-          {canEdit ? <Box id="team"><TeamSettingsPanel /></Box> : null}
-          <Box id="email-verification" sx={{ scrollMarginTop: '1rem' }}>
-            <EmailVerificationPanel />
-          </Box>
-          <SecurityPanel />
-          {tenant.staffRole === 'owner' || tenant.staffRole === 'admin' ? <TenantAuditLogSection /> : null}
+        <Stack id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" useFlexGap spacing="1rem">
+          <SecuritySection hash={hash} />
         </Stack>
       ) : null}
       {section === 'diagnostics' ? (
@@ -706,8 +769,8 @@ export const SettingsPanel = () => {
           <BuildInfoPanel />
         </Box>
       ) : null}
-      </Box>
-      </Stack>
+      </div>
+      </SettingsLayout>
     </PanelPage>
   );
 };

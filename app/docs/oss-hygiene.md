@@ -67,8 +67,8 @@ bun app/scripts/oss-hygiene.ts --tree HEAD --json
 
 `--pr-file <file>` accepts a JSON object with string `title` and string or null
 `body`. Only committed changes are scanned. Text output masks public evidence to its
-first four characters. Exit codes are 0 for no finding, 1 for findings or a path
-that is not valid UTF-8 and 2 for usage or internal failure. JSON output contains
+first four characters. Exit codes are 0 for no finding, 1 for findings or a blocked
+path that is not valid UTF-8 and 2 for usage or internal failure. JSON output contains
 public findings, counts and skipped paths. CI also requires an explicit completion
 marker and counts, preceded by exact runtime-version verification and
 known-bad/known-good scanner canaries.
@@ -133,16 +133,31 @@ Public summaries contain fixed messages, enumerated categories and validated cha
 paths only, never model prose. A block also prints each validated change path to the
 job log as a quoted string of printable ASCII: `"` and `\` are written as `\"` and
 `\\`, and `#` and every other UTF-16 code unit outside U+0020 to U+007E as `\uXXXX`.
-The deterministic job prints its finding paths the same way. Fixed labels such as
-`<pull-request>` are printed unquoted, so a file literally named `<pull-request>`
-appears quoted in the log while the summary cannot tell the two apart. When a
-blocked file name is itself sensitive, cleanup includes deleting the affected
-workflow runs and their logs. Git paths are read as bytes. A scanned tree or change
-that holds a path that is not valid UTF-8 fails both checks closed with a fixed
-message naming the path by its exact bytes, quoted, with `"` and `\` written as `\"`
-and `\\`, and `#` and every byte outside printable ASCII as `\xHH`; rename the path.
+The deterministic job prints its finding paths the same way. Both jobs print fixed
+labels such as `<pull-request>` unquoted, so a file literally named `<pull-request>`
+appears quoted in the log. The job summary shows paths as raw text, where a label and
+a file of the same name, or two look-alike names, can coincide; the job log, not the
+summary, is the authoritative form of a blocked path. When a blocked file name is
+itself sensitive, cleanup includes deleting the affected workflow runs and their logs.
 A non-image binary or a lockfile without its manifest in the skipped inventory
 requires the model to block.
+
+Git paths are read as bytes. A path that is not valid UTF-8 is named in a fixed
+message by its exact bytes, quoted, with `"` and `\` written as `\"` and `\\`, and
+`#` and every byte outside printable ASCII as `\xHH`. The diff checks fail closed on
+such a path only when a commit of the change adds it or modifies its content:
+
+- A name that exists unchanged in the base or a parent needs nothing; changes beside
+  it are examined as usual.
+- To delete such a file or give it a valid name, do so in the same pull request; the
+  new name and its content are examined like any other change. To change its content,
+  rename it in the commit that changes it instead of editing it in place.
+- Each commit is examined on its own, so a commit that adds or modifies such a path
+  blocks the change even when a later commit removes it. Amend or squash the branch's
+  commits so that none of them does, then push the branch again.
+- The tree check fails closed on any such path in the scanned tree; rename it.
+
+None of these cases needs a bypass of required checks.
 
 At least one Actions secret named `CLAUDE_CODE_OAUTH_TOKEN_1` through
 `CLAUDE_CODE_OAUTH_TOKEN_7` must be available; later slots are optional. No hosting

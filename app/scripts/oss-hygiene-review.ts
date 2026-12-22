@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { collectDiff, detectors, InvalidPathError, isUtf8, logPath, parsePolicy } from './oss-hygiene.js';
+import { collectDiff, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
 import type { Change, Patch } from './oss-hygiene.js';
 
 export const INPUT_BYTE_CAP = 150_000;
@@ -228,7 +228,7 @@ export function safeVerdictReport(raw: string, manifest: readonly string[]): str
 }
 
 function safeVerdictLog(raw: string, manifest: readonly string[]): string[] {
-  return reportedFindings(raw, manifest).map(({ kind, path, changePath }) => `OSS hygiene AI blocked finding: ${kind}: ${changePath ? logPath(path) : path}`);
+  return reportedFindings(raw, manifest).map(({ kind, path, changePath }) => `OSS hygiene AI blocked finding: ${kind}: ${logLocation(path, !changePath)}`);
 }
 
 export function executionVerdict(log: string): string {

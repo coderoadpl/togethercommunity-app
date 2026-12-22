@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 
 import { describe, expect, it } from 'vitest';
 
-import { collectDiff, collectTree, globMatches, InvalidPathError, parsePolicy, publicFindings, scanLines } from './oss-hygiene.js';
+import { collectDiff, collectTree, globMatches, InvalidPathError, logPath, parsePolicy, publicFindings, scanLines } from './oss-hygiene.js';
 import type { Detector, Policy } from './oss-hygiene.js';
 
 const policy: Policy = { detectors: {}, pathRules: [], allowlist: [] };
@@ -469,23 +469,30 @@ describe('OSS hygiene Git data boundary', () => {
 
 describe('OSS hygiene path bytes', () => {
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'user@example.com', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'user@example.com' };
-  const plumbing = (root: string, args: string[], input?: Buffer) => {
-    const result = spawnSync('git', args, { cwd: root, input, env: gitEnv });
+  const plumbing = (root: string, args: string[], input?: Buffer, env: Record<string, string> = {}) => {
+    const result = spawnSync('git', args, { cwd: root, input, env: { ...gitEnv, ...env } });
     if (result.status !== 0) throw new Error('Fixture Git command failed');
     return result.stdout.toString().trim();
   };
-  const commitNames = (root: string, parent: string, names: Buffer[], content = 'Generic content\n') => {
-    const blob = plumbing(root, ['hash-object', '-w', '--stdin'], Buffer.from(content));
-    const listing = spawnSync('git', ['ls-tree', '-z', parent], { cwd: root, env: gitEnv }).stdout;
-    const entries = names.map((name) => Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), name, Buffer.from([0])]));
-    const tree = plumbing(root, ['mktree', '-z'], Buffer.concat([listing, ...entries]));
-    return plumbing(root, ['commit-tree', tree, '-p', parent, '-m', 'Generic example']);
+  const commitChange = (root: string, parent: string, files: [Buffer | string, string][], removed: (Buffer | string)[] = [], message = 'Generic example') => {
+    const index = { GIT_INDEX_FILE: join(mkdtempSync(join(tmpdir(), 'oss-hygiene-index-')), 'index') };
+    plumbing(root, ['read-tree', parent], undefined, index);
+    const record = (mode: string, oid: string, name: Buffer | string) => Buffer.concat([Buffer.from(`${mode} ${oid}\t`), Buffer.from(name), Buffer.from([0])]);
+    const info = [
+      ...removed.map((name) => record('0', '0'.repeat(40), name)),
+      ...files.map(([name, content]) => record('100644', plumbing(root, ['hash-object', '-w', '--stdin'], Buffer.from(content)), name)),
+    ];
+    plumbing(root, ['update-index', '-z', '--index-info'], Buffer.concat(info), index);
+    return plumbing(root, ['commit-tree', plumbing(root, ['write-tree'], undefined, index), '-p', parent, '-m', message]);
   };
+  const commitNames = (root: string, parent: string, names: Buffer[], content = 'Generic content\n') =>
+    commitChange(root, parent, names.map((name) => [name, content]));
   const cli = (root: string, args: string[]) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
   const review = (root: string, mode: string, env: Record<string, string>) => spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene-review.ts'), mode], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
   const c0 = Buffer.from([0x62, 0x61, 0x64, 0xc0, 0x2e, 0x74, 0x78, 0x74]);
   const c1 = Buffer.from([0x62, 0x61, 0x64, 0xc1, 0x2e, 0x74, 0x78, 0x74]);
-  const blocked = (form: string) => `OSS hygiene: a changed path is not valid UTF-8; rename it. Path bytes: ${form}\n`;
+  const blocked = (form: string) => `OSS hygiene: a commit in this change adds or modifies a path that is not valid UTF-8; use a valid name in each such commit. Path bytes: ${form}\n`;
+  const treeBlocked = (form: string) => `OSS hygiene: the scanned tree holds a path that is not valid UTF-8; rename it. Path bytes: ${form}\n`;
 
   it('fails closed on two names that decode to the same replacement text and names each by its bytes', () => {
     const { root, base } = repository();
@@ -499,11 +506,11 @@ describe('OSS hygiene path bytes', () => {
         const result = cli(root, args);
         expect(result.status).toBe(1);
         expect(result.stdout).toBe('');
-        expect(result.stderr).toBe(blocked(form));
+        expect(result.stderr).toBe(args[0] === '--tree' ? treeBlocked(form) : blocked(form));
       }
     }
     expect(cli(root, ['--diff', base, both]).stderr).toBe(blocked(String.raw`"bad\xc0.txt"`));
-    expect(cli(root, ['--tree', both]).stderr).toBe(blocked(String.raw`"bad\xc0.txt"`));
+    expect(cli(root, ['--tree', both]).stderr).toBe(treeBlocked(String.raw`"bad\xc0.txt"`));
   });
 
   it('fails closed on a name that only an intermediate commit adds', () => {
@@ -521,7 +528,7 @@ describe('OSS hygiene path bytes', () => {
     const name = Buffer.concat([Buffer.from('q"b\\#\x01\x7f'), Buffer.from([0xff, 0xe2, 0x80])]);
     const result = cli(root, ['--tree', commitNames(root, base, [name])]);
     expect(result.status).toBe(1);
-    expect(result.stderr).toBe(blocked(String.raw`"q\"b\\\x23\x01\x7f\xff\xe2\x80"`));
+    expect(result.stderr).toBe(treeBlocked(String.raw`"q\"b\\\x23\x01\x7f\xff\xe2\x80"`));
   });
 
   it('stops AI planning and preparation before a manifest exists', () => {
@@ -544,6 +551,81 @@ describe('OSS hygiene path bytes', () => {
     expect(prepare.status).toBe(1);
     expect(prepare.stderr).toBe(blocked(String.raw`"bad\xc0.txt"`));
     expect(existsSync(join(temp, 'oss-hygiene-manifest.json'))).toBe(false);
+  });
+
+  describe('with a name that is not valid UTF-8 in the base', () => {
+    const based = () => {
+      const { root, base: start } = repository();
+      return { root, base: commitNames(root, start, [c0]) };
+    };
+    const finding = (path: string, line = 1) => `${logPath(path)}:${String(line)} secret-reference op:/…`;
+
+    it('passes an unrelated change and still examines it', () => {
+      const { root, base } = based();
+      const clean = cli(root, ['--diff', base, commitChange(root, base, [['normal.txt', 'Generic content\n']])]);
+      expect([clean.status, clean.stderr]).toEqual([0, '']);
+      const planted = commitChange(root, base, [['normal.txt', `${reference}\n`]]);
+      const result = cli(root, ['--diff', base, planted]);
+      expect([result.status, result.stderr]).toEqual([1, '']);
+      expect(result.stdout).toContain(`\n${finding('normal.txt')}\n`);
+      expect(collectDiff(root, base, planted).paths).toEqual(['normal.txt']);
+    });
+
+    it('passes a change that deletes it', () => {
+      const { root, base } = based();
+      const result = cli(root, ['--diff', base, commitChange(root, base, [], [c0])]);
+      expect([result.status, result.stderr]).toEqual([0, '']);
+    });
+
+    it('blocks a rename to a valid name on its content, not on the name', () => {
+      const { root, base } = based();
+      const result = cli(root, ['--diff', base, commitChange(root, base, [['renamed.txt', `${reference}\n`]], [c0])]);
+      expect([result.status, result.stderr]).toEqual([1, '']);
+      expect(result.stdout).toContain(`\n${finding('renamed.txt')}\n`);
+    });
+
+    it('fails closed when the change modifies its content', () => {
+      const { root, base } = based();
+      const result = cli(root, ['--diff', base, commitChange(root, base, [[c0, 'Changed content\n']])]);
+      expect([result.status, result.stdout, result.stderr]).toEqual([1, '', blocked(String.raw`"bad\xc0.txt"`)]);
+    });
+
+    it('fails closed when a commit modifies it and a later commit restores it', () => {
+      const { root, base } = based();
+      const restored = commitChange(root, commitChange(root, base, [[c0, 'Changed content\n']]), [[c0, 'Generic content\n']]);
+      expect(plumbing(root, ['diff', '--name-only', base, restored])).toBe('');
+      expect(cli(root, ['--diff', base, restored]).stderr).toBe(blocked(String.raw`"bad\xc0.txt"`));
+    });
+
+    it('fails closed in tree mode', () => {
+      const { root, base } = based();
+      const result = cli(root, ['--tree', base]);
+      expect([result.status, result.stdout, result.stderr]).toEqual([1, '', treeBlocked(String.raw`"bad\xc0.txt"`)]);
+    });
+  });
+
+  it.each([':/x', ':(top)secret.txt', ':!*.txt', 'star*[x].txt'])('reports a finding in a file named %s', (name) => {
+    const { root, base } = repository();
+    const neighbour = name.startsWith(':/') ? 'x' : name === 'star*[x].txt' ? 'starAx.txt' : 'secret.txt';
+    const head = commitChange(root, base, [[name, `${reference}\n`], [neighbour, `Generic\n${reference}-neighbour\n`]]);
+    const result = cli(root, ['--diff', base, head]);
+    expect([result.status, result.stderr]).toEqual([1, '']);
+    const expected = [[name, 1], [neighbour, 2]] as const;
+    expect(result.stdout.split('\n').slice(1, -2)).toEqual([...expected].sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right))).map(([path, line]) => `${logPath(path)}:${String(line)} secret-reference op:/…`));
+  });
+
+  it('prints fixed labels unquoted and files of the same names quoted', () => {
+    const { root, base } = repository();
+    const head = commitChange(root, base, [['<commit-messages>', `${reference}\n`], ['<pull-request>', `${reference}\n`]], [], reference);
+    const pullRequest = join(mkdtempSync(join(tmpdir(), 'oss-hygiene-pr-')), 'pr.json');
+    writeFileSync(pullRequest, JSON.stringify({ title: reference, body: '' }));
+    const result = cli(root, ['--diff', base, head, '--pr-file', pullRequest]);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout.split('\n').slice(1, -2)).toEqual(['"<commit-messages>"', '"<pull-request>"', '<commit-messages>', '<pull-request>'].map((location) => `${location}:1 secret-reference op:/…`));
+    const json = cli(root, ['--diff', base, head, '--pr-file', pullRequest, '--json']);
+    expect(JSON.parse(json.stdout)).toHaveProperty('findings', ['<commit-messages>', '<pull-request>', '<commit-messages>', '<pull-request>'].map((path) => ({ path, line: 1, detector: 'secret-reference', evidence: 'op:/…' })));
+    const stdin = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), join(import.meta.dirname, 'oss-hygiene.ts'), '--stdin'], { cwd: root, input: `${reference}\n`, encoding: 'utf8', env: { ...process.env, OSS_HYGIENE_PRIVATE_TERMS: '' } });
+    expect(stdin.stdout.split('\n')[1]).toBe('<stdin>:1 secret-reference op:/…');
   });
 
   it('logs a deterministic finding path in printable ASCII only', () => {

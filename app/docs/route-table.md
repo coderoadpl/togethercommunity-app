@@ -496,6 +496,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/members` | authenticated | mutating | member create |
 | `GET /api/members/export` | authenticated | read | members export |
 | `POST /api/members/ban` | authenticated | mutating | member ban |
+| `POST /api/members/email-change` | authenticated | mutating | member email change |
+| `POST /api/members/access-transfer` | authenticated | mutating | member access transfer |
 | `GET /api/members/:memberId/grants` | authenticated | read | member grants |
 | `GET /api/members/:memberId/commerce` | authenticated | read | member commerce |
 | `GET /api/members/:memberId/timeline` | authenticated | read | member timeline |

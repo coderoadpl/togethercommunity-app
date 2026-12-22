@@ -117,6 +117,8 @@ import {
   sendSupportMessageMutation,
   resetPlatformDataMutation,
   setMemberBannedMutation,
+  changeMemberEmailMutation,
+  transferMemberAccessMutation,
   startImpersonationMutation,
   stopImpersonationMutation,
   tenantAuditEventsQuery,
@@ -544,6 +546,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   memberLearningSummaryInvalidates,
   membersInvalidates,
   setMemberBanned: setMemberBannedMutation(apiClient),
+  changeMemberEmail: changeMemberEmailMutation(apiClient),
+  transferMemberAccess: transferMemberAccessMutation(apiClient),
   startImpersonation: startImpersonationMutation(apiClient),
   stopImpersonation: stopImpersonationMutation(apiClient),
   tenantAuditEvents: (input: TenantAuditEventsQueryInput) =>

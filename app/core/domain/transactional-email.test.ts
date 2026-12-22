@@ -30,6 +30,8 @@ import {
   reputationAlertEmail,
   emailChangeConfirmation,
   emailChangedNotice,
+  memberMovedNotice,
+  memberReceivedNotice,
   resetPassword,
   spaceEvent,
   spacePost,
@@ -354,6 +356,31 @@ describe('emailChangedNotice', () => {
   });
 });
 
+describe('memberMovedNotice', () => {
+  it.each([
+    ['change', expectedTransactionalEmailPl.memberMovedNoticeChange],
+    ['transfer', expectedTransactionalEmailPl.memberMovedNoticeTransfer],
+  ] as const)('renders the Polish %s template', (mode, expected) => {
+    expect(memberMovedNotice('pl', { mode, tenantName: 'Acme Courses', maskedEmail: 'n***@e***.com' })).toEqual(expected);
+  });
+
+  it('names only the masked new address and carries no link', () => {
+    const message = memberMovedNotice('en', { mode: 'transfer', tenantName: 'Acme <Courses>', maskedEmail: 'n***@e***.com' });
+    expect(message.text).toContain('n***@e***.com');
+    expect(message.html).toContain('Acme &lt;Courses&gt;');
+    expect(message.html).not.toContain('href');
+  });
+});
+
+describe('memberReceivedNotice', () => {
+  it.each([
+    ['change', expectedTransactionalEmailPl.memberReceivedNoticeChange],
+    ['transfer', expectedTransactionalEmailPl.memberReceivedNoticeTransfer],
+  ] as const)('renders the Polish %s template', (mode, expected) => {
+    expect(memberReceivedNotice('pl', { mode, tenantName: 'Acme Courses' })).toEqual(expected);
+  });
+});
+
 describe('magicLink', () => {
   it('renders the fallback-locale template', () => {
     const url = 'https://acme.localhost/magic?token=abc';
@@ -580,7 +607,7 @@ describe('transactional message catalogue', () => {
     snippet: 'Hello!',
     url: 'https://acme.test/thread',
   };
-  const linkless = new Set(['support-message', 'email-transport-test', 'email-changed-notice']);
+  const linkless = new Set(['support-message', 'email-transport-test', 'email-changed-notice', 'member-moved-notice', 'member-received-notice']);
   const memberWrittenSubject = new Set(['support-message']);
   const catalogue: Array<[string, (language: string) => EmailMessage]> = [
     ['welcome-sign-in', (language) => welcomeSignIn(language, { tenantName: 'Acme Courses', actionUrl: 'https://acme.test/in' })],
@@ -588,6 +615,8 @@ describe('transactional message catalogue', () => {
     ['verify-email', (language) => verifyEmail(language, { actionUrl: 'https://acme.test/verify' })],
     ['email-change-confirmation', (language) => emailChangeConfirmation(language, { tenantName: 'Acme Courses', actionUrl: 'https://acme.test/confirm-email-change#token=abc' })],
     ['email-changed-notice', (language) => emailChangedNotice(language, { tenantName: 'Acme Courses', maskedEmail: 'n***@e***.com' })],
+    ['member-moved-notice', (language) => memberMovedNotice(language, { mode: 'change', tenantName: 'Acme Courses', maskedEmail: 'n***@e***.com' })],
+    ['member-received-notice', (language) => memberReceivedNotice(language, { mode: 'transfer', tenantName: 'Acme Courses' })],
     ['magic-link', (language) => magicLink(language, { tenantName: 'Acme Courses', url: 'https://acme.test/in' })],
     ['thread-reply', (language) => threadReply(language, notification)],
     ['lesson-question', (language) => lessonQuestion(language, notification)],

@@ -1,0 +1,299 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { changeMemberEmail, transferMemberAccess, type Ctx, type MemberEmailReassignmentDeps } from '#core/server/index.js';
+
+import { createEntitlementSubjectReader } from './entitlement-subjects.js';
+import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
+import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
+import { createTenantRepository } from './repositories.js';
+import * as dbSchema from './schema.js';
+import { createTestDatabase } from './test-database-name.js';
+
+const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
+const NOW = '2026-12-20T12:00:00.000Z';
+const PAST = '2026-01-01T00:00:00.000Z';
+const SOON = '2027-01-20T00:00:00.000Z';
+const LATER = '2027-06-01T00:00:00.000Z';
+const TENANT = 'tenant-reassign';
+const NEIGHBOUR = 'tenant-reassign-neighbour';
+const OWNER = 'user-reassign-owner';
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let sequence = 0;
+const sent: { to: string; memberId: string | null }[] = [];
+
+const ctxFor = (tenantId: string): Ctx => ({
+  identity: {
+    userId: OWNER, email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
+    tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: 'Workspace', staffRole: 'owner',
+    memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null,
+    memberVideoAutoplay: false,
+  },
+  capabilities: ['member:email:reassign'],
+});
+
+const depsOf = (): MemberEmailReassignmentDeps => ({
+  memberEmailReassignment: createMemberEmailReassignmentTransaction(database.db, (tx) => ({
+    ensureUser: async (email) => {
+      const [existing] = await tx.select({ id: dbSchema.user.id }).from(dbSchema.user).where(eq(dbSchema.user.email, email));
+      if (existing !== undefined) return { userId: existing.id, created: false };
+      const userId = `user-created-${++sequence}`;
+      await tx.insert(dbSchema.user).values({ id: userId, name: '', email, emailVerified: false });
+      return { userId, created: true };
+    },
+  })),
+  tenants: createTenantRepository(database.db),
+  emailOutbox: {
+    enqueue: async (input) => {
+      sent.push({ to: input.to, memberId: 'memberId' in input.owner ? input.owner.memberId : null });
+      return { ok: true, value: { id: input.id } };
+    },
+  },
+  dispatchEmail: () => undefined,
+  clock: { nowIso: () => NOW },
+  ids: { nextId: () => `id-${++sequence}` },
+});
+
+const seedMember = async (key: string, options: { tenantId?: string; emailVerified?: boolean } = {}) => {
+  const tenantId = options.tenantId ?? TENANT;
+  const userId = `user-${key}`;
+  const email = `${key}@example.test`;
+  await database.db.insert(dbSchema.user).values({ id: userId, name: key, email, emailVerified: options.emailVerified ?? true })
+    .onConflictDoNothing();
+  await database.db.insert(dbSchema.members).values({ id: `member-${key}`, tenantId, userId, email, createdAt: NOW });
+  return { userId, email, memberId: `member-${key}` };
+};
+
+const grant = async (memberId: string, productId: string, window: { mode?: 'live' | 'test'; startsAt?: string; expiresAt?: string | null; tenantId?: string }) => {
+  const id = `grant-${memberId}-${productId}-${window.mode ?? 'live'}`;
+  await database.db.insert(dbSchema.productGrants).values({
+    id, tenantId: window.tenantId ?? TENANT, memberId, productId, mode: window.mode ?? 'live', source: 'stripe',
+    startsAt: window.startsAt ?? PAST, expiresAt: window.expiresAt ?? null, createdAt: PAST,
+  });
+  return id;
+};
+
+const grantsOf = async (memberId: string) => database.db
+  .select({ productId: dbSchema.productGrants.productId, mode: dbSchema.productGrants.mode, startsAt: dbSchema.productGrants.startsAt, expiresAt: dbSchema.productGrants.expiresAt })
+  .from(dbSchema.productGrants)
+  .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId)))
+  .orderBy(dbSchema.productGrants.productId);
+
+const memberRow = async (memberId: string, tenantId = TENANT) => (await database.db
+  .select({
+    userId: dbSchema.members.userId,
+    email: dbSchema.members.email,
+    incarnation: sql<string>`${dbSchema.members}."sign_in_incarnation"::text`,
+  })
+  .from(dbSchema.members)
+  .where(and(eq(dbSchema.members.tenantId, tenantId), eq(dbSchema.members.id, memberId))))[0];
+
+const auditRows = async () => database.db.select().from(dbSchema.tenantAuditEvents).where(eq(dbSchema.tenantAuditEvents.tenantId, TENANT));
+
+const accountEmail = async (userId: string) =>
+  (await database.db.select({ email: dbSchema.user.email }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)))[0]?.email;
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_member_email_reassignment', baseDatabaseUrl);
+  await database.db.insert(dbSchema.tenants).values([
+    { id: TENANT, slug: 'reassign', name: 'Reassign', createdAt: NOW },
+    { id: NEIGHBOUR, slug: 'reassign-neighbour', name: 'Neighbour', createdAt: NOW },
+  ]);
+  await database.db.insert(dbSchema.user).values({ id: OWNER, name: 'Owner', email: 'owner@example.test', emailVerified: true });
+  await database.db.insert(dbSchema.tenantAdmins).values({ id: 'admin-owner', tenantId: TENANT, userId: OWNER, role: 'owner' });
+  await database.db.insert(dbSchema.products).values(['course', 'club', 'guide'].flatMap((id) => [TENANT, NEIGHBOUR].map((tenantId) => ({
+    id, tenantId, slug: id, title: id, description: '', priceCents: 1000, currency: 'EUR', createdAt: NOW,
+  }))));
+  await database.db.insert(dbSchema.productPrices).values({
+    id: 'price-club', tenantId: TENANT, productId: 'club', kind: 'recurring', interval: 'month', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW,
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await database?.close();
+});
+
+describe('changeMemberEmail', () => {
+  it('re-points the membership to the new account, locks the old account out and leaves the global address alone', async () => {
+    const ada = await seedMember('ada');
+    await database.db.insert(dbSchema.members).values({ id: 'member-ada-n', tenantId: NEIGHBOUR, userId: ada.userId, email: ada.email, createdAt: NOW });
+    await database.db.insert(dbSchema.user).values({ id: 'user-ada-next', name: '', email: 'ada.next@example.test', emailVerified: true });
+    await database.db.insert(dbSchema.session).values({ id: 'session-ada', token: 'token-ada', userId: ada.userId, expiresAt: new Date(LATER), updatedAt: new Date(NOW) });
+    const binding = await captureMemberSignInBinding(database.db, TENANT, ada.userId);
+    if (binding === null) throw new Error('Missing fixture sign-in binding');
+    await recordMemberSignIn(database.db, TENANT, { userId: ada.userId, emailVerified: true, sessionId: 'session-ada', occurredAt: NOW, proof: { sessionId: 'session-ada', binding } });
+    const courseGrant = await grant(ada.memberId, 'course', {});
+    const before = await memberRow(ada.memberId);
+
+    const result = await changeMemberEmail(ctxFor(TENANT), { memberId: ada.memberId, email: ' ADA.NEXT@example.test ', reason: 'Typo at checkout' }, depsOf());
+
+    expect(result).toEqual({ ok: true, value: { memberId: ada.memberId, createdAccount: false } });
+    const after = await memberRow(ada.memberId);
+    expect(after).toMatchObject({ userId: 'user-ada-next', email: 'ada.next@example.test' });
+    expect(after?.incarnation).not.toBe(before?.incarnation);
+    expect(await database.db.select().from(dbSchema.memberSignInProofs).where(eq(dbSchema.memberSignInProofs.memberId, ada.memberId))).toEqual([]);
+    expect(await captureMemberSignInBinding(database.db, TENANT, ada.userId)).toBeNull();
+    expect(await captureMemberSignInBinding(database.db, TENANT, 'user-ada-next')).toMatchObject({ memberId: ada.memberId, userId: 'user-ada-next' });
+    const entitlement = await createEntitlementSubjectReader(database.db).readInSnapshot(async (reads) => ({
+      oldMember: await reads.findMemberByUser(TENANT, ada.userId),
+      oldSignedIn: await reads.hasSignedIn(TENANT, ada.memberId, ada.userId),
+      newMember: await reads.findMemberByUser(TENANT, 'user-ada-next'),
+    }));
+    expect(entitlement).toMatchObject({ oldMember: null, oldSignedIn: false, newMember: { id: ada.memberId } });
+    expect(await accountEmail(ada.userId)).toBe(ada.email);
+    expect(await memberRow('member-ada-n', NEIGHBOUR)).toMatchObject({ userId: ada.userId, email: ada.email });
+    expect((await grantsOf(ada.memberId)).map(({ productId }) => productId)).toEqual(['course']);
+    expect(await database.db.select({ id: dbSchema.productGrants.id }).from(dbSchema.productGrants).where(eq(dbSchema.productGrants.id, courseGrant))).toHaveLength(1);
+
+    const audit = (await auditRows()).filter((row) => row.subjectMemberId === ada.memberId);
+    expect(audit).toMatchObject([{ kind: 'member.email_changed', actorUserId: OWNER, reason: 'Typo at checkout', relatedMemberId: null }]);
+    expect(JSON.stringify(audit)).not.toContain('ada@example.test');
+    expect(JSON.stringify(audit)).not.toContain('ada.next@example.test');
+    expect(sent.slice(-2)).toEqual([
+      { to: ada.email, memberId: ada.memberId },
+      { to: 'ada.next@example.test', memberId: ada.memberId },
+    ]);
+  });
+
+  it('creates the account when the address is new to the platform', async () => {
+    const bea = await seedMember('bea');
+
+    const result = await changeMemberEmail(ctxFor(TENANT), { memberId: bea.memberId, email: 'bea.fresh@example.test' }, depsOf());
+
+    expect(result).toEqual({ ok: true, value: { memberId: bea.memberId, createdAccount: true } });
+    const after = await memberRow(bea.memberId);
+    expect(after?.email).toBe('bea.fresh@example.test');
+    expect(after?.userId).not.toBe(bea.userId);
+  });
+
+  it('refuses an address that already has a membership here and an account that holds a staff seat', async () => {
+    const cyd = await seedMember('cyd');
+    const dee = await seedMember('dee');
+    await database.db.insert(dbSchema.user).values({ id: 'user-staff', name: '', email: 'staff@example.test', emailVerified: true });
+    await database.db.insert(dbSchema.tenantAdmins).values({ id: 'admin-staff', tenantId: TENANT, userId: 'user-staff', role: 'admin' });
+    const before = await memberRow(cyd.memberId);
+    const auditBefore = (await auditRows()).length;
+
+    const taken = await changeMemberEmail(ctxFor(TENANT), { memberId: cyd.memberId, email: dee.email }, depsOf());
+    const staff = await changeMemberEmail(ctxFor(TENANT), { memberId: cyd.memberId, email: 'staff@example.test' }, depsOf());
+    const owner = await changeMemberEmail(ctxFor(TENANT), { memberId: cyd.memberId, email: 'owner@example.test' }, depsOf());
+
+    expect(taken).toMatchObject({ ok: false, error: { code: 'member_email_exists' } });
+    expect(staff).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'staff' } } });
+    expect(owner).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'self' } } });
+    expect(await memberRow(cyd.memberId)).toEqual(before);
+    expect(await auditRows()).toHaveLength(auditBefore);
+  });
+
+  it('refuses a member of another workspace and an erased member', async () => {
+    const eve = await seedMember('eve', { tenantId: NEIGHBOUR });
+    await database.db.insert(dbSchema.members).values({ id: 'member-gone', tenantId: TENANT, userId: 'deleted:member-gone', email: 'deleted-member@anonymized.invalid', createdAt: NOW, deletedAt: NOW });
+
+    const foreign = await changeMemberEmail(ctxFor(TENANT), { memberId: eve.memberId, email: 'eve.next@example.test' }, depsOf());
+    const erased = await changeMemberEmail(ctxFor(TENANT), { memberId: 'member-gone', email: 'gone.next@example.test' }, depsOf());
+
+    expect(foreign).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(erased).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'erased' } } });
+    expect(await memberRow(eve.memberId, NEIGHBOUR)).toMatchObject({ email: eve.email });
+    expect(await database.db.select().from(dbSchema.user).where(eq(dbSchema.user.email, 'eve.next@example.test'))).toEqual([]);
+  });
+});
+
+describe('transferMemberAccess', () => {
+  it('moves every current grant to the receiving member, keeps the longer window and leaves the source a member', async () => {
+    const fay = await seedMember('fay');
+    const gil = await seedMember('gil');
+    await grant(fay.memberId, 'course', { expiresAt: LATER });
+    await grant(fay.memberId, 'club', { mode: 'test', startsAt: NOW, expiresAt: SOON });
+    await grant(fay.memberId, 'guide', { expiresAt: PAST });
+    await grant(gil.memberId, 'course', { startsAt: NOW, expiresAt: SOON });
+    await grant(gil.memberId, 'club', { expiresAt: SOON });
+
+    const result = await transferMemberAccess(ctxFor(TENANT), { memberId: fay.memberId, email: gil.email, reason: 'Gift to a colleague' }, depsOf());
+
+    expect(result).toEqual({ ok: true, value: { fromMemberId: fay.memberId, toMemberId: gil.memberId, createdMember: false, movedGrants: 2 } });
+    expect(await grantsOf(gil.memberId)).toEqual([
+      { productId: 'club', mode: 'live', startsAt: PAST, expiresAt: SOON },
+      { productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER },
+    ]);
+    expect(await grantsOf(fay.memberId)).toEqual([
+      { productId: 'club', mode: 'test', startsAt: NOW, expiresAt: NOW },
+      { productId: 'course', mode: 'live', startsAt: PAST, expiresAt: NOW },
+      { productId: 'guide', mode: 'live', startsAt: PAST, expiresAt: PAST },
+    ]);
+    expect(await memberRow(fay.memberId)).toMatchObject({ userId: fay.userId, email: fay.email });
+    const audit = (await auditRows()).filter((row) => row.subjectMemberId === fay.memberId);
+    expect(audit).toMatchObject([{ kind: 'member.access_transferred', relatedMemberId: gil.memberId, reason: 'Gift to a colleague' }]);
+    expect(JSON.stringify(audit)).not.toContain(gil.email);
+    const events = await database.db.select({ memberId: dbSchema.memberEvents.memberId, type: dbSchema.memberEvents.type })
+      .from(dbSchema.memberEvents)
+      .where(and(eq(dbSchema.memberEvents.tenantId, TENANT), sql`${dbSchema.memberEvents.memberId} in (${fay.memberId}, ${gil.memberId})`));
+    expect(events.filter(({ memberId }) => memberId === fay.memberId).map(({ type }) => type).sort()).toEqual(['revoke', 'revoke']);
+    expect(events.filter(({ memberId }) => memberId === gil.memberId).map(({ type }) => type)).toEqual(['grant']);
+  });
+
+  it('replaces a receiving test grant with the moved live grant', async () => {
+    const hal = await seedMember('hal');
+    const ivy = await seedMember('ivy');
+    await grant(hal.memberId, 'course', { expiresAt: SOON });
+    await grant(ivy.memberId, 'course', { mode: 'test', expiresAt: LATER });
+
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: hal.memberId, email: ivy.email }, depsOf())).toMatchObject({ ok: true });
+
+    expect(await grantsOf(ivy.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+  });
+
+  it('adds the receiving address as a new member when nobody here uses it', async () => {
+    const jon = await seedMember('jon');
+    await grant(jon.memberId, 'guide', {});
+
+    const result = await transferMemberAccess(ctxFor(TENANT), { memberId: jon.memberId, email: 'jon.partner@example.test' }, depsOf());
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({ fromMemberId: jon.memberId, createdMember: true, movedGrants: 1 });
+    expect(await memberRow(result.value.toMemberId)).toMatchObject({ email: 'jon.partner@example.test' });
+    expect(await grantsOf(result.value.toMemberId)).toEqual([{ productId: 'guide', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
+  it('refuses access backed by an open subscription and rolls everything back', async () => {
+    const kim = await seedMember('kim');
+    await grant(kim.memberId, 'course', {});
+    await grant(kim.memberId, 'club', {});
+    await database.db.insert(dbSchema.memberSubscriptions).values({
+      id: 'sub-kim', tenantId: TENANT, memberId: kim.memberId, productId: 'club', priceId: 'price-club', provider: 'stripe',
+      providerSubscriptionId: 'sub_kim', status: 'canceled', currentPeriodEnd: SOON, createdAt: NOW, updatedAt: NOW,
+    });
+    const auditBefore = (await auditRows()).length;
+
+    const result = await transferMemberAccess(ctxFor(TENANT), { memberId: kim.memberId, email: 'kim.partner@example.test' }, depsOf());
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'subscription' } } });
+    expect((await grantsOf(kim.memberId)).map(({ expiresAt }) => expiresAt)).toEqual([null, null]);
+    expect(await database.db.select().from(dbSchema.members).where(eq(dbSchema.members.email, 'kim.partner@example.test'))).toEqual([]);
+    expect(await auditRows()).toHaveLength(auditBefore);
+  });
+
+  it('refuses a source without current access and a receiving staff account', async () => {
+    const lou = await seedMember('lou');
+    const max = await seedMember('max');
+    await grant(max.memberId, 'course', {});
+
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: lou.memberId, email: 'lou.partner@example.test' }, depsOf()))
+      .toMatchObject({ ok: false, error: { details: { reason: 'nothing_to_transfer' } } });
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: max.memberId, email: 'owner@example.test' }, depsOf()))
+      .toMatchObject({ ok: false, error: { details: { reason: 'self' } } });
+    expect(await grantsOf(max.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
+  it('does not reach a member of another workspace', async () => {
+    const ned = await seedMember('ned', { tenantId: NEIGHBOUR });
+    await grant(ned.memberId, 'course', { tenantId: NEIGHBOUR });
+
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: ned.memberId, email: 'ned.partner@example.test' }, depsOf()))
+      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    const neighbourGrants = await database.db.select({ expiresAt: dbSchema.productGrants.expiresAt }).from(dbSchema.productGrants)
+      .where(and(eq(dbSchema.productGrants.tenantId, NEIGHBOUR), eq(dbSchema.productGrants.memberId, ned.memberId)));
+    expect(neighbourGrants).toEqual([{ expiresAt: null }]);
+  });
+});

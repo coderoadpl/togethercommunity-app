@@ -1436,6 +1436,13 @@
       "when": 1798502400000,
       "tag": "0204_account_email_change_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1798588800000,
+      "tag": "0205_tenant_audit_related_member",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
-  "hash": "6a6918301d86d57eb656ba0f2a965cdf006088d335acc74647573228bd75205b",
-  "shortId": "6a6918301d86",
+  "hash": "c10cbfd410b9fc0428cc1737ca49cddcb4119611319d056c90e24107004d3a58",
+  "shortId": "c10cbfd410b9",
   "schema": {
     "constraints": [
       {
@@ -13010,6 +13010,14 @@
             "generated": "",
             "identity": "",
             "name": "reason",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "related_member_id",
             "notNull": false,
             "type": "text"
           },

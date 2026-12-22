@@ -503,6 +503,7 @@ const deps = (input: {
       result: async () => null,
     },
     purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
+    memberEmailReassignment: { run: async () => { throw new Error('No route in this suite reassigns a member email'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
     shopCourseCatalog: {
@@ -11448,7 +11449,7 @@ describe('impersonation HTTP surface', () => {
       },
       auditEvents: {
         list: async () => ({
-          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User' })),
+          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User', relatedMemberId: event.relatedMemberId ?? null, relatedLabel: null })),
           nextCursor: null,
         }),
         record: async () => undefined,

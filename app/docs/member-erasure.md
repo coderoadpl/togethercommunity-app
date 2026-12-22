@@ -165,6 +165,10 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+Team activity entries keep the erased member's id as subject or related
+member, and the activity log then labels it as removed; the e-mail change and
+access transfer entries never stored an address, so nothing in them needs
+rewriting.
 
 Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that

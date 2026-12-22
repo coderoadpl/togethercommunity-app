@@ -473,6 +473,8 @@ import {
   searchPosts,
   sendSesSimulatorTest,
   setMemberBanned,
+  changeMemberEmail,
+  transferMemberAccess,
   setSpaceArchived,
   setPostPinned,
   sendSupportMessage,
@@ -2506,6 +2508,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) return respond(err(validation('Invalid member ban payload', parsed.error.flatten())));
     const result = await setMemberBanned(ctxOf(c), parsed.data, deps);
     return respond(result.ok ? ok({ member: result.value }) : result);
+  });
+
+  app.post(API_PATHS.memberEmailChange, async (c) => {
+    return respond(await changeMemberEmail(ctxOf(c), await readJson(c.req.raw), deps));
+  });
+
+  app.post(API_PATHS.memberAccessTransfer, async (c) => {
+    return respond(await transferMemberAccess(ctxOf(c), await readJson(c.req.raw), deps));
   });
 
   app.get(API_PATHS.memberGrants, async (c) => {

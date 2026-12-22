@@ -532,6 +532,53 @@ address that is not linked to the account does not reach it any more and is
 treated like any other unknown Google account. Marketing contacts and
 suppressions keyed by the old address are not rewritten.
 
+## Staff e-mail change and access transfer
+
+Workspace staff can point a member at another address from the member card or
+the CLI (`member change-email`, `member transfer-access`). Both routes
+(`POST /api/members/email-change`, `POST /api/members/access-transfer`) need
+the `member:email:reassign` capability, held by the workspace `owner` and
+`admin` only, with a verified e-mail address, in the same tier as banning and
+removing members. They take session credentials only and answer `404
+not_found` for a member of another workspace. Staff never change the global
+account address (`user.email`): an account can belong to several workspaces,
+and only its holder changes it, through the self-service flow above.
+
+Changing the e-mail re-points the membership. In one transaction, under the
+workspace's member lock, it locks the member row, finds or creates the account
+of the new address and moves the member's `user_id` and address to it, so
+access, orders and history follow the member. Re-pointing `user_id` fires the
+membership trigger, which deletes the member's sign-in proofs and rotates the
+membership's sign-in incarnation. The old account keeps its sessions and its
+other workspaces but has no membership here any more, so it loses member
+access to this workspace, and an application-key entitlement check of the old
+address finds no member. The new account signs in with its own credentials,
+and entitlement checks report it as signed in only after that sign-in. The change
+is refused when the new address already belongs to a member of this workspace
+(the dialog offers a transfer instead), when either account holds a staff
+seat here or is the acting staff member, and for an erased member.
+
+Transferring access moves every current grant of member A to member B, adding
+B as a member when nobody here uses the address. Each moved grant is revoked
+on A as of now, and on B the grant of the same product, if any, gets the
+union of both windows: the earliest start and the latest end, with an
+open-ended grant winning. A live grant replaces a test grant of the same
+product on B; a test grant on A only widens a live grant on B. Moved grants
+are recorded with the `manual` source, every change bumps the grant's event
+revision and appends member events for both members, and A stays a member.
+Access paid by a subscription that is active, past due or cancelled with the
+paid period still running is refused, because the subscription stays bound to
+A and would renew or revoke the wrong member; orders and their refunds stay
+with A as well, so a later refund of A's order does not revoke what B
+received.
+
+Both actions take an optional staff reason of at most 500 characters, which
+may not contain an address. Each writes one team activity entry
+(`member.email_changed` or `member.access_transferred`) that references member
+ids only, never an address; the labels shown in the log are read from the
+members at display time. After the commit both addresses receive a notice
+through the transactional outbox: the old address sees the new one only
+masked, the new address sees no old one, and neither notice carries a link.
 
 ## Staff refunds
 

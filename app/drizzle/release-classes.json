@@ -1,4 +1,7 @@
 {
+  "0205_tenant_audit_related_member.sql": {
+    "class": "additive-safe"
+  },
   "0204_account_email_change_requests.sql": {
     "class": "alone"
   },

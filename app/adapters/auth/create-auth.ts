@@ -522,7 +522,7 @@ export interface PasskeyRelyingParty {
   serverOrigin?: string;
 }
 
-export const passkeyRelyingPartyId = (routing: HostRouting, host: string | null, customAccountHost: string | null): string | null => {
+const passkeyRelyingPartyId = (routing: HostRouting, host: string | null, customAccountHost: string | null): string | null => {
   if (customAccountHost !== null) return customAccountHost;
   const sharedHost = host === null
     || hostServedByBaseDomain(host, routing.baseDomain)

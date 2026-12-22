@@ -15,11 +15,6 @@ const MAGIC_LINK_IDENTIFIER_PREFIX = 'magic-link:';
 
 const isMagicLinkIdentifier = (identifier: string): boolean => identifier.startsWith(MAGIC_LINK_IDENTIFIER_PREFIX);
 
-/**
- * The magic-link provider consumes the one-time token before it looks up or
- * creates the user and issues the session, so an infrastructure failure in any
- * of those steps would otherwise burn the buyer's only link.
- */
 const restorableMagicLinkAdapter = (adapter: InternalAdapter, warn: (message: string) => void): InternalAdapter => {
   let consumed: ConsumedMagicLink | null = null;
   let sessionCreated = false;

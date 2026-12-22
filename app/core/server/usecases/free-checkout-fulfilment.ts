@@ -140,7 +140,6 @@ const openIntent = async (
   }
 };
 
-/** A zero-value checkout has no provider to redeliver its completion, so the synthetic event is stored first and a failure that may pass is retried by `dispatchFreeCheckoutFulfilments` while the stock hold stays in place. */
 export const fulfilFreeCheckout = async (
   tenant: Tenant,
   event: FreeCheckoutEvent,

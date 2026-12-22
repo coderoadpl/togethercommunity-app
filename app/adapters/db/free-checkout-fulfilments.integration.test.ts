@@ -130,4 +130,19 @@ describe('free checkout fulfilments', () => {
       event: { checkoutSession: { email: null, metadata: { memberEmail: null } } },
     });
   });
+
+  it('matches the erased buyer with the application\'s e-mail normalisation, including whitespace other than spaces', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    const event = freeEvent('tenant-a', 'capture-whitespace');
+    await repository.open('tenant-a', {
+      event: { ...event, checkoutSession: { ...event.checkoutSession, email: '\u00a0Buyer@Example.org\t', metadata: { ...event.checkoutSession.metadata, memberEmail: null } } },
+      now,
+      leaseMs,
+    });
+
+    await failPendingFreeCheckoutsOfErasedBuyer(database.db, 'tenant-a', { email: 'buyer@example.org\n', now });
+
+    expect(await database.db.select({ status: freeCheckoutFulfilments.status, lastError: freeCheckoutFulfilments.lastError }).from(freeCheckoutFulfilments))
+      .toEqual([{ status: 'failed', lastError: 'member_erased' }]);
+  });
 });

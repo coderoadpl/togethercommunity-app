@@ -223,6 +223,17 @@ describe('zero-value checkout fulfilment racing member erasure', () => {
     await expectErasedBuyerWithoutAccess();
   });
 
+  it('erase, open, fulfil: with no row to close at erasure, the later checkout is fulfilled as a new purchase by a new member', async () => {
+    expect(await erase()).not.toBeNull();
+    expect(await fulfilFreeCheckout(legacyTenant, freeEvent, setup({ now: openedAt }))).toEqual(ok('completed'));
+    const state = await buyerState();
+    expect(state.liveMembers).toHaveLength(1);
+    expect(state.liveMembers[0]?.id).not.toBe(memberId);
+    expect(state.memberIds.toSorted()).toEqual([memberId, state.liveMembers[0]?.id].toSorted());
+    expect(state.activeGrants).toHaveLength(1);
+    expect(state.intent).toMatchObject({ status: 'completed', lastError: null });
+  });
+
   it('fulfil holding the lock, erase waiting: erasure runs after the commit and removes the access it granted', async () => {
     const repository = createFreeCheckoutFulfilmentRepository(database.db);
     expect(await repository.open(tenantId, { event: freeEvent, now: openedAt, leaseMs })).not.toBeNull();

@@ -159,6 +159,7 @@ const deps = (overrides: Partial<DeepHealthDeps> = {}): DeepHealthDeps => ({
   lessons: {
     list: async () => [lesson],
     listPreviews: async () => [{ id: lesson.id, name: lesson.name, courseId: course.id }],
+    listOutlines: async () => [lesson],
     findById: async () => lesson,
     findByIds: async () => [lesson],
     create: async () => undefined,

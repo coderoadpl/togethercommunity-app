@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 692. Exported `Ctx` use-case rows: 520.
+Closed capability count: 160. Route rows: 695. Exported `Ctx` use-case rows: 523.
 
 ## Human-readable diff
 
@@ -504,6 +504,9 @@ no changes
 | `POST /api/marketing/campaigns` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/schedule` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/campaigns/:id` | marketing:campaign:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/marketing/campaigns/:id/uncertain` | marketing:campaign:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/marketing/campaigns/:id/uncertain` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/marketing/campaigns/:id/uncertain/retry` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/update` | marketing:campaign:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/action` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/campaigns/test` | marketing:campaign:send | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -1066,6 +1069,9 @@ no changes
 | `marketing-sns-inbox.ts#processMarketingSnsInbox` | webhook:process | owner, admin, webhook | owner, admin, webhook | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
 | `marketing-sns-inbox.ts#retryMarketingSnsInbox` | marketing:ses:write | owner, admin | owner, admin | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
 | `marketing-sns-inbox.ts#listMarketingSnsInbox` | marketing:ses:read | owner, admin | owner, admin | yes | core/server/usecases/marketing-sns-inbox.ts authorization call |
+| `marketing-uncertain.ts#getCampaignUncertain` | marketing:campaign:read | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
+| `marketing-uncertain.ts#markCampaignUncertainNotSent` | marketing:campaign:write | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
+| `marketing-uncertain.ts#retryCampaignUncertain` | marketing:campaign:send | owner, admin | owner, admin | yes | core/server/usecases/marketing-uncertain.ts authorization call |
 | `member-billing-orders.ts#listMemberBillingOrders` | member:billing:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-billing-orders.ts authorization call |
 | `member-commerce.ts#getMemberCommerceOverview` | member:commerce:read | owner, admin | owner, admin | yes | core/server/usecases/member-commerce.ts authorization call |
 | `member-data-export.ts#exportMyData` | member:data-export:self-read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-data-export.ts authorization call |
@@ -1291,13 +1297,13 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
 | api-key | `apps/server/src/internal-app.ts:52` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:240` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1384` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1386` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1408` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1422` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:2003` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:2003` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:242` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1430` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1432` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1454` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1468` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:2051` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:2051` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1325,16 +1331,16 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | member-scope | `core/server/usecases/community.ts:179` | `if (tenantId !== null && identity.memberId !== null) {` |
 | staff-role | `core/server/usecases/community.ts:193` | `if (ctx.identity.staffRole !== null) return false;` |
 | staff-role | `core/server/usecases/community.ts:443` | `if (post.authorUserId !== actor.value.userId && !ctx.identity.staffRole) {` |
-| member-scope | `core/server/usecases/entitlements.ts:64` | `if (!ctx.identity.memberId) return err(forbidden('Only members have entitlements'));` |
-| member-scope | `core/server/usecases/entitlements.ts:65` | `return ok({ tenantId: tenant.value, memberId: ctx.identity.memberId });` |
-| staff-role | `core/server/usecases/entitlements.ts:71` | `ctx.identity.memberId === null && ctx.identity.staffRole === null;` |
-| member-scope | `core/server/usecases/entitlements.ts:71` | `ctx.identity.memberId === null && ctx.identity.staffRole === null;` |
-| member-scope | `core/server/usecases/entitlements.ts:135` | `if (!ctx.identity.memberId) return err(forbidden('Only members have entitlements'));` |
-| member-scope | `core/server/usecases/entitlements.ts:182` | `if (!isStaff(ctx) && !ctx.identity.memberId) {` |
-| member-scope | `core/server/usecases/entitlements.ts:199` | `} else if (ctx.identity.memberId) {` |
-| member-scope | `core/server/usecases/entitlements.ts:233` | `if (!ctx.identity.memberId) return err(forbidden('Only members can list their courses'));` |
-| member-scope | `core/server/usecases/entitlements.ts:259` | `if (!isStaff(ctx) && !ctx.identity.memberId) {` |
-| member-scope | `core/server/usecases/entitlements.ts:270` | `const location = isStaff(ctx) \|\| !ctx.identity.memberId` |
+| member-scope | `core/server/usecases/entitlements.ts:65` | `if (!ctx.identity.memberId) return err(forbidden('Only members have entitlements'));` |
+| member-scope | `core/server/usecases/entitlements.ts:66` | `return ok({ tenantId: tenant.value, memberId: ctx.identity.memberId });` |
+| staff-role | `core/server/usecases/entitlements.ts:72` | `ctx.identity.memberId === null && ctx.identity.staffRole === null;` |
+| member-scope | `core/server/usecases/entitlements.ts:72` | `ctx.identity.memberId === null && ctx.identity.staffRole === null;` |
+| member-scope | `core/server/usecases/entitlements.ts:136` | `if (!ctx.identity.memberId) return err(forbidden('Only members have entitlements'));` |
+| member-scope | `core/server/usecases/entitlements.ts:183` | `if (!isStaff(ctx) && !ctx.identity.memberId) {` |
+| member-scope | `core/server/usecases/entitlements.ts:200` | `} else if (ctx.identity.memberId) {` |
+| member-scope | `core/server/usecases/entitlements.ts:234` | `if (!ctx.identity.memberId) return err(forbidden('Only members can list their courses'));` |
+| member-scope | `core/server/usecases/entitlements.ts:260` | `if (!isStaff(ctx) && !ctx.identity.memberId) {` |
+| member-scope | `core/server/usecases/entitlements.ts:271` | `const location = isStaff(ctx) \|\| !ctx.identity.memberId` |
 | member-scope | `core/server/usecases/image-assets.ts:357` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:368` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:452` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |

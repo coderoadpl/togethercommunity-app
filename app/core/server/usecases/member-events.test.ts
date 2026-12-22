@@ -171,6 +171,7 @@ const courses: CourseRepository = {
 const lessons: CourseLessonRepository = {
   list: async () => [lesson],
   listPreviews: async () => [],
+  listOutlines: async () => [lesson],
   findById: async (_tenantId, id) => id === lesson.id ? lesson : null,
   findByIds: async (_tenantId, ids) => ids.includes(lesson.id) ? [lesson] : [],
   create: async () => undefined,

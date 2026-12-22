@@ -465,8 +465,11 @@ that authority's certificate into the pods and the migration Job and add
 ### Connection budget
 
 Each server process opens at most `DATABASE_POOL_MAX` pooled connections
-(10 when unset) plus one direct `LISTEN` connection for the realtime bus. The
-migration Job holds one connection while it runs.
+(10 when unset) plus one direct `LISTEN` connection for the realtime bus. When
+`INTERNAL_PORT` is set, the certificate-admission check on the internal
+listener uses its own pool of at most 5 connections in addition; without the
+internal listener that pool does not exist and the admission term below is 0.
+The migration Job holds one connection while it runs.
 
 A terminating pod keeps its pool and its `LISTEN` connection until its drain
 and release steps finish, at most 75 seconds after the signal, and the
@@ -475,11 +478,19 @@ one rolling update the pods holding connections are therefore at most
 `replicas + maxSurge` running pods plus up to `replicas` terminating ones. Size
 the database's connection limit to at least
 
-`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1) + 1 + reserve`
+`(2 × replicas + maxSurge) × (DATABASE_POOL_MAX + 1 + admission pool) + 1 + reserve`
 
-where the `1` is the migration Job and the reserve covers administrative
-sessions. With 2 replicas, `maxSurge: 1` and the default pool that is
-5 × 11 + 1 = 56 connections plus the reserve.
+where the admission pool is 5 with the internal listener and 0 without it, the
+`1` is the migration Job and the reserve covers administrative sessions. With
+2 replicas, `maxSurge: 1` and the internal listener enabled, the default pool
+needs 5 × 16 + 1 = 81 connections and the shipped `DATABASE_POOL_MAX=5` needs
+5 × 11 + 1 = 56, each plus the reserve; without the internal listener the
+default pool needs 5 × 11 + 1 = 56.
+
+A `Recreate` Deployment removes its old pods before it starts new ones, so its
+peak is `replicas` pods. The staging overlay (one replica, `DATABASE_POOL_MAX=5`,
+internal listener enabled) therefore needs 1 × 11 + 1 = 12 of the 20
+connections its database allows.
 
 ## Client address
 
@@ -577,8 +588,9 @@ request object from runtime logs, including HTTP errors.
 
 - The private certificate-admission check at `/internal/domain-check` admits
   configured hosts without database work. Each app replica also holds a snapshot
-  of existing one-level workspace subdomains and verified custom domain names,
-  read in one SQL statement. Requests trigger at most one snapshot refresh every
+  of existing one-level workspace subdomains and every verified
+  `tenant_domains` name of either kind (custom domains and `subdomain` rows),
+  read in one SQL statement; the single-name lookup admits the same rows. Requests trigger at most one snapshot refresh every
   30 seconds, coalesced per replica and independent of the shared unknown-name
   allowance. Snapshot expiry is absolute, 60 seconds from the read's start;
   hits and refresh failures never extend it. Snapshot memory is O(workspaces +
@@ -595,22 +607,34 @@ request object from runtime logs, including HTTP errors.
   Single-name positive answers expire after 60 seconds and negatives after
   30 seconds from request start, never renewed on hits. Each replica keeps
   separate caches of at most 512 entries each; negative traffic cannot evict
-  positives. A removed or unverified domain stops passing on every replica
-  within 60 seconds without cross-replica invalidation. Already issued edge
+  positives. Snapshot and single-name answers are ordered by the time their
+  read started: a successful snapshot drops cached positives read before it
+  started for names it lacks, and a single-name read that started before the
+  newest successful snapshot cannot admit or cache a name that snapshot lacks.
+  A single-name read that started after it is newer evidence and still admits
+  a name verified a moment ago. A removed or unverified domain is therefore
+  admitted at most 60 seconds after its removal on every replica, without
+  cross-replica invalidation, and no longer once that replica installs a
+  snapshot whose read started after the removal. Already issued edge
   certificates are not revoked by removal. Capacity eviction can cause an
   earlier query but cannot extend the removal window.
   Names absent from the snapshot share one PostgreSQL-backed allowance of 120
   single-name lookups per fixed 60-second window across replicas, not per host
   or client address. Older-window claims consume the stored newer window's spare
   allowance without resetting it or moving its expiry backwards. A replica stops
-  claiming once it discovers exhaustion or a limiter failure, until that window
-  ends; up to four already-started claims may still complete. Snapshot refreshes
+  claiming until that window ends once a claim is denied (whenever its result
+  arrives), fails, or has not returned by its request's deadline; up to four
+  already-started claims may still complete. Snapshot refreshes
   remain independent of this suppression.
   Each replica coalesces misses for the same normalized name, runs at most four
   distinct lookups and queues at most 32 more. Overflow rejects immediately.
   The total refresh, queue and lookup budget is two seconds from request start;
   deadlines reject, release logical slots and discard late results without
-  caching. The runtime uses a separate pool of five connections, a 500 ms
+  caching. A request that reaches its deadline is settled in one place and
+  logs exactly one line naming the step it was in (queue, snapshot, claim or
+  lookup), whether a result arrives just before the timer, at it or later; a
+  snapshot read that misses its own deadline is reported once by the refresh,
+  however many requests were waiting for it. The runtime uses a separate pool of five connections, a 500 ms
   connection/acquisition timeout, a 750 ms PostgreSQL statement timeout and a
   1,000 ms driver-query timeout, so slow statements cannot accumulate behind
   expired logical tasks or exhaust the main application pool.

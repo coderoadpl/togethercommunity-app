@@ -26,31 +26,41 @@ interface AdmissionDeps {
 
 interface Snapshot {
   names: ReadonlySet<string>;
-  startedAt: number;
+  readStartedAt: number;
 }
+
+interface CachedAnswer {
+  expiresAt: number;
+  observedAt: number;
+}
+
+type LookupPhase = 'queue' | 'snapshot' | 'claim' | 'lookup';
+
+type LookupOutcome = boolean | 'deadline';
 
 interface CertificateAdmissionLookupTask {
   host: string;
   startedAt: number;
-  answer: Promise<boolean>;
   resolve: (value: boolean) => void;
   active: boolean;
   settled: boolean;
+  phase: LookupPhase;
+  claimWindowEnd: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
 type DeadlineResult<T> = { timedOut: true } | { timedOut: false; value: T };
 
-const remember = (cache: Map<string, number>, host: string, expiresAt: number, now: number): void => {
-  for (const [name, expiry] of cache) {
-    if (expiry <= now) cache.delete(name);
+const remember = (cache: Map<string, CachedAnswer>, host: string, answer: CachedAnswer, now: number): void => {
+  for (const [name, cached] of cache) {
+    if (cached.expiresAt <= now) cache.delete(name);
   }
-  if (expiresAt <= now) return;
+  if (answer.expiresAt <= now) return;
   if (cache.size >= CACHE_CAPACITY) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
-  cache.set(host, expiresAt);
+  cache.set(host, answer);
 };
 
 const withDeadline = async <T>(task: Promise<T>, timeoutMs: number): Promise<DeadlineResult<T>> => {
@@ -76,25 +86,33 @@ export const createCertificateAdmission = (
 ): ((host: string) => Promise<boolean>) => {
   const configuredHost = new URL(config.appBaseUrl).hostname.toLowerCase();
   const baseDomain = config.baseDomain.toLowerCase();
-  const positives = new Map<string, number>();
-  const negatives = new Map<string, number>();
+  const positives = new Map<string, CachedAnswer>();
+  const negatives = new Map<string, CachedAnswer>();
   const pending = new Map<string, Promise<boolean>>();
   const queue: CertificateAdmissionLookupTask[] = [];
   let activeLookups = 0;
-  let exhaustedUntil = Number.NEGATIVE_INFINITY;
+  let claimsSuppressedUntil = Number.NEGATIVE_INFINITY;
   let snapshot: Snapshot | undefined;
   let nextSnapshotRefreshAt = Number.NEGATIVE_INFINITY;
   let snapshotRefresh: Promise<void> | undefined;
   const now = () => Date.parse(deps.clock.nowIso());
 
-  const refreshSnapshot = (startedAt: number): Promise<void> => {
+  const installSnapshot = (names: ReadonlySet<string>, readStartedAt: number): void => {
+    snapshot = { names, readStartedAt };
+    for (const [name, cached] of positives) {
+      if (cached.observedAt < readStartedAt && !names.has(name)) positives.delete(name);
+    }
+  };
+
+  const refreshSnapshot = (): Promise<void> => {
     if (snapshotRefresh !== undefined) return snapshotRefresh;
-    if (startedAt < nextSnapshotRefreshAt) return Promise.resolve();
-    nextSnapshotRefreshAt = startedAt + SNAPSHOT_REFRESH_MS;
+    const readStartedAt = now();
+    if (readStartedAt < nextSnapshotRefreshAt) return Promise.resolve();
+    nextSnapshotRefreshAt = readStartedAt + SNAPSHOT_REFRESH_MS;
     const refresh = (async () => {
       try {
         const result = await withDeadline(Promise.resolve().then(() => deps.directory.readSnapshot()), LOOKUP_DEADLINE_MS);
-        if (result.timedOut || now() >= startedAt + LOOKUP_DEADLINE_MS) {
+        if (result.timedOut || now() >= readStartedAt + LOOKUP_DEADLINE_MS) {
           deps.logger.error('[certificate-admission] snapshot refresh timed out');
           return;
         }
@@ -102,7 +120,7 @@ export const createCertificateAdmission = (
         if (!config.singleTenantMode) {
           for (const slug of result.value.workspaceSlugs) names.add(`${slug}.${baseDomain}`.toLowerCase());
         }
-        snapshot = { names, startedAt };
+        installSnapshot(names, readStartedAt);
       } catch {
         deps.logger.error('[certificate-admission] snapshot refresh failed');
       } finally {
@@ -114,65 +132,82 @@ export const createCertificateAdmission = (
   };
 
   const snapshotAdmits = (host: string, at: number): boolean =>
-    snapshot !== undefined && at < snapshot.startedAt + SNAPSHOT_MAX_AGE_MS && snapshot.names.has(host);
+    snapshot !== undefined && at < snapshot.readStartedAt + SNAPSHOT_MAX_AGE_MS && snapshot.names.has(host);
 
-  const lookup = async (task: CertificateAdmissionLookupTask): Promise<boolean> => {
-    const deadlineAt = task.startedAt + LOOKUP_DEADLINE_MS;
-    if (task.settled || now() >= deadlineAt) return false;
-    await refreshSnapshot(task.startedAt);
-    if (task.settled || now() >= deadlineAt) return false;
-    if (snapshotAdmits(task.host, now())) return true;
-    const negativeExpiry = negatives.get(task.host);
-    if (negativeExpiry !== undefined && now() < negativeExpiry) return false;
-    negatives.delete(task.host);
-    if (now() < exhaustedUntil) return false;
+  const supersededBySnapshot = (host: string, observedAt: number): boolean =>
+    snapshot !== undefined && observedAt < snapshot.readStartedAt && !snapshot.names.has(host);
+
+  const suppressClaimsUntil = (windowEnd: number): void => {
+    claimsSuppressedUntil = Math.max(claimsSuppressedUntil, windowEnd);
+  };
+
+  const deadlinePassed = (task: CertificateAdmissionLookupTask): boolean =>
+    task.settled || now() >= task.startedAt + LOOKUP_DEADLINE_MS;
+
+  const reportFailure = (task: CertificateAdmissionLookupTask, message: string): LookupOutcome => {
+    if (deadlinePassed(task)) return 'deadline';
+    deps.logger.error(`[certificate-admission] ${message}`);
+    return false;
+  };
+
+  const pointLookup = async (host: string): Promise<boolean> => {
+    const suffix = `.${baseDomain}`;
+    const slug = !config.singleTenantMode && host.endsWith(suffix) ? host.slice(0, -suffix.length) : null;
+    if (slug !== null && slug.length > 0 && !slug.includes('.')) return await tenants.findBySlug(slug) !== null;
+    return (await tenantDomains.findByDomain(host))?.verified === true;
+  };
+
+  const claimLookup = async (task: CertificateAdmissionLookupTask): Promise<'granted' | LookupOutcome> => {
     const windowStartedAt = Math.floor(task.startedAt / LOOKUP_WINDOW_MS) * LOOKUP_WINDOW_MS;
-    const windowEnd = windowStartedAt + LOOKUP_WINDOW_MS;
+    task.phase = 'claim';
+    task.claimWindowEnd = windowStartedAt + LOOKUP_WINDOW_MS;
     let claimed: boolean;
     try {
-      const claim = await withDeadline(deps.buckets.claim({
+      claimed = await deps.buckets.claim({
         scope: 'certificate-admission',
         key: 'unknown-hosts',
         windowStartedAt: new Date(windowStartedAt).toISOString(),
-        expiresAt: new Date(windowEnd).toISOString(),
+        expiresAt: new Date(task.claimWindowEnd).toISOString(),
         limit: LOOKUP_LIMIT,
-      }), deadlineAt - now());
-      if (claim.timedOut) {
-        exhaustedUntil = Math.max(exhaustedUntil, windowEnd);
-        deps.logger.error('[certificate-admission] limiter claim timed out');
-        return false;
-      }
-      claimed = claim.value;
+      });
     } catch {
-      exhaustedUntil = Math.max(exhaustedUntil, windowEnd);
-      deps.logger.error('[certificate-admission] limiter claim failed');
-      return false;
+      suppressClaimsUntil(task.claimWindowEnd);
+      return reportFailure(task, 'limiter claim failed');
     }
-    if (task.settled || now() >= deadlineAt) return false;
-    if (!claimed) {
-      exhaustedUntil = Math.max(exhaustedUntil, windowEnd);
-      return false;
-    }
+    if (!claimed) suppressClaimsUntil(task.claimWindowEnd);
+    if (deadlinePassed(task)) return 'deadline';
+    return claimed ? 'granted' : false;
+  };
+
+  const readAnswer = async (task: CertificateAdmissionLookupTask): Promise<LookupOutcome> => {
+    task.phase = 'lookup';
+    const observedAt = now();
+    let verified: boolean;
     try {
-      const suffix = `.${baseDomain}`;
-      const slug = !config.singleTenantMode && task.host.endsWith(suffix)
-        ? task.host.slice(0, -suffix.length) : null;
-      const lookupAnswer = async (): Promise<boolean> => {
-        if (slug !== null && slug.length > 0 && !slug.includes('.')) return await tenants.findBySlug(slug) !== null;
-        return (await tenantDomains.findByDomain(task.host))?.verified === true;
-      };
-      const result = await withDeadline(lookupAnswer(), deadlineAt - now());
-      if (result.timedOut || task.settled || now() >= deadlineAt) {
-        deps.logger.error('[certificate-admission] admission lookup timed out');
-        return false;
-      }
-      const expiresAt = task.startedAt + (result.value ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
-      remember(result.value ? positives : negatives, task.host, expiresAt, now());
-      return result.value;
+      verified = await pointLookup(task.host);
     } catch {
-      deps.logger.error('[certificate-admission] admission lookup failed');
-      return false;
+      return reportFailure(task, 'admission lookup failed');
     }
+    if (deadlinePassed(task)) return 'deadline';
+    if (verified && supersededBySnapshot(task.host, observedAt)) return false;
+    const expiresAt = task.startedAt + (verified ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
+    remember(verified ? positives : negatives, task.host, { expiresAt, observedAt }, now());
+    return verified;
+  };
+
+  const lookup = async (task: CertificateAdmissionLookupTask): Promise<LookupOutcome> => {
+    if (deadlinePassed(task)) return 'deadline';
+    task.phase = 'snapshot';
+    await refreshSnapshot();
+    if (deadlinePassed(task)) return 'deadline';
+    if (snapshotAdmits(task.host, now())) return true;
+    const negative = negatives.get(task.host);
+    if (negative !== undefined && now() < negative.expiresAt) return false;
+    negatives.delete(task.host);
+    if (now() < claimsSuppressedUntil) return false;
+    const claim = await claimLookup(task);
+    if (claim !== 'granted') return claim;
+    return readAnswer(task);
   };
 
   const settle = (task: CertificateAdmissionLookupTask, answer: boolean): void => {
@@ -189,28 +224,36 @@ export const createCertificateAdmission = (
     }
   };
 
+  const expire = (task: CertificateAdmissionLookupTask): void => {
+    if (task.settled) return;
+    if (task.phase === 'claim') suppressClaimsUntil(task.claimWindowEnd);
+    deps.logger.error(`[certificate-admission] admission request timed out during ${task.phase}`);
+    settle(task, false);
+  };
+
   const pump = (): void => {
     while (activeLookups < MAX_CONCURRENT_LOOKUPS) {
       const task = queue.shift();
       if (task === undefined) return;
       task.active = true;
       activeLookups += 1;
-      void lookup(task).then((answer) => settle(task, answer));
+      void lookup(task).then((outcome) => {
+        if (outcome === 'deadline') expire(task);
+        else settle(task, outcome);
+      });
     }
   };
 
   const enqueue = (host: string, startedAt: number): Promise<boolean> => {
     const existing = pending.get(host);
     if (existing !== undefined) return existing;
-    if (queue.length >= MAX_QUEUED_LOOKUPS || now() >= startedAt + LOOKUP_DEADLINE_MS) return Promise.resolve(false);
+    if (queue.length >= MAX_QUEUED_LOOKUPS) return Promise.resolve(false);
     let resolveAnswer: (value: boolean) => void = () => undefined;
     const answer = new Promise<boolean>((resolve) => { resolveAnswer = resolve; });
     const task: CertificateAdmissionLookupTask = {
-      host, startedAt, answer, resolve: resolveAnswer, active: false, settled: false,
-      timer: setTimeout(() => {
-        deps.logger.error('[certificate-admission] admission request timed out');
-        settle(task, false);
-      }, Math.max(0, startedAt + LOOKUP_DEADLINE_MS - now())),
+      host, startedAt, resolve: resolveAnswer, active: false, settled: false,
+      phase: 'queue', claimWindowEnd: Number.NEGATIVE_INFINITY,
+      timer: setTimeout(() => expire(task), LOOKUP_DEADLINE_MS),
     };
     pending.set(host, answer);
     queue.push(task);
@@ -221,10 +264,10 @@ export const createCertificateAdmission = (
   return async (host) => {
     if (host === configuredHost || (!config.singleTenantMode && host === baseDomain)) return true;
     const at = now();
-    void refreshSnapshot(at);
+    void refreshSnapshot();
     if (snapshotAdmits(host, at)) return true;
-    const positiveExpiry = positives.get(host);
-    if (positiveExpiry !== undefined && at < positiveExpiry) return true;
+    const positive = positives.get(host);
+    if (positive !== undefined && at < positive.expiresAt) return true;
     positives.delete(host);
     return enqueue(host, at);
   };

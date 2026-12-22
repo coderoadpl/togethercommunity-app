@@ -661,9 +661,10 @@ without a moment when it does not answer.
 ### Edge and certificates
 
 - FR-30: `/internal/domain-check` must approve configured hosts, existing one-level
-  workspace subdomains and verified custom domains independently of hostile
-  unknown-name traffic. Each replica reads a single-statement projection containing
-  only workspace slugs and verified domain names. Requests trigger a coalesced
+  workspace subdomains and verified `tenant_domains` rows of either kind
+  independently of hostile unknown-name traffic. Each replica reads a
+  single-statement projection containing only workspace slugs and verified domain
+  names. Requests trigger a coalesced
   refresh at most once per 30 seconds, independently of the unknown-name allowance;
   the snapshot expires absolutely 60 seconds after its read starts. With healthy
   database reads and continuing retries, a brand-new admissible name must pass
@@ -675,12 +676,16 @@ without a moment when it does not answer.
   (30 seconds) caches, keyed by normalized hostname. Their absolute expiry starts
   with the request and is never extended by hits; removal or unverification must
   stop passing on every replica within 60 seconds without shared invalidation.
+  A single-name answer read before the newest successful snapshot started cannot
+  admit or stay cached for a name that snapshot lacks.
   Names absent from the snapshot share a PostgreSQL-backed allowance of 120
   single-name lookups per fixed 60-second window across replicas. Older-window
   claims consume spare allowance in the stored newer window without resetting it.
   Each replica coalesces same-name misses, runs at most four distinct lookups,
   queues at most 32 more, and limits total refresh/queue/lookup waiting to two
   seconds. Overflow and deadlines reject; late results cannot approve or cache.
+  A timed-out request is reported once, and a denied, failed or timed-out claim
+  stops further claims on that replica for the rest of its window.
   Runtime admission database work uses its own five-connection pool with bounded
   connection, statement and driver-query times. Limiter failure rejects unknown
   names for the remaining window; lookup failures reject without caching. Snapshot

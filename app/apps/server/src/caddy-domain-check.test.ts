@@ -164,6 +164,59 @@ describe('Caddy domain check', () => {
     expect(test.directory.readSnapshot).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects an older single-name answer that a newer snapshot without the name supersedes', async () => {
+    vi.useFakeTimers();
+    const test = harness();
+    expect((await test.ask('warm.example.net')).status).toBe(404);
+    test.advance(29_500);
+    const read = deferred<ReturnType<typeof verifiedDomain> | null>();
+    test.domains.findByDomain.mockImplementationOnce(() => read.promise);
+    const answer = test.ask('shop.example.net');
+    await flush();
+    expect(test.domains.findByDomain).toHaveBeenCalledTimes(2);
+    test.advance(500);
+    expect((await test.ask('other.example.net')).status).toBe(404);
+    expect(test.directory.readSnapshot).toHaveBeenCalledTimes(2);
+    test.advance(100);
+    read.resolve(verifiedDomain());
+    expect((await answer).status).toBe(404);
+    expect((await test.ask('shop.example.net')).status).toBe(404);
+    expect(test.domains.findByDomain).toHaveBeenCalledTimes(4);
+  });
+
+  it('admits a single-name answer that started after the newest snapshot read', async () => {
+    vi.useFakeTimers();
+    const test = harness();
+    expect((await test.ask('warm.example.net')).status).toBe(404);
+    test.advance(30_000);
+    const snapshot = deferred<{ workspaceSlugs: string[]; verifiedDomains: string[] }>();
+    test.directory.readSnapshot.mockImplementationOnce(() => snapshot.promise);
+    test.domains.findByDomain.mockResolvedValue(verifiedDomain());
+    const answer = test.ask('shop.example.net');
+    await flush();
+    test.advance(100);
+    snapshot.resolve({ workspaceSlugs: [], verifiedDomains: [] });
+    expect((await answer).status).toBe(204);
+    expect((await test.ask('shop.example.net')).status).toBe(204);
+    expect(test.domains.findByDomain).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a cached positive observed before a newer snapshot that lacks the name', async () => {
+    const test = harness();
+    expect((await test.ask('warm.example.net')).status).toBe(404);
+    test.advance(10_000);
+    test.domains.findByDomain.mockResolvedValueOnce(verifiedDomain());
+    expect((await test.ask('shop.example.net')).status).toBe(204);
+    test.advance(19_999);
+    expect((await test.ask('shop.example.net')).status).toBe(204);
+    expect(test.domains.findByDomain).toHaveBeenCalledTimes(2);
+    test.advance(1);
+    await test.ask('other.example.net');
+    expect(test.directory.readSnapshot).toHaveBeenCalledTimes(2);
+    expect((await test.ask('shop.example.net')).status).toBe(404);
+    expect(test.domains.findByDomain).toHaveBeenCalledTimes(4);
+  });
+
   it('shares the unknown allowance across replicas without spending it on snapshot names', async () => {
     const test = harness(createInMemoryTenantDomainRepository([verifiedDomain()]));
     const second = test.replica();
@@ -230,6 +283,7 @@ describe('Caddy domain check', () => {
     expect(test.domains.findByDomain).toHaveBeenCalledTimes(4);
     late.resolve(verifiedDomain());
     await flush();
+    expect(test.logger.error).toHaveBeenCalledTimes(36);
     test.domains.findByDomain.mockResolvedValue(null);
     expect((await test.ask('host-0.example.net')).status).toBe(404);
     expect(test.domains.findByDomain).toHaveBeenCalledTimes(5);
@@ -281,11 +335,13 @@ describe('Caddy domain check', () => {
     test.advance(2_000);
     late.resolve(verifiedDomain());
     expect((await answer).status).toBe(404);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(test.logger.error.mock.calls).toEqual([['[certificate-admission] admission request timed out during lookup']]);
     expect((await test.ask('shop.example.net')).status).toBe(404);
     expect(test.domains.findByDomain).toHaveBeenCalledTimes(2);
   });
 
-  it('deadlines a stalled limiter and never starts its late lookup', async () => {
+  it('deadlines a stalled limiter with one report, suppresses its window and never starts its late lookup', async () => {
     vi.useFakeTimers();
     const test = harness();
     const claim = deferred<boolean>();
@@ -298,7 +354,33 @@ describe('Caddy domain check', () => {
     claim.resolve(true);
     await flush();
     expect(test.domains.findByDomain).not.toHaveBeenCalled();
-    expect(test.logger.error).toHaveBeenCalled();
+    expect(test.logger.error.mock.calls).toEqual([['[certificate-admission] admission request timed out during claim']]);
+    expect((await test.ask('another.example.net')).status).toBe(404);
+    expect(test.buckets.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['before', 1_999, false, []],
+    ['at', 2_000, false, ['[certificate-admission] admission request timed out during claim']],
+    ['after', 2_000, true, ['[certificate-admission] admission request timed out during claim']],
+  ] as const)('suppresses the window for a denied claim that completes %s the deadline', async (_, elapsed, timerFires, logs) => {
+    vi.useFakeTimers();
+    const test = harness();
+    const claim = deferred<boolean>();
+    test.buckets.claim.mockImplementationOnce(() => claim.promise);
+    const answer = test.ask('shop.example.net');
+    await flush();
+    test.advance(elapsed);
+    if (timerFires) await vi.advanceTimersByTimeAsync(2_000);
+    claim.resolve(false);
+    expect((await answer).status).toBe(404);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(test.logger.error.mock.calls).toEqual(logs.map((line) => [line]));
+    expect((await test.ask('another.example.net')).status).toBe(404);
+    expect(test.buckets.claim).toHaveBeenCalledTimes(1);
+    test.advance(60_000);
+    await test.ask('fresh.example.net');
+    expect(test.buckets.claim).toHaveBeenCalledTimes(2);
   });
 
   it('expires stale snapshots after refresh failure, reports it, and rate-bounds retries', async () => {

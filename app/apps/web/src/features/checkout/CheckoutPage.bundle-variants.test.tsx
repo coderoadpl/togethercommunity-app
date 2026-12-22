@@ -76,10 +76,10 @@ it('changes the selected bundle variant in place and preserves the buyer and att
   }));
   renderOffer();
   const contact = await screen.findByLabelText(en.checkout.emailLabel);
-  await userEvent.type(contact, 'buyer@example.test');
+  await userEvent.type(contact, 'buyer@example.org');
   await userEvent.click(screen.getByRole('link', { name: 'White · PLA' }));
   await waitFor(() => expect(screen.getByTestId('product-variant-white')).toHaveAttribute('aria-current', 'true'));
-  expect(screen.getByLabelText(en.checkout.emailLabel)).toHaveValue('buyer@example.test');
+  expect(screen.getByLabelText(en.checkout.emailLabel)).toHaveValue('buyer@example.org');
   expect(window.location.search).toBe('?utm_source=newsletter&checkout=together&variant=black.white');
 });
 

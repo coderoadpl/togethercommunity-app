@@ -337,8 +337,12 @@ without the UI:
 
 Resolve a root-relative cover against the **workspace origin**, for example
 `new URL(product.coverUrl, workspaceOrigin).href`, before rendering it on a
-separate website. Public asset GETs redirect to storage; the JSON API's CORS
-policy does not promise cross-origin JavaScript byte access to those images.
+separate website. `GET /api/public/assets/:kind/:file` sends
+`Cross-Origin-Resource-Policy: cross-origin`, so a page on another origin can
+embed images from this public asset route, for example in an `<img>` element.
+Public asset GETs redirect to storage; this resource policy does not grant
+cross-origin JavaScript byte access to those images or credentialed CORS.
+Every other route keeps its existing resource policy.
 
 ### Product gallery
 

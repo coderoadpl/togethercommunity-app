@@ -27,6 +27,7 @@ const pageScreenNames = new Set([
   'lesson',
   'lesson-lightbox-light',
   'lesson-lightbox-dark',
+  'lesson-long-module',
   'community',
   'space-feed',
   'panel-spaces',
@@ -90,6 +91,7 @@ export const pageStoryId = (screen: string, viewport: string): string => {
   if (screen === 'lesson-lightbox-light' || screen === 'lesson-lightbox-dark') {
     return `pages-lessonplayer--lightbox-${screen.endsWith('dark') ? 'dark' : 'light'}-${viewport}`;
   }
+  if (screen === 'lesson-long-module') return `pages-lessonplayer--long-module-${viewport}`;
   const title = { lesson: 'lessonplayer', start: 'start', 'space-feed': 'spacefeed', 'hosted-legal-document': 'hostedlegaldocument' }[screen];
   return title ? `pages-${title}--light-${viewport === 'desktop' ? 'desktop' : 'mobile'}` : `${screen}--shadcn--${viewport}`;
 };

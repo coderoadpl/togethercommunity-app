@@ -85,6 +85,21 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
       text: `Hello!\n\nConfirm that this email address belongs to you:\n${actionUrl}\n\nYou can sign in and use Together before confirming it. Verification is required only to create a new workspace.\n\nThe link expires in one hour.`,
     }),
   },
+  emailChangeConfirmation: {
+    actionLabel: 'Confirm the new address',
+    render: ({ tenantName, tenantNameHtml, actionUrl, actionLink }) => ({
+      subject: `Confirm your new email address — ${tenantName}`,
+      html: `<p>Hello!</p><p>You asked on ${tenantNameHtml} to change the sign-in address of your account to this one. Open the link and confirm the change:</p><p>${actionLink}</p><p>The new address applies to every workspace you use with this account, and you will need to sign in again everywhere. The link expires in 30 minutes and works once.</p><p>If you did not ask for this, ignore this message. Your address stays unchanged.</p>`,
+      text: `Hello!\n\nYou asked on ${tenantName} to change the sign-in address of your account to this one. Open the link and confirm the change:\n${actionUrl}\n\nThe new address applies to every workspace you use with this account, and you will need to sign in again everywhere. The link expires in 30 minutes and works once.\n\nIf you did not ask for this, ignore this message. Your address stays unchanged.`,
+    }),
+  },
+  emailChangedNotice: {
+    render: ({ tenantName, tenantNameHtml, maskedEmail, maskedEmailHtml }) => ({
+      subject: `Your sign-in email address was changed — ${tenantName}`,
+      html: `<p>Hello!</p><p>The sign-in address of your account was changed on ${tenantNameHtml} to ${maskedEmailHtml}. Every session of the account was signed out.</p><p>This address no longer signs in to the account. If you did not make this change, contact the support of ${tenantNameHtml} at once.</p>`,
+      text: `Hello!\n\nThe sign-in address of your account was changed on ${tenantName} to ${maskedEmail}. Every session of the account was signed out.\n\nThis address no longer signs in to the account. If you did not make this change, contact the support of ${tenantName} at once.`,
+    }),
+  },
   threadReply: {
     actionLabel: 'Open the discussion',
     render: ({ tenantName, tenantNameHtml, lessonName, lessonNameHtml, authorDisplay, authorHtml, snippetText, snippetHtml, url, actionLink, footer }) => ({

@@ -3,7 +3,6 @@ import { applyStripeWebhookDelivery } from '#core/server/usecases/stripe-webhook
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
-import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
 import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema, memberSubscriptionSchema, stripeSourceRefusalReason, type PaymentEventRejection } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';

@@ -9,6 +9,8 @@ import { z } from 'zod';
 import {
   APP_SETTINGS_PROBE,
   checkPlainHttp,
+  DEMO_PASSWORD_CHECK,
+  DEMO_PASSWORD_REMEDY,
   DIRECT_CURL,
   directEnvironment,
   EdgeRefusal,
@@ -95,7 +97,7 @@ const storedSchema = z.object({
 }).passthrough();
 type Stored = z.infer<typeof storedSchema>;
 
-type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null> };
+type AppPod = { address: string; health: number; command: string[]; settings: Record<string, string | null>; demoPasswordCheck: CommandResult; containers: (read: number) => Json[] };
 type Json = Record<string, unknown>;
 type Removal = 'works' | 'errors' | 'is ignored';
 type Paging = 'honours per_page' | 'caps per_page' | 'truncates pages' | 'ignores per_page' | 'ignores page' | 'answers an empty page past the end' | 'fails past the end' | 'rejects every page' | 'rejects page 2' | 'reorders the page that confirms the end';
@@ -152,11 +154,16 @@ const traefikEcho = (observedHeader: string, forged: readonly string[], client: 
   return JSON.stringify({ header: observedHeader, values });
 };
 const ready = { metadata: { generation: 2 }, status: { conditions: [{ type: 'Ready', status: 'True', observedGeneration: 2 }] } };
+const demoPasswordAnswer = (count: number | null): CommandResult => ({ status: 0, stdout: `${JSON.stringify({ command: APP_COMMAND, count })}\n`, stderr: '' });
+const isDemoPasswordCheck = (call: Call) => call.program === 'kubectl' && call.args.slice(-DEMO_PASSWORD_CHECK.length).join(' ') === DEMO_PASSWORD_CHECK.join(' ');
+const isAppPodRead = (call: Call) => /^-n together get pod together-app-[a-z0-9-]+ -o json$/u.test(call.args.slice(3).join(' '));
 const appPod = (address: string, header: string | null = 'x-forwarded-for'): AppPod => ({
   address,
   health: 0,
   command: APP_COMMAND,
   settings: { AUTH_TRUSTED_PROXY_HEADER: header, INTERNAL_ROUTES: 'unproxied-only', DEPLOYMENT_EXPOSURE: 'public' },
+  demoPasswordCheck: demoPasswordAnswer(0),
+  containers: () => [{ name: 'app', containerID: 'containerd://app-1', restartCount: 0 }],
 });
 const traefikServiceSpec = (externalTrafficPolicy: string, ports: readonly Json[]) => ({
   spec: { type: 'LoadBalancer', externalTrafficPolicy, ports },
@@ -327,6 +334,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
   const json = (value: unknown) => ok(JSON.stringify(value));
 
   let overviewReads = 0;
+  const appPodReads = new Map<string, number>();
   const sleeps: { ms: number; afterCall: number }[] = [];
   const pageSize = (requested: number) => {
     if (cluster.paging === 'caps per_page') return Math.min(requested, 40);
@@ -440,6 +448,7 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
       const pod = cluster.appPods[(rest[3] ?? '').replace(/^pod\//u, '')];
       if (pod === undefined) return failed('pod not found');
       if (rest.at(-1) === APP_SETTINGS_PROBE) return ok(`${JSON.stringify({ command: pod.command, settings: pod.settings })}\n`);
+      if (rest.slice(-DEMO_PASSWORD_CHECK.length).join(' ') === DEMO_PASSWORD_CHECK.join(' ')) return pod.demoPasswordCheck;
       return { status: pod.health, stdout: '', stderr: '' };
     }
     const command = rest.join(' ');
@@ -451,6 +460,14 @@ const harness = (cluster: Cluster, options: HarnessOptions = {}) => {
     if (owned !== null) return readObject(namespace, owned[2] ?? '', owned[3] ?? '');
     const pod = /^-n (together|default) get pod (together-(?:edge|reach)-probe-[0-9a-f]{12}) -o json$/u.exec(command);
     if (pod !== null) return podStatus(namespace, pod[2] ?? '');
+    const appPodRead = /^-n together get pod (together-app-[a-z0-9-]+) -o json$/u.exec(command);
+    if (appPodRead !== null) {
+      const name = appPodRead[1] ?? '';
+      const read = appPodReads.get(name) ?? 0;
+      appPodReads.set(name, read + 1);
+      const found = cluster.appPods[name];
+      return found === undefined ? failed(`pods "${name}" not found`) : json({ metadata: { name, uid: `uid-${name}` }, status: { containerStatuses: found.containers(read) } });
+    }
     if (/^-n default logs pod\/together-reach-probe-[0-9a-f]{12} -c probe$/u.test(command)) return ok(`${cluster.reach}\n`);
     switch (command) {
       case 'get namespace kube-system -o json': return json({ metadata: { uid: CLUSTER_UID } });
@@ -1120,6 +1137,77 @@ describe('publish-staging-edge', () => {
     expect(isPublished(cluster)).toBe(false);
     expect(calls.some(isProbeRemoval)).toBe(calls.some(isProbeApply));
     if (cluster.probeRemoval === 'works') expect(probesOf(cluster)).toEqual([]);
+  });
+
+  it('counts the seeded accounts on the demo password in every app pod, between two reads of the same container, before the Ingress', async () => {
+    const cluster = withCluster((value) => {
+      value.appPods = { 'together-app-7d9-abcde': appPod('10.42.0.7'), 'together-app-7d9-fghij': appPod('10.42.0.8') };
+    });
+    const { calls, indexOf, logs, run } = harness(cluster);
+    await run();
+    expect(isPublished(cluster)).toBe(true);
+    const checks = calls.filter(isDemoPasswordCheck);
+    expect(checks.map((call) => call.args.slice(3).join(' '))).toEqual(['together-app-7d9-abcde', 'together-app-7d9-fghij'].map((pod) =>
+      `-n together exec pod/${pod} -c app -- node adapters/db/demo-password-check.js`));
+    for (const check of checks) {
+      const at = calls.indexOf(check);
+      const pod = (check.args[6] ?? '').replace(/^pod\//u, '');
+      const reads = calls.flatMap((call, index) => isAppPodRead(call) && call.args.includes(pod) ? [index] : []);
+      const settings = calls.findIndex((call) => call.args.at(-1) === APP_SETTINGS_PROBE && call.args.includes(`pod/${pod}`));
+      expect(reads).toHaveLength(2);
+      expect(reads[0]).toBeLessThan(settings);
+      expect(settings).toBeLessThan(at);
+      expect(reads[1]).toBeGreaterThan(at);
+      expect(at).toBeLessThan(indexOf(isPublicApply));
+    }
+    expect(logs).toContain('Seeded accounts accepting the shared demo password in the database of the app in pod together-app-7d9-fghij: 0');
+  });
+
+  it.each<[string, Partial<AppPod>, string]>([
+    ['one seeded account accepts the demo password', { demoPasswordCheck: demoPasswordAnswer(1) }, '1 seeded accounts in the database of the app in pod together-app-7d9-abcde accept the shared demo password'],
+    ['several seeded accounts accept the demo password', { demoPasswordCheck: demoPasswordAnswer(4) }, '4 seeded accounts in the database of the app in pod together-app-7d9-abcde accept the shared demo password'],
+    ['the check prints no JSON', { demoPasswordCheck: { status: 0, stdout: 'counted\n', stderr: '' } }, 'the demo password check in pod together-app-7d9-abcde gave no readable answer'],
+    ['the check prints a field it does not own', { demoPasswordCheck: { status: 0, stdout: `${JSON.stringify({ command: APP_COMMAND, count: 0, accounts: [] })}\n`, stderr: '' } }, 'gave no readable answer'],
+    ['the check prints a negative count', { demoPasswordCheck: demoPasswordAnswer(-1) }, 'gave no readable answer'],
+    ['the check does not finish in time', { demoPasswordCheck: { status: TIMED_OUT, stdout: '', stderr: 'kubectl did not finish within 90 s and was stopped' } }, 'the demo password check in pod together-app-7d9-abcde did not finish within 90 s'],
+    ['the check exits with an error', { demoPasswordCheck: { status: 1, stdout: '', stderr: 'The demo password check could not count the seeded accounts' } }, 'the demo password check in pod together-app-7d9-abcde exited with status 1'],
+    ['the app process has no database setting', { demoPasswordCheck: demoPasswordAnswer(null) }, 'the app process in pod together-app-7d9-abcde has no DATABASE_URL'],
+    ['process 1 is another program during the check', { demoPasswordCheck: { status: 0, stdout: `${JSON.stringify({ command: ['sh'], count: 0 })}\n`, stderr: '' } }, 'process 1 in pod together-app-7d9-abcde was not the app server during the demo password check'],
+    ['the app container restarts between the settings and the check', { containers: (read) => [{ name: 'app', containerID: `containerd://app-${String(read)}`, restartCount: read }] }, 'the app container in pod together-app-7d9-abcde changed between its settings and the demo password check'],
+    ['the app container is gone after the check', { containers: (read) => read === 0 ? [{ name: 'app', containerID: 'containerd://app-1', restartCount: 0 }] : [] }, 'could not tell which app container runs in pod together-app-7d9-abcde'],
+  ])('publishes nothing when %s', async (_case, change, message) => {
+    const cluster = withCluster((value) => {
+      value.appPods = { 'together-app-7d9-abcde': { ...appPod('10.42.0.7'), ...change } };
+    });
+    const { applied, calls, refusal } = harness(cluster);
+    const reason = await refusal();
+    expect(reason).toContain(message);
+    expect(reason).toContain(`; ${DEMO_PASSWORD_REMEDY}. No public Ingress exists.`);
+    expect(applied()).not.toContain('Ingress/together-app');
+    expect(calls.some(isPublicApply)).toBe(false);
+    expect(isPublished(cluster)).toBe(false);
+  });
+
+  it('ends the run with the remedy when kubectl itself stops at the demo password check', async () => {
+    const cluster = healthy();
+    const reason = await harness(cluster, { hangAt: isDemoPasswordCheck }).refusal();
+    expect(reason).toBe(`the demo password check in pod together-app-7d9-abcde did not finish within 90 s, so it is not established that no seeded account accepts the shared demo password; ${DEMO_PASSWORD_REMEDY}. No public Ingress exists.`);
+    expect(isPublished(cluster)).toBe(false);
+  });
+
+  const LEAKED = ['postgres://together:hunter2@db.internal.example.test:5432/together', '$scrypt$N=16384$c2FsdA$aGFzaA', 'Example Seeded Creator', 'creator@example.test'];
+  it.each<[string, CommandResult]>([
+    ['a failing check', { status: 1, stdout: '', stderr: LEAKED.join(' ') }],
+    ['an unreadable answer', { status: 0, stdout: `${LEAKED.join(' ')}\n`, stderr: LEAKED.join(' ') }],
+    ['a non-zero count', { status: 0, stdout: `${JSON.stringify({ command: APP_COMMAND, count: 2 })}\n`, stderr: LEAKED.join(' ') }],
+  ])('keeps the database address, hashes, names and emails out of the run output on %s', async (_case, demoPasswordCheck) => {
+    const cluster = withCluster((value) => {
+      value.appPods = { 'together-app-7d9-abcde': { ...appPod('10.42.0.7'), demoPasswordCheck } };
+    });
+    const { calls, logs, refusal } = harness(cluster);
+    const output = [await refusal(), ...logs, ...calls.flatMap((call) => [...call.args, call.input ?? ''])].join('\n');
+    for (const value of LEAKED) expect(output).not.toContain(value);
+    expect(isPublished(cluster)).toBe(false);
   });
 
   it.each<[string, (router: Json) => Json, string]>([

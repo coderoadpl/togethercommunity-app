@@ -11,7 +11,7 @@ import {
 
 import type { Db } from './client.js';
 import { DEMO_TENANT_WIPE_TABLES, type DemoTenantWipeTable } from './reseed-wipe-tables.js';
-import { countSeededAccountsAcceptingPassword, removeSeededPasswordCredentials, revokeSeededAccountSessions } from './seeded-account-credentials.js';
+import { countSeededAccountsAcceptingDemoPassword, removeSeededPasswordCredentials, revokeSeededAccountSessions } from './seeded-account-credentials.js';
 import { createSeedUsers } from './seed-users.js';
 import { applySmokeTenantSeed, type SmokeTenantSeedSummary } from './smoke-tenant-seed.js';
 import { account, marketingConsents, members, session, tenants, shopManagementKeys, shopManagementKeyEvents, shopManagementKeyRateLimitBuckets, purchaseSmokeCheckouts, purchaseSmokeReceipts } from './schema.js';
@@ -29,7 +29,7 @@ export interface SmokeTenantReseedSummary {
 const closePublicSignIn = async (db: Db): Promise<Array<{ table: string; rows: number }>> => {
   const removedCredentials = await removeSeededPasswordCredentials(db, DEMO_SEED_PASSWORD);
   const revokedSessions = await revokeSeededAccountSessions(db);
-  const demoPasswordAccounts = await countSeededAccountsAcceptingPassword(db, DEMO_SEED_PASSWORD);
+  const demoPasswordAccounts = await countSeededAccountsAcceptingDemoPassword(db);
   if (demoPasswordAccounts > 0) {
     throw new SmokeTenantReseedRefused(
       `Smoke tenant reseed refused because ${String(demoPasswordAccounts)} seeded accounts still accept the shared demo password on a publicly reachable deployment`,

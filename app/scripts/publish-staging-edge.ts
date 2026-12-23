@@ -425,6 +425,31 @@ export const trustedHeader = (pod: string, output: string): string => {
   return header;
 };
 
+export const DEMO_PASSWORD_CHECK = ['node', 'adapters/db/demo-password-check.js'] as const;
+export const DEMO_PASSWORD_REMEDY = 'run the smoke-tenant reseed with configured passwords (see "Reseeding the smoke tenant" in app/docs/observability.md), then publish again';
+const demoPasswordAnswerSchema = z.strictObject({ command: z.array(z.string()), count: z.number().int().nonnegative().nullable() });
+
+const checkDemoPasswordAccounts = (pod: string, result: CommandResult): void => {
+  const unproven = (problem: string): never =>
+    refuse(`${problem}, so it is not established that no seeded account accepts the shared demo password; ${DEMO_PASSWORD_REMEDY}`);
+  const check = `the demo password check in pod ${pod}`;
+  if (result.status === TIMED_OUT) unproven(`${check} did not finish within ${String(COMMAND_DEADLINE_MS / 1000)} s`);
+  if (result.status !== 0) unproven(`${check} exited with status ${String(result.status)}`);
+  let answer: unknown = null;
+  try {
+    answer = JSON.parse(result.stdout.trim());
+  } catch {
+    unproven(`${check} gave no readable answer`);
+  }
+  const parsed = demoPasswordAnswerSchema.safeParse(answer);
+  if (!parsed.success) return unproven(`${check} gave no readable answer`);
+  if (JSON.stringify(parsed.data.command) !== JSON.stringify(APP_COMMAND)) unproven(`process 1 in pod ${pod} was not the app server during ${check}`);
+  if (parsed.data.count === null) return unproven(`the app process in pod ${pod} has no DATABASE_URL`);
+  if (parsed.data.count > 0) {
+    refuse(`${String(parsed.data.count)} seeded accounts in the database of the app in pod ${pod} accept the shared demo password; ${DEMO_PASSWORD_REMEDY}`);
+  }
+};
+
 export const echoCases = (header: string) => [
   { name: `without ${header}`, headers: [] },
   { name: `with a forged ${header}`, headers: [`${header}: 198.51.100.77`] },
@@ -717,6 +742,22 @@ type Cleanup = { name: string; run: () => string | null };
 
 const zodProblems = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join('.') || '(root)'} ${issue.message}`).join('; ');
 const podIdentitySchema = z.object({ metadata: z.object({ uid: z.string().min(1) }), status: z.object({ phase: z.string().optional() }).optional() });
+const appContainerSchema = z.object({
+  metadata: z.object({ uid: z.string().min(1) }),
+  status: z.object({ containerStatuses: z.array(z.object({ name: z.string(), containerID: z.string().min(1).optional(), restartCount: z.number().int() })) }),
+});
+const appContainerIdentity = (output: string): string | null => {
+  let pod: unknown = null;
+  try {
+    pod = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  const read = appContainerSchema.safeParse(pod);
+  const container = read.data?.status.containerStatuses.find((status) => status.name === 'app');
+  if (read.data === undefined || container?.containerID === undefined) return null;
+  return JSON.stringify([read.data.metadata.uid, container.containerID, container.restartCount]);
+};
 const DELETE_OPTIONS_KIND = { apiVersion: 'v1', kind: 'DeleteOptions' } as const;
 
 export const publish = async (options: PublishOptions, tools: Tools, overlay: string): Promise<void> => {
@@ -787,6 +828,12 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
     const result = kubectl([...args, '-o', 'json']);
     if (result.status !== 0) refuse(`could not read ${what}: ${result.stderr.trim()}`);
     return JSON.parse(result.stdout);
+  };
+  const appContainer = (pod: string): string => {
+    const read = kubectl(['-n', NAMESPACE, 'get', 'pod', pod, '-o', 'json']);
+    const identity = read.status === 0 ? appContainerIdentity(read.stdout) : null;
+    if (identity === null) refuse(`could not tell which app container runs in pod ${pod}; ${DEMO_PASSWORD_REMEDY}`);
+    return identity;
   };
   const apply = (yaml: string, what: string) => {
     const result = kubectl(['apply', '-f', '-'], yaml);
@@ -975,9 +1022,15 @@ export const publish = async (options: PublishOptions, tools: Tools, overlay: st
       if (exec(`fetch('http://127.0.0.1:${String(APP_PORT)}/api/health').then((r) => process.exit(r.status === 200 ? 0 : 1), () => process.exit(1))`).status !== 0) {
         refuse(`the app in pod ${pod} does not answer its own health check, so a blocked probe would prove nothing`);
       }
+      const inspected = appContainer(pod);
       const settings = exec(APP_SETTINGS_PROBE);
       if (settings.status !== 0) refuse(`could not read the effective settings of the app process in pod ${pod}: ${settings.stderr.trim()}`);
       headers.add(trustedHeader(pod, settings.stdout));
+      checkDemoPasswordAccounts(pod, kubectl(['-n', NAMESPACE, 'exec', `pod/${pod}`, '-c', 'app', '--', ...DEMO_PASSWORD_CHECK]));
+      if (appContainer(pod) !== inspected) {
+        refuse(`the app container in pod ${pod} changed between its settings and the demo password check, so the count may come from another process; ${DEMO_PASSWORD_REMEDY}`);
+      }
+      tools.log(`Seeded accounts accepting the shared demo password in the database of the app in pod ${pod}: 0`);
     }
     const [header] = [...headers];
     if (header === undefined || headers.size !== 1) refuse(`the app pods trust different proxy headers: ${[...headers].join(', ')}`);

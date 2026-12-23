@@ -6,6 +6,7 @@
     "eslint-plugin-together/index.js",
     "eslint-plugin-together/rules/*.test.js",
     "adapters/auth/auth.generate.ts",
+    "adapters/db/demo-password-check.ts",
     "core/domain/snapshots/*/v*.ts",
     "scripts/*.{ts,mjs}",
     ".storybook/**/*.{ts,tsx}",

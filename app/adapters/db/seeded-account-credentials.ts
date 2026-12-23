@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, like, or, sql } from 'drizzle-orm';
 
 import { passwordMatchesHash } from '#adapters/auth/password-hash.js';
 import {
+  DEMO_SEED_PASSWORD,
   isSeededAccountEmail,
   SEED_ACCOUNT_EMAIL_DOMAIN,
   SMOKE_ACCOUNT_EMAILS,
@@ -37,8 +38,8 @@ const seededCredentialsAcceptingPassword = async (db: Db, password: string): Pro
   return matching;
 };
 
-export const countSeededAccountsAcceptingPassword = async (db: Db, password: string): Promise<number> =>
-  (await seededCredentialsAcceptingPassword(db, password)).length;
+export const countSeededAccountsAcceptingDemoPassword = async (db: Db): Promise<number> =>
+  (await seededCredentialsAcceptingPassword(db, DEMO_SEED_PASSWORD)).length;
 
 export const removeSeededPasswordCredentials = async (db: Db, password: string): Promise<number> => {
   const credentialIds = await seededCredentialsAcceptingPassword(db, password);

@@ -1077,21 +1077,32 @@ const assertAnonymousOnPublicHost = async (
   assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
 };
 
-const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string }): Promise<void> => {
+const signedInPage = async (browser: Browser, baseUrl: string): Promise<{ context: BrowserContext; page: Page }> => {
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+  await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+  await page.waitForURL('**/start', { timeout: 20000 });
+  return { context, page };
+};
+
+const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Promise<void> => {
+  const { context, page } = await signedInPage(browser, tenantBaseUrl);
+  for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
+    const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
+    assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+  }
+  await context.close();
+};
+
+const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
   await writeSurfaceDomains(input.databaseUrl, true);
   const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
   const browser = await launchBrowser();
   try {
-    const context = await browser.newContext();
-    await restrictBrowserToLocalRequests(context);
-    const page = await context.newPage();
-    await page.goto(`${studioBaseUrl}/login`, { waitUntil: 'networkidle' });
-    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
-    await page.waitForURL('**/start', { timeout: 20000 });
-    for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
-      const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
-      assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
-    }
+    await assignSurfaceHosts(browser, input.tenantBaseUrl);
+    const { context, page } = await signedInPage(browser, studioBaseUrl);
 
     const me = await fetchInPage(page, API_PATHS.me);
     assert(me.status === 200, `the Studio host refused an account request (HTTP ${me.status}): ${me.body}`);
@@ -1276,7 +1287,7 @@ try {
   await runStudioDomainStatus(tenantBaseUrl);
   await runSelfServeAdd({ tenantBaseUrl, connectUrl, databaseUrl: e2eDatabaseUrl });
   await runActiveDomainRemoval(customBaseUrl, tenantBaseUrl);
-  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl });
+  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
   await killServer(server);
   server = null;
   await runGoogleAccountLinking(e2eDatabaseUrl);

@@ -468,6 +468,63 @@ describe('analytics settings permissions', () => {
   });
 });
 
+describe('cross-border VAT settings restrictions', () => {
+  const adminCtx = { identity: identity('admin'), capabilities: ['tenant:settings:write' as const] };
+  const crossBorderOn = { enabled: true, destinationTaxationChosen: true, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true } as const;
+  const vatPayer: TenantSettings = { ...settings, invoiceVatMode: 'rate', invoiceVatRatePercent: 23 };
+  const stateful = (initial: TenantSettings, firstSale: string | null, today = '2027-03-01T10:00:00.000Z') => {
+    let current = initial;
+    const firstSaleReads = vi.fn(async () => firstSale);
+    return {
+      firstSaleReads,
+      current: () => current,
+      deps: {
+        ...deps,
+        tenants: { ...deps.tenants, findSettings: async () => current, changeSettings: inMemoryChangeSettings(() => current, (next) => { current = next; }) },
+        crossBorder: { decisions: { firstDestinationChoiceSaleDate: firstSaleReads } },
+        clock: { nowIso: () => today },
+      },
+    };
+  };
+
+  it('refuses enabling cross-border VAT for a VAT-exempt seller and switching an enabled workspace to exempt', async () => {
+    const exempt = stateful({ ...settings, invoiceVatMode: 'exempt', invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'Art. 113 ust. 1' }, null);
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, exempt.deps))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } });
+    expect(exempt.current().crossBorderVat).toBeUndefined();
+
+    const enabled = stateful({ ...vatPayer, crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, null);
+    expect(await updateTenantSettings(adminCtx, {
+      invoiceVatMode: 'exempt', invoiceVatRatePercent: null, invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'Art. 113 ust. 1',
+    }, enabled.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(enabled.current().invoiceVatMode).toBe('rate');
+  });
+
+  it('refuses withdrawing taxation at destination within two years of the first covered sale', async () => {
+    const bound = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, '2026-03-02');
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, bound.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'Taxation at destination was chosen and binds until 2028-03-02; it cannot be withdrawn or switched off before then' } });
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: null }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, enabled: false } }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(bound.current().crossBorderVat).toEqual(crossBorderOn);
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, ossRegistered: false } }, bound.deps)).toMatchObject({ ok: true });
+  });
+
+  it('allows withdrawing the choice after the binding period or before any covered sale', async () => {
+    const ended = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, '2026-03-02', '2028-03-02T10:00:00.000Z');
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, ended.deps)).toMatchObject({ ok: true });
+    const unused = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, null);
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, unused.deps)).toMatchObject({ ok: true });
+    expect(unused.firstSaleReads).toHaveBeenCalledWith('tenant-1');
+  });
+
+  it('refuses withdrawing the choice where the binding period cannot be checked', async () => {
+    const deps = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, null).deps;
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, { ...deps, crossBorder: undefined }))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+});
+
 describe('storefront setting', () => {
   const admin = { identity: identity('admin'), capabilities: ['tenant:settings:write' as const] };
   const registered = tenantDomainFixture({ id: 'domain-other', tenantId: 'tenant-2', domain: 'shop.other.example.org' });

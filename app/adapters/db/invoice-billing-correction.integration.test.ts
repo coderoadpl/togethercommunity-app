@@ -45,6 +45,7 @@ const deps = (auditId: string) => ({
   invoices: createInvoiceRepository(database.db),
   ids: { nextId: () => auditId },
   clock: { nowIso: () => now },
+  crossBorder: null,
 });
 
 describe('invoice billing correction persistence', () => {
@@ -180,6 +181,7 @@ const issueDeps = () => {
       configSources: workspaceInvoicingConfigReader({ tenants, tenantSecrets }),
       ids: { nextId: () => crypto.randomUUID() },
       clock: { nowIso: () => now },
+      crossBorder: null,
     } satisfies Omit<InvoiceDeps, 'invoices'>,
   };
 };

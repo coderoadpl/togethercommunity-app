@@ -755,5 +755,8 @@
   },
   "0213_checkout_test_tokens.sql": {
     "class": "alone"
+  },
+  "0214_cross_border_vat.sql": {
+    "class": "alone"
   }
 }

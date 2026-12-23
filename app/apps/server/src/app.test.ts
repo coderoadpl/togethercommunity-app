@@ -313,7 +313,8 @@ const deps = (input: {
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
-  const scenarioOrigins = input.surfaces?.origins(acme.id, LOCAL_SURFACE_ROUTING);
+  const surfaceRouting = { ...LOCAL_SURFACE_ROUTING, singleTenantMode: input.singleTenantMode ?? false };
+  const scenarioOrigins = input.surfaces?.origins(acme.id, surfaceRouting);
   const allDomains = async () => [...domains, ...await scenarioOrigins?.tenantDomains.listByTenant(acme.id) ?? []];
   const tenantDomains = tenantDomainRepositoryStub({
     findByDomain: async (domain) => (await allDomains()).find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
@@ -1154,7 +1155,7 @@ const deps = (input: {
     },
     tenantDomains,
     surfaceAssignments,
-    surfaceOrigins: scenarioOrigins ?? { ...LOCAL_SURFACE_ROUTING, singleTenantMode: input.singleTenantMode ?? false, tenantDomains, surfaceAssignments },
+    surfaceOrigins: scenarioOrigins ?? { ...surfaceRouting, tenantDomains, surfaceAssignments },
     tenants: {
       findById: async (tenantId) => tenants.find((tenant) => tenant.id === tenantId) ?? null,
       findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null,

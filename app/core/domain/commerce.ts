@@ -95,6 +95,8 @@ export const nipSchema = z.string().refine(hasValidNipChecksum, 'NIP must contai
 
 export const lookupNipSchema = z.string().max(64).transform((nip) => nip.replace(/[\s-]/gu, '')).pipe(nipSchema);
 
+export const euVatIdSchema = z.string().regex(/^(?!PL)[A-Z]{2}[0-9A-Z+*]{2,12}$/u);
+
 export const billingDataSchema = z.object({
   nip: nipSchema.nullable().default(null),
   companyName: z.string().trim().min(1).max(200),
@@ -123,6 +125,7 @@ export const orderBillingDataSchema = billingDataSchema.extend({
   address: z.string().trim().max(300),
   postalCode: z.string().trim().max(30),
   city: z.string().trim().max(120),
+  euVatId: euVatIdSchema.optional(),
 });
 
 export const SHIPPING_LINE_TYPE = 'shipping';

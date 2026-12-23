@@ -49,11 +49,18 @@ weaken Together's target production wall.
    through staging and production. After each deployment, the owner must run
    `smoke:remote` with `EXPECTED_SHA` set to the approved Git SHA and retain the
    result. The command permits the variable to be omitted, so this is a manual
-   post-deployment attestation step, not an automated acceptance gate. On
-   Kubernetes, the supported `prod-smoke` trigger is manual `workflow_dispatch`
-   with the full 40-character `expected_sha` (its `deployment_status` trigger
-   runs only if an external delivery step publishes a GitHub `Production`
-   deployment status). The `staging-smoke` workflow invokes
+   post-deployment attestation step, not an automated acceptance gate. Today's
+   Kubernetes path is manual `workflow_dispatch` with the full 40-character
+   `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster` under the
+   [switching prerequisites](observability.md#prod_smoke_delivery). With
+   `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+   every ten minutes until a current pass marker exists; manual dispatch on
+   `main` with the full `expected_sha` remains the repeat path. Unset or
+   `hosting` preserves successful `Production` deployment-status and manual
+   triggers, with scheduled ticks skipped before credentials. Neither release
+   publication nor rollback approval deploys or starts smoke. See
+   [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+   The `staging-smoke` workflow invokes
    `smoke:staging` on staging pushes, a daily schedule, and manual dispatch.
    These are post-deployment monitors: they do not block a deployment and do
    not replace the owner's retained attestation or approval; see

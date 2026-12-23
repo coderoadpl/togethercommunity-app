@@ -122,7 +122,7 @@ export const fixtureAuth = {
       fixturePendingCalls.add(key);
       return new Promise<never>(() => undefined);
     }
-    const result = z.object({ ok: z.literal(true), value: z.array(z.object({ id: z.string(), name: z.string(), createdAt: z.string() })) }).parse(active?.calls[key]);
+    const result = z.object({ ok: z.literal(true), value: z.array(z.object({ id: z.string(), name: z.string(), createdAt: z.string(), usable: z.boolean().default(true) })) }).parse(active?.calls[key]);
     return Promise.resolve(result);
   },
 } satisfies AuthClientPort;

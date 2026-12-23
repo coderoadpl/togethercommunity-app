@@ -117,6 +117,12 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   it runs. The table holds the single-use test-purchase tokens described in
   [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
   Retention: the scheduled purge deletes each row one day after it expires.
+- `0214_cross_border_vat.sql` is declared `alone`, the detected minimum: it
+  adds the nullable `cross_border_vat` column to `tenants` and creates the new
+  `order_vat_decisions` table with an index on that table only. The previous
+  release does not read either, so it keeps working while the migration runs.
+  The table holds the stored VAT decisions described in
+  [Cross-border VAT](cross-border-vat.md).
 
 ## Older-release rollback for fixed product prices
 

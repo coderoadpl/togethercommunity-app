@@ -16,6 +16,9 @@ import {
 } from '../../lib/tenant.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
+import type { SurfaceKey } from '#core/domain/surface-domain.js';
+
+import { useHostSurfaces } from '../../host-surfaces.js';
 import { TenantGate } from './TenantNotFoundPage.js';
 
 const children = <div>APP</div>;
@@ -31,6 +34,15 @@ const anonymousMe = () =>
 const emptyNavigation = () =>
   http.get('/api/public/navigation', () =>
     HttpResponse.json({ ok: true, data: { navigation: { defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] } } }));
+
+const hostSurfaces = (surfaces: SurfaceKey[]) =>
+  http.get('/api/public/surfaces', () =>
+    HttpResponse.json({ ok: true, data: {
+      surfaces,
+      origins: { member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org' },
+    } }));
+
+const SurfacesProbe = () => <div data-testid="host-surfaces">{useHostSurfaces().join(',')}</div>;
 
 const deferred = () => {
   let release = (): void => undefined;
@@ -212,7 +224,7 @@ describe('TenantGate', () => {
     expect(await screen.findByText('APP')).toBeInTheDocument();
   });
 
-  it('starts the session and the home navigation together with the offer', async () => {
+  it('starts the surfaces, the session and the home navigation while the offer is still loading', async () => {
     const offerHeld = deferred();
     const requested: string[] = [];
     server.use(
@@ -220,6 +232,12 @@ describe('TenantGate', () => {
         requested.push('offer');
         await offerHeld.gate;
         return HttpResponse.json({ ok: true, data: { tenant: { slug: 'acme', name: 'Acme' }, contentVersion: 1, products: [] } });
+      }),
+      http.get('/api/public/surfaces', () => {
+        requested.push('surfaces');
+        return HttpResponse.json({ ok: true, data: { surfaces: ['studio', 'member'], origins: {
+          studio: 'https://acme.example.com', member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org',
+        } } });
       }),
       http.get('/api/me', () => {
         requested.push('me');
@@ -233,7 +251,7 @@ describe('TenantGate', () => {
 
     renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/">{children}</TenantGate>);
 
-    await waitFor(() => expect([...requested].sort()).toEqual(['me', 'navigation', 'offer']));
+    await waitFor(() => expect([...requested].sort()).toEqual(['me', 'navigation', 'offer', 'surfaces']));
     expect(screen.getByTestId('tenant-gate-pending')).toBeInTheDocument();
     offerHeld.release();
     expect(await screen.findByText('APP')).toBeInTheDocument();
@@ -436,5 +454,126 @@ describe('TenantGate', () => {
     expect(within(card).getAllByRole('button')).toHaveLength(1);
     await user.click(within(card).getByRole('button', { name: en.common.retry }));
     expect(await screen.findByText('APP')).toBeInTheDocument();
+  });
+
+  it('hands the served surfaces to the app and asks for no session on a host without account surfaces', async () => {
+    const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'Not found' } }, { status: 404 }));
+    const authConfig = vi.fn(() => HttpResponse.json({ ok: true, data: {} }));
+    server.use(okOffer(), hostSurfaces(['checkout']), http.get('/api/me', me), http.get('/api/public/auth-config', authConfig));
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/checkout/course"><SurfacesProbe /></TenantGate>);
+
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('checkout');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(me).not.toHaveBeenCalled();
+    expect(authConfig).not.toHaveBeenCalled();
+  });
+
+  it('holds the first session answer on a host that serves Studio and the Member area', async () => {
+    const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));
+    server.use(okOffer(), hostSurfaces(['studio', 'member']), http.get('/api/me', me));
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/panel"><SurfacesProbe /></TenantGate>);
+
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('studio,member');
+    expect(me).toHaveBeenCalledOnce();
+  });
+
+  it('asks for the session only after the surfaces of an account host have answered', async () => {
+    const surfacesHeld = deferred();
+    const requested: string[] = [];
+    server.use(
+      okOffer(),
+      http.get('/api/public/surfaces', async () => {
+        requested.push('surfaces');
+        await surfacesHeld.gate;
+        return HttpResponse.json({ ok: true, data: { surfaces: ['studio', 'member'], origins: {
+          studio: 'https://acme.example.com', member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org',
+        } } });
+      }),
+      http.get('/api/me', () => {
+        requested.push('me');
+        return HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 });
+      }),
+    );
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/panel"><SurfacesProbe /></TenantGate>);
+
+    await waitFor(() => expect(requested).toEqual(['surfaces']));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requested).toEqual(['surfaces']);
+    surfacesHeld.release();
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('studio,member');
+    expect(requested).toEqual(['surfaces', 'me']);
+  });
+
+  it('asks for no session on a known host that serves no surface', async () => {
+    const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));
+    server.use(okOffer(), hostSurfaces([]), http.get('/api/me', me));
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/"><SurfacesProbe /></TenantGate>);
+
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent(/^$/u);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(me).not.toHaveBeenCalled();
+  });
+
+  it('renders nothing of the app while the surfaces of the host are loading', async () => {
+    const surfacesHeld = deferred();
+    server.use(
+      okOffer(),
+      anonymousMe(),
+      http.get('/api/public/surfaces', async () => {
+        await surfacesHeld.gate;
+        return HttpResponse.json({ ok: true, data: { surfaces: ['storefront'], origins: {
+          member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org',
+        } } });
+      }),
+    );
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/"><SurfacesProbe /></TenantGate>);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId('tenant-gate-pending')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-surfaces')).not.toBeInTheDocument();
+    surfacesHeld.release();
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('storefront');
+  });
+
+  it('shows a surfaces failure in the boot error card and renders the app after a retry', async () => {
+    let calls = 0;
+    server.use(
+      okOffer(),
+      anonymousMe(),
+      http.get('/api/public/surfaces', () => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'boom' } }, { status: 500 })
+          : HttpResponse.json({ ok: true, data: { surfaces: ['checkout'], origins: {
+            member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org',
+          } } });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/checkout/course"><SurfacesProbe /></TenantGate>);
+
+    const card = await screen.findByTestId('tenant-gate-error');
+    expect(within(card).getByRole('alert')).toHaveTextContent(en.errors.messageInternal);
+    expect(screen.queryByTestId('host-surfaces')).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: en.common.retry }));
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('checkout');
+  });
+
+  it('shows the friendly 404 when the surfaces of the host name no workspace', async () => {
+    server.use(
+      okOffer(),
+      http.get('/api/public/surfaces', () =>
+        HttpResponse.json({ ok: false, error: { code: 'tenant_not_found', message: 'no such tenant' } }, { status: 404 })),
+    );
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/">{children}</TenantGate>);
+
+    expect(await screen.findByTestId('tenant-not-found')).toBeInTheDocument();
+    expect(screen.queryByText('APP')).not.toBeInTheDocument();
   });
 });

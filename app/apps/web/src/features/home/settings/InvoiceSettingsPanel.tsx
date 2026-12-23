@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, useState } from 'react';
 import {
   Box,
   Button,
@@ -20,8 +20,11 @@ import type {
 } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
+import { LazySection } from '../../../components/ui/LazySection.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+
+const CrossBorderVatSettingsSection = lazy(() => import('./CrossBorderVatSettings.js').then((module) => ({ default: module.CrossBorderVatSettingsSection })));
 
 const isExemptionBasisKind = (value: unknown): value is ExemptionBasisKind =>
   value === 'art_113_1' ||
@@ -263,6 +266,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}
+      {provider === 'ksef' && settings.data !== undefined ? <LazySection><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} /></LazySection> : null}
     </SectionCard>
   );
 };

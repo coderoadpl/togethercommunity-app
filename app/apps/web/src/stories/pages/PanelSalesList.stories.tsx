@@ -119,7 +119,7 @@ const meta = {
         ...fixture.calls,
         'consumerSalesSummary:[{"from":"2026-06-01","to":"2026-06-30"}]': { ok: true, value: {
           from: '2026-06-01', to: '2026-06-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
-          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
+          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
         } },
         'listProducts:[]': { ok: true, value: { products: [] } },
         'listCouponOptions:[]': { ok: true, value: { coupons: [] } },
@@ -183,6 +183,7 @@ export const ConsumerSalesDialogOpen: Story = {
           ],
           refundsNeedingManualAllocation: { count: 1, grossCents: 2500, rows: [{ orderId: 'order-demo-manual', refundDate: '2026-06-15', refundedGrossCents: 2500, rates: [5, 23] }] },
           foreignOrders: [{ orderId: 'order-demo-euro', paidDate: '2026-06-16', paidDateSource: 'paidAt', currency: 'EUR', grossCents: 3500, reasons: ['foreign_currency'] }],
+          crossBorderOrders: [{ orderId: 'order-demo-abroad', paidDate: '2026-06-17', paidDateSource: 'paidAt', status: 'paid', currency: 'EUR', grossCents: 4200 }],
           refundsToReconcile: [{ orderId: 'order-demo-provider-refund', paidDate: '2026-06-18', paidDateSource: 'paidAt', status: 'partially_refunded', currency: 'PLN', paidGrossCents: 20000, recordedRefundCents: 2000, unrecordedRefundCents: null, reason: 'provider_refunds_unverified' }],
           ordersNeedingManualHandling: [{ orderId: 'order-demo-short-paid', paidDate: '2026-06-20', paidDateSource: 'paidAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 0, reason: 'line_total_differs_from_payment' }],
         } },

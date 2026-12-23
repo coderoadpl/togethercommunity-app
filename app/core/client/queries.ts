@@ -257,6 +257,7 @@ const publicOfferScopes = {
 };
 
 const publicSurfaceScopes = {
+  hostSurfaces: () => ['public-surfaces'] as const,
   navigation: () => ['public-navigation'] as const,
   courseStructure: (courseId: string) => ['public-course-structure', courseId] as const,
   spaceFeed: (spaceId: string, limit?: number) =>
@@ -662,6 +663,12 @@ export const publicOfferQuery = (api: ApiClient, productRef?: string) =>
 
 export const publicOfferInvalidates = () => ({ queryKey: publicOfferScopes.all() });
 
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: publicSurfaceScopes.hostSurfaces(),
+    call: ({ signal }) => api.publicSurfaces(signal),
+  });
+
 export const publicNavigationQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: publicSurfaceScopes.navigation(),
@@ -1005,6 +1012,19 @@ export const orderQuery = (api: ApiClient, id: string) =>
   defineQuery({
     queryKey: salesScopes.order(id),
     call: ({ signal }) => api.getOrder(id, signal),
+  });
+
+export const orderVatDecisionQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.order(orderId), 'vat-decision'],
+    call: ({ signal }) => api.orderVatDecision(orderId, signal),
+  });
+
+export const ossThresholdCounterQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'oss-threshold'],
+    staleTime: 0,
+    call: ({ signal }) => api.ossThresholdCounter(signal),
   });
 
 export const orderRefundPreviewQuery = (api: ApiClient, orderId: string) =>
@@ -2075,9 +2095,6 @@ export const tenantSettingsQuery = (api: ApiClient) =>
     queryKey: tenantSettingsScopes.all(),
     call: ({ signal }) => api.getTenantSettings(signal),
   });
-
-export const publicSurfacesQuery = (api: ApiClient) =>
-  defineQuery({ queryKey: ['public-surfaces'], call: ({ signal }) => api.publicSurfaces(signal) });
 
 export const tenantRoutingQuery = (api: ApiClient) =>
   defineQuery({

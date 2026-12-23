@@ -83,6 +83,8 @@ const prepareBootSplash = async (page: Page): Promise<ScreenPreparation> => {
 };
 
 const LIGHTBOX_POINTER_STORY = 'pages-lessonplayer--lightbox-light-desktop';
+const SELECTED_OPTION_TEXT = /[^\s\u200b]/u;
+const LESSON_HEADING_OPTION_TEXT = /\S \(#[^)]+\)$/u;
 const UNREAD_BADGE_SELECTOR = '[data-testid="notification-badge"] .MuiBadge-badge:not(.MuiBadge-invisible)';
 
 // The count arrives asynchronously, so a shot can otherwise land on a bare bell.
@@ -97,6 +99,15 @@ const waitForFixtureCall = async (page: Page, expected: string): Promise<void> =
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.some((item) => typeof item === 'string' && item === call);
   }, expected, { timeout: visible.timeout });
+};
+
+// The dialog opens before the course, module and lesson queries resolve, so its selects can still be empty.
+const waitForStoredRedirectTarget = async (page: Page): Promise<void> => {
+  const dialog = page.getByTestId('redirect-edit');
+  for (const field of ['redirect-target-course', 'redirect-target-lesson']) {
+    await dialog.getByTestId(field).getByRole('combobox').filter({ hasText: SELECTED_OPTION_TEXT }).waitFor(visible);
+  }
+  await dialog.getByTestId('redirect-target-anchor').getByRole('combobox').filter({ hasText: LESSON_HEADING_OPTION_TEXT }).waitFor(visible);
 };
 
 const scrollSettingsSectionIntoView = async (page: Page, testId: string): Promise<void> => {
@@ -599,6 +610,14 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: (page) => page.locator('[data-state="not-found"]').waitFor(visible),
   },
   {
+    name: 'route-not-found',
+    auth: 'public',
+    path: '/checkout/product-studio-course-101',
+    fixtureName: 'checkout',
+    viewports: ['desktop', 'mobile'],
+    ready: (page) => page.getByTestId('route-not-found-start').waitFor(visible),
+  },
+  {
     name: 'lesson-locked',
     auth: 'member-free',
     path: '/my/courses/course-js/lessons/lesson-js-variables-2',
@@ -771,6 +790,10 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.evaluate(() => window.scrollTo(0, 0));
       await waitForPaint(page);
       await scrollSettingsSectionIntoView(page, 'storefront-settings');
+      if ((page.viewportSize()?.width ?? 0) >= 900) {
+        // The sticky sidebar kept a raster from before the scroll, leaving its labels in one of several states.
+        await repaintLocator(page, page.locator('aside').filter({ has: page.getByTestId('navigation-scroll') }));
+      }
     },
   },
   {
@@ -796,6 +819,17 @@ export const SCREENS: readonly ScreenSpec[] = [
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),
   },
   {
+    name: 'panel-settings-security-unusable-passkey',
+    auth: 'creator',
+    path: '/panel/settings#security',
+    fixtureName: 'panel-settings-security',
+    ready: async (page) => {
+      await page.getByTestId('passkey-unusable-former-domain').waitFor(visible);
+      await scrollSettingsSectionIntoView(page, 'passkey-laptop');
+    },
+    settled: (page) => scrollSettingsSectionIntoView(page, 'passkey-laptop'),
+  },
+  {
     name: 'panel-settings-redirects',
     auth: 'creator',
     path: '/panel/settings/redirects',
@@ -809,7 +843,10 @@ export const SCREENS: readonly ScreenSpec[] = [
     auth: 'creator',
     path: '/panel/settings/redirects',
     fixtureName: 'panel-settings-redirects',
-    ready: (page) => page.getByRole('heading', { name: en.redirects.editHeading }).waitFor(visible),
+    ready: async (page) => {
+      await page.getByRole('heading', { name: en.redirects.editHeading }).waitFor(visible);
+      await waitForStoredRedirectTarget(page);
+    },
   },
   {
     name: 'panel-storage-wizard',

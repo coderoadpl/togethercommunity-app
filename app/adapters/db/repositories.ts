@@ -4034,6 +4034,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
   },
   revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at, keep }) => {
     const grants = createProductGrantRepository(db);
+    const attempted = new Set<string>();
     let revoked = 0;
     for (;;) {
       const rows = await db
@@ -4052,6 +4053,8 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       const excess = rows.slice(keep);
       if (excess.length === 0) return revoked;
       for (const { id } of excess) {
+        if (attempted.has(id)) throw new Error(`Transferred grant ${id} is still unexpired after its revocation`);
+        attempted.add(id);
         if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
       }
     }

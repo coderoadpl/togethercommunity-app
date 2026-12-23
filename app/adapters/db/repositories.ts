@@ -191,6 +191,7 @@ import { createNotificationFanoutBatchRepository } from './notification-fanout-b
 import { buildPrefixTsquery } from './post-search-query.js';
 import { fingerprintHash, introspectSchema, shortFingerprint } from './schema-fingerprint.js';
 import {
+  accountEmailChangeRequests,
   account,
   consents,
   checkoutSnapshots,
@@ -236,6 +237,7 @@ import {
   salesLinks,
   products,
   spaces,
+  pushDevices,
   staffListLayouts,
   suppressions,
   spaceEventRsvps,
@@ -2939,6 +2941,10 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         eq(tenantAdminInvitations.tenantId, tenantId),
         eq(tenantAdminInvitations.userId, member.userId),
       )).returning({ id: tenantAdminInvitations.id });
+      await tx.delete(accountEmailChangeRequests).where(and(
+        eq(accountEmailChangeRequests.tenantId, tenantId),
+        eq(accountEmailChangeRequests.userId, member.userId),
+      ));
       await tx.delete(surveyResponses).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.memberId, input.memberId)));
       await tx.delete(downloadCopies).where(and(eq(downloadCopies.tenantId, tenantId), eq(downloadCopies.memberId, input.memberId)));
       const [openErasureRequest] = await tx
@@ -3150,6 +3156,11 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       await tx.delete(staffListLayouts).where(and(
         eq(staffListLayouts.tenantId, tenantId),
         eq(staffListLayouts.userId, member.userId),
+      ));
+
+      await tx.delete(pushDevices).where(and(
+        eq(pushDevices.tenantId, tenantId),
+        eq(pushDevices.userId, member.userId),
       ));
 
       await tx

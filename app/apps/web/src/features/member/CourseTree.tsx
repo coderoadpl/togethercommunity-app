@@ -96,6 +96,7 @@ const RowContent = (props: ComponentProps<typeof CourseTreeItemContent> & Pick<U
         tabIndex={-1}
         ref={ref}
         data-testid={row.testId}
+        data-course-tree-row=""
         onMouseEnter={row.prefetch}
       />
     </Tooltip>
@@ -166,6 +167,24 @@ const ProgressMark = ({ lessons, guest }: { lessons: CourseStructureLesson[]; gu
   );
 };
 
+const PreviewLessonsMark = ({ preview, total, testId }: { preview: number; total: number; testId: string }) => {
+  const t = useTranslations();
+  if (preview === 0) return null;
+  return (
+    <>
+      <Chip
+        size="small"
+        label={t.anon.previewLessonsOf({ preview, total })}
+        color="primary"
+        variant="outlined"
+        data-testid={testId}
+        sx={{ flexShrink: 0 }}
+      />
+      {' '}
+    </>
+  );
+};
+
 const matchesName = (name: string, needle: string) =>
   needle === '' || name.toLowerCase().includes(needle);
 
@@ -229,13 +248,54 @@ const isComfortablyVisible = (node: HTMLElement, scroller: HTMLElement): boolean
   );
 };
 
+const pinnedModuleHeaderBottom = (scroller: HTMLElement): number | null => {
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  const pinned = [...scroller.querySelectorAll('[data-course-tree-module-header]')]
+    .map((header) => header.getBoundingClientRect())
+    .find((rect) => Math.abs(rect.top - scrollerTop) < 1 && rect.bottom > scrollerTop);
+  return pinned?.bottom ?? null;
+};
+
+const rowCutAt = (scroller: HTMLElement, y: number): DOMRect | undefined =>
+  [...scroller.querySelectorAll('[data-course-tree-row]:not([data-course-tree-module-header])')]
+    .map((row) => row.getBoundingClientRect())
+    .find((rect) => rect.top < y - 1 && rect.bottom > y + 1);
+
+const uncoverRowCutByPinnedHeader = (scroller: HTMLElement) => {
+  const headerBottom = pinnedModuleHeaderBottom(scroller);
+  if (headerBottom === null) return;
+  const cut = rowCutAt(scroller, headerBottom);
+  if (cut !== undefined) scroller.scrollTop -= headerBottom - cut.top;
+};
+
+const centerInScroller = (node: HTMLElement, scroller: HTMLElement) => {
+  const nodeRect = node.getBoundingClientRect();
+  const scrollerRect = scroller.getBoundingClientRect();
+  scroller.scrollTop += nodeRect.top - scrollerRect.top - (scroller.clientHeight - nodeRect.height) / 2;
+};
+
+const revealFocusedRowBelowPinnedHeader = () => {
+  const item = document.activeElement?.closest('[role="treeitem"]');
+  const row = item?.querySelector(':scope > [data-course-tree-row]:not([data-course-tree-module-header])');
+  const scroller = item instanceof HTMLElement ? nearestTreeScroller(item) : null;
+  if (row === null || row === undefined || scroller === null) return;
+  const headerBottom = pinnedModuleHeaderBottom(scroller);
+  const rowTop = row.getBoundingClientRect().top;
+  if (headerBottom !== null && rowTop < headerBottom - 1) scroller.scrollTop -= headerBottom - rowTop;
+};
+
 const useScrollIntoViewWhen = (active: boolean) => {
   const [node, setNode] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (!active || node === null) return;
     const scroller = nearestTreeScroller(node);
-    if (scroller !== null && isComfortablyVisible(node, scroller)) return;
-    node.scrollIntoView({ block: 'center' });
+    if (scroller === null) {
+      node.scrollIntoView({ block: 'center' });
+      return;
+    }
+    if (isComfortablyVisible(node, scroller)) return;
+    centerInScroller(node, scroller);
+    uncoverRowCutByPinnedHeader(scroller);
   }, [active, node]);
   return setNode;
 };
@@ -361,6 +421,9 @@ const ChapterNode = ({ chapter, ...props }: BranchProps & { chapter: VisibleChap
               <Highlighted text={chapter.name} query={props.search} />
             </CourseTreeChapterTitle>
             {' '}
+            {props.guest ? (
+              <PreviewLessonsMark preview={chapter.previewLessonCount} total={chapter.lessonCount} testId={`chapter-preview-${chapter.id}`} />
+            ) : null}
             <ProgressMark lessons={chapter.allLessons} guest={props.guest} />
             {' '}
             <AccessMark status={chapter.accessStatus} />
@@ -399,6 +462,9 @@ const ModuleNode = ({ module, ...props }: BranchProps & { module: VisibleModule 
               <Highlighted text={module.name} query={props.search} />
             </CourseTreeModuleTitle>
             {' '}
+            {props.guest ? (
+              <PreviewLessonsMark preview={module.previewLessonCount} total={module.lessonCount} testId={`module-preview-${module.id}`} />
+            ) : null}
             <ProgressMark lessons={module.allLessons} guest={props.guest} />
             {' '}
             <AccessMark status={module.accessStatus} />
@@ -535,6 +601,7 @@ export const CourseTree = ({
             data-testid="course-tree"
             expandedItems={modules.flatMap((module) => [module.id, ...(module.singleChapter ? [] : module.chapters.map((chapter) => chapter.id))]).filter(isOpen)}
             onItemExpansionToggle={(_event, id) => toggle(id)}
+            onItemFocus={revealFocusedRowBelowPinnedHeader}
             multiSelect
             selectedItems={modules.flatMap((module) => module.chapters.flatMap((chapter) => chapter.lessons))
               .filter((lesson) => lesson.lessonId === currentLessonId)

@@ -10,6 +10,7 @@ import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
+import { registerAccountEmailChangeRequestRoute } from './account-email-change-routes.js';
 import { registerCrossBorderVatRoutes } from './cross-border-vat-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
 import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
@@ -21,6 +22,7 @@ import { registerShipxWebhookSettings } from './shipx-webhook-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
 import { registerListLayoutRoutes } from './list-layout-routes.js';
+import { registerPushDeviceRoutes } from './push-device-routes.js';
 import { telemetryStoreInputSchema } from '#core/contract/index.js';
 import { campaignWithoutStatistics, sendWithoutEngagement } from '#core/domain/telemetry-report.js';
 import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetryStore, connectTelemetryStore, probeTelemetryStore, disconnectTelemetryStore } from '#core/server/usecases/telemetry-store.js';
@@ -442,6 +444,7 @@ import {
   provisionSesInfrastructure,
   publishProduct,
   publishTenantDocument,
+  purgeExpiredEmailChangeRequests,
   purgeExpiredRateLimitWindows,
   reactToPost,
   recordCheckoutMarketingConsents,
@@ -1053,6 +1056,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!purged.ok) {
       deps.logger.error(`[rate-limit-purge] ${purged.error.code}:${purged.error.message}`);
     }
+    const purgedEmailChanges = await purgeExpiredEmailChangeRequests({
+      requests: deps.accountEmailChange.requests,
+      clock: deps.clock,
+    });
+    if (!purgedEmailChanges.ok) {
+      deps.logger.error(`[email-change-purge] ${purgedEmailChanges.error.code}:${purgedEmailChanges.error.message}`);
+    }
   };
 
   app.post(API_PATHS.ksefDispatch, async (c) => {
@@ -1538,6 +1548,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerSessionMarketingSignupRoutes(app, deps);
   registerSurveyRoutes(app, deps);
   registerListLayoutRoutes(app, deps);
+  registerPushDeviceRoutes(app, deps);
   registerSalesLinkRoutes(app, deps);
   registerOrderVerificationRoutes(app, deps);
   registerMetaCapiRoutes(app, deps);
@@ -1546,6 +1557,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerChangeProposalRoutes(app, deps);
   registerSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerAccountEmailChangeRequestRoute(app, deps);
   registerCrossBorderVatRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);

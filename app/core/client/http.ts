@@ -243,6 +243,8 @@ import {
   memberUpcomingEventsOutputSchema,
   accountSessionsOutputSchema,
   accountSessionRevokeOutputSchema,
+  accountEmailChangeConfirmOutputSchema,
+  accountEmailChangeRequestOutputSchema,
   meOutputSchema,
   meProfileUpdateOutputSchema,
   messagesListOutputSchema,
@@ -412,6 +414,8 @@ import {
   type MemberUpcomingEventsInput,
   type PublicSpaceEventInput,
   type AccountSessionRevokeInput,
+  type AccountEmailChangeConfirmInput,
+  type AccountEmailChangeRequestInput,
   type MeProfileUpdateInput,
   type MessagesListInput,
   type MessagesBlockInput,
@@ -1712,6 +1716,24 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.accountSessionsRevokeOthers.path,
       accountSessionRevokeOutputSchema,
       undefined,
+      signal,
+    ),
+  requestAccountEmailChange: (input: AccountEmailChangeRequestInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.accountEmailChangeRequest.method,
+      API_ROUTES.accountEmailChangeRequest.path,
+      accountEmailChangeRequestOutputSchema,
+      input,
+      signal,
+    ),
+  confirmAccountEmailChange: (input: AccountEmailChangeConfirmInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.accountEmailChangeConfirm.method,
+      API_ROUTES.accountEmailChangeConfirm.path,
+      accountEmailChangeConfirmOutputSchema,
+      input,
       signal,
     ),
   listMemberBillingOrders: (page = 1, pageSize = 25, signal?: AbortSignal) => {

@@ -20,5 +20,6 @@ export * from './payment-event-rejection-schema.js';
 export * from './sign-in-client-schema.js';
 export * from './purchase-smoke-schema.js';
 export * from './staff-list-layout-schema.js';
+export * from './push-device-schema.js';
 
 export * from './buyer-conversation-schema.js';

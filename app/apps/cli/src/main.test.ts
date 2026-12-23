@@ -111,6 +111,8 @@ interface Hoisted {
   health: ReturnType<typeof vi.fn>;
   updateCourse: ReturnType<typeof vi.fn>;
   configureStorage: ReturnType<typeof vi.fn>;
+  requestAccountEmailChange: ReturnType<typeof vi.fn>;
+  confirmAccountEmailChange: ReturnType<typeof vi.fn>;
   changePassword: ReturnType<typeof vi.fn>;
   requestPasswordReset: ReturnType<typeof vi.fn>;
   signOut: ReturnType<typeof vi.fn>;
@@ -249,6 +251,8 @@ const h = vi.hoisted(
     health: vi.fn(),
     updateCourse: vi.fn(),
     configureStorage: vi.fn(),
+    requestAccountEmailChange: vi.fn(),
+    confirmAccountEmailChange: vi.fn(),
     changePassword: vi.fn(),
     requestPasswordReset: vi.fn(),
     signOut: vi.fn(),
@@ -438,6 +442,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     health: h.health,
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
+    requestAccountEmailChange: h.requestAccountEmailChange,
+    confirmAccountEmailChange: h.confirmAccountEmailChange,
     configureStripe: h.configureStripe,
     getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
@@ -592,6 +598,10 @@ beforeEach(() => {
     diagnostic: { code: 'storage.available', message: 'Storage completed the probe.' },
     secret: { key: 's3.configuration', maskedPreview: '••••', updatedAt: '2026-08-03T12:00:00.000Z' },
   }));
+  h.requestAccountEmailChange.mockReset();
+  h.requestAccountEmailChange.mockResolvedValue(ok({ requested: true }));
+  h.confirmAccountEmailChange.mockReset();
+  h.confirmAccountEmailChange.mockResolvedValue(ok({ changed: true, signInRequired: true }));
   h.signOut.mockReset();
   h.signOut.mockResolvedValue(ok(undefined));
   h.signIn.mockReset();
@@ -1092,6 +1102,46 @@ describe('change-password', () => {
     expect(h.changePassword).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(process.exitCode).toBe(2);
+  });
+});
+
+describe('change-email', () => {
+  it('sends the new address with the current password and prints the neutral result', async () => {
+    await run('--json', 'change-email', '--new-email', 'next@example.test', '--current-password', OLD_PASSWORD);
+
+    expect(h.requestAccountEmailChange).toHaveBeenCalledExactlyOnceWith({ newEmail: 'next@example.test', password: OLD_PASSWORD });
+    const output = soleJson();
+    expect(output).toEqual({ ok: true, data: { requested: true } });
+    expect(JSON.stringify(output)).not.toContain(OLD_PASSWORD);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('maps a rejected current password to the invalid credentials exit code', async () => {
+    h.requestAccountEmailChange.mockResolvedValue(err(appError('invalid_credentials', 'The password is incorrect')));
+
+    await run('--json', 'change-email', '--new-email', 'next@example.test', '--current-password', 'wrong-password');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'invalid_credentials' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.invalid_credentials);
+  });
+});
+
+describe('confirm-email-change', () => {
+  it('confirms with the token and tells the caller to sign in again', async () => {
+    await run('confirm-email-change', '--token', 'opaque-token');
+
+    expect(h.confirmAccountEmailChange).toHaveBeenCalledExactlyOnceWith({ token: 'opaque-token' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('address changed; sign in again with the new address');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('reports a used or expired link with the not found exit code', async () => {
+    h.confirmAccountEmailChange.mockResolvedValue(err(appError('not_found', 'This confirmation link has expired', { reason: 'expired' })));
+
+    await run('--json', 'confirm-email-change', '--token', 'opaque-token');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'not_found', details: { reason: 'expired' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.not_found);
   });
 });
 

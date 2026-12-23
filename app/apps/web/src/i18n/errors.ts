@@ -64,6 +64,8 @@ const stringDetailOf = (error: unknown, key: string): string | null => {
 
 export const providerCodeOf = (error: unknown): string | null => stringDetailOf(error, 'providerCode');
 
+export const reasonOf = (error: unknown): string | null => stringDetailOf(error, 'reason');
+
 const LONGEST_RATE_LIMIT_WINDOW_SECONDS = 600;
 
 export const retryAfterSecondsOf = (error: unknown): number | null => {

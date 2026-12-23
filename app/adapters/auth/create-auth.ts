@@ -22,6 +22,7 @@ import {
   magicLink as renderMagicLink,
   normalizeEmail,
   PASSWORD_MIN_LENGTH,
+  prerenderedTransactionalPayload,
   resetPassword as renderResetPassword,
   verifyEmail as renderVerifyEmail,
   type AppError,
@@ -31,7 +32,7 @@ import {
   type RedactedAuthEmailKind,
   type Result,
 } from '#core/domain/index.js';
-import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
+import type { AccountEmailChangeAuthPort, AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
 import { safeErrorMessage, safeLogMessage, serializeErrorChain } from '#core/server/log-safety.js';
 import { authUserColumns, rateLimit } from '#adapters/db/auth-schema.js';
 import type { Db } from '#adapters/db/client.js';
@@ -1401,6 +1402,15 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       capturedLinks.delete(normalizedEmail);
       return captured;
     },
+    sendAccountEmailChangeLink: (input: { tenantId: string; userId: string; to: string; message: EmailMessage }) =>
+      authEmails.send({
+        tenantId: input.tenantId,
+        authUserId: input.userId,
+        to: normalizeEmail(input.to),
+        kind: 'auth-email-verification',
+        message: input.message,
+        outboxPayload: prerenderedTransactionalPayload(input.message),
+      }),
     flushAuthEmails: () => authEmails.drain(),
   };
 };
@@ -1408,6 +1418,17 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
 export type Auth = ReturnType<typeof createAuth>;
 
 const nameFromEmail = (email: string): string => email.split('@')[0] ?? email;
+
+export const createAccountEmailChangeAuthPort = (auth: Auth): AccountEmailChangeAuthPort => ({
+  verifyPassword: async (userId, password) => {
+    const context = await auth.$context;
+    const accounts = await context.internalAdapter.findAccounts(userId);
+    const hash = accounts.find((row) => row.providerId === 'credential')?.password ?? null;
+    if (hash === null) return 'no_password';
+    return await context.password.verify({ hash, password }) ? 'verified' : 'invalid';
+  },
+  sendEmailChangeLink: (input) => auth.sendAccountEmailChangeLink(input),
+});
 
 /**
  * AuthPort implementation: the only place the core's identity touches Better Auth.

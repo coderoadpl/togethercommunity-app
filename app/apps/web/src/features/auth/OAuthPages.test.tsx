@@ -91,6 +91,33 @@ it('waits for a new click after password proof for a non-MFA account', async () 
   expect(posts).toEqual([{ decision: 'allow' }, { decision: 'deny' }]);
 });
 
+it('moves focus off the decision buttons after password proof so a following Enter sends nothing', async () => {
+  serveConsent();
+  serveAccount(false);
+  const posts: unknown[] = [];
+  const callback = 'https://sign-in.long-name.example.com/callback?code=sample';
+  vi.spyOn(actions.verifyPassword, 'mutationFn').mockResolvedValue(undefined);
+  server.use(http.post(`${endpoint}/decision`, async ({ request }) => {
+    posts.push(await request.json());
+    return posts.length === 1 ? needsStepUp() : HttpResponse.json({ redirectTo: callback });
+  }));
+  const navigate = vi.fn<(url: string) => void>();
+  renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
+  await verifyWithPassword();
+  const notice = await screen.findByText(oauthEn.identityConfirmed);
+  const allow = screen.getByRole('button', { name: oauthEn.allow });
+  const deny = screen.getByRole('button', { name: oauthEn.deny });
+  await waitFor(() => expect(notice.closest('[role="alert"]')).toHaveFocus());
+  expect([allow, deny]).not.toContain(document.activeElement);
+
+  await userEvent.keyboard('{Enter>3/}');
+  expect(allow).toBeEnabled();
+  await userEvent.click(allow);
+  await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(callback));
+  expect(posts).toEqual([{ decision: 'allow' }, { decision: 'allow' }]);
+});
+
 it('restarts when the click after password proof still needs recent authentication', async () => {
   serveConsent();
   serveAccount(false);

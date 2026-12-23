@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import type { OAuth2ConsentDecision, OAuth2ConsentRequest } from '#core/contract/oauth2.js';
 import type { OAuth2Error } from '#core/domain/oauth2.js';
@@ -17,6 +18,10 @@ export const OAuthConsentView = ({ request, busy = false, failed = false, confir
   onSwitch: () => void;
 }) => {
   const oauth = useOAuthTranslations();
+  const confirmation = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (confirmed) confirmation.current?.focus();
+  }, [confirmed]);
   return (
     <FocusCard eyebrow={oauth.eyebrow} data-testid="oauth-consent">
       <Stack spacing={2}>
@@ -43,7 +48,7 @@ export const OAuthConsentView = ({ request, busy = false, failed = false, confir
           <Button disabled={busy} onClick={onSwitch} sx={{ mt: 0.5 }}>{oauth.switchAccount}</Button>
         </Box>
         {failed ? <Alert severity="error">{oauth.actionFailed}</Alert> : null}
-        {confirmed ? <Alert severity="info">{oauth.identityConfirmed}</Alert> : null}
+        {confirmed ? <Alert ref={confirmation} tabIndex={-1} severity="info">{oauth.identityConfirmed}</Alert> : null}
         <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
           <Button disabled={busy} variant="outlined" onClick={() => onDecision('deny')}>{oauth.deny}</Button>
           <Button disabled={busy} variant="contained" onClick={() => onDecision('allow')}>{oauth.allow}</Button>

@@ -1995,10 +1995,15 @@ describe('host-scoped credentials', () => {
     });
 
     describe('when the custom domain stops serving accounts', () => {
+      const laterDomainHost = 'shop.studio.example';
+      const earlierDomainHost = 'learn.studio.example';
       const buildDomainAuth = () => {
         const verifiedHosts = [customHost];
         const accountDomains = new Map([[customHost, longStandingDomainAddedAt]]);
-        const built = buildCeremonyAuth({ verifiedCustomHosts: verifiedHosts, customAccountDomains: accountDomains });
+        const built = buildCeremonyAuth({
+          verifiedCustomHosts: verifiedHosts, customAccountDomains: accountDomains,
+          trustedOrigins: [...origins, browserOrigin(laterDomainHost), browserOrigin(earlierDomainHost)],
+        });
         return { ...built, verifiedHosts, accountDomains };
       };
       type DomainAuth = ReturnType<typeof buildDomainAuth>;
@@ -2100,6 +2105,29 @@ describe('host-scoped credentials', () => {
         expect(await listedPasskeys(auth, customHost, session)).toEqual(expect.arrayContaining([
           expect.objectContaining({ credentialID: current.credential.id, usable: true }),
         ]));
+      });
+
+      it('lists a passkey without a recorded relying party as working on the shared hosts and deletes it there once its domain is removed', async () => {
+        const built = buildDomainAuth();
+        const { auth, verifiedHosts, accountDomains } = built;
+        const { email, password, credential } = await registerPasskey(auth, customHost, customHost);
+        await forgetRelyingParty(credential.id);
+        withdrawDomain(built);
+        verifiedHosts.push(laterDomainHost, earlierDomainHost);
+        accountDomains.set(laterDomainHost, new Date(await registeredAt(credential.id) + 1).toISOString());
+        accountDomains.set(earlierDomainHost, longStandingDomainAddedAt);
+        const proven = await sensitiveSession(auth, platformHost, email, password, '/sign-in/email');
+
+        for (const host of [platformHost, tenantHost, earlierDomainHost]) {
+          expect(await listedPasskeys(auth, host, proven))
+            .toEqual([expect.objectContaining({ credentialID: credential.id, usable: true })]);
+        }
+        expect(await listedPasskeys(auth, laterDomainHost, proven)).toEqual([]);
+        await expectNoRelyingParty(await call(auth, customHost, '/passkey/list-user-passkeys', { cookie: proven }));
+
+        const [listed] = await listedPasskeys(auth, platformHost, proven);
+        await expectOk(await deletePasskey(auth, platformHost, proven, listed?.id ?? ''));
+        expect(await passkeysOf(email)).toEqual([]);
       });
 
       it('neither lists nor deletes the orphaned passkey of another account', async () => {

@@ -81,6 +81,15 @@ becomes a verified domain of an active workspace again, its passkeys work
 again; a domain that was removed and added again keeps its earlier passkeys
 unusable, as described above.
 
+A passkey without a recorded relying party is never marked as no longer
+working, even when it was registered on a custom domain that has since been
+removed. The platform host and hosts one label under the base domain list it
+as working, and its holder can delete it there after a fresh password check.
+The host of a verified custom domain of an active workspace lists it as
+working only when its creation time is not earlier than the creation time of
+that host's domain record, and does not list it otherwise. A host without a
+relying party, such as the removed domain itself, serves no list.
+
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
 is opened. Links already issued without an account ID remain usable until they

@@ -4154,6 +4154,35 @@ export interface Messages {
     invalid: string;
     save: string;
   };
+  surfaceSettings: {
+    heading: string;
+    intro: string;
+    roles: Record<'main' | 'studio' | 'member' | 'storefront' | 'checkout', string>;
+    roleHints: Record<'main' | 'studio' | 'member' | 'storefront' | 'checkout', string>;
+    selectLabel: (input: { role: string }) => string;
+    inherit: (input: { origin: string }) => string;
+    workspaceAddress: (input: { origin: string }) => string;
+    unavailable: (input: { status: string }) => string;
+    conflict: (input: { surface: string }) => string;
+    noVerifiedDomain: string;
+    previewHeading: string;
+    today: string;
+    afterSave: string;
+    whatWillHappen: string;
+    studioMoves: string;
+    studioMovesAfter: string;
+    signInAgain: (input: { surfaces: string }) => string;
+    passkeys: string;
+    google: string;
+    furgonetkaRedirect: string;
+    furgonetkaMap: (input: { origin: string }) => string;
+    save: string;
+    saving: string;
+    discard: string;
+    readOnly: string;
+    unavailableDomain: string;
+    mixedClasses: string;
+  };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
     heading: string;

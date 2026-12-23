@@ -332,11 +332,13 @@ When reading the surface assignments fails, the server answers `500` for every
 request that reaches this rule, also on a workspace without assignments: `/`,
 the surface paths in the table, `/courses/*` and paths that belong to no
 surface. Files under `/assets/`, files at the root that belong to no surface
-(such as `/favicon.ico`, `/robots.txt`, `/sitemap.xml` and
-`/manifest.webmanifest`), `/legal/*`, `/marketing/*`, `/u/*`, `/link/*` and
-`/.well-known/*` keep their answers, because the server answers them without
-this rule. This is deliberate: answering a document without knowing the
-assignments could serve Studio on a public host.
+(such as `/favicon.ico` and `/manifest.webmanifest`), `/legal/*`,
+`/marketing/*`, `/u/*`, `/link/*` and `/.well-known/*` keep their answers,
+because the server answers them without this rule. This is deliberate:
+answering a document without knowing the assignments could serve Studio on a
+public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
+they name the Member area origin, which the server reads from the same
+assignments.
 
 The checkout documents carry the content security policy that `app/CLAUDE.md`
 decides for them, on a separate Checkout host and on a shared host alike.

@@ -16285,7 +16285,7 @@ describe('surface document guard', () => {
 
     expect(pathTable.map(([path]) => path).filter((path) => !failed.includes(path))).toEqual(['/assets/app.js', '/favicon.ico',
       '/color-scheme.js', '/legal/terms', '/legal/terms/v/1', '/marketing/forms/newsletter', '/marketing/confirm/token', '/u/token',
-      '/link/guide', '/robots.txt', '/sitemap.xml', '/manifest.webmanifest', '/.well-known/together-domain-check']);
+      '/link/guide', '/manifest.webmanifest', '/.well-known/together-domain-check']);
   });
 
   it('derives the surfaces and redirect targets of a host from the workspace that owns it only', async () => {

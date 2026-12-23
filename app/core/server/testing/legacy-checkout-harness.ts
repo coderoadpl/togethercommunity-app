@@ -23,7 +23,7 @@ import type { StripeWebhookDeps } from '../usecases/stripe-webhook.js';
 import { InMemoryConsentConfirmationTokenRepository, InMemoryMarketingConsentRepository } from './marketing-fakes.js';
 import { createOrderRefundJobFake } from './order-refund-job-fake.js';
 import { createStockRepositoryFake } from './stock-fake.js';
-import { createInMemoryTenantDomainRepository } from './tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from './surface-origin-fakes.js';
 import { inMemoryChangeSettings } from './tenant-settings-fake.js';
 import { workspaceOnlyPaymentSource } from './payment-source-fake.js';
 
@@ -327,10 +327,7 @@ export const createLegacyCheckoutHarness = (options: {
     ids: { nextId: () => `webhook-id-${String(++webhookSequence)}` },
     consentTokens: { nextToken: () => `confirmation-${String(++webhookSequence)}` },
     clock,
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: legacyBaseUrl,
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: legacyBaseUrl, baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: { warn: (message) => { warnings.push(message); }, error: (message) => { errors.push(message); } },
   };

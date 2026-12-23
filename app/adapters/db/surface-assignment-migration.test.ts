@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
 import { surfaceOriginsOf } from '#core/server/surface-origin.js';
-import { customDomainOrigin, resolveTenantOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
+import { customDomainOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
 
 import { createTenantDomainRepository } from './repositories.js';
 import { createSurfaceAssignmentRepository, lockSurfaceWorkspace } from './surface-assignment-repository.js';
@@ -21,6 +21,8 @@ const secondaryTenant = 'example-org';
 const emptyTenant = 'example-net';
 const routing = { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false };
 const change = (id: string) => ({ id, actorUserId: 'fixture-user', at });
+const canonicalOrigin = async (tenant: { id: string; slug: string | null }, domains: ReturnType<typeof createTenantDomainRepository>) =>
+  tenantOriginUrl({ slug: tenant.slug, customDomain: canonicalTenantDomain(await domains.listByTenant(tenant.id))?.domain ?? null }, routing);
 
 const withDatabase = async (test: (db: Awaited<ReturnType<typeof createTestDatabase>>['db']) => Promise<void>) => {
   const database = await createTestDatabase('together_surface_assignments', databaseUrl);
@@ -103,8 +105,7 @@ describe('surface assignment migration', () => {
     const previousDomains = await db.select().from(tenantDomains).orderBy(tenantDomains.id);
     const canonicalDomains = await Promise.all(workspaceRows.map(async (tenant) =>
       canonicalTenantDomain(await domains.listByTenant(tenant.id))));
-    const previousOrigins = await Promise.all(workspaceRows.map((tenant) =>
-      resolveTenantOrigin(tenant, { ...routing, tenantDomains: domains })));
+    const previousOrigins = await Promise.all(workspaceRows.map(async (tenant) => canonicalOrigin(tenant, domains)));
     await applyMigration(db);
     const repository = createSurfaceAssignmentRepository(db);
     for (const [index, tenant] of workspaceRows.entries()) {
@@ -305,7 +306,7 @@ describe('surface main-domain policy', () => {
       const canonical = previousCanonical[index] ?? null;
       return canonical === null || URL.canParse(`https://${canonical.domain}`);
     });
-    const previous = await Promise.all(routable.map((tenant) => resolveTenantOrigin(tenant, { ...routing, tenantDomains: domains })));
+    const previous = await Promise.all(routable.map(async (tenant) => canonicalOrigin(tenant, domains)));
     const assignedEvents = await repository.listEvents('fixture-assigned');
     const originsAfter = async () => Promise.all(routable.map(async (tenant) =>
       surfaceOriginsOf(tenant, await domains.listByTenant(tenant.id), await repository.listByTenant(tenant.id), routing)));

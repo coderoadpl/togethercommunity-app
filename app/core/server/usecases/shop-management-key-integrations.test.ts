@@ -19,6 +19,7 @@ import type { PaymentProvider, StorageProvider } from '../ports.js';
 import { workspaceOnlyConfigSources } from '../testing/payment-source-fake.js';
 import { createShipxSettingsRepositoryFake, workspaceShipxConfig } from '../testing/shipx-fakes.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
 import { configureStripe, removeStripeTestMode } from './configure-stripe.js';
 import { probeStripePermissions } from './probe-stripe-permissions.js';
@@ -101,6 +102,7 @@ const harness = (initial: readonly TenantSecret[] = []) => {
     shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings.repository),
     tenantSecrets: secrets.repository,
     tenantDomains: createInMemoryTenantDomainRepository([]),
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false }),
     tenants: { findSettings: async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null }) },
     secretCrypto: {
       encrypt: (plaintext: string) => ({ ciphertext: `enc:${plaintext}`, iv: 'iv', authTag: 'tag' }),

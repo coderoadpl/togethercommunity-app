@@ -33,7 +33,7 @@ import {
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createRefundProviderFake, type RefundProviderStep } from '#core/server/testing/refund-provider-fake.js';
-import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 import { createRecordedStripeProvider, signStripeFixture } from '../payment/stripe-testing.js';
@@ -47,6 +47,7 @@ import { createPaymentTransactionPort } from './payment-transaction.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
 import { createShipxShipmentRepository } from './shipx.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   createMemberRepository,
   createOrderRepository,
@@ -71,6 +72,7 @@ import {
   products,
   productStock,
   stockEvents,
+  surfaceAssignments,
   tenantAdmins,
   tenantDomains,
   tenants,
@@ -156,13 +158,10 @@ const harness = (input: { steps?: RefundProviderStep[]; pageSize?: number } = {}
       findSettings: async () => null,
     },
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@acme.example.com', staffRole: 'owner' as const, language: 'en' as const }] },
-    tenantDomains: createInMemoryTenantDomainRepository(),
     clock: { nowIso: () => now },
     logger,
     dispatchEmail: () => undefined,
-    appBaseUrl: 'https://example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false }),
   };
   const refund = (orderId: string, body: Record<string, unknown>, ctx: Ctx = staff('tenant-a')) => createStaffRefund(ctx, orderId, body, deps);
   const dispatch = async (at: string, overrides: Partial<Parameters<typeof dispatchOrderRefundJobs>[0]> = {}, options: DispatchOrderRefundJobsOptions = {}) => {
@@ -224,6 +223,7 @@ beforeAll(async () => {
   await database.db.insert(tenantDomains).values({
     id: 'custom-domain', tenantId: 'tenant-a', domain: 'store.example.test', kind: 'custom', verified: true, createdAt: start,
   });
+  await database.db.insert(surfaceAssignments).values({ tenantId: 'tenant-a', role: 'main', domainId: 'custom-domain', updatedAt: start });
   await database.db.insert(members).values([
     { id: 'member-a', tenantId: 'tenant-a', userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', language: 'pl', createdAt: start },
     { id: 'member-b', tenantId: 'tenant-b', userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: start },
@@ -258,6 +258,10 @@ describe('external refund fulfilment against a real database', () => {
     tenants: createTenantRepository(db),
     tenantAccess: createTenantAccessReader(db),
     tenantDomains: createTenantDomainRepository(db),
+    surfaceOrigins: {
+      ...createLegacyCheckoutHarness().webhookDeps.surfaceOrigins,
+      tenantDomains: createTenantDomainRepository(db), surfaceAssignments: createSurfaceAssignmentRepository(db),
+    },
     paymentRefunds: createPaymentRefundRepository(db),
     paymentTransaction: createPaymentTransactionPort(db),
     processedPaymentEvents: createProcessedPaymentEventRepository(db),

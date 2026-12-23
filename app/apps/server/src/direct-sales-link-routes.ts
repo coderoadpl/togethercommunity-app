@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, salesLinkContracts, TENANT_HEADER } from '#core/contract/index.js';
 import { attributionFields, attributionFromSearchParams, attributionToSearchParams, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, COUPON_CODE_MAX_LENGTH, err, forbidden, internal, isStripeTermsUrlMissing, normalizeCouponCode, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, currencyParameterSchema, tenantNotFound, validation, type Attribution } from '#core/domain/index.js';
-import { authLinkBaseUrl, createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLinkCoupon, resolveTenant } from '#core/server/index.js';
+import { createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLinkCoupon, resolveSurfaceOrigin, resolveTenant } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
@@ -45,7 +45,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     const currency = currencyQuery.success ? currencyQuery.data : undefined;
     const offer = currencyQuery.success ? await getPublicSalesLink(tenant.id, slug, deps.salesLinkManagement, [], currency) : err(validation('Invalid sales-link query'));
     const settings = await deps.tenants.findSettings(tenant.id);
-    const baseUrl = await authLinkBaseUrl(resolved.value, deps);
+    const baseUrl = await resolveSurfaceOrigin(resolved.value.tenant, 'checkout', deps.surfaceOrigins);
     const requestedReturnUrl = c.req.query('return');
     const link = requestedReturnUrl === undefined ? null : await deps.salesLinkManagement.salesLinks.findBySlug(tenant.id, slug);
     const returnUrl = requestedReturnUrl !== undefined && resolveCancelReturnUrl(link?.cancelReturnUrl, requestedReturnUrl) === requestedReturnUrl
@@ -126,7 +126,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
       attribution: attributionFromSearchParams(formFields),
     });
     if (!parsed.success) return respond(err(validation('Invalid checkout payload')));
-    const baseUrl = await authLinkBaseUrl(resolved.value, deps);
+    const baseUrl = await resolveSurfaceOrigin(resolved.value.tenant, 'checkout', deps.surfaceOrigins);
     const slug = c.req.param('slug') ?? '';
     const created = await createDirectSalesLinkCheckout(resolved.value.tenant, baseUrl, {
       slug,

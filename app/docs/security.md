@@ -598,6 +598,11 @@ sees the member's orders and invoices in this workspace. Only accounts with a
 staff seat in this workspace and the acting person are refused; the account
 of a platform owner is not.
 
+A ban refuses neither action. It is stored on the member row and keeps its
+effect there: a banned member whose address changes stays banned under the
+new account, a banned receiver stays banned with the moved access, and access
+moved away from a banned member reaches the receiver without the ban.
+
 Transferring access moves every current grant of member A to member B,
 adding B as a member when nobody here uses the address. It never merges
 access: the whole transfer is refused, with nothing moved and no activity

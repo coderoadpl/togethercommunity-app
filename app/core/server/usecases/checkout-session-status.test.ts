@@ -42,6 +42,7 @@ const harness = (rows: Order[] = [order], settings: TenantSettings | null = null
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
+      attachPaymentReferences: async () => undefined,
       revokeTransferredAccess: async () => 0,
     },
   };

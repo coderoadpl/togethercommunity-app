@@ -186,6 +186,63 @@ describe('recordStripeWebhookOutcome', () => {
     expect(dispatchEmail).toHaveBeenCalledTimes(1);
   });
 
+  it('records a failed renewal invoice lookup and keeps staff outbox alerts idempotent on redelivery', async () => {
+    const { deps, store, outbox, dispatchEmail, advance } = setup();
+    const event: PaymentWebhookEvent = {
+      id: 'evt_invoice_lookup', type: 'invoice.paid', objectId: 'in_1', livemode: true, mode: 'live',
+      checkoutSession: null, invoiceNeedsPaymentLookup: true,
+    };
+    const failure = err(internal('Stripe invoice enrichment failed'));
+    const enqueue = vi.spyOn(deps.emailOutbox, 'enqueue');
+
+    await recordStripeWebhookOutcome(tenant, event, failure, deps);
+    advance('2026-11-20T11:00:00.000Z');
+    await recordStripeWebhookOutcome(tenant, event, failure, deps);
+
+    expect([...store.rows.values()]).toEqual([expect.objectContaining({
+      eventId: event.id, eventType: event.type, checkoutSessionId: null, attempts: 2, resolvedAt: null,
+    })]);
+    expect([...outbox.values()].map(({ id, to }) => [id, to])).toEqual([
+      [paymentEventRejectedOutboxId(tenant.id, event.id, 'owner@example.com'), 'owner@example.com'],
+      [paymentEventRejectedOutboxId(tenant.id, event.id, 'admin@example.com'), 'admin@example.com'],
+    ]);
+    expect(enqueue).toHaveBeenCalledTimes(4);
+    expect(enqueue.mock.calls.every(([input]) => input.onConflict === 'keep-existing')).toBe(true);
+    expect(dispatchEmail).toHaveBeenCalledTimes(2);
+
+    advance('2026-11-20T12:00:00.000Z');
+    const recovered = { ...event };
+    delete recovered.invoiceNeedsPaymentLookup;
+    await recordStripeWebhookOutcome(tenant, recovered, ok({ processed: true }), deps);
+
+    expect([...store.rows.values()]).toEqual([expect.objectContaining({
+      eventId: event.id, attempts: 2, resolvedAt: '2026-11-20T12:00:00.000Z',
+    })]);
+    expect(enqueue).toHaveBeenCalledTimes(4);
+    expect(dispatchEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[Partial<PaymentWebhookEvent>, boolean]>([
+    [{ mode: 'test', livemode: false }, true],
+    [{ mode: 'test', livemode: true }, true],
+    [{ mode: 'live', livemode: false }, true],
+    [{ foreignTenant: true }, true],
+    [{}, false],
+    [{ type: 'invoice.payment_failed' }, true],
+  ])('does not record or notify an ineligible invoice lookup failure: %j, lookup=%s', async (overrides, needsLookup) => {
+    const { deps, store, outbox, dispatchEmail } = setup();
+    const event: PaymentWebhookEvent = {
+      id: 'evt_invoice_ineligible', type: 'invoice.paid', objectId: 'in_1', livemode: true, mode: 'live',
+      checkoutSession: null, ...(needsLookup ? { invoiceNeedsPaymentLookup: true as const } : {}), ...overrides,
+    };
+
+    await recordStripeWebhookOutcome(tenant, event, err(internal()), deps);
+
+    expect(store.rows.size).toBe(0);
+    expect(outbox.size).toBe(0);
+    expect(dispatchEmail).not.toHaveBeenCalled();
+  });
+
   it.each(SURFACE_SCENARIOS)('links the alert to the Studio sales page: $name', async (surfaces) => {
     const { deps, outbox } = setup({ surfaces });
     await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);

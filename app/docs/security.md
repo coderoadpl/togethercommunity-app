@@ -86,8 +86,12 @@ passkeys registered under it keep that relying party and cannot
 sign anyone in, because no host serves that relying party. A passkey that no
 host can use any more stays in its holder's passkey list on every host that
 serves the list, marked as no longer working; deleting it is the only action
-the Security panel offers for it. The list shows a passkey of a relying party
-that another host can still use only on that host. If the same domain record
+the Security panel offers for it. The list holds at most 100 passkeys of an
+account, the page size the sign-in library applies when it reads them in no
+defined order, and the marking applies to those rows only; a member with more
+passkeys sees further ones after removing listed ones. The list shows a
+passkey of a relying party that another host can still use only on that
+host. If the same domain record
 becomes a verified domain of an active workspace again, its passkeys work
 again; a domain that was removed and added again keeps its earlier passkeys
 unusable, as described above.

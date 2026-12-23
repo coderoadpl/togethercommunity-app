@@ -5,6 +5,8 @@ import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/clien
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
 import { furgonetkaActions } from '#core/client/furgonetka.js';
+import { signInClientActions } from '#core/client/sign-in-client-actions.js';
+import type { SignInClientApi } from '#core/client/sign-in-clients.js';
 
 import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipmentTrackingHistoryQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery, shipxWebhookMutation } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
@@ -394,15 +396,26 @@ const apiClientOptions: ApiClientOptions = { baseUrl: '', traceparent };
 const apiClient = createApiClient(apiClientOptions);
 const authClient = createBetterAuthClientAdapter('');
 
-export const bindOnDemand = <T>(bind: (api: ApiClient, connect: <C extends object>(create: (options: ApiClientOptions) => C) => C) => T): T =>
-  bind(apiClient, (create) => create(apiClientOptions));
+const loadOnce = <T>(load: () => Promise<T>) => {
+  let loaded: Promise<T> | undefined;
+  return () => (loaded ??= load().catch((error: unknown) => {
+    loaded = undefined;
+    throw error;
+  }));
+};
+
+const loadSignInClientApi = loadOnce(async () => (await import('#core/client/sign-in-clients.js')).createSignInClientApi(apiClientOptions));
 
 /**
  * The one binding site. Core/client action factories are bound to their
  * transport (ApiClient, AuthClientPort) exactly once here; features import
  * these ready actions and never see a client, a port or an adapter.
  */
-export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient) => ({
+export const bindActions = (
+  apiClient: ApiClient,
+  authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient,
+  signInClientApi: () => Promise<SignInClientApi> = loadSignInClientApi,
+) => ({
   metaCapi: metaCapiActions(apiClient),
   salesLinks: salesLinkActions(apiClient),
   surveys: surveyActions(apiClient),
@@ -779,6 +792,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   probeTelemetry: probeTelemetryMutation(apiClient),
   disconnectTelemetry: disconnectTelemetryMutation(apiClient),
   marketingInvalidates,
+  signInClients: signInClientActions(apiClient, signInClientApi),
 });
 
 export const actions = bindActions(apiClient);

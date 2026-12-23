@@ -139,6 +139,28 @@ const eslintFixtures = {
     rel: join(featureDir, 'axios.ts'),
     content: "import 'axios';\n",
   },
+  apiClientConstruction: {
+    rel: join(featureDir, 'api-client.ts'),
+    content: "import { createApiClient } from '#core/client/index.js';\nexport const probe = createApiClient;\n",
+  },
+  requestConstruction: {
+    rel: join(featureDir, 'request.ts'),
+    content: "import { request } from '#core/client/http.js';\nexport const probe = request;\n",
+  },
+  signInClientConstruction: {
+    rel: join(featureDir, 'sign-in-client-api.ts'),
+    content: "import { createSignInClientApi } from '#core/client/sign-in-clients.js';\nexport const probe = createSignInClientApi;\n",
+  },
+  bindingSiteConstruction: {
+    rel: join('apps', 'web', 'src', 'api.ts'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const actions = {};',
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
   crossFeature: {
     rel: join(featureDir, 'cross-feature.ts'),
     content: "import '../auth/LoginPage.js';\n",
@@ -548,6 +570,17 @@ describe('ESLint gate', () => {
 
   it('rejects direct HTTP libraries in web features', () => {
     expect(findMessage('restrictedImport', 'no-restricted-imports')).toBeDefined();
+  });
+
+  it.each(['apiClientConstruction', 'requestConstruction', 'signInClientConstruction'] as const)(
+    'rejects client construction in web features: %s',
+    (fixture) => {
+      expect(findMessage(fixture, 'no-restricted-imports')?.message).toContain('bound once in apps/web/src/api.ts');
+    },
+  );
+
+  it('lets the binding site construct clients', () => {
+    expect(findMessage('bindingSiteConstruction', 'no-restricted-imports')).toBeUndefined();
   });
 
   it('rejects cross-feature imports', () => {

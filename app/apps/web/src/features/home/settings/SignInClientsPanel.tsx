@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { SignInClientPublic } from '#core/domain/index.js';
 
-import { signInClientActions } from '../../../api.sign-in-clients.js';
+import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { localizeError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { useOAuthTranslations } from '../../../i18n/oauth.js';
@@ -57,8 +57,8 @@ const ActivationItem = ({ client, tenantId }: { client: SignInClientPublic; tena
   const oauth = useOAuthTranslations();
   const cache = useQueryClient();
   const [challenge, setChallenge] = useState<Challenge | null>(null);
-  const request = useMutation({ ...signInClientActions.requestActivation, gcTime: 0 });
-  const check = useMutation({ ...signInClientActions.checkActivation, gcTime: 0 });
+  const request = useMutation({ ...actions.signInClients.requestActivation, gcTime: 0 });
+  const check = useMutation({ ...actions.signInClients.checkActivation, gcTime: 0 });
   const error = request.error ?? check.error;
   const reason = activationErrorReason(error);
   const message = reason === 'host_control_lost' ? oauth.dnsNotFound
@@ -72,14 +72,14 @@ const ActivationItem = ({ client, tenantId }: { client: SignInClientPublic; tena
           request.mutate(client.id, { onSuccess: (value) => {
             setChallenge(value);
             request.reset();
-            void cache.invalidateQueries(signInClientActions.workspaceInvalidates(tenantId));
+            void cache.invalidateQueries(actions.signInClients.workspaceInvalidates(tenantId));
           } });
         }}
         onCheck={() => {
           request.reset();
           check.mutate(client.id, { onSuccess: () => {
             setChallenge(null);
-            void cache.invalidateQueries(signInClientActions.workspaceInvalidates(tenantId));
+            void cache.invalidateQueries(actions.signInClients.workspaceInvalidates(tenantId));
           } });
         }} />
       {error === null ? null : <Alert severity="error">{message}</Alert>}
@@ -91,7 +91,7 @@ const ActivationList = ({ tenantId }: { tenantId: string }) => {
   const t = useTranslations();
   const oauth = useOAuthTranslations();
   const [cursors, setCursors] = useState<string[]>([]);
-  const listing = useQuery(signInClientActions.workspace(tenantId, cursors.at(-1)));
+  const listing = useQuery(actions.signInClients.workspace(tenantId, cursors.at(-1)));
   if (listing.isPending) return <Typography role="status">{t.common.loading}</Typography>;
   if (listing.isError) return <Alert severity="error">{localizeError(listing.error, t)}</Alert>;
   const { clients, nextCursor } = listing.data;

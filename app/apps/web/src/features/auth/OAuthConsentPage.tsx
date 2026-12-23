@@ -6,7 +6,6 @@ import { useLocation } from '@tanstack/react-router';
 import { oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestIdSchema, type OAuth2ConsentDecision } from '#core/contract/oauth2.js';
 
 import { actions } from '../../api.js';
-import { signInClientActions } from '../../api.sign-in-clients.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { OAuthConsentView, OAuthErrorView } from './OAuthConsentView.js';
 import { RecentAuthenticationDialog } from './RecentAuthenticationDialog.js';
@@ -35,11 +34,11 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
   const t = useTranslations();
   const oauth = useOAuthTranslations();
   const cache = useQueryClient();
-  const request = useQuery({ ...signInClientActions.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
+  const request = useQuery({ ...actions.signInClients.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
   const [stepUp, setStepUp] = useState<OAuth2ConsentDecision | null>(null);
   const [restart, setRestart] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const decide = useMutation({ ...signInClientActions.decide, gcTime: 0 });
+  const decide = useMutation({ ...actions.signInClients.decide, gcTime: 0 });
   const signOut = useMutation(actions.signOut);
   const login = loginPathWithReturnTo(`${OAUTH2_CONSENT_PATH}?${new URLSearchParams({ request: id }).toString()}`);
   const restartTo = safeReturnTo(request.data?.restartTo ?? null);

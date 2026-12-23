@@ -96,9 +96,21 @@ const HTTP_IMPORT_BANS = ['axios', 'ky', 'got'].map((name) => ({ name, message: 
 const CLIENT_CONSTRUCTION_BANS = [
   {
     name: '#core/client/index.js',
-    importNames: ['createApiClient'],
+    importNames: ['createApiClient', 'request'],
     message:
-      'createApiClient is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/http.js',
+    importNames: ['createApiClient', 'request'],
+    message:
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/sign-in-clients.js',
+    importNames: ['createSignInClientApi'],
+    message:
+      'createSignInClientApi is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
   },
   {
     name: '#adapters/auth/client-adapter.js',
@@ -280,7 +292,7 @@ export default tseslint.config(
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
         { type: 'web-main', pattern: 'apps/web/src/main.tsx', mode: 'full' },
-        { type: 'web-api', pattern: ['apps/web/src/api.ts', 'apps/web/src/api.sign-in-clients.ts'], mode: 'full' },
+        { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
         {
           type: 'web-island-core',

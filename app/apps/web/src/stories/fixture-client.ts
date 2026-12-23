@@ -12,6 +12,7 @@ import {
 } from '#core/client/index.js';
 import { z } from 'zod';
 import { ApiError, createApiClient, type ApiClient, type ApiClientOptions, type AuthClientPort } from '#core/client/index.js';
+import { createSignInClientApi, type SignInClientApi } from '#core/client/sign-in-clients.js';
 import { abortVisualMutation } from '../../../../scripts/visual-request-policy.js';
 import { canonicalJson, fixtureKey, fixtureSchema, type Fixture } from './fixture-key.js';
 
@@ -60,7 +61,7 @@ const fixtureMethods = <C extends object>(client: C): C => new Proxy(client, {
 
 export const fixtureClient: ApiClient = fixtureMethods(createApiClient(offlineClientOptions));
 
-export const connectFixture = <C extends object>(create: (options: ApiClientOptions) => C): C => fixtureMethods(create(offlineClientOptions));
+export const fixtureSignInClientApi = async (): Promise<SignInClientApi> => fixtureMethods(createSignInClientApi(offlineClientOptions));
 
 const PREVIEWABLE_PROPOSAL_IMAGE = `data:image/svg+xml,${encodeURIComponent([
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">',

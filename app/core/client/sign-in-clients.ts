@@ -1,4 +1,3 @@
-import type { QueryFunctionContext } from '@tanstack/query-core';
 import type { z } from 'zod';
 
 import {
@@ -15,7 +14,7 @@ import {
   appError, err, forbidden, internal, notFound, ok, unauthorized, type AppError, type Result,
 } from '#core/domain/index.js';
 
-import { request, unwrap, type ApiClient, type ApiClientOptions, type UnenvelopedJson } from './http.js';
+import { request, type ApiClientOptions, type UnenvelopedJson } from './http.js';
 
 const withId = (path: string, id: string) => path.replace(':id', encodeURIComponent(id));
 
@@ -88,30 +87,3 @@ export const createSignInClientApi = (options: ApiClientOptions) => ({
 });
 
 export type SignInClientApi = ReturnType<typeof createSignInClientApi>;
-
-export const signInClientActions = (api: Pick<ApiClient, 'listSignInClients'>, signInClients: SignInClientApi) => {
-  const platformPendingKey = ['platform-sign-in-clients', 'pending'] as const;
-  const workspaceKey = (tenantId: string) => ['sign-in-clients', tenantId] as const;
-  return {
-    consent: (id: string) => ({
-      queryKey: ['oauth-consent', id] as const,
-      queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await signInClients.getOAuth2ConsentRequest(id, signal)),
-    }),
-    decide: { mutationFn: async (input: { id: string; decision: OAuth2ConsentDecision }) => unwrap(await signInClients.decideOAuth2Consent(input)) },
-    workspace: (tenantId: string, cursor?: string) => ({
-      queryKey: [...workspaceKey(tenantId), cursor ?? null] as const,
-      queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.listSignInClients(cursor === undefined ? {} : { cursor }, signal)),
-    }),
-    workspaceInvalidates: (tenantId: string) => ({ queryKey: workspaceKey(tenantId) }),
-    requestActivation: { mutationFn: async (id: string) => unwrap(await signInClients.requestSignInClientActivation(id)) },
-    checkActivation: { mutationFn: async (id: string) => unwrap(await signInClients.checkSignInClientActivation(id)) },
-    pending: {
-      queryKey: platformPendingKey,
-      queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await signInClients.listPendingPlatformSignInClients(signal)),
-    },
-    pendingInvalidates: () => ({ queryKey: platformPendingKey }),
-    approve: { mutationFn: async (id: string) => unwrap(await signInClients.approvePlatformSignInClient(id)) },
-    reject: { mutationFn: async (id: string) => unwrap(await signInClients.rejectPlatformSignInClient(id)) },
-    attest: { mutationFn: async (input: Parameters<SignInClientApi['attestPlatformSignInClientHost']>[0]) => unwrap(await signInClients.attestPlatformSignInClientHost(input)) },
-  };
-};

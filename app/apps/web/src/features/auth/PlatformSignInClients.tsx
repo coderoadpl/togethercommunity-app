@@ -5,7 +5,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { signInClientHostAttestationReasonSchema, signInClientIdSchema } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
-import { signInClientActions } from '../../api.sign-in-clients.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog.js';
 import { errorCodeOf, localizeError, useTranslations } from '../../i18n/index.js';
@@ -15,7 +14,7 @@ import { CardTitle } from '../../theme.js';
 import { RecentAuthenticationDialog } from './RecentAuthenticationDialog.js';
 import { activationErrorReason, requiresRecentAuthentication } from '../../lib/reauthentication-error.js';
 
-type PendingClient = Awaited<ReturnType<typeof signInClientActions.pending.queryFn>>['clients'][number];
+type PendingClient = Awaited<ReturnType<typeof actions.signInClients.pending.queryFn>>['clients'][number];
 type Decision = { kind: 'approve' | 'reject'; client: PendingClient };
 type Operation = Decision | { kind: 'attest'; id: string; reason: string };
 
@@ -71,10 +70,10 @@ const PlatformActivationControls = () => {
   const [attestationOpen, setAttestationOpen] = useState(false);
   const [id, setId] = useState('');
   const [reason, setReason] = useState('');
-  const pending = useQuery({ ...signInClientActions.pending, retry: false, gcTime: 0, refetchOnMount: 'always' });
-  const approve = useMutation(signInClientActions.approve);
-  const reject = useMutation(signInClientActions.reject);
-  const attest = useMutation(signInClientActions.attest);
+  const pending = useQuery({ ...actions.signInClients.pending, retry: false, gcTime: 0, refetchOnMount: 'always' });
+  const approve = useMutation(actions.signInClients.approve);
+  const reject = useMutation(actions.signInClients.reject);
+  const attest = useMutation(actions.signInClients.attest);
   const busy = approve.isPending || reject.isPending || attest.isPending;
   const error = approve.error ?? reject.error ?? attest.error;
   const refusal = activationErrorReason(error ?? pending.error);
@@ -88,7 +87,7 @@ const PlatformActivationControls = () => {
   const parsedId = signInClientIdSchema.safeParse(id.trim());
   const parsedReason = signInClientHostAttestationReasonSchema.safeParse(reason);
   const reset = () => { approve.reset(); reject.reset(); attest.reset(); };
-  const reload = () => cache.invalidateQueries(signInClientActions.pendingInvalidates());
+  const reload = () => cache.invalidateQueries(actions.signInClients.pendingInvalidates());
   const run = (operation: Operation) => {
     reset();
     const callbacks = {

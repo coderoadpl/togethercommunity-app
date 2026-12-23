@@ -655,6 +655,11 @@ ids only, never an address; the labels shown in the log are read from the
 members at display time. After the commit both addresses receive a notice
 through the transactional outbox: the old address sees the new one only
 masked, the new address sees no old one, and neither notice carries a link.
+Unlike the self-service flow, the notices are not part of the commit: when the
+outbox refuses a recipient, for example a suppressed address, the change stays
+in place and the other notice is still queued, so the old address may not be
+told. The activity entry still records the actor, the time, the action and the
+member ids.
 
 ## Staff refunds
 

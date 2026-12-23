@@ -300,6 +300,7 @@ and the surfaces the request host serves:
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
 | `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
 | `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
 the path and query string unchanged. The target origin comes from the

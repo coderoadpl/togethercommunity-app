@@ -15848,6 +15848,7 @@ describe('surface document guard', () => {
     singleTenantMode?: boolean;
     domains?: TenantDomain[];
     failingAssignments?: boolean;
+    domainsMissingFromSurfaceState?: string[];
   } = {}, build: typeof buildApp = buildApp) => {
     const base = deps({
       ...(input.singleTenantMode === true ? { tenants: [acme], singleTenantMode: true } : {}),
@@ -15858,7 +15859,13 @@ describe('surface document guard', () => {
     const surfaceReads = { domains: 0, assignments: 0 };
     const surfaceOrigins: AppDeps['surfaceOrigins'] = {
       ...base.surfaceOrigins,
-      tenantDomains: { listByTenant: async (tenantId) => { surfaceReads.domains += 1; return base.surfaceOrigins.tenantDomains.listByTenant(tenantId); } },
+      tenantDomains: {
+        listByTenant: async (tenantId) => {
+          surfaceReads.domains += 1;
+          return (await base.surfaceOrigins.tenantDomains.listByTenant(tenantId))
+            .filter((row) => !(input.domainsMissingFromSurfaceState ?? []).includes(row.domain));
+        },
+      },
       surfaceAssignments: {
         listByTenant: async (tenantId) => {
           surfaceReads.assignments += 1;
@@ -15994,6 +16001,44 @@ describe('surface document guard', () => {
         expect(await response.text(), `${host} ${path}`).not.toContain('Web app');
       }
     }
+  });
+
+  describe('on the hosts of a workspace whose four surfaces all have their own domain', () => {
+    const memberHost = 'member.example.net';
+    const everySurfaceOverridden = {
+      domains: [...surfaceDomains, tenantDomainFixture({ id: 'd-member', tenantId: acme.id, domain: memberHost, verified: true })],
+      assignments: [...assigned, { tenantId: acme.id, role: 'member' as const, domainId: 'd-member' }],
+    };
+    const servingNoSurface = [hosts.main, hosts.alias, hosts.platform];
+
+    it.each(servingNoSurface.flatMap((host) => ([
+      ['/panel', 404],
+      ['/', 404],
+      ['/login?next=%2Fmy', `https://${memberHost}/login?next=%2Fmy`],
+      ['/my/products?utm_source=mail', `https://${memberHost}/my/products?utm_source=mail`],
+      ['/checkout/one?status=cancelled', `${checkoutOrigin}/checkout/one?status=cancelled`],
+    ] as const).map(([path, expected]) => [host, path, expected] as const)))('answers %s %s with %s', async (host, path, expected) => {
+      const { app } = guardedApp(everySurfaceOverridden);
+      const response = await get(app, host, path);
+
+      expect(response.status).toBe(typeof expected === 'number' ? expected : 302);
+      expect(response.headers.get('location')).toBe(typeof expected === 'number' ? null : expected);
+      if (typeof expected === 'number') return;
+      const target = new URL(expected);
+      const followed = await get(app, target.host, `${target.pathname}${target.search}`);
+      expect(followed.status).toBe(200);
+      expect(followed.headers.get('location')).toBeNull();
+    });
+
+    it('keeps the current answers on a host verified after the cached surface state was read', async () => {
+      const { app } = guardedApp({ ...everySurfaceOverridden, domainsMissingFromSurfaceState: [hosts.alias] });
+      for (const path of ['/panel', '/', '/login', '/my/products', '/checkout/one']) {
+        const response = await get(app, hosts.alias, path);
+
+        expect(response.status, path).toBe(200);
+        expect(response.headers.get('location'), path).toBeNull();
+      }
+    });
   });
 
   const undecodablePathTable: Array<[string, Record<HostKind, Expected>]> = [

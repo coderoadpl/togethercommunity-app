@@ -479,6 +479,17 @@ describe('TenantGate', () => {
     expect(me).toHaveBeenCalledOnce();
   });
 
+  it('asks for no session on a known host that serves no surface', async () => {
+    const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));
+    server.use(okOffer(), hostSurfaces([]), http.get('/api/me', me));
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/"><SurfacesProbe /></TenantGate>);
+
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent(/^$/u);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(me).not.toHaveBeenCalled();
+  });
+
   it('renders nothing of the app while the surfaces of the host are loading', async () => {
     const surfacesHeld = deferred();
     server.use(

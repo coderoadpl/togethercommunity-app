@@ -120,13 +120,40 @@ describe('getPublicSurfaceMap', () => {
     expect(body).not.toContain('domain-');
   });
 
-  it('answers a host the workspace no longer serves with no surfaces and no Studio origin', async () => {
+  it('serves every surface on a host the surface state does not know yet, as the document guard does', async () => {
     const deps = surfaceDeps({ domains: acmeDomains.filter((entry) => entry.domain !== 'shop.example.net') });
 
     expect(await getPublicSurfaceMap(viaDomain(acme, 'shop.example.net'), deps)).toEqual({
-      surfaces: [],
-      origins: { member: 'https://example.net', storefront: 'https://example.net', checkout: 'https://example.net' },
+      surfaces: ['studio', 'member', 'storefront', 'checkout'],
+      origins: { studio: 'https://example.net', member: 'https://example.net', storefront: 'https://example.net', checkout: 'https://example.net' },
     });
+  });
+
+  it('answers a known host that serves no surface with an empty list and no Studio origin', async () => {
+    const hosts = ['example.net', 'alias.example.net', 'studio.example.net', 'member.example.net', 'shop.example.net', 'pay.example.net'];
+    const domains = hosts.map((host) => domain(acme, host));
+    const deps = surfaceDeps({
+      domains,
+      assignments: {
+        [acme.id]: [
+          { role: 'main', domainId: 'example.net' },
+          { role: 'studio', domainId: 'studio.example.net' },
+          { role: 'member', domainId: 'member.example.net' },
+          { role: 'storefront', domainId: 'shop.example.net' },
+          { role: 'checkout', domainId: 'pay.example.net' },
+        ],
+      },
+    });
+    const origins = { member: 'https://member.example.net', storefront: 'https://shop.example.net', checkout: 'https://pay.example.net' };
+
+    const resolutions: ResolvedTenant[] = [
+      viaDomain(acme, 'example.net', { domains }),
+      viaDomain(acme, 'alias.example.net', { domains }),
+      { tenant: acme, source: 'subdomain' },
+    ];
+    for (const resolved of resolutions) {
+      expect(await getPublicSurfaceMap(resolved, deps)).toEqual({ surfaces: [], origins });
+    }
   });
 
   it('serves every surface from the instance origin in single-tenant mode', async () => {

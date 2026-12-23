@@ -13,7 +13,7 @@ import { renderWithProviders } from './test/render.js';
 const SURFACE_SETS: SurfaceKey[][] = surfaceKeySchema.options.reduce<SurfaceKey[][]>(
   (sets, surface) => [...sets, ...sets.map((set) => [...set, surface])],
   [[]],
-).filter((set) => set.length > 0);
+);
 
 const documentPath = (fullPath: string): string =>
   (fullPath.length > 1 ? fullPath.replace(/\/$/u, '') : fullPath).replaceAll(/\$\w+/gu, 'sample');
@@ -54,8 +54,15 @@ describe('createAppRouter', () => {
     },
   );
 
-  it('keeps every route for a host without surface assignments', () => {
-    expect(routedPaths([])).toEqual(everyPath);
+  it('keeps every route for a host the server answers with every surface', () => {
+    expect(routedPaths(['studio', 'member', 'storefront', 'checkout'])).toEqual(everyPath);
+  });
+
+  it('shows the not-found screen without a way out on a known host that serves no surface', async () => {
+    renderAt([], '/');
+
+    expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
+    expect(screen.queryByTestId('route-not-found-start')).not.toBeInTheDocument();
   });
 
   it('shows the not-found screen for a path owned by a surface the host does not serve', async () => {

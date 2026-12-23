@@ -141,6 +141,10 @@ surface:
 
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
+Once each of the four surfaces has its own domain, those hosts serve no surface
+and the answer lists none (`"surfaces": []`). A host that resolves to the
+workspace but is not yet in the cached surface state is answered with every
+surface, as the document guard serves the page there.
 A request resolved through the tenant header or in single-tenant mode is
 answered as the platform address. Origins follow the resolution order override,
 main domain, platform address. When the host serves no account surface, the
@@ -370,9 +374,12 @@ the foreign surface. The not-found screen offers a full-document link to `/` on
 a host with the Member area, otherwise to `/panel` on a host with Studio, and
 no link on a host that serves neither.
 
-A workspace without assignments, the platform host, a platform subdomain
-without an override and single-workspace mode serve every surface, so the web
-app renders every route there as before.
+The platform host, single-workspace mode, every host of a workspace where no
+surface has its own domain, and a host not yet in the cached surface state are
+answered with every surface, so the web app renders every route there as
+before. A known host that serves no surface is answered with an empty list:
+the web app renders no surface route there, shows the not-found screen without
+a link and, as on a public host, makes no session request.
 
 While the surface map is loading, the boot splash stays. When the request
 fails, the app shows the boot error card with a retry button and renders no

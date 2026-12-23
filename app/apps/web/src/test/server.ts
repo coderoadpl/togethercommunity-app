@@ -7,7 +7,7 @@ const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], n
 
 export const server = setupServer(
   http.get('*/api/public/surfaces', () => HttpResponse.json({ ok: true, data: {
-    surfaces: [],
+    surfaces: ['studio', 'member', 'storefront', 'checkout'],
     origins: { studio: 'https://acme.example.com', member: 'https://acme.example.com', storefront: 'https://acme.example.com', checkout: 'https://acme.example.com' },
   } })),
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),

@@ -11,10 +11,8 @@ export const EVERY_SURFACE: HostSurfaces = surfaceKeySchema.options;
 
 export const hostSurfacesSchema = surfaceKeySchema.array().readonly();
 
-const servedSurfaces = (surfaces: HostSurfaces): HostSurfaces => (surfaces.length === 0 ? EVERY_SURFACE : surfaces);
-
 export const hostServesPath = (surfaces: HostSurfaces, path: string): boolean => {
-  const { kind } = decideSurfacePath({ path, surfaces: servedSurfaces(surfaces), storefrontMode: 'off' });
+  const { kind } = decideSurfacePath({ path, surfaces, storefrontMode: 'off' });
   return kind === 'serve' || kind === 'home';
 };
 
@@ -25,7 +23,7 @@ export const servedRoutes = (surfaces: HostSurfaces) =>
   <TRoute extends { options: object }>(base: string, routes: readonly TRoute[]): TRoute[] =>
     routes.filter((route) => hostServesPath(surfaces, `${base}${declaredPath(route)}`.replaceAll(/\$\w+/gu, 'sample')));
 
-export const isAccountHost = (surfaces: HostSurfaces): boolean => surfaceHostClass(servedSurfaces(surfaces)) === 'account';
+export const isAccountHost = (surfaces: HostSurfaces): boolean => surfaceHostClass(surfaces) === 'account';
 
 export const HostSurfacesContext = createContext<HostSurfaces>(EVERY_SURFACE);
 

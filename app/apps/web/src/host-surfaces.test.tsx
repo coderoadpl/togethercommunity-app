@@ -2,7 +2,7 @@ import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { hostServesPath, HostSurfacesContext, isAccountHost, useHostSession, type HostSurfaces } from './host-surfaces.js';
+import { EVERY_SURFACE, hostServesPath, HostSurfacesContext, isAccountHost, useHostSession, type HostSurfaces } from './host-surfaces.js';
 import { renderWithProviders } from './test/render.js';
 import { server } from './test/server.js';
 
@@ -21,10 +21,18 @@ const renderOn = (surfaces: HostSurfaces) =>
   );
 
 describe('host surfaces', () => {
-  it('treats a host without surface assignments as serving every surface', () => {
-    expect(isAccountHost([])).toBe(true);
-    expect(hostServesPath([], '/panel/products')).toBe(true);
-    expect(hostServesPath([], '/checkout/course')).toBe(true);
+  it('serves every surface route on a host the server answers with every surface', () => {
+    expect(isAccountHost(EVERY_SURFACE)).toBe(true);
+    expect(hostServesPath(EVERY_SURFACE, '/panel/products')).toBe(true);
+    expect(hostServesPath(EVERY_SURFACE, '/checkout/course')).toBe(true);
+  });
+
+  it('serves no surface route on a known host that serves no surface', () => {
+    expect(isAccountHost([])).toBe(false);
+    expect(hostServesPath([], '/panel/products')).toBe(false);
+    expect(hostServesPath([], '/checkout/course')).toBe(false);
+    expect(hostServesPath([], '/')).toBe(false);
+    expect(hostServesPath([], '/legal/terms')).toBe(true);
   });
 
   it('serves the paths every host serves on a public host', () => {
@@ -38,6 +46,17 @@ describe('host surfaces', () => {
     server.use(http.get('/api/me', me));
 
     renderOn(['checkout', 'storefront']);
+
+    expect(screen.getByTestId('session')).toHaveTextContent('false:false');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(me).not.toHaveBeenCalled();
+  });
+
+  it('asks for no session on a known host that serves no surface', async () => {
+    const me = vi.fn(() => HttpResponse.json(signedIn));
+    server.use(http.get('/api/me', me));
+
+    renderOn([]);
 
     expect(screen.getByTestId('session')).toHaveTextContent('false:false');
     await new Promise((resolve) => setTimeout(resolve, 50));

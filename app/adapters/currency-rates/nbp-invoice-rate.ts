@@ -98,7 +98,7 @@ export const fakeNbpRatesFetch = (
   const series = Object.entries(published).find(([currency]) => currency === code)?.[1] ?? [];
   const rates = series.filter((rate) => rate.effectiveDate >= (match?.[2] ?? '') && rate.effectiveDate <= (match?.[3] ?? ''));
   const body = rates.length === 0
-    ? '404 NotFound - Not Found - Brak danych'
+    ? '404 NotFound - Not Found'
     : JSON.stringify({ table: 'A', currency: 'fake', code, rates });
   return { status: rates.length === 0 ? 404 : 200, bytes: async () => new TextEncoder().encode(body) };
 };

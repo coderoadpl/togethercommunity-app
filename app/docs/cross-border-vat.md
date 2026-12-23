@@ -16,16 +16,27 @@ is off, no VAT decision is taken and invoices follow the domestic path exactly
 as before. An order that already has a stored decision keeps it after the
 switch is turned off.
 
-**Fail-closed rule.** Wherever the correct treatment depends on a fact Together
-does not hold with certainty, the order gets the decision status `manual` with
-one or more reasons from the list below, no invoice is issued for it
-automatically or on request, and staff handle the sale outside Together. The
-sale still counts toward the OSS threshold whenever its amount is known.
+While the switch is on, a decision is taken for a paid order that is not
+plainly domestic: its currency is not PLN, its billing or shipping country is
+not Poland, it has no billing country, or its EU VAT number belongs to a country
+other than the billing country. A PLN order billed to Poland with no shipping
+outside Poland and no EU VAT number gets no decision and stays on the domestic
+path.
+
+**Fail-closed rule.** Wherever the correct treatment of an order that gets a
+decision depends on a fact Together does not hold with certainty, the order gets
+the decision status `manual` with one or more reasons from the list below. Together
+issues no invoice for a `manual` order, neither automatically nor on request,
+through Direct KSeF or iFirma, and staff handle the sale outside Together.
+Whether a `manual` sale counts toward the OSS threshold follows the counting rule
+in [OSS threshold](#oss-threshold): it counts when its likely place of supply is
+another member state and VIES did not confirm a business buyer, so a `manual`
+sale to a non-EU or Polish place of supply does not count.
 
 | Reason | When |
 |---|---|
 | `order_lines_missing` | the order has no stored lines |
-| `billing_country_missing` | the order has no billing country (there is no fallback to PL) |
+| `billing_country_missing` | the order has no billing country, and the card and delivery countries do not all name Poland ([Unknown billing country](#unknown-billing-country)) |
 | `delivery_country_missing` | a goods line without a shipping country |
 | `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
 | `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
@@ -35,7 +46,9 @@ sale still counts toward the OSS threshold whenever its amount is known.
 | `location_evidence_conflict` | the two items of location evidence name different countries |
 | `vies_unavailable` | VIES could not be reached or gave no answer |
 | `vies_requester_error` | VIES rejected the requester details (`INVALID_REQUESTER_INFO`) |
-| `vat_number_country_mismatch` | the VAT number prefix differs from the billing country |
+| `vat_number_country_mismatch` | the VAT number prefix differs from the billing country, also when that country is Poland or outside the EU or is missing |
+| `vies_request_date_mismatch` | VIES confirms the number but its answer carries no request date or a date other than the Warsaw day of the consultation |
+| `product_vat_rate_missing` | a line whose Polish product VAT rate cannot be resolved (no rate on the line and no workspace default) |
 | `vat_number_not_tied_to_buyer` | VIES confirms the number but the registered name differs from the buyer's company name |
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
@@ -65,18 +78,32 @@ art. 28k ust. 2 pkt 1). A workspace that uses the VAT exemption under art. 113
 cannot enable cross-border handling.
 
 **Buyer kind.** A buyer is a *business* only when VIES confirms the EU VAT id
-they entered as valid and the name VIES returns matches the company name on the
-order (Regulation art. 18(1)(a)). A buyer with no EU VAT id, or with an id that
-VIES reports as invalid, is a *consumer* (Regulation art. 18(2)). Every other
-VIES outcome (unreachable, requester error, prefix of another country, valid
-number registered to another name) sends the order to manual handling. VIES is
-consulted once per order; the stored result is never checked again. A Polish buyer with a NIP stays on the domestic path. A
-buyer outside the EU is classified by country alone because every row for a
-non-EU buyer has the same outcome for both kinds.
+they entered as valid, the name VIES returns matches the company name on the
+order, and the registry date of the VIES answer is the Warsaw calendar day of
+the consultation (Regulation art. 18(1)(a)). A buyer with no EU VAT id, or with
+an id that VIES reports as invalid, is a *consumer* (Regulation art. 18(2)).
+Every other VIES outcome (unreachable, requester error, valid number registered
+to another name, an answer without a registry date or dated another day) sends
+the order to manual handling. An EU VAT id whose prefix names a country other
+than the billing country goes to manual handling (`vat_number_country_mismatch`)
+without a VIES call, whatever the billing country is: another member state,
+Poland, a country outside the EU or none. A Polish buyer with a NIP stays on
+the domestic path. A buyer outside the EU with no EU VAT id is classified by
+country alone because every row for a non-EU buyer has the same outcome for
+both kinds.
+
+**VIES consultations.** VIES is consulted on every attempt to take a decision
+for an order that has its exchange rate, until a final (`decided` or `manual`)
+decision is stored; the stored consultation is never checked again. A pending
+order is therefore consulted again on each retry, and the KSeF preview, which
+stores nothing, consults VIES each time it is opened for an order without a
+final decision. The answer stored with the decision keeps the registry's
+request identifier, request date and the consultation time.
 
 **Buyer country.** `PL`, an EU member state (`EU`), or any other country
 (`non-EU`). Services use the billing country; goods and their shipping use the
-shipping country of the order. Greece is `GR` in addresses (FA(3) `KodKraju`) and `EL` in VAT ids
+shipping country of the order. An order without a billing country follows
+[Unknown billing country](#unknown-billing-country). Greece is `GR` in addresses (FA(3) `KodKraju`) and `EL` in VAT ids
 (FA(3) `KodUE`). Territories outside the EU VAT area (Canary Islands, Aland,
 Mount Athos, French overseas departments and others) are not modelled; staff
 must handle them outside the automatic path.
@@ -114,7 +141,7 @@ rate (5%, 8%, 23% or exempt) from `core/domain/product-vat.ts`.
 | B2 | business with VIES-valid EU VAT id | EU | goods | 0% intra-Community supply (WDT), when the workspace is registered for VAT-UE. Together does not issue it: the order goes to manual handling (`intra_community_supply`) because the WDT tax point cannot be established from order data | 0% | row `P_12` = `0 WDT`; `P_13_6_2`; buyer `KodUE` + `NrVatUE`; seller `PrefiksPodatnika` = `PL` | Poland (exempt with credit) | VAT Act art. 13 ust. 1–2, art. 41 ust. 3, art. 42 ust. 1, 1a and 3, art. 106e ust. 1 pkt 24; Directive art. 138(1) and (1a) |
 | B3 | business with VIES-valid EU VAT id | EU | goods | Domestic Polish VAT when the workspace is **not** registered for VAT-UE (the 0% condition of art. 42 ust. 1 pkt 3 is not met). **Needs accountant confirmation** | Product rate | as D1 | Poland | VAT Act art. 42 ust. 1 pkt 3, art. 97 ust. 1 |
 | B4 | business without a valid EU VAT id (VIES says invalid) | EU | any | Treated as a consumer: rows E1–E5. **Needs accountant confirmation** | as E1–E5 | as E1–E5 | as E1–E5 | Regulation art. 18(2); VAT Act art. 13 ust. 2 (WDT requires the buyer's VAT identification) |
-| B5 | business whose VIES check could not complete or could not be tied to the buyer | EU | any | Manual handling (`vies_unavailable`, `vies_requester_error`, `vat_number_country_mismatch`, `vat_number_not_tied_to_buyer`); no automatic treatment | none | none | not decided | Regulation art. 18(1)(a) (status not confirmed) |
+| B5 | business whose VIES check could not complete or could not be tied to the buyer | EU | any | Manual handling (`vies_unavailable`, `vies_requester_error`, `vat_number_country_mismatch`, `vat_number_not_tied_to_buyer`, `vies_request_date_mismatch`); no automatic treatment | none | none | not decided | Regulation art. 18(1)(a) (status not confirmed) |
 | N1 | any | non-EU | electronic service or virtual education | Not taxed in Poland | none | row `P_12` = `np I`; `P_13_8`; buyer `KodKraju` + `NrID` or `BrakID` | Buyer's country | VAT Act art. 28k ust. 1 (consumer), art. 28g ust. 3 (consumer, virtual education), art. 28b ust. 1 (business); Directive art. 44, art. 54(1), art. 58 |
 | N2 | any | non-EU | goods | 0% export when the workspace (or its carrier) ships the goods out of the EU; the order is flagged `export_evidence_required` | 0% | row `P_12` = `0 EX`; `P_13_6_3`; buyer `KodKraju` + `NrID` or `BrakID` | Poland (exempt with credit) | VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive art. 146(1)(a) |
 
@@ -182,6 +209,14 @@ not in the table because sales to Polish buyers are domestic.
   (E3/E4). Virtual education (E5), domestic, business and non-EU sales do not
   count. Foreign-currency sales count at their PLN value from the exchange-rate
   rule below.
+- **Counting rule, also for `manual` and `pending` orders.** A line counts when
+  VIES did not confirm a business buyer, the line is not virtual education, and
+  its likely place of supply is a member state other than Poland. The likely
+  place is, for goods, the shipping country, else the billing country, else the
+  card country; for services, the billing country, else the card country, else
+  the shipping country. A line counts at its net amount at the Polish product
+  rate. A line whose product rate cannot be resolved counts at its gross amount
+  (an upper bound of its net value).
 - **When it applies.** When the amount was exceeded in the previous calendar year,
   or is exceeded in the current calendar year. "Exceeded" means strictly greater
   than 42 000 PLN. The sale that makes the current-year total exceed the amount
@@ -198,19 +233,45 @@ not in the table because sales to Polish buyers are domestic.
   taxation, whether chosen or caused by the threshold, needs the registration
   recorded; without it the order goes to manual handling
   (`oss_registration_missing`).
-- **Binding period.** The first live sale covered by the choice is recorded.
-  Withdrawing the choice is refused until two years after the date of that sale;
-  before any covered sale it can be withdrawn.
+- **Binding period.** The binding period starts on the date of the first live
+  sale that counts toward the threshold and has a final (`decided` or
+  `manual`) decision taken while destination taxation was chosen; a `pending`
+  sale does not start it. Within two years of that date the setting cannot
+  withdraw the choice, switch cross-border handling off or be removed; each
+  such change is refused with `conflict`. Before any such sale the choice can
+  be withdrawn. Two years after 29 February is 1 March.
 - **Counter.** The counter is derived from the decision rows stored on each
   live order, grouped by Warsaw calendar year of the payment. Test-mode orders
   have their own bucket and never reach the live counter. Each sale counts its
-  net amount at the Polish product rate, computed in the order currency and
-  converted at the order's exchange rate. Manual orders count whenever their
-  amount is known. A sale whose exchange rate is not yet published is stored as
-  `pending`; while one is pending, a new counting sale of the same year is not
-  decided until the threshold outcome is certain, and the counter shows how many
-  orders are pending and manual. Refunds do not reduce the counter (**needs
-  accountant confirmation**), which is the conservative direction.
+  net amount at the Polish product rate (see the counting rule above), computed
+  in the order currency and converted at the order's exchange rate. Refunds do
+  not reduce the counter (**needs accountant confirmation**), which is the
+  conservative direction. A paid order counts only once a decision row is
+  stored for it; see [When the decision is taken](#how-together-applies-the-rules).
+- **Order of sales.** Each decision row gets a sequence number when Together
+  first stores a row for the order, pending or final; a pending row keeps its
+  number when it is resolved. Within a tax
+  year, sales are ordered by that number. A sale sees the current-year total
+  of the sales before it and the whole previous-year total, never the sales
+  after it, so the totals and the crossing sale match a strictly sequential
+  computation whatever order pending sales are retried in.
+- **Pending sales.** A sale whose exchange rate is not yet published is stored
+  as `pending` (`exchange_rate_unavailable`) when it counts toward the
+  threshold; a sale that does not count is not stored and fails with
+  `exchange_rate_unavailable`. A counting sale waits (`pending`,
+  `earlier_sale_pending`) while a counting sale before it in the same year, or
+  any counting sale of the previous year, is pending; a sale before a pending
+  one is not held by it. A pending sale is retried by the automatic invoice job
+  and on every request for its invoice, and resolves as soon as its own rate is
+  published and no earlier sale is pending. The counter shows how many orders
+  are pending and manual.
+- **Election recorded with a pending sale.** A pending row stores the
+  cross-border setting and the VAT exemption state of the workspace at the time
+  it was first stored, and the sale is resolved under those, even when the
+  setting has changed since. Read again when it is resolved: the exchange rate,
+  the VIES answer (with the requester NIP of the current KSeF configuration),
+  the card country, the workspace default VAT rate, and the order itself, which
+  must not have changed between the read and the stored decision.
 - **Crossing.** The crossing is stored on the sale that crosses it, and every
   later decision of that year and the next treats the threshold as exceeded,
   even when later totals are lower.
@@ -219,7 +280,7 @@ not in the table because sales to Polish buyers are domestic.
   without the order being decided, and stores its row in the same transaction.
   Exchange-rate, VIES and card-country lookups happen before the transaction.
   A stored `decided` or `manual` row is never replaced; a `pending` row is
-  replaced once its rate is available.
+  replaced once it resolves.
 
 ## Buyer location evidence
 
@@ -230,9 +291,9 @@ Together stores, on the order decision:
 
 1. the billing country the buyer declared at checkout (art. 24f(a));
 2. the country of the payment card or payment account reported by Stripe
-   (art. 24f(c)). The decision model also accepts the country of the buyer's
-   IP address (art. 24f(b)) and prefers it, but checkout does not collect it
-   yet, so today the second item is always the card country.
+   (art. 24f(c)).
+
+No other kind of evidence is used; the buyer's IP address is not collected.
 
 When the two disagree, the order goes to manual handling
 (`location_evidence_conflict`). When only one item exists, it goes to manual
@@ -241,11 +302,33 @@ like any other. Goods do not need this evidence because the shipping country
 decides. The simplification in the second paragraph of art. 24b (one item
 suffices below EUR 100 000) is not applied.
 
+## Unknown billing country
+
+An order without a billing country gets a decision whenever the switch is on.
+Together then looks at the card country and the shipping country:
+
+- When at least one of them is known and every known one is `PL`, the sale is
+  domestic (row D1). The stored decision keeps the billing country empty and
+  records the card country (`payment_card`) and the shipping country
+  (`delivery_address`) it relied on.
+- Otherwise (any other country, or neither known) the order goes to manual
+  handling (`billing_country_missing`).
+
+The sale counts toward the threshold under the counting rule in
+[OSS threshold](#oss-threshold), so an order with an unknown billing country
+and a card from another member state counts. Staff cannot add the missing
+billing country through Together once a decision is stored: changing the
+billing details of an order with a stored decision is refused.
+
 ## Exchange rate
 
 - **Rule.** For an invoice in EUR, USD or GBP, VAT amounts are also stated in PLN,
   converted at the NBP table A average rate of the last working day before the
   tax point (VAT Act art. 31a ust. 1; art. 106e ust. 11; Directive art. 91(2)).
+  The exception is the OSS bucket of rows E2, E4 and E5: FA(3) has no PLN field
+  for `P_14_5` (see [FA(3) fields](#fa3-fields-per-document-shape)), so the
+  invoice states that VAT only in the order currency, with the rate in
+  `KursWaluty` (**needs accountant confirmation**).
   The rate is looked up in the NBP API by date range, so weekends and Polish
   public holidays fall back to the previous published table.
 - **Tax point.** Every Together order is paid before it is invoiced, and
@@ -300,20 +383,37 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   off. The setting also holds the OSS opt-in, the VAT-UE registration and the
   course classification. A workspace without the setting keeps the domestic
   path and its invoices are unchanged.
-- **When the decision is taken.** Only for a paid order, and stored once. The
-  automatic invoice job takes it when it handles the recorded payment, whether
-  or not automatic issuing is on. Requesting, sending or re-issuing an invoice
-  by hand takes it first when none is stored yet, and every one of these routes
-  uses the stored decision. The KSeF preview computes a decision in memory and
-  stores nothing. It is not taken at checkout, so a manual-handling order is
-  found after the buyer paid; staff see the decision status and reasons on the
-  order page and a failed or skipped invoice event. Under the business-only
-  automatic scope, a reverse-charge order whose VAT number VIES tied to the
-  buyer is issued although it has no Polish NIP.
+- **When the decision is taken.** Only for a paid order, and stored once
+  (a `pending` row is replaced when it resolves). It is not taken at checkout,
+  so a manual-handling order is found after the buyer paid.
+  - A Stripe payment recorded by the webhook (a completed checkout session or a
+    paid subscription invoice of an order that was not cancelled) queues the
+    automatic invoice job, which takes the decision whether or not automatic
+    issuing is on. A failed attempt (including a pending decision) appends a
+    `failed` invoice event; an exchange-rate, changed-order or changed-decision
+    failure is retried with backoff. With automatic issuing on, a `manual`
+    decision appends a `skipped` invoice event (`cross_border_manual_handling`);
+    with it off, the stored decision is the only record.
+  - Requesting, sending or re-issuing an invoice by hand takes the decision
+    first when no final one is stored, and every one of these routes uses the
+    stored decision and refuses a `manual` or `pending` one with a `failed`
+    invoice event. iFirma refuses a cross-border order outright; an order
+    without a billing country, or with a VAT number of another country, is
+    issued through iFirma only after a domestic (D1) decision.
+  - An order that reaches the paid state without that webhook (imported or
+    backfilled orders) gets a decision only when staff request its invoice,
+    and until then it is neither decided nor in the threshold counter.
+  - The KSeF preview computes a decision in memory and stores nothing.
+  - Staff see the decision status, reasons and pending cause on the order page.
+    Under the business-only automatic scope, a reverse-charge order whose VAT
+    number VIES tied to the buyer is issued although it has no Polish NIP.
 - **Consumer sales summary.** The monthly summary of uninvoiced consumer sales
   leaves out every order with a stored decision that is not entirely domestic
-  (including `manual` and `pending` orders) and lists those order numbers in a
-  separate section, so they are not reported as domestic consumer sales.
+  (including `manual` and `pending` orders), and every order whose stored
+  decision establishes a business buyer through VIES, such as row B3 goods to
+  an EU business taxed in Poland. It lists those order numbers in a separate
+  section, so they are not reported as domestic consumer sales. Both lists come
+  from one database statement, so they are consistent with each other.
 - **Reading it.** `GET /api/orders/:orderId/vat-decision` (`order:read`,
   CLI `orders vat-decision <orderId>`) returns the stored decision; the order
   page in Studio shows its rows, VIES result, evidence and flags.
@@ -346,6 +446,28 @@ Check each point with the accountant before turning the switch on:
    when they already exceed the threshold.
 5. The workspace's Stripe key can read PaymentIntents and Charges, so the card
    country is available as location evidence.
+6. Orders without a billing country: Together treats one as domestic only when
+   the card and shipping countries it knows are all Poland, and sends every
+   other one to manual handling. Together cannot add the billing country
+   afterwards, so such a sale is invoiced outside Together.
+7. Once destination taxation is chosen and a counting sale has a final
+   decision under it, `manual` sales included, the setting cannot withdraw the
+   choice, switch the handling off or be removed for two years.
+8. An EU VAT number whose prefix names a country other than the billing
+   country, Poland and non-EU countries included, sends the order to manual
+   handling.
+9. A line without a resolvable Polish VAT rate sends the order to manual
+   handling, and the sale counts toward the threshold at its gross amount.
+10. Goods to a business confirmed in VIES and taxed in Poland (row B3) are
+    invoiced to that business and listed among the orders excluded from the
+    consumer sales summary.
+11. Sales are ordered for the threshold by the time Together first stored their
+    decision row. A previous-year sale that gets its row only after current-year
+    sales were decided adds to the previous-year total but does not reopen
+    those decisions.
+12. Orders that reach the paid state without a Stripe webhook (imports,
+    backfills) are neither decided nor counted until staff request their
+    invoice.
 
 ## Needs accountant confirmation
 
@@ -374,3 +496,28 @@ Check each point with the accountant before turning the switch on:
     sales summary.
 13. A correction invoice keeps the exchange rate of the corrected invoice
     (builder only).
+14. An order without a billing country is domestic when the card and shipping
+    countries it has are all Poland; otherwise it goes to manual handling. Its
+    threshold place is the shipping country for goods and the card country for
+    services, falling back to the other.
+15. The threshold place of a line, also for `manual` and `pending` orders: for
+    goods the shipping, billing, then card country; for services the billing,
+    card, then shipping country.
+16. A line without a resolvable product rate counts toward the threshold at its
+    gross amount.
+17. An EU VAT number from a country other than the billing country goes to
+    manual handling, also for a Polish, non-EU or missing billing country.
+18. A VIES confirmation counts only when its registry date is the Warsaw day of
+    the consultation.
+19. For the OSS bucket of a foreign-currency invoice, VAT is stated only in the
+    order currency, because FA(3) has no PLN field for it.
+20. A pending sale is resolved under the cross-border setting and exemption
+    state recorded when it became pending.
+21. The binding period of the destination choice starts with the first counting
+    sale with a final decision under it, `manual` sales included, and also
+    blocks switching the handling off.
+22. Sales are ordered for the threshold by the first stored decision row; any
+    pending sale of the previous year holds every counting sale of the current
+    year.
+23. Orders that establish a VIES-confirmed business buyer are left out of the
+    consumer sales summary, also when the sale is taxed in Poland (row B3).

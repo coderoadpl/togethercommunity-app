@@ -309,8 +309,9 @@ pending and manual orders and the end of the destination-choice binding
 period, and needs `tenant:settings:read`.
 `tenant settings-set --cross-border-vat '<json>'` stores the cross-border VAT
 setting and an empty value removes it. It is refused with `validation` for a
-VAT-exempt workspace and when it would withdraw the destination choice within
-its binding period; see
+VAT-exempt workspace, and with `conflict` when, within the binding period of
+the destination choice, it would withdraw the choice, switch the handling off
+or remove the setting; see
 [Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).
 
 `orders tracking <orderId>` shows the chronological InPost ShipX or Furgonetka

@@ -86,8 +86,8 @@ really came into being; such a member signs in another way and registers a new
 passkey on that host.
 
 When a custom domain is removed, its record loses its verification through a
-change made outside the application, or its workspace becomes inactive, the
-passkeys registered under it keep that relying party and cannot
+change made outside the application, the domain no longer serves Studio or the
+Member area, or its workspace becomes inactive, the passkeys registered under it keep that relying party and cannot
 sign anyone in, because no host serves that relying party. A passkey that no
 host can use any more stays in its holder's passkey list on every host that
 serves the list, marked as no longer working; deleting it is the only action

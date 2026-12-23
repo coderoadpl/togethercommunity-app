@@ -1910,12 +1910,31 @@ describe('cross-border KSeF invoices', () => {
     expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 42_512 }]);
   });
 
-  it('records a domestic decision with its evidence for an order without a billing country paid with a Polish card', async () => {
+  const goodsShippedToPoland = (): OrderListItem => euroOrder({
+    currency: 'PLN',
+    billing: null,
+    lines: [{ ...courseLine, productType: 'physical' }],
+    shipping: {
+      rateId: 'courier', label: 'Courier', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: null, phone: null,
+      address: { name: 'Example Buyer', line1: 'Street 2', line2: null, postalCode: '00-001', city: 'Example City', country: 'PL' },
+    },
+  });
+
+  it('records a domestic decision with its evidence for goods without a billing country paid with a Polish card and shipped to Poland', async () => {
+    const h = crossBorderHarness({ order: goodsShippedToPoland(), cardCountry: 'PL' });
+
+    expect(await issueAutoInvoiceOnPayment('tenant-1', goodsShippedToPoland(), h.deps)).toEqual({ status: 'done' });
+    expect(h.fake.writes).toMatchObject([{
+      status: 'decided', buyerCountry: null, lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }, { kind: 'delivery_address', country: 'PL' }],
+    }]);
+  });
+
+  it('sends a service without a billing country paid with a Polish card to manual handling', async () => {
     const unknownBuyer = euroOrder({ currency: 'PLN', billing: null });
     const h = crossBorderHarness({ order: unknownBuyer, cardCountry: 'PL' });
 
-    expect(await issueAutoInvoiceOnPayment('tenant-1', unknownBuyer, h.deps)).toEqual({ status: 'done' });
-    expect(h.fake.writes).toMatchObject([{ status: 'decided', buyerCountry: null, lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }] }]);
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
   });
 
   it('refuses an iFirma invoice for an order without a billing country when the evidence points abroad', async () => {
@@ -1974,11 +1993,11 @@ describe('cross-border KSeF invoices', () => {
   });
 
   it.each([
-    ['DE', { ok: false, error: { code: 'cross_border_manual_handling' } }],
-    ['PL', { ok: true }],
-  ] as const)('previews an order without a billing country paid with a card from %s as issuing would treat it', async (cardCountry, expected) => {
-    const unknownBuyer = euroOrder({ currency: 'PLN', billing: null });
-    const h = crossBorderHarness({ order: unknownBuyer, cardCountry });
+    ['a service paid with a card from another member state', () => euroOrder({ currency: 'PLN', billing: null }), 'DE', { ok: false, error: { code: 'cross_border_manual_handling' } }],
+    ['a service paid with a Polish card', () => euroOrder({ currency: 'PLN', billing: null }), 'PL', { ok: false, error: { code: 'cross_border_manual_handling' } }],
+    ['goods paid with a Polish card and shipped to Poland', goodsShippedToPoland, 'PL', { ok: true }],
+  ] as const)('previews %s without a billing country as issuing would treat it', async (_label, unknownBuyer, cardCountry, expected) => {
+    const h = crossBorderHarness({ order: unknownBuyer(), cardCountry });
 
     const preview = await previewKsefInvoice(ctx, 'order-1', { ...h.deps, invoices: { listInvoiceRecordsByOrder: async () => [] } });
     expect(preview).toMatchObject(expected);

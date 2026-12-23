@@ -393,11 +393,9 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   if (changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) manual('later_sale_decided_first');
   if (!input.linesKnown) manual('order_lines_missing');
   const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
-  const destinationTaxedConsumerService = !vies.business
-    && input.lines.some((line) => line.supplyKind !== 'goods' && taxedAtDestination(line.supplyKind, destinationTaxation));
   const buyerEvidence = input.buyerCountry === null ? unknownBuyerEvidence(input) : [];
   const evidencedPolishBuyer = input.buyerCountry === null
-    && !destinationTaxedConsumerService
+    && !consumerServices
     && domesticByEvidence(buyerEvidence);
   const buyerCountry = evidencedPolishBuyer ? 'PL' : input.buyerCountry;
   if (buyerCountry === null) manual('billing_country_missing');

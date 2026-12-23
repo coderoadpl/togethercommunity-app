@@ -125,6 +125,15 @@ const invoiceRateAt = async (
 
 const NOT_GIVEN: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null };
 
+const vatNumberCountryMismatch = (euVatId: string, deps: Pick<CrossBorderVatDeps, 'clock'>): ViesConsultation => ({
+  status: 'country_mismatch', countryCode: euVatId.slice(0, 2), vatNumber: euVatId.slice(2), name: null, requestIdentifier: null, requestDate: null, checkedAt: deps.clock.nowIso(),
+});
+
+const viesWithoutRegistry = (order: CrossBorderOrder, deps: Pick<CrossBorderVatDeps, 'clock'>): ViesConsultation => {
+  const euVatId = orderEuVatId(order);
+  return euVatId !== undefined && vatNumberContradictsBuyerCountry(order) ? vatNumberCountryMismatch(euVatId, deps) : NOT_GIVEN;
+};
+
 const consultVies = async (
   order: CrossBorderOrder,
   requesterNip: string | null,
@@ -132,12 +141,8 @@ const consultVies = async (
 ): Promise<ViesConsultation> => {
   const euVatId = orderEuVatId(order);
   if (euVatId === undefined) return NOT_GIVEN;
-  const prefix = euVatId.slice(0, 2);
-  const number = euVatId.slice(2);
-  if (vatNumberContradictsBuyerCountry(order)) {
-    return { status: 'country_mismatch', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, requestDate: null, checkedAt: deps.clock.nowIso() };
-  }
-  return deps.vies.checkVatNumber({ prefix, number, requesterNip });
+  if (vatNumberContradictsBuyerCountry(order)) return vatNumberCountryMismatch(euVatId, deps);
+  return deps.vies.checkVatNumber({ prefix: euVatId.slice(0, 2), number: euVatId.slice(2), requesterNip });
 };
 
 const lineProductVat = (line: Pick<OrderLine, 'vatRate' | 'vatExemptionBasisKind' | 'vatExemptionBasis'>, workspaceVat: InvoiceVatTreatment | null): InvoiceVatTreatment | null => {
@@ -262,7 +267,7 @@ const gatherDecisionFacts = async (
     mode: order.mode ?? 'live',
     lines: decisionLines(order, settings, input.workspaceVat),
     rate,
-    vies: rate.ok ? await consultVies(order, input.requesterNip, deps) : NOT_GIVEN,
+    vies: rate.ok ? await consultVies(order, input.requesterNip, deps) : viesWithoutRegistry(order, deps),
     card: await cardCountry(order, tenantId, deps.paymentCountry),
   });
 };
@@ -308,9 +313,9 @@ const computeDecision = (
   now: string,
 ): Result<OrderVatDecision, AppError> => {
   const { order, settings } = input;
-  if (!facts.rate.ok) {
-    const counts = orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false });
-    return counts ? ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable')) : facts.rate;
+  const rateMissing = !facts.rate.ok;
+  if (rateMissing && orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false })) {
+    return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));
   }
   const result = decideOrderVat({
     buyerCountry: facts.buyerCountry,
@@ -324,14 +329,15 @@ const computeDecision = (
     settings,
     lines: facts.lines,
     threshold: totals,
-    plnRateScaled: facts.rate.value?.rateScaled ?? null,
+    plnRateScaled: facts.rate.ok ? facts.rate.value?.rateScaled ?? null : null,
   });
   if (result.status === 'blocked') return ok(pendingDecision(input, facts, now, 'earlier_sale_pending'));
+  if (rateMissing && result.status !== 'manual') return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));
   return ok({
     ...baseDecision(input, facts, now),
     status: result.status,
     pendingReason: null,
-    exchangeRate: facts.rate.value,
+    exchangeRate: facts.rate.ok ? facts.rate.value : null,
     lines: (result.lines ?? []).map((line, index) => ({ index, ...line })),
     thresholdNetPlnCents: result.thresholdNetPlnCents,
     thresholdExceeded: result.thresholdExceeded,

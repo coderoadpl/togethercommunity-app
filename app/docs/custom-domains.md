@@ -402,26 +402,39 @@ succeeded:
   domains in the hosting provider, and otherwise leaves the attachment.
 - **Removal:** the host is detached but the row stays, possibly verified, and
   no `domain_removed` event is written. The server logs
-  `[tenant-domain] unremoved-after-detach domain=<name> error=<reason>` only
-  after the hosting provider confirmed the detach; a removal whose detach
+  `[tenant-domain] unremoved-after-detach tenant=<workspace> domain=<name> error=<reason>`
+  only after the hosting provider confirmed the detach; a removal whose detach
   failed, or that made no hosting-provider call (DNS and manual mode), logs no
-  such line.
-  Studio still lists the row; a pending row shows the provider's error on its
-  next check, and a verified row, which is never checked again, no longer
-  routes through the provider but stays a trusted sign-in origin of its
-  workspace until the row is removed. For each such name the operator checks
-  what is left:
+  such line. Studio still lists the row;
+  a pending row shows the provider's error on its next check, and a verified
+  row, which is never checked again, no longer routes through the provider but
+  stays a trusted sign-in origin of its workspace until the row is removed.
+  The operator acts only on the named workspace's row created before the
+  marker was logged; a row created later, or held by another workspace, is a
+  newer claim of the same name and stays:
 
   ```sql
-  SELECT tenant_id, kind, verified, provider, created_at FROM tenant_domains WHERE domain = '<name>';
-  SELECT at, tenant_id, kind, detail FROM tenant_domain_events WHERE domain = '<name>' ORDER BY at DESC;
+  SELECT id, kind, verified, provider, created_at FROM tenant_domains
+  WHERE domain = '<name>' AND tenant_id = '<workspace>' AND created_at < '<marker time>';
+  SELECT at, kind, detail FROM tenant_domain_events
+  WHERE domain = '<name>' AND tenant_id = '<workspace>' ORDER BY at DESC;
   ```
 
-  When a row is still there, the workspace removes the domain again in Studio,
-  which finishes the removal, or the operator deletes the row with the release
-  statement above, dropping its `verified = false` condition for a verified row
-  and recording the detail `operator removal after detach` on its
-  `domain_removed` event.
+  When the first query returns a row, the workspace removes the domain again
+  in Studio, which finishes the removal, or the operator deletes the row and
+  records the removal in one statement:
+
+  ```sql
+  WITH removed AS (
+    DELETE FROM tenant_domains
+    WHERE domain = '<name>' AND tenant_id = '<workspace>' AND kind = 'custom'
+      AND created_at < '<marker time>'
+    RETURNING tenant_id, domain
+  )
+  INSERT INTO tenant_domain_events (id, tenant_id, domain, kind, actor_user_id, detail, at)
+  SELECT gen_random_uuid()::text, tenant_id, domain, 'domain_removed', NULL, 'operator removal after detach', now()
+  FROM removed;
+  ```
 - **Expiry:** the row stays expired with its host already detached. The next
   run detaches again, which the provider accepts for a missing name, and
   deletes the row.

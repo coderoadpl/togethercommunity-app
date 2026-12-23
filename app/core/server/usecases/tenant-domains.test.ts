@@ -1114,7 +1114,7 @@ describe('removeTenantDomain', () => {
     await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('connection lost');
 
     expect(provisioner.calls).toEqual(['remove:course.acme.example']);
-    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach domain=course.acme.example error=connection lost']);
+    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach tenant=t-acme domain=course.acme.example error=connection lost']);
     expect(events.filter((event) => event.kind === 'domain_removed')).toEqual([]);
   });
 
@@ -1124,7 +1124,7 @@ describe('removeTenantDomain', () => {
 
     await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('commit failed');
 
-    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach domain=course.acme.example error=commit failed']);
+    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach tenant=t-acme domain=course.acme.example error=commit failed']);
     expect(events.filter((event) => event.kind === 'domain_removed')).toEqual([]);
   });
 

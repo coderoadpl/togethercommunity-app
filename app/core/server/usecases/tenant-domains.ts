@@ -687,7 +687,11 @@ const removeUnderHostLock = async (deps: TenantDomainDeps, row: TenantDomain) =>
       deps, row.domain, (domains) => detachAndRemove(domains, deps, row, () => { detached = true; }),
     );
   } catch (cause) {
-    if (detached) deps.logger?.warn(`[tenant-domain] unremoved-after-detach domain=${row.domain} error=${errorText(cause)}`);
+    if (detached) {
+      deps.logger?.warn(
+        `[tenant-domain] unremoved-after-detach tenant=${row.tenantId} domain=${row.domain} error=${errorText(cause)}`,
+      );
+    }
     throw cause;
   }
 };

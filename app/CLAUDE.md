@@ -419,7 +419,9 @@ patterns across every tracked file. An exception needs a line in
   explicit tenant inputs without `Ctx`. The permission inventory classifies
   exported `Ctx` functions, not every function under `core/server/usecases/`.
   Tenant-scoped repository methods require `tenantId`; platform exceptions are
-  recorded in `scripts/tenant-scope-check.ts`.
+  recorded in `scripts/tenant-scope-check.ts`. The deliberate cross-workspace
+  delete of expired claims inside `TenantDomainRepository.insert` is described
+  in [Pending attachments and ownership](docs/custom-domains.md#pending-attachments-and-ownership).
 
 ### Lifecycle data
 

@@ -301,7 +301,11 @@ FROM removed;
 
 The requesting workspace should add the name right away; until then any
 workspace may add it again. The statement leaves any Vercel-mode provider
-attachment in place.
+attachment in place, and no later run detaches a host whose row is gone. In
+Vercel mode the operator therefore removes the name from the project's domains
+in the hosting provider (its dashboard or the project-domain `DELETE` of its
+API) before the requesting workspace adds it. The same step clears any other
+provider attachment that outlived its row.
 
 ### API outcomes
 
@@ -315,24 +319,36 @@ The existing routes and error codes are unchanged. Studio translates the
 | Check the caller's expired attachment before cleanup | `validation`: `This pending domain has expired. Add it again.` | 400 | 2 |
 | Check an attachment already removed by expiry | `not_found` | 404 | 5 |
 | Add or check after its existing hourly budget is exhausted | `rate_limited` | 429 | 12 |
+| Add while another add, removal or expiry of the same name is running | `conflict`: `This domain cannot be connected` | 409 | 6 |
+| Remove while another add, removal or expiry of the same name is running | `conflict`: `This domain is being changed right now. Try again in a moment.` | 409 | 6 |
+| Remove a name another removal or expiry already took off the workspace | `not_found`: `This domain is not connected to your workspace` | 404 | 5 |
 
 At the deadline, Studio shows **Expired** and **Add again** while the row still
 exists. Adding again replaces the expired row with a new attachment; in DNS
 mode it also gets a new ownership value. Expired rows do not consume the
 three-domain allowance and cannot activate, even if a DNS response started
 before the deadline arrives later. The scheduled job removes expired pending
-custom rows in bounded batches across all providers, including manual mode,
-and appends `domain_expired` events in the deletion transaction. Expired rows
-are never picked for a verification check. After cleanup the attachment
+custom rows in bounded batches and appends each `domain_expired` event in the
+deletion transaction. DNS-mode rows, and every row while the platform runs in
+DNS mode, are deleted without a provider step. In Vercel and manual mode the
+job deletes an expired row only after it has detached the host at the provider
+(nothing to detach in manual mode). A failed detach keeps the row and records
+the attempt; later runs retry it, least recently attempted first, so one
+failing host does not hold back the others. An expired row that is still
+waiting for its detach blocks no add and counts toward no allowance. Expired
+rows are never picked for a verification check. After cleanup the attachment
 disappears from Studio; the normal add form remains available. Expiry cleanup
 needs no operator step.
 
 A Vercel-mode host is detached at the provider when its row is removed, when
 its row cannot be stored after the host was attached, and when the scheduled
-job expires its row and no other row holds the name. An add of the same name
-that has attached the host but not yet stored its row while the job detaches
-it loses the provider attachment; remove the domain and add it again. DNS mode
-has no external provider attachment to clean up.
+job expires its row. An add, a removal and the expiry detach of one name hold
+a database lock on that name from the row read through the provider call to
+the row change, so a detach finishes before another workspace can attach the
+same name, and a detach never runs for a name a newer row already holds. An
+add that finds the name locked answers like a taken name, a removal answers
+that the domain is being changed, and the scheduled job skips the name until
+a later run. DNS mode has no external provider attachment to clean up.
 
 Migration **0206_pending_domain_claims.sql** only adds the
 `tenant_domains_expiry_idx` index that the expiry job reads. It keeps the
@@ -342,18 +358,28 @@ assigns the next contiguous number. This is a `window` migration: the index is
 built without `CONCURRENTLY` on an existing table, which blocks writes to
 `tenant_domains` while it builds.
 
-While servers of both releases serve traffic, two effects are known:
+While servers of both releases serve traffic, these effects are known:
 
 - Servers of the previous release still pick expired pending rows for
   scheduled checks and can activate them, because their verification has no
-  deadline.
+  deadline. **Check now** served by the previous release activates an
+  expired row the same way.
+- An add served by the previous release answers the generic conflict for a
+  name whose only row is an expired pending attachment, because that release
+  never takes over a row.
+- The previous release counts expired rows toward the three-domain limit.
 - Web and CLI clients of the previous release reject a routing response that
   contains `status: 'expired'`, so the Addresses panel fails for a workspace
   with an expired row until the client is refreshed or the scheduled job has
-  removed the row. The job removes at most 25 expired rows per run.
+  removed the row. The job removes at most 25 expired rows per run, and in
+  Vercel mode a row whose detach keeps failing stays until a detach succeeds.
 
 Every add, verification, expiry and removal is appended to `tenant_domain_events`,
-which is never updated or deleted. The table is evidence for the platform
+which is never updated or deleted. `domain_verified` and `domain_expired` are
+written in the transaction that changes the row. `domain_added` and
+`domain_removed` are separate writes after the row change has committed: a
+removal writes `domain_removed` only when that call deleted the row, and a
+failure between the two writes leaves the row change without its event. The table is evidence for the platform
 operator and has no in-app reader; it is queried directly:
 
 ```sql

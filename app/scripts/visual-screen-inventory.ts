@@ -767,7 +767,11 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.locator('#storefront-external-origin').waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'storefront-settings');
     },
-    settled: (page) => scrollSettingsSectionIntoView(page, 'storefront-settings'),
+    settled: async (page) => {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await waitForPaint(page);
+      await scrollSettingsSectionIntoView(page, 'storefront-settings');
+    },
   },
   {
     name: 'panel-settings-security',

@@ -11,7 +11,7 @@ const { readFileSync } = process.getBuiltinModule('node:fs');
 const { join } = process.getBuiltinModule('node:path');
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
-const migration = readFileSync(join(process.cwd(), 'drizzle/0208_tenant_storefront_mode.sql'), 'utf8');
+const migration = readFileSync(join(process.cwd(), 'drizzle/0209_tenant_storefront_mode.sql'), 'utf8');
 const at = '2026-12-23T00:00:00.000Z';
 
 const withDatabase = async (test: (db: Awaited<ReturnType<typeof createTestDatabase>>['db']) => Promise<void>) => {

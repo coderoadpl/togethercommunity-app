@@ -43,6 +43,42 @@ carry a resolved request origin retain it; tenant-header and single-tenant auth
 fallbacks use the canonical origin.
 Existing queued messages and registered SES subscriptions are not rewritten.
 
+## Surface map of a host
+
+`GET /api/public/surfaces` answers anonymously, for the workspace of the
+request host, which surfaces that host serves and the resolved origin of each
+surface:
+
+```json
+{
+  "ok": true,
+  "data": {
+    "surfaces": ["storefront", "checkout"],
+    "origins": {
+      "member": "https://example.net",
+      "storefront": "https://shop.example.net",
+      "checkout": "https://shop.example.net"
+    }
+  }
+}
+```
+
+A host with a surface override serves its assigned surfaces; the main domain,
+an alias and the platform subdomain serve every surface without an override.
+A request resolved through the tenant header or in single-tenant mode is
+answered as the platform address. Origins follow the resolution order override,
+main domain, platform address. When the host serves no account surface, the
+answer leaves out the Studio origin, so a public shop address never names the
+Studio address. The answer never contains domain ids, verification state,
+pending domains or another workspace's data. An unknown host gets the same
+uncached `tenant_not_found` envelope as other public routes.
+
+The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
+`Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
+built on the same resolver, whose in-process cache keeps a workspace's
+assignments for up to 60 seconds. Read it from the command line with
+`pnpm --silent run cli public surfaces` (`--json` prints the envelope).
+
 ## DNS mode on a self-hosted edge
 
 1. In **Settings → Addresses**, add your hostname, for example

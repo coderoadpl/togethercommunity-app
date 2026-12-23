@@ -280,6 +280,7 @@ import {
 import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
 import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
+import { createSurfaceAssignmentRepository } from '#adapters/db/surface-assignment-repository.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
@@ -491,6 +492,7 @@ import type {
   AccountAvatarTenantReader,
   AvatarImageProcessor,
   AvatarSourceReader,
+  SurfaceOriginDeps,
   VideoLibraryPort,
 } from '#core/server/index.js';
 import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createTenantOriginResolver, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, type ResolveTenantDeps, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, resolveTenantOrigin, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
@@ -808,6 +810,7 @@ export interface AppDeps extends SignInClientDeps {
   devMagicLinks: DevMagicLinkReader;
   devSinkPurge?: DevSinkPurge;
   tenantDomains: TenantDomainRepository;
+  surfaceOrigins: SurfaceOriginDeps;
   tenantDomainEvents: TenantDomainEventRepository;
   domainProvisioner: DomainProvisioner;
   tenants: TenantRepository;
@@ -1256,6 +1259,9 @@ export const createDeps = (
   const tenantSecrets = createTenantSecretRepository(db);
   const ids = { nextId: () => randomUUID() };
   const clock = options.clock ?? { nowIso: () => new Date().toISOString() };
+  const surfaceOrigins: SurfaceOriginDeps = {
+    tenantDomains, surfaceAssignments: createSurfaceAssignmentRepository(db), appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode, clock,
+  };
   const secretCrypto = createSecretCrypto(env.SECRETS_MASTER_KEY);
   const emailHmac = createEmailHmac(env.SECRETS_MASTER_KEY);
   const telemetryStore: TelemetryStoreDeps = {
@@ -2157,6 +2163,7 @@ export const createDeps = (
     devMagicLinks: createDevMagicLinkReader(db),
     ...(devSinkPurge === undefined ? {} : { devSinkPurge }),
     tenantDomains,
+    surfaceOrigins,
     tenantDomainEvents,
     domainProvisioner,
     tenants,

@@ -27,8 +27,16 @@ export const hostAudience = async (host: string, tenantHeader: string | null, de
 const hasCredentialResponseHeaders = (response: Response): boolean =>
   CREDENTIAL_RESPONSE_HEADERS.some((name) => response.headers.has(name));
 
-const isCheckoutTestMarker = (cookie: string): boolean =>
-  CHECKOUT_TEST_MARKER_COOKIE_NAMES.some((name) => cookie.trimStart().startsWith(`${name}=`));
+// hono/cookie reads the name before the first `=` and trims only spaces and tabs around it.
+const cookieName = (cookie: string): string | null => {
+  const separator = cookie.indexOf('=');
+  return separator === -1 ? null : cookie.slice(0, separator).replace(/^[ \t]+|[ \t]+$/gu, '');
+};
+
+const isCheckoutTestMarker = (cookie: string): boolean => {
+  const name = cookieName(cookie);
+  return name !== null && CHECKOUT_TEST_MARKER_COOKIE_NAMES.includes(name);
+};
 
 const checkoutTestMarkerCookies = (header: string | null): string | null => {
   const kept = (header ?? '').split(';').map((part) => part.trim()).filter(isCheckoutTestMarker);

@@ -202,9 +202,11 @@ promotion pull request to `main`. Integration merge, AI review and passing check
 are not owner approval. Until that review, this decision remains proposed.
 Revert: remove the T-20 forwarding and new reservations together,
 regenerate Caddy, and restore the preceding Studio presentation; do not delete
-stored redirects. Reverting FR-11 separately means returning
-`acceptedCheckoutReturnOrigins` to the listed origins only; the stored
-storefront setting stays.
+stored redirects. Reverting FR-11 separately means making
+`workspaceReturnOrigins` return no origins, so checkout and the public payment
+configuration fall back to the listed origins and `/offer/<slug>` again honours
+`return` only on its own cancel return address's origin; the stored storefront
+setting stays.
 
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may

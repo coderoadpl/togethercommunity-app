@@ -68,8 +68,8 @@ header @vercel_header_6_0 {
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
-@vercel_rewrite_11 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))`
-rewrite @vercel_rewrite_11 /index.html
+@vercel_rewrite_18 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))`
+rewrite @vercel_rewrite_18 /index.html
 
-@vercel_rewrite_12 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))`
-rewrite @vercel_rewrite_12 /index.html
+@vercel_rewrite_19 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))`
+rewrite @vercel_rewrite_19 /index.html

@@ -4889,6 +4889,8 @@ export const en: Messages = {
     originImport: 'Import',
     originManual: 'Manual',
     locked: 'Locked source',
+    sourceConflict: 'Reserved path conflict',
+    sourceConflictHint: 'This path now belongs to the platform. This redirect keeps answering until you delete it.',
     neverHit: 'Never',
     lockedLabel: 'Lock source path',
     lockedHint: 'A locked source path can be retargeted, but it cannot be deleted.',

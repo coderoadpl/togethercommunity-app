@@ -159,6 +159,39 @@ site can answer. The platform owns the prefixes, never the keys: keys stay
 workspace data and `link` is not a reserved redirect root. Adding a forwarded
 prefix needs a dated owner decision here.
 
+### Storefront forwarded paths (2026-12-22, proposed for owner approval at promotion)
+
+Under the owner's implementation instruction of 2026-12-22, T-20 proceeds on
+an integration branch with `/shop`, `/p` and `/cart` (each exact path and its
+subtree), and the exact file `/brand.css`, forwarded to the server. The roots
+`shop`, `p` and `cart` are reserved against new manual and imported redirects.
+Existing rows keep answering until removed; Studio marks them as reserved-path
+conflicts and still permits retargeting and deletion under the existing lock rules.
+An unlocked imported row may be repeated or retargeted with the same import
+identity and normalized source, but never recreated or moved to a reserved source.
+
+On the static edge, `/` still serves the static web-app document: the filesystem
+has precedence over rewrites. A root rewrite alone cannot route a dedicated
+Storefront host to the server. T-22 must settle that host's root mechanism before
+implementing the catalogue at `/` (D5 and FR-25), without a `/` to `/shop` redirect
+that would loop with `/shop` to `/`. No root-routing mechanism is added in T-20.
+Caddy already proxies every path, including `/`, to Node; its rules are
+regenerated from `vercel.json`.
+
+This proposal also acknowledges FR-11: accepted checkout return origins will
+widen to the workspace's own Storefront and Checkout origins and its stored
+external storefront address. T-20 does not implement that origin policy or the
+storefront pages. Risk proposed for acceptance: the additional forwarded browser
+paths execute server code; old redirect rows retain ownership until removed,
+and the later origin policy will admit these additional workspace destinations.
+
+Approval requires the repository owner's personal approving review on the later
+promotion pull request to `main`. Integration merge, AI review and passing checks
+are not owner approval. Until that review, this decision remains proposed.
+Revert: remove the T-20 forwarding and new reservations together,
+regenerate Caddy, and restore the preceding Studio presentation; do not delete
+stored redirects. FR-11 remains subject to its later implementation review.
+
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may
 configure a Google Analytics 4 measurement id, a Meta Pixel id and a

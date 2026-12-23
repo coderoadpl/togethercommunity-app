@@ -331,7 +331,8 @@ keep landing on the right page instead of a not-found screen.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
-server (for redirects, the ones that matter are `/courses/` and `/link/`): a
+server (for redirects, the ones that matter are `/courses/` and `/link/`, and
+`/shop`, `/p` and `/cart` for rows stored before those roots were reserved): a
 stored redirect outside a forwarded prefix never answers an ordinary browser
 request there (the web app shows its not-found screen), while requests from the
 social and search crawlers listed in `app/vercel.json` are forwarded on every
@@ -358,7 +359,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 
@@ -407,7 +408,16 @@ normalises back to its own source. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,
-`/forgot-password` and `/reset-password`, each with everything below it.
+`/forgot-password`, `/reset-password`, `/shop`, `/p` and `/cart`, each with
+everything below it.
+
+The same reservation applies to imports and import validation. An existing
+imported row can be repeated or retargeted with the same import identity and
+normalized source path; a new identity or a move to a reserved source is refused.
+Existing rows under reserved roots keep answering until removed and appear in
+Studio with a reserved-path conflict badge. They can still be retargeted,
+unlocked and deleted; import requires the row to be unlocked. Once deleted, a
+reserved source cannot be recreated manually or by import.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a
@@ -434,7 +444,7 @@ record. Deleting an unlocked manual row hands the path back to the import.
 Retargeting an unlocked imported row in the studio preserves its `import`
 origin. The next import overwrites the studio edit when its payload differs.
 Deleting an imported row is safe — the next import carrying its `importKey`
-writes it again.
+writes it again only if its source is not reserved.
 
 ## Limits
 

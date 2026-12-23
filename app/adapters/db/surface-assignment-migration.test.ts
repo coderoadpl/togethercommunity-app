@@ -14,7 +14,7 @@ import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const migration = readFileSync(new URL('../../drizzle/0206_surface_assignments.sql', import.meta.url), 'utf8');
-const mainMigration = readFileSync(new URL('../../drizzle/0207_surface_main_first_verified.sql', import.meta.url), 'utf8');
+const mainMigration = readFileSync(new URL('../../drizzle/0209_surface_main_first_verified.sql', import.meta.url), 'utf8');
 const at = '2026-12-22T00:00:00.000Z';
 const primaryTenant = 'example-com';
 const secondaryTenant = 'example-org';

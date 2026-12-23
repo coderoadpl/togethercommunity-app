@@ -741,7 +741,7 @@
   "0207_checkout_inline_attempts.sql": {
     "class": "unknown-needs-review"
   },
-  "0207_surface_main_first_verified.sql": {
+  "0209_surface_main_first_verified.sql": {
     "class": "unknown-needs-review"
   }
 }

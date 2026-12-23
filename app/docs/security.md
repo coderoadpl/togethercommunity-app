@@ -644,9 +644,9 @@ funded number remains; a re-read that still finds a grant it already revoked
 fails the payment transaction instead of retrying.
 
 Access a member obtains on their own is never revoked by a refund of another
-member's order. Only the transfer records the member a grant came from; every
-other write of a grant window clears it in the grant repository and the two
-importers: a purchase, a subscription start or renewal, the adoption of an
+member's order. Only the transfer records the member a grant was first moved
+away from; every other write of a grant window clears it in the grant
+repository and the two importers: a purchase, a subscription start or renewal, the adoption of an
 existing subscription (also when the grant already covers its period), a
 manual grant, a users import that changes the grant, and a legacy import that
 adopts the row. A grant
@@ -657,14 +657,18 @@ rest of the access moved from A; a users import that repeats an unchanged grant
 writes nothing and keeps the provenance; a refund of B's own order for the
 product, or the end of B's subscription for it, also ends the access moved to
 B, as it would end B's own. A transfer gives every moved grant the `manual`
-source and records only the member it came from, not how that member got it,
-so a refund counts a moved grant as access A's payments fund even when it was
+source and records only the member it was first moved away from, not how that
+member got it, so a refund counts a moved grant as access A's payments fund even when it was
 a manual grant or an import of A before the transfer: when A later buys the
 product and that order is refunded with no other payment left, the moved
 grant is revoked as well. The other way round, a grant B received from A
 counts as B's own access in the refund rule for B's orders, because B holds
-it in their one row: when B moves it on to C and a refund of B's own order
-for the product leaves B no payment, the access moved on to C ends too.
+it in their one row: when B moved access paid by their own orders on to C
+before receiving A's grant, a refund of one of B's orders leaves the remaining
+payment funding the grant B holds and ends C's access. The grant B received
+from A and moved on to C keeps A as its origin, so a refund of B's own order
+does not end C's access, while a refund of A's order still does when A's
+remaining payments no longer fund it.
 
 Both actions share the lock order of the self-service address change: the
 workspace lock, then member rows, then an account row, and neither locks a

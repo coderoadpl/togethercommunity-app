@@ -88,9 +88,9 @@ at all.
   one commit. On every full refund or chargeback of a product,
   `PaymentRefundRepository.revokeTransferredAccess` runs inside the same
   payment transaction: it locks, in grant id order, every unexpired grant of
-  that product and mode that another member holds after it was transferred
-  away from the buyer's member, revokes those beyond the number the buyer's
-  remaining payments still fund, and re-reads until no more remain, failing
+  that product and mode that another member holds and that records the buyer's
+  member as the member it was first moved away from, revokes those beyond the
+  number the buyer's remaining payments still fund, and re-reads until no more remain, failing
   instead of retrying when a revoked grant is still found, so the revocation
   commits or rolls back with the refund.
 - Source refusals and their resolution take the same transaction-scoped advisory

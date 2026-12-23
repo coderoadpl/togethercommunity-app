@@ -302,9 +302,21 @@ domains come from:
   The domain lookup runs on each request; whether the domain serves an account
   surface comes from the surface cache.
 
-When the surface lookup fails, each of the three refuses: the request ends in
-`500` through the error seam, no origin is added, and the next request reads
-again. Session cookies stay host-only on every custom domain (no `Domain`
+When a lookup fails, each of the three refuses, adds no origin, and the next
+request reads again. How the refusal reaches the client differs by path:
+
+- The request origin check rejects when either the domain list or the surface
+  assignments cannot be read, and the request ends in `500` through the server
+  error seam.
+- When the trusted-origin list cannot be computed as the sign-in handler
+  starts, the handler rejects and the request also ends in `500` through the
+  server error seam.
+- The passkey host check and the sign-in library's own origin check run inside
+  the library's router. A failure there ends in the router's own `500`
+  response, which does not pass through the server error seam; no passkey
+  challenge, credential or session cookie is issued.
+
+Session cookies stay host-only on every custom domain (no `Domain`
 attribute); that decision reads only whether the host is a verified custom
 domain, through a five-second per-host lookup cache, and does not depend on
 surface assignments.

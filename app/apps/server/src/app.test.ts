@@ -89,7 +89,7 @@ import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/w
 import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
-import { buildApp } from './app.js';
+import { buildApp, storefrontDocumentPolicy } from './app.js';
 import { forwardedPathNotFound } from './forwarded-paths.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
 import type { Env } from './env.js';
@@ -190,10 +190,12 @@ import {
 import { createStripeWebhookSourceFake, unlinkedWorkspaceInvoicingSources, unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceInvoicingConfigReader, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fakes.js';
 import { unconfiguredOrganizationStorage, unlinkedWorkspaceStorageSources } from '#core/server/testing/storage-source-fake.js';
-import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
+import type { AppError, PublicDmMessage, Result, TenantSettings } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
-import { surfacePathOwner, type StorefrontMode } from '#core/domain/surface-path.js';
+import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
+import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { renderStorefrontDocument } from './storefront-pages.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -1270,7 +1272,7 @@ const deps = (input: {
     },
     databaseIdentity: '0123456789abcdef',
     tenantCreationMode: 'open',
-    storefrontMode: 'off',
+    builtinStorefront: 'disabled',
     shopManagementKeysSwitch: 'enabled',
     ids: { nextId: () => `id-${String(++nextId)}` },
     consentTokens: { nextToken: () => `confirmation-${String(++nextId)}` },
@@ -16260,7 +16262,9 @@ describe('surface document guard', () => {
   };
   const guardedApp = (input: {
     assignments?: Array<SurfaceAssignment & { tenantId: string }>;
-    storefrontMode?: StorefrontMode;
+    builtinStorefront?: BuiltinStorefrontSwitch;
+    storefrontSetting?: StorefrontSetting;
+    settings?: Partial<TenantSettings>;
     storefrontDocuments?: StorefrontDocumentRenderer;
     rows?: TenantRedirect[];
     singleTenantMode?: boolean;
@@ -16296,7 +16300,20 @@ describe('surface document guard', () => {
       ...base,
       surfaceOrigins,
       salesLinkManagement: { salesLinks: withoutSalesLinks, products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids },
-      storefrontMode: input.storefrontMode ?? base.storefrontMode,
+      builtinStorefront: input.builtinStorefront ?? base.builtinStorefront,
+      ...(input.settings === undefined && input.storefrontSetting === undefined ? {} : {
+        tenants: {
+          ...base.tenants,
+          findSettings: async (tenantId: string) => {
+            const settings = await base.tenants.findSettings(tenantId);
+            return settings === null ? null : {
+              ...settings,
+              ...input.settings,
+              ...(input.storefrontSetting === undefined ? {} : { storefront: input.storefrontSetting }),
+            };
+          },
+        },
+      }),
       ...(input.storefrontDocuments === undefined ? {} : { storefrontDocuments: input.storefrontDocuments }),
       redirects: {
         ...base.redirects,
@@ -16583,7 +16600,7 @@ describe('surface document guard', () => {
   it('hands built-in storefront documents to the storefront seam and answers 404 without one', async () => {
     const storefrontDocuments = vi.fn<StorefrontDocumentRenderer>(async ({ document, url }) =>
       new Response(`${document} ${url.pathname}${url.search}`, { status: 200, headers: { 'content-type': 'text/html' } }));
-    const { app } = guardedApp({ storefrontMode: 'builtin', storefrontDocuments });
+    const { app } = guardedApp({ builtinStorefront: 'enabled', storefrontDocuments });
     const answers = await Promise.all([
       [hosts.shop, '/'], [hosts.shop, '/p/one?utm_source=mail'], [hosts.shop, '/cart'], [hosts.shop, '/offer/bundle'],
       [hosts.main, '/p/one?utm_source=mail'], [hosts.shop, '/shop?utm_source=mail'],
@@ -16601,8 +16618,177 @@ describe('surface document guard', () => {
       [302, `${storefrontOrigin}/?utm_source=mail`],
     ]);
     expect(storefrontDocuments.mock.calls.every(([request]) => request.tenant.id === acme.id)).toBe(true);
-    const withoutSeam = guardedApp({ storefrontMode: 'builtin' }).app;
+    const withoutSeam = guardedApp({ builtinStorefront: 'enabled' }).app;
     expect((await get(withoutSeam, hosts.shop, '/p/one')).status).toBe(404);
+  });
+
+  describe('with the built-in storefront', () => {
+    const storefrontModes = [
+      ['the deployment switch off', { builtinStorefront: 'disabled', storefrontSetting: { mode: 'builtin', externalOrigin: null } }],
+      ['an external storefront', { builtinStorefront: 'enabled', storefrontSetting: { mode: 'external', externalOrigin: 'https://example.org' } }],
+      ['the built-in storefront', { builtinStorefront: 'enabled', storefrontSetting: { mode: 'builtin', externalOrigin: null } }],
+    ] as const;
+    const storefrontRedirect = (path: string): Record<HostKind, Expected> => ({ ...everyHost(`${storefrontOrigin}${path}`), shop: 404 });
+    const builtinAnswers = new Map<string, Partial<Record<HostKind, Expected>>>([
+      ['/', { shop: 200, pay: `${storefrontOrigin}/` }],
+      ['/?utm_source=mail', { shop: 200, pay: `${storefrontOrigin}/?utm_source=mail` }],
+      ['/shop', { ...everyHost(`${storefrontOrigin}/shop`), shop: `${storefrontOrigin}/` }],
+      ['/shop?utm_source=mail', { ...everyHost(`${storefrontOrigin}/shop?utm_source=mail`), shop: `${storefrontOrigin}/?utm_source=mail` }],
+      ['/p/one', storefrontRedirect('/p/one')],
+      ['/cart', storefrontRedirect('/cart')],
+      ['/brand.css', { ...everyHost(`${storefrontOrigin}/brand.css`), shop: 200 }],
+      ...['/offer/bundle?utm_source=mail', '/offer/bundle?status=success', '/offer/bundle?checkout=together&status=cancelled']
+        .map((path): [string, Partial<Record<HostKind, Expected>>] => [path, {
+          studio: `${storefrontOrigin}${path}`, shop: `${checkoutOrigin}${path}`, main: `${storefrontOrigin}${path}`,
+          alias: `${storefrontOrigin}${path}`, platform: `${storefrontOrigin}${path}`,
+        }]),
+    ]);
+    const storefrontApp = (mode: (typeof storefrontModes)[number][1], input: Parameters<typeof guardedApp>[0] = {}) =>
+      guardedApp({ ...input, ...mode, storefrontDocuments: renderStorefrontDocument });
+
+    it.each(storefrontModes.flatMap(([name, mode]) => pathTable.flatMap(([path, expected]) =>
+      hostKinds.map((kind) => [name, kind, path, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'
+        ? builtinAnswers.get(path)?.[kind] ?? expected[kind] : expected[kind], mode] as const))))(
+      'answers with %s on the %s host %s with %s',
+      async (_name, kind, path, expected, mode) => {
+        const response = await get(storefrontApp(mode).app, hosts[kind], path);
+
+        expect(response.status).toBe(typeof expected === 'number' ? expected : 302);
+        expect(response.headers.get('location')).toBe(typeof expected === 'number' ? null : expected);
+      },
+    );
+
+    it.each(storefrontModes.slice(0, 2))('answers every table path with %s exactly as a deployment without the storefront', async (_name, mode) => {
+      const app = storefrontApp(mode).app;
+      const reference = guardedApp().app;
+      for (const kind of hostKinds) {
+        for (const [path] of pathTable) {
+          expect(await answerOf(await get(app, hosts[kind], path)), `${kind} ${path}`)
+            .toEqual(await answerOf(await get(reference, hosts[kind], path)));
+        }
+      }
+    });
+
+    it('answers every table path the storefront does not decide exactly as a deployment without it', async () => {
+      const app = storefrontApp(storefrontModes[2][1]).app;
+      const reference = guardedApp().app;
+      for (const kind of hostKinds) {
+        for (const [path] of pathTable.filter(([candidate]) => !builtinAnswers.has(candidate))) {
+          expect(await answerOf(await get(app, hosts[kind], path)), `${kind} ${path}`)
+            .toEqual(await answerOf(await get(reference, hosts[kind], path)));
+        }
+      }
+    });
+
+    it('keeps the current answers on a host the cached surface state does not know yet', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { domainsMissingFromSurfaceState: [hosts.shop] });
+      for (const path of ['/', '/shop', '/p/one', '/brand.css']) {
+        const response = await get(app, hosts.shop, path);
+
+        expect(response.status, path).toBe(200);
+        expect(await response.text(), path).toBe('<main>Web app</main>');
+      }
+    });
+
+    it('reads the workspace settings only for the documents the storefront decides, and only with the switch on', async () => {
+      for (const [, mode] of storefrontModes) {
+        const { app, base } = storefrontApp(mode);
+        const settingsReads = vi.spyOn(base.tenants, 'findSettings');
+        for (const path of ['/panel', '/my/products', '/login', '/checkout/one', '/assets/app.js']) await get(app, hosts.main, path);
+        expect(settingsReads).not.toHaveBeenCalled();
+      }
+    });
+
+    it('keeps the checkout policy of checkout documents unchanged', async () => {
+      const app = storefrontApp(storefrontModes[2][1]).app;
+      const reference = guardedApp().app;
+      for (const path of ['/checkout/product-1', '/checkout/product-1?status=success', '/checkout/product-1?status=cancelled']) {
+        expect(policyOf(await get(app, hosts.pay, path)), path).toBe(policyOf(await get(reference, hosts.pay, path)));
+      }
+    });
+
+    const brandedSettings: Partial<TenantSettings> = {
+      defaultLanguage: 'en',
+      accentColor: '#22aa66',
+      accentLight: '#116633',
+      logoUrl: `/api/public/assets/logo/acme.png`,
+      logoDarkUrl: 'https://cdn.example.org/logo-dark.png',
+      faviconUrl: '//cdn.example.org/favicon.ico',
+      termsUrl: 'https://example.org/terms',
+      privacyUrl: 'javascript:alert(1)',
+      supportUrl: 'https://example.org/support',
+      supportEmail: 'help@example.org',
+      socialLinks: [{ label: 'Video', url: 'https://video.example.org/acme' }],
+    };
+    const linkedAddresses = ['https://example.org/terms', 'https://example.org/support', 'https://video.example.org/acme'];
+    const referencedAddresses = (html: string) => [...html.matchAll(/<(\w+)\b([^>]*)>/gu)].flatMap(([, tag = '', attributes = '']) =>
+      [...attributes.matchAll(/\b(src|srcset|href|action|data|poster)="([^"]*)"/gu)].map(([, name = '', value = '']) => ({ tag, name, value })));
+    const pageOf = async (path: string, init: { cookie?: string } = {}) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { settings: brandedSettings });
+      return app.request(`http://localhost${path}`, { headers: { host: hosts.shop, ...(init.cookie === undefined ? {} : { cookie: init.cookie }) } });
+    };
+
+    it('renders the catalogue shell readable without scripts, with no cookie, no third-party address and the storefront policy', async () => {
+      const response = await pageOf('/', { cookie: 'better-auth.session_token=session-one; together_impersonation=one' });
+      const html = await response.text();
+      const directives = parseCsp(response);
+      const nonce = scriptNonce(directives);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('content-security-policy')).toBe(storefrontDocumentPolicy(nonce.slice("'nonce-".length, -1), checkoutOrigin));
+      expect(directives.get('form-action')).toEqual(new Set(["'self'", checkoutOrigin]));
+      expect(html).toContain('<html lang="en">');
+      expect(html).toContain('<span>Acme</span>');
+      expect(html).toContain('No products are available yet.');
+      expect(html).toContain(`<style nonce="${nonce.slice("'nonce-".length, -1)}">`);
+      expect(html).not.toMatch(/<script|\sstyle="|\son\w+=/iu);
+      expect(html).not.toContain('help@example.org');
+      expect(html).not.toContain('javascript:');
+      for (const { tag, name, value } of referencedAddresses(html)) {
+        const address = new URL(value, `https://${hosts.shop}/`);
+        if (tag === 'a' && name === 'href' && address.origin !== `https://${hosts.shop}`) {
+          expect(linkedAddresses, value).toContain(address.toString());
+        } else {
+          expect(address.origin, `${tag} ${name} ${value}`).toBe(`https://${hosts.shop}`);
+        }
+      }
+      expect(referencedAddresses(html).map(({ value }) => value)).toEqual(expect.arrayContaining(['/brand.css', '/api/public/assets/logo/acme.png', ...linkedAddresses]));
+    });
+
+    it('serves the not-found page in the shell with 404 and the storefront policy', async () => {
+      for (const path of ['/p/one', '/cart', '/shop/extra']) {
+        const response = await pageOf(path);
+        const html = await response.text();
+
+        expect(response.status, path).toBe(404);
+        expect(response.headers.get('content-type'), path).toBe('text/html; charset=UTF-8');
+        expect(response.headers.get('set-cookie'), path).toBeNull();
+        expect(parseCsp(response).get('default-src'), path).toEqual(new Set(["'self'"]));
+        expect(html, path).toContain('Page not found');
+        expect(html, path).toContain('<a href="/">Back to the shop</a>');
+      }
+    });
+
+    it('serves the brand stylesheet built from the branding settings', async () => {
+      const response = await pageOf('/brand.css', { cookie: 'better-auth.session_token=session-one' });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/css; charset=utf-8');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(await response.text()).toContain('--brand-accent-dark-scheme: #22aa66;');
+    });
+
+    it('renders the shell in the workspace language', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { settings: { ...brandedSettings, defaultLanguage: 'pl' } });
+      const html = await (await get(app, hosts.shop, '/p/one')).text();
+
+      expect(html).toContain('<html lang="pl">');
+      expect(html).toContain('Nie znaleziono strony');
+    });
   });
 
   const webRoutePaths = (): string[] => {

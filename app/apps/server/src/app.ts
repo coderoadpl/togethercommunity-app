@@ -46,6 +46,20 @@ const STRIPE_JS_ORIGINS = 'https://js.stripe.com https://*.js.stripe.com';
 const STRIPE_FRAME_ORIGINS = `${STRIPE_JS_ORIGINS} https://hooks.stripe.com`;
 const STRIPE_API_ORIGIN = 'https://api.stripe.com';
 
+export const storefrontDocumentPolicy = (nonce: string, checkoutOrigin: string): string => [
+  "default-src 'self'",
+  `script-src 'self' 'nonce-${nonce}'`,
+  `style-src 'self' 'nonce-${nonce}'`,
+  "img-src 'self'",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  `form-action 'self' ${new URL(checkoutOrigin).origin}`,
+  "frame-ancestors 'none'",
+].join('; ');
+
 const isCheckoutFormDocument = (path: string, query: (key: string) => string | undefined): boolean =>
   query('status') !== 'success' && (path.startsWith('/checkout/')
     || (path.startsWith('/offer/') && (query('checkout') === 'together' || query('status') === 'cancelled')));
@@ -141,6 +155,11 @@ export const buildApp = (deps: AppDeps) => {
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');
     if (policy === null) return;
+    const storefrontDocument = c.get('storefrontDocument');
+    if (storefrontDocument !== undefined) {
+      c.res.headers.set('content-security-policy', storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
+      return;
+    }
     const htmlDocument = c.req.method === 'GET' && c.res.status === 200
       && c.res.headers.get('content-type')?.split(';')[0] === 'text/html';
     if (checkoutSuccessPath && htmlDocument) {

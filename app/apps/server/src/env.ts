@@ -126,6 +126,7 @@ export const envSchema = z
     OIDC_SIGNING_KEYS: optionalNonEmptyString,
     OIDC_HOST_ATTESTATION: oidcSwitch,
     OIDC_SELF_APPROVAL_CLIENT_IDS: oidcSelfApprovalClientIds,
+    BUILTIN_STOREFRONT: z.enum(['disabled', 'enabled']).default('disabled'),
     /** Comma-separated e-mail allowlist for the platform-owner surface. */
     PLATFORM_OWNER_EMAILS: optionalNonEmptyString,
     /** Fingerprint of the production database; a match refuses every destructive platform action. */

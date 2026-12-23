@@ -466,6 +466,19 @@ describe('tenant routing mode', () => {
     expect(await memoized('course.acme.example')).toBe(true);
     expect(check).toHaveBeenCalledTimes(3);
   });
+
+  it('keeps no negative answer, so a host verified a moment later passes at once', async () => {
+    let verified = false;
+    const check = vi.fn(async () => verified);
+    const memoized = memoizeHostCheck(check, { ttlMs: 100, now: () => 1_000 });
+
+    expect(await memoized('course.acme.example')).toBe(false);
+    verified = true;
+    expect(await memoized('course.acme.example')).toBe(true);
+    verified = false;
+    expect(await memoized('course.acme.example')).toBe(true);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('deployed auth origin policy', () => {

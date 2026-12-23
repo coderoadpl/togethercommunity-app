@@ -316,10 +316,16 @@ request reads again. How the refusal reaches the client differs by path:
   response, which does not pass through the server error seam; no passkey
   challenge, credential or session cookie is issued.
 
-Session cookies stay host-only on every custom domain (no `Domain`
-attribute); that decision reads only whether the host is a verified custom
-domain, through a five-second per-host lookup cache, and does not depend on
-surface assignments.
+Session cookies stay host-only on every verified custom domain (no `Domain`
+attribute). That decision reads only whether the host is a verified custom
+domain and does not depend on surface assignments. Hosts on the base domain
+never reach this lookup. Any other host that is not a verified custom domain is
+looked up again on every request, because a negative answer is never kept, so a
+domain gets host-only cookies from the first request after its verification in
+every process. A positive answer is kept per process for up to five seconds:
+after a removal or an unverification the cookie decision can stay host-only for
+up to five seconds, while the passkey host check that follows it reads the
+domain again and refuses at once.
 
 Stated limits: the surface cache keeps a workspace's verified domains and
 assignments for up to 60 seconds per process. The process that commits a
@@ -337,6 +343,16 @@ removed domain at once but, like the trusted origins, treats a domain verified
 in another process as no account host and a host that has just become public as
 an account host for up to 60 seconds. A direct database change outside the
 application has the same windows in every process.
+
+In the first moments after a verification, every process gives the domain
+host-only session cookies on its next request, and the request origin check
+accepts the domain's origin on that request when the assignments in the
+process's surface cache make it an account host. The process that commits the
+verification also offers passkeys on the domain and trusts its origin for
+sign-in on the next request. Another process does both only once its surface
+cache entry for the workspace expires, up to 60 seconds later; until then the
+passkey ceremonies on the domain answer `403` with
+`PASSKEY_UNAVAILABLE_ON_HOST`.
 
 ## API host classes
 

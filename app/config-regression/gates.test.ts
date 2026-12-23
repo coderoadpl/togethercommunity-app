@@ -139,6 +139,72 @@ const eslintFixtures = {
     rel: join(featureDir, 'axios.ts'),
     content: "import 'axios';\n",
   },
+  apiClientConstruction: {
+    rel: join(featureDir, 'api-client.ts'),
+    content: "import { createApiClient } from '#core/client/index.js';\nexport const probe = createApiClient;\n",
+  },
+  apiClientConstructionThroughHttp: {
+    rel: join(featureDir, 'api-client-http.ts'),
+    content: "import { createApiClient } from '#core/client/http.js';\nexport const probe = createApiClient;\n",
+  },
+  requestConstruction: {
+    rel: join(featureDir, 'request.ts'),
+    content: "import { request } from '#core/client/http.js';\nexport const probe = request;\n",
+  },
+  requestConstructionThroughIndex: {
+    rel: join(featureDir, 'request-index.ts'),
+    content: "import { request } from '#core/client/index.js';\nexport const probe = request;\n",
+  },
+  signInClientConstruction: {
+    rel: join(featureDir, 'sign-in-client-api.ts'),
+    content: "import { createSignInClientApi } from '#core/client/sign-in-clients.js';\nexport const probe = createSignInClientApi;\n",
+  },
+  bindingSiteConstruction: {
+    rel: join('apps', 'web', 'src', 'api.ts'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const actions = {};',
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
+  storyFixtureConstruction: {
+    rel: join('apps', 'web', 'src', 'stories', 'fixture-client.ts'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
+  siblingStoryFixtureConstruction: {
+    rel: join('apps', 'web', 'src', 'stories', 'fixture-transport.ts'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
+  siblingStoryConstruction: {
+    rel: join('apps', 'web', 'src', 'stories', 'ClientProbe.stories.tsx'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
+  siblingApiConstruction: {
+    rel: join('apps', 'web', 'src', 'api.other.ts'),
+    content: [
+      "import { createApiClient, request } from '#core/client/index.js';",
+      "import { createSignInClientApi } from '#core/client/sign-in-clients.js';",
+      'export const probe = [createApiClient, request, createSignInClientApi];',
+      '',
+    ].join('\n'),
+  },
   crossFeature: {
     rel: join(featureDir, 'cross-feature.ts'),
     content: "import '../auth/LoginPage.js';\n",
@@ -548,6 +614,29 @@ describe('ESLint gate', () => {
 
   it('rejects direct HTTP libraries in web features', () => {
     expect(findMessage('restrictedImport', 'no-restricted-imports')).toBeDefined();
+  });
+
+  it.each([
+    'apiClientConstruction',
+    'apiClientConstructionThroughHttp',
+    'requestConstruction',
+    'requestConstructionThroughIndex',
+    'signInClientConstruction',
+  ] as const)('rejects client construction in web features: %s', (fixture) => {
+    expect(findMessage(fixture, 'no-restricted-imports')?.message).toContain('bound once in apps/web/src/api.ts');
+  });
+
+  it.each(['siblingStoryFixtureConstruction', 'siblingStoryConstruction', 'siblingApiConstruction'] as const)(
+    'rejects every client constructor next to the exempt files: %s',
+    (fixture) => {
+      const constructors = (messagesByFixture.get(eslintFixtures[fixture].rel) ?? [])
+        .filter((message) => message.ruleId === 'no-restricted-imports' && message.message.includes('bound once in apps/web/src/api.ts'));
+      expect(constructors).toHaveLength(3);
+    },
+  );
+
+  it.each(['bindingSiteConstruction', 'storyFixtureConstruction'] as const)('lets only the exempt file construct clients: %s', (fixture) => {
+    expect(findMessage(fixture, 'no-restricted-imports')).toBeUndefined();
   });
 
   it('rejects cross-feature imports', () => {

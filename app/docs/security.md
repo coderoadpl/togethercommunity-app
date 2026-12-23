@@ -259,6 +259,104 @@ listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
 read the session token from auth responses or take a stored Google ID token to
 mint a new session.
 
+## API host classes
+
+Every `/api/*` registration with a concrete method has a declared host class
+in `apps/server/src/route-host-class.ts`. All-method registrations under
+`/api/` are limited to the mounts named there (`ALL_METHOD_API_MOUNTS`): the
+middleware mounts and the terminal fallback that serves the sign-in paths and
+the unknown-route answer. The fallback's sign-in paths, every path under
+`/api/auth/`, are classified by that prefix as `account`. Building the
+application throws, in the same way as for an unsafe route without an origin
+policy, when a registration with a concrete method has no class, when a class
+is declared for a route that is not registered, when an all-method registration
+under `/api/` is not a named mount and when a named mount is not registered.
+The [route table](route-table.md) lists the class of each route.
+
+| Class | Answers on | Routes |
+| --- | --- | --- |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
+| `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
+
+Provider webhooks and scheduler calls keep the addresses they were issued with:
+Stripe and SES addresses on the platform host or platform subdomain, ShipX and
+Furgonetka addresses on the canonical origin, which can be a custom domain, and
+scheduler calls on the deployment or cluster host. They authenticate with a
+signature, a path token or a secret, never with a session.
+
+The host class guard (`apps/server/src/host-class-guard.ts`) decides every
+`/api/*` request that reaches it, before the origin guard, impersonation,
+identity resolution and every handler. Five checks are registered before it
+and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
+sign-in client routes), the shop management keys switch, the body-size limit,
+the public rate limiter and the unknown-route check. Their answers, for example
+the rate limiter's `429` or the body-size refusal, come first on every host, so
+the `404` of this section is the answer to a request those checks admit. When
+it resolves the host, it uses the `Host` header and the `x-tenant` header with
+the same function as every route (`resolveTenant`); the next paragraph says
+when it resolves the host. A verified custom domain resolves from `Host`
+alone, so `x-tenant` cannot change its class. The guard never reads
+`X-Forwarded-Host` or `Forwarded`.
+
+The guard resolves the host for every `account` and `checkout` route (a route
+without a declared class counts as `account`). For an `any` or `platform` route
+it resolves the host only when the request carries a header it would remove on
+a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. For every
+other request the guard makes no lookup. A liveness request of
+`GET /api/health/live` that carries `Cookie` or `Authorization` is resolved
+like any other; the [liveness probe](kubernetes.md#probes) sends neither.
+
+A **public host** is a verified custom domain whose surface set (see
+[Surface assignments](custom-domains.md#surface-assignments)) contains neither
+Studio nor the Member area. The surface set decides the API class only on a
+verified custom domain. The platform host, a platform subdomain, a host
+resolved through `x-tenant` or in single-tenant mode, and a host that resolves
+to no workspace (an unknown host, a pending domain, an inactive workspace)
+answer every API class whatever the surface map lists for them, also when every
+surface has its own domain: the surface map's list for the platform subdomain
+describes documents, not API routes. A host that resolves to no workspace is
+then handled by the route as before. A workspace without surface assignments
+has no public host, so its routes answer as before on every host.
+
+On a public host:
+
+- an `account` route and every path under `/api/auth/` answer `404` with the
+  same body as a path that matches no route; the eight `/api/oauth2/*` routes
+  instead answer their own `404` with `OAuth endpoint not found` on every host
+  except the issuer host, because that check runs before the guard, and the
+  six sign-in client routes answer the same way while the provider is off;
+- the request reaches every other route without its `Cookie` header, so the
+  session cookie, the impersonation cookie and the checkout test-mode cookie
+  are not seen, and every route that is not `platform` also loses its
+  `Authorization` header, a `checkout` route answered on a public host
+  included, so a bearer session is not seen; optional-session routes run as
+  anonymous;
+- a `platform` route keeps `Authorization` for operator and scheduler secrets,
+  and every route keeps `x-api-key`, so tenant API keys, shop management keys,
+  application keys and the purchase smoke key work as on other hosts; because
+  the browser credentials are already removed, their refusal of a request that
+  also carries a cookie or `Authorization` does not apply there;
+- the response, an error answer included, leaves without `Set-Cookie` and
+  `set-auth-token`.
+
+A `checkout` route answers the same `404` on a verified custom domain whose
+surface set does not contain Checkout.
+
+When the surface lookup fails, an `account` or `checkout` route answers `500`
+and never reaches its handler. An `any` or `platform` route that needs the
+lookup is then handled as on a public host, so health checks and webhooks keep
+answering.
+
+The guard reads the same per-process surface cache as the surface map
+([Surface assignments](custom-domains.md#surface-assignments)). After an
+assignment change, a verification or a removal, the process that commits it
+sees the new host classes at once; other processes see them within 60 seconds.
+In another process, a domain verified after that process filled its cache
+entry is a public host until the entry expires.
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or
@@ -2002,26 +2100,93 @@ checkout, access to payment or order records, or deployment.
 ## Sign-in client secrets
 
 A sign-in client secret (`tc_sc_…`) belongs to one external application and
-one workspace. This registry does not accept it as a credential. A future
-issuer would use it to authenticate the registered application only; it would
-not grant a user session, workspace management, platform or operator access,
-or any shop, billing, or entitlement permission. The registry does not add
-a scope to any existing key or grant.
+one workspace. The registry does not accept it as a credential. The enabled
+OIDC token endpoint uses it only to authenticate an active confidential client.
+It grants no user session, workspace management, platform or operator access,
+or any shop, billing, or entitlement permission.
 
-Creation, listing, rotation, and terminal disable require a verified owner
-in their own session with a direct workspace grant. The exact deployment
-allow-list `SIGN_IN_CLIENT_HOSTS` governs creation and rotation only; it does
-not prove host control or activate a client. A return host stays reserved
-for the life of the deployment, including after disable and workspace deletion.
+Creation, listing, rotation, retirement and workspace activation steps require
+a verified owner in their own session with a direct workspace grant. The exact
+deployment allowlist `SIGN_IN_CLIENT_HOSTS` is required for creation, rotation,
+activation request and approval and for ongoing OIDC use. It does not prove
+host control or grant approval. A return host stays reserved for the life of
+the deployment, including after retirement and workspace deletion.
 
 The server generates 32 random bytes for each secret and stores only a
 versioned, domain-separated SHA-256 digest. Only the successful create and
 rotate responses contain the fresh value, with `Cache-Control: no-store`.
-A lost value is replaced by rotating, not recovered. The record stores a
-90-day expiry; rotation replaces the previous digest without overlap. Events
-hold no secret, digest, name, return address, or person identifier.
+A lost value is replaced by rotating, not recovered. The issuer enforces the
+90-day expiry and rotation replaces the previous digest without overlap.
+Activation events identify the acting user, but events do not store secrets
+or their digests.
 
-See [sign-in clients](sign-in-clients.md) for the lifecycle and limits.
+See [sign-in clients](sign-in-clients.md) for host verification, operator
+approval and terminal retirement.
+
+## Recent authentication
+
+Consent and the platform sign-in client operations accept only positive
+evidence that the current session's account authenticated recently: a signed
+`recent_authentication` cookie naming the session, the factor and the time.
+The time of session creation never counts. The cookie is written by a
+successful password, magic-link or social sign-in that creates the session, and
+by a step-up with the account password, a passkey or a TOTP code. The web
+client's password check refuses a redirected response, and registering or
+removing a passkey reuses that check for its password step, so it refuses a
+redirect too. A sign-up, an email verification or a session refresh writes
+none. For an account with 2FA, only a passkey or TOTP counts. The factor list is
+`SESSION_AUTHENTICATION_FACTORS` in `core/server/session-authentication.ts`; the
+sign-in paths that write it are `primarySignInFactor` in
+`adapters/auth/create-auth.ts`. Evidence for another session, from before the
+session was created, older than 15 minutes, or with a bad signature is
+ignored. The proof is read from the request's cookies and must name the
+session that authenticated the request. On a state-changing request that a
+verified bearer token authenticates, the origin guard removes the cookies
+first, so such a request cannot prove recent authentication; a read such as
+the pending list keeps the cookies it was sent.
+
+## OIDC provider tokens and signing keys
+
+The provider is disabled by default and serves only the canonical platform
+host when enabled. Authorization uses the browser's Together cookie session,
+requires PKCE `S256`, state and nonce, and trusts only a byte-exact registered
+redirect URI. No authorization error is sent to an unvalidated URI. The
+consent POST requires the issuer browser origin and the bound browser session.
+A request started while signed in is bound to that session and account when it
+is created; one started signed out is bound at the first consent read after
+sign-in. For an account without a verified email or active workspace access,
+reading consent returns `access_denied` without finalizing the request, and the
+POST finalizes a denial and returns the client callback with `access_denied`
+without step-up, whichever decision was submitted. An eligible account needs
+authentication within 15 minutes (or the tighter `max_age`), proven as
+described in [recent authentication](#recent-authentication). The consent SPA document has `frame-ancestors 'none'` and
+a `same-origin` referrer policy: it sends no referrer to other origins while
+preserving the issuer origin for same-origin step-up requests. The authorize
+redirect and consent API responses keep `Referrer-Policy: no-referrer`.
+The token endpoint allows 5 failed client authentications per
+`client_id` and trusted source IP per minute. It checks the failure count
+before verification and counts failures after verification. Concurrent
+requests can exceed the failure limit, but the limit of 30 requests per
+`client_id` and source IP per minute bounds that overshoot.
+
+Codes expire after 60 seconds and are single-use; replay revokes access tokens
+issued from that code. Opaque access tokens expire after 10 minutes and are
+accepted only as header bearers at `/api/oauth2/userinfo`. They confer no
+Together session, API-key, platform, operator, workspace, shop, billing or
+entitlement authority. UserInfo rechecks the client and the user's eligibility.
+Codes and access tokens are stored as separate domain-separated digests, not
+as plaintext. Keep authorization queries, callback queries and token bodies
+out of logs. Subjects are stable within one workspace and are not internal
+user IDs. Only the agreed `openid`, `profile` and `email` claims are exposed;
+no workspace roles or entitlements are exposed.
+
+`OIDC_SIGNING_KEYS` is a fingerprinted runtime secret, independent of
+`BETTER_AUTH_SECRET` and `SECRETS_MASTER_KEY`. The first RSA key signs ID tokens
+with `RS256`; JWKS publishes public fields only, including overlap keys during
+rotation. Invalid key configuration fails startup when the provider is enabled
+without including private material in the error. See the
+[operator runbook](oidc-provider.md#generate-and-rotate-signing-keys) for
+private generation, planned overlap and compromise response.
 
 ## Public newsletter signup
 
@@ -2129,7 +2294,7 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
 `SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a

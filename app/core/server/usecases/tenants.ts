@@ -12,6 +12,7 @@ import {
 import type { Ctx } from '../context.js';
 import type { AccountAvatarTenantReader, MemberTenantListing, TenantAccessReader, TenantRepository } from '../ports.js';
 import { authorize } from '../authorize.js';
+import { canManagePlatformSignInClients, type PlatformSignInClientDeps } from './platform-sign-in-clients.js';
 import { tenantCreationPolicy } from './create-tenant.js';
 
 export interface MyTenantsResult {
@@ -19,6 +20,8 @@ export interface MyTenantsResult {
   memberTenants: MemberTenantListing[];
   canCreateTenant: boolean;
   dataResetEnvironment: string | null;
+  oidcProviderEnabled?: true;
+  canManageSignInClients?: true;
 }
 
 const canCreateTenant = async (
@@ -60,6 +63,7 @@ export const listMyTenants = async (
     tenants: Pick<TenantRepository, 'hasAny'>;
     tenantCreationMode: TenantCreationMode;
     platformReset?: { environment: string; ownerEmails: readonly string[] };
+    signInClientActivation?: Pick<PlatformSignInClientDeps, 'ownerEmails' | 'providerEnabled'>;
   },
 ): Promise<Result<MyTenantsResult, AppError>> => {
   const denial = authorize(ctx, 'tenant:list-own');
@@ -73,5 +77,8 @@ export const listMyTenants = async (
     memberTenants,
     canCreateTenant: await canCreateTenant(ctx, deps),
     dataResetEnvironment: dataResetEnvironment(ctx, deps.platformReset),
+    ...(deps.signInClientActivation?.providerEnabled === true ? { oidcProviderEnabled: true as const } : {}),
+    ...(deps.signInClientActivation !== undefined && canManagePlatformSignInClients(ctx, deps.signInClientActivation)
+      ? { canManageSignInClients: true as const } : {}),
   });
 };

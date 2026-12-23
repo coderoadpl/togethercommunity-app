@@ -58,6 +58,14 @@ browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
 
+## PostgreSQL socket directory
+
+The PostgreSQL workload retains a read-only root filesystem and uses a bounded,
+writable `emptyDir` at `/var/run/postgresql`, so the server and its image
+entrypoint's initialization client use the same default socket directory.
+This documents the configuration and regression tests; runtime behavior is not
+verified here.
+
 ## Database backup runner
 
 The alerting and backup image exceptions were approved by the repository owner

@@ -10,10 +10,24 @@ administrators can read the section but cannot change it.
 Server-built email and notification links use the workspace's canonical origin.
 The canonical address is the earliest verified active custom domain, ordered by
 `verifiedAt`, with `createdAt` used for older verified rows without a verification
-timestamp. Equal timestamps are ordered by domain name. Pending and unverified
-domains are excluded. In this schema, `verified` is the active routing state.
+timestamp. Timestamps are compared as UTC milliseconds. Equal timestamps are
+ordered by the domain's UTF-8 bytes, matching PostgreSQL `C` byte ordering.
+Pending and unverified domains are excluded. In this schema, `verified` is the
+active routing state.
 Without a verified custom domain, links use the platform subdomain (or the
 configured application origin in single-tenant mode).
+
+The surface-assignment backfill uses this same millisecond and UTF-8 ordering.
+The ordering is deliberately independent of the runtime's default locale and ICU
+version. Current write paths normalize hostnames to lowercase ASCII, including
+punycode, and write timestamps at millisecond precision. Legacy database text is
+not constrained to that hostname format: uppercase, Unicode and punctuation are
+compared as stored, without rewriting the domain rows. Such legacy ties can choose
+a different domain than the previous locale-sensitive comparator. Timestamp offsets
+represent the same instant, and sub-millisecond differences become domain-name ties,
+as they already do when the database adapter converts timestamps to ISO strings.
+The adapter requires timestamps representable by JavaScript `Date`; PostgreSQL
+infinities and out-of-range dates do not produce an application canonical origin.
 
 Settings → Addresses displays this derived address read-only as **Canonical address**
 in the English UI. There is no primary flag or manual selection. Removing the canonical

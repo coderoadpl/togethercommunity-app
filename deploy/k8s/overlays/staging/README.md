@@ -275,10 +275,12 @@ over plain HTTP nor that the client is sent to HTTPS.
 
 The internal-route check expects 404 rather than 401 because Traefik writes
 `X-Forwarded-For` with the client address on every request it forwards, the
-app's trusted header. The app answers 404 to any internal route that carries
-that header (`app/apps/server/src/app.ts:154`, registered before the secret
-check on the fingerprint route at `app/apps/server/src/app.ts:178`), so through
-the edge the secret check is never reached. A 401 there would mean that
+app's trusted header. With `INTERNAL_ROUTES=unproxied-only`, which this overlay
+sets, the app answers 404 to any internal route that carries that header: in
+`buildApp` (`app/apps/server/src/app.ts`) the `unproxiedInternalRoutes`
+middleware is registered before the host-class guard and before
+`secretFingerprintsGuard`, the secret check on the fingerprint route, so
+through the edge the secret check is never reached. A 401 there would mean that
 the request reached the app without the header, which is the port-forward path;
 `app/apps/server/src/app.test.ts` checks both answers. Each of the four header
 cases (none, forged, forged chain, repeated) must therefore answer 404.

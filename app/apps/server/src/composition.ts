@@ -1143,9 +1143,8 @@ const VERIFIED_CUSTOM_HOST_MAX_ENTRIES = 512;
  * Every authenticated API call dispatches through Better Auth, which re-checks the
  * request host, so an uncached check doubles the `tenant_domains` lookups a custom
  * domain pays per request. The window stays short enough that unverifying a domain
- * still takes effect without a deploy. A negative answer is never kept, so a domain
- * gets its host-only cookie and passkey relying party on the first request after
- * its verification.
+ * still takes effect without a deploy. A negative answer is never kept, so no sign-in
+ * on a freshly verified domain gets a base-domain cookie.
  */
 export const memoizeHostCheck = (
   check: (host: string) => Promise<boolean>,

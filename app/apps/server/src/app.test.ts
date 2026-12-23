@@ -94,6 +94,7 @@ import type { Env } from './env.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
+import { ALL_METHOD_API_MOUNTS, ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './route-host-class.js';
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
@@ -8636,6 +8637,58 @@ describe('API host classes across the hosts of a workspace', () => {
       else expect(cookies).toContain(sessionCookie);
     },
   );
+
+  it('answers the sign-in client activation and approval routes on account hosts only', async () => {
+    const app = buildApp(deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true, oidcProvider: 'enabled' }));
+    expect(activationRoutes).toHaveLength(6);
+    for (const route of activationRoutes) {
+      const path = route.path.replace(':id', 'client-1');
+      const body = route.method === 'POST' ? {} : undefined;
+      const unknownAnswer = await (await send(app, hosts.storefront, route.method, '/api/zz-unregistered', body)).text();
+      for (const hostKey of ['studio', 'member', 'platformHost'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, answer: await response.text() }).not.toEqual({ route: route.path, hostKey, answer: unknownAnswer });
+      }
+      for (const hostKey of ['main', 'storefront', 'checkout'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, status: response.status, answer: await response.text() })
+          .toEqual({ route: route.path, hostKey, status: 404, answer: unknownAnswer });
+      }
+    }
+  });
+
+  it('answers the liveness probe without waiting on a domain lookup that an account route still waits on', async () => {
+    const base = deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true });
+    const findAnyByDomain = vi.fn(() => new Promise<TenantDomain | null>(() => {}));
+    const app = buildApp({ ...base, tenantDomains: { ...base.tenantDomains, findAnyByDomain } });
+    const pending = Symbol('pending');
+    const settled = (response: Response | Promise<Response>) =>
+      Promise.race([response, new Promise<typeof pending>((resolve) => { setTimeout(() => resolve(pending), 200); })]);
+
+    const live = await settled(app.request(API_PATHS.healthLive, { headers: { host: hosts.storefront } }));
+    expect(live === pending ? pending : live.status).toBe(200);
+    expect(findAnyByDomain).not.toHaveBeenCalled();
+
+    expect(await settled(app.request(API_PATHS.me, { headers: { host: hosts.studio, cookie: sessionCookie } }))).toBe(pending);
+    expect(findAnyByDomain).toHaveBeenCalledWith(hosts.studio);
+  });
+
+  it('lets the public rate limiter answer an account route on a public host before the host class guard', async () => {
+    const magicLink = (rateLimitBuckets?: AppDeps['rateLimitBuckets']) => {
+      const base = deps({ domains: hostDomains, surfaceAssignments: overrides, ...(rateLimitBuckets === undefined ? {} : { rateLimitBuckets }) });
+      const handler = vi.fn(base.auth.handler);
+      const app = buildApp({ ...base, auth: { ...base.auth, handler } });
+      return { handler, request: () => send(app, hosts.storefront, 'POST', BETTER_AUTH_MAGIC_LINK_PATH, { email: 'buyer@example.test' }) };
+    };
+
+    const refused = magicLink({ claim: async () => false, purgeExpired: async () => 0 });
+    expect((await refused.request()).status).toBe(429);
+    expect(refused.handler).not.toHaveBeenCalled();
+
+    const admitted = magicLink();
+    expect((await admitted.request()).status).toBe(404);
+    expect(admitted.handler).not.toHaveBeenCalled();
+  });
 });
 
 describe('single-tenant mode', () => {
@@ -11700,7 +11753,7 @@ describe('auth link host trust', () => {
     expect(captured.context?.context.baseUrl).toBe('https://learn.acme.example');
   });
 
-  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and moves others to the member surface with $name', async (scenario) => {
+  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and answers 404 on a public host with $name', async (scenario) => {
     const accountHosts = new Set([surfaceHostIn(scenario, 'member'), surfaceHostIn(scenario, 'studio')]);
     for (const [requested, expected] of [['member', 'member'], ['studio', 'studio'], ['checkout', 'member'], ['storefront', 'member']] as const) {
       const { app, captured } = capturingApp({ surfaces: scenario });
@@ -12136,20 +12189,33 @@ describe('impersonation HTTP surface', () => {
     expect(await asSubject.json()).toMatchObject({ error: { code: 'forbidden' } });
   });
 
+  const everyOptionalRoute = {
+    devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
+    platformReset: {
+      environment: 'staging',
+      ownerEmails: [],
+      productionDatabaseFingerprint: null,
+      dataReset: { run: async () => ({ wiped: [] }) },
+      audit: { record: async () => undefined },
+    },
+  } satisfies Partial<AppDeps>;
+
+  it('registers every conditional route when its switch is on', () => {
+    const { app } = impersonatingApp(everyOptionalRoute);
+    expect(app.routes.map(routeLabel)).toEqual(expect.arrayContaining(ROUTES_REGISTERED_ONLY_WHEN_ENABLED.map(routeLabel)));
+  });
+
+  it('registers all-method API handlers only at the named mounts, with and without the conditional routes', () => {
+    for (const app of [buildApp(deps()), impersonatingApp(everyOptionalRoute).app]) {
+      const allMethodPaths = new Set(app.routes.filter((route) => route.method === 'ALL' && route.path.startsWith('/api/')).map((route) => route.path));
+      expect([...allMethodPaths].sort()).toEqual([...ALL_METHOD_API_MOUNTS].sort());
+    }
+  });
+
   it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {
-    const overrides = {
-      devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
-      platformReset: {
-        environment: 'staging',
-        ownerEmails: [],
-        productionDatabaseFingerprint: null,
-        dataReset: { run: async () => ({ wiped: [] }) },
-        audit: { record: async () => undefined },
-      },
-    } satisfies Partial<AppDeps>;
-    const { app } = impersonatingApp(overrides);
+    const { app } = impersonatingApp(everyOptionalRoute);
     const { app: enabledApp } = impersonatingApp({
-      ...overrides,
+      ...everyOptionalRoute,
       signInClientActivation: deps({ oidcProvider: 'enabled' }).signInClientActivation,
     });
     const impersonatedHeaders = async (target: typeof app) => {

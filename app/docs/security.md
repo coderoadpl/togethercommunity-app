@@ -261,15 +261,22 @@ mint a new session.
 
 ## API host classes
 
-Every `/api/*` route has a host class in `apps/server/src/route-host-class.ts`.
-Building the application throws when a registered `/api/*` route has none, in
-the same way as for an unsafe route without an origin policy. The
-[route table](route-table.md) lists the class of each route.
+Every `/api/*` registration with a concrete method has a declared host class
+in `apps/server/src/route-host-class.ts`. All-method registrations under
+`/api/` are limited to the mounts named there (`ALL_METHOD_API_MOUNTS`): the
+middleware mounts and the terminal fallback that serves the sign-in paths and
+the unknown-route answer. The fallback's sign-in paths, every path under
+`/api/auth/`, are classified by that prefix as `account`. Building the
+application throws, in the same way as for an unsafe route without an origin
+policy, when a registration with a concrete method has no class, when a class
+is declared for a route that is not registered, when an all-method registration
+under `/api/` is not a named mount and when a named mount is not registered.
+The [route table](route-table.md) lists the class of each route.
 
 | Class | Answers on | Routes |
 | --- | --- | --- |
-| `any` | Every host | Public reads, the public checkout routes, survey submission, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
-| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision, the [test purchase link](#test-purchases-on-a-separate-checkout-host) exchange |
 | `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
 | `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
 
@@ -279,31 +286,53 @@ Furgonetka addresses on the canonical origin, which can be a custom domain, and
 scheduler calls on the deployment or cluster host. They authenticate with a
 signature, a path token or a secret, never with a session.
 
-The host class guard (`apps/server/src/host-class-guard.ts`) runs on every
-`/api/*` request after the unknown-route check and before the origin guard,
-impersonation, identity resolution and every handler. It resolves the workspace
-from the `Host` header and the `x-tenant` header with the same function as
-every route (`resolveTenant`). A verified custom domain resolves from `Host`
+The host class guard (`apps/server/src/host-class-guard.ts`) decides every
+`/api/*` request that reaches it, before the origin guard, impersonation,
+identity resolution and every handler. Five checks are registered before it
+and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
+sign-in client routes), the shop management keys switch, the body-size limit,
+the public rate limiter and the unknown-route check. Their answers, for example
+the rate limiter's `429` or the body-size refusal, come first on every host, so
+the `404` of this section is the answer to a request those checks admit. When
+it resolves the host, it uses the `Host` header and the `x-tenant` header with
+the same function as every route (`resolveTenant`); the next paragraph says
+when it resolves the host. A verified custom domain resolves from `Host`
 alone, so `x-tenant` cannot change its class. The guard never reads
 `X-Forwarded-Host` or `Forwarded`.
 
+The guard resolves the host for every `account` and `checkout` route (a route
+without a declared class counts as `account`). For an `any` or `platform` route
+it resolves the host only when the request carries a header it would remove on
+a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. For every
+other request the guard makes no lookup. A liveness request of
+`GET /api/health/live` that carries `Cookie` or `Authorization` is resolved
+like any other; the [liveness probe](kubernetes.md#probes) sends neither.
+
 A **public host** is a verified custom domain whose surface set (see
 [Surface assignments](custom-domains.md#surface-assignments)) contains neither
-Studio nor the Member area. Every other host serves every API class: the
-platform host, a platform subdomain, a host resolved through `x-tenant` or in
-single-tenant mode, and a host that resolves to no workspace (an unknown host,
-a pending domain, an inactive workspace), which the route then handles as
-before. A workspace without surface assignments has no public
-host, so its routes answer as before on every host.
+Studio nor the Member area. The surface set decides the API class only on a
+verified custom domain. The platform host, a platform subdomain, a host
+resolved through `x-tenant` or in single-tenant mode, and a host that resolves
+to no workspace (an unknown host, a pending domain, an inactive workspace)
+answer every API class whatever the surface map lists for them, also when every
+surface has its own domain: the surface map's list for the platform subdomain
+describes documents, not API routes. A host that resolves to no workspace is
+then handled by the route as before. A workspace without surface assignments
+has no public host, so its routes answer as before on every host.
 
 On a public host:
 
 - an `account` route and every path under `/api/auth/` answer `404` with the
-  same body as a path that matches no route;
+  same body as a path that matches no route; the eight `/api/oauth2/*` routes
+  instead answer their own `404` with `OAuth endpoint not found` on every host
+  except the issuer host, because that check runs before the guard, and the
+  six sign-in client routes answer the same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
   session cookie, the impersonation cookie and the staff checkout test-mode
-  cookie are not seen, and an `any` route also loses its `Authorization`
-  header, so a bearer session is not seen; optional-session routes run as
+  cookie are not seen, and every route that is not `platform` also loses its
+  `Authorization` header, a `checkout` route answered on a public host
+  included, so a bearer session is not seen; optional-session routes run as
   anonymous; on a host whose surface set contains Checkout, the
   [test-purchase marker](#test-purchases-on-a-separate-checkout-host) is the
   one cookie that stays;
@@ -316,12 +345,13 @@ On a public host:
   `set-auth-token`, except the test-purchase marker's own `Set-Cookie` on a
   host whose surface set contains Checkout.
 
-A `checkout` route answers the same `404` on a host whose surface set does not
-contain Checkout.
+A `checkout` route answers the same `404` on a verified custom domain whose
+surface set does not contain Checkout.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
-and never reaches its handler. An `any` or `platform` route is then handled as
-on a public host, so health checks and webhooks keep answering.
+and never reaches its handler. An `any` or `platform` route that needs the
+lookup is then handled as on a public host, so health checks and webhooks keep
+answering.
 
 The guard reads the same per-process surface cache as the surface map
 ([Surface assignments](custom-domains.md#surface-assignments)). After an

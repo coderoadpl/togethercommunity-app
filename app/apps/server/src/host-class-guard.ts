@@ -5,7 +5,7 @@ import { CHECKOUT_TEST_MARKER_COOKIE_NAMES } from '#core/domain/index.js';
 import { resolveTenant, surfacesServedBy, type ResolveTenantDeps, type SurfaceOriginDeps } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
-import { routeHostClass } from './route-host-class.js';
+import { routeHostClass, type RouteHostClass } from './route-host-class.js';
 
 export type HostClassDeps = ResolveTenantDeps & { surfaceOrigins: SurfaceOriginDeps };
 export type HostAudience = { account: boolean; checkout: boolean };
@@ -24,6 +24,9 @@ export const hostAudience = async (host: string, tenantHeader: string | null, de
   };
 };
 
+const hasCredentialResponseHeaders = (response: Response): boolean =>
+  CREDENTIAL_RESPONSE_HEADERS.some((name) => response.headers.has(name));
+
 const isCheckoutTestMarker = (cookie: string): boolean =>
   CHECKOUT_TEST_MARKER_COOKIE_NAMES.some((name) => cookie.trimStart().startsWith(`${name}=`));
 
@@ -34,7 +37,7 @@ const checkoutTestMarkerCookies = (header: string | null): string | null => {
 
 const withoutCredentialHeaders = (c: Context<AppVars>, keepCheckoutTestMarker: boolean): void => {
   const response = c.res;
-  if (!CREDENTIAL_RESPONSE_HEADERS.some((name) => response.headers.has(name))) return;
+  if (!hasCredentialResponseHeaders(response)) return;
   const headers = new Headers(response.headers);
   const markers = keepCheckoutTestMarker ? response.headers.getSetCookie().filter(isCheckoutTestMarker) : [];
   for (const name of CREDENTIAL_RESPONSE_HEADERS) headers.delete(name);
@@ -44,25 +47,39 @@ const withoutCredentialHeaders = (c: Context<AppVars>, keepCheckoutTestMarker: b
   c.res = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 };
 
+const strippedRequestHeaders = (hostClass: RouteHostClass): string[] =>
+  hostClass === 'platform' ? ['cookie'] : ['cookie', 'authorization'];
+
 export const hostClassGuard = (
   deps: HostClassDeps,
   notFound: (c: Context<AppVars>) => Response,
 ): MiddlewareHandler<AppVars> => async (c, next) => {
   const hostClass = routeHostClass(c.req.method, c.req.path) ?? 'account';
-  let audience: HostAudience;
-  try {
-    audience = await hostAudience(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
-  } catch (error) {
-    if (hostClass === 'account' || hostClass === 'checkout') throw error;
-    audience = NO_SURFACE;
+  const audienceOfHost = () => hostAudience(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+  const serveWithoutCredentials = async (audience: HostAudience) => {
+    const marker = audience.checkout ? checkoutTestMarkerCookies(c.req.raw.headers.get('cookie')) : null;
+    for (const name of strippedRequestHeaders(hostClass)) c.req.raw.headers.delete(name);
+    if (marker !== null) c.req.raw.headers.set('cookie', marker);
+    await next();
+    withoutCredentialHeaders(c, audience.checkout);
+  };
+
+  if (hostClass === 'account' || hostClass === 'checkout') {
+    const audience = await audienceOfHost();
+    if (hostClass === 'checkout' && !audience.checkout) return notFound(c);
+    if (audience.account) return next();
+    if (hostClass === 'account') return notFound(c);
+    return serveWithoutCredentials(audience);
   }
-  if (hostClass === 'checkout' && !audience.checkout) return notFound(c);
-  if (audience.account) return next();
-  if (hostClass === 'account') return notFound(c);
-  const marker = audience.checkout ? checkoutTestMarkerCookies(c.req.raw.headers.get('cookie')) : null;
-  c.req.raw.headers.delete('cookie');
-  if (marker !== null) c.req.raw.headers.set('cookie', marker);
-  if (hostClass !== 'platform') c.req.raw.headers.delete('authorization');
+
+  const audienceOrPublic = () => audienceOfHost().catch((): HostAudience => NO_SURFACE);
+  if (strippedRequestHeaders(hostClass).some((name) => c.req.raw.headers.has(name))) {
+    const audience = await audienceOrPublic();
+    if (audience.account) return next();
+    return serveWithoutCredentials(audience);
+  }
   await next();
-  withoutCredentialHeaders(c, audience.checkout);
+  if (!hasCredentialResponseHeaders(c.res)) return;
+  const audience = await audienceOrPublic();
+  if (!audience.account) withoutCredentialHeaders(c, audience.checkout);
 };

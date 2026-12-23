@@ -435,7 +435,7 @@ Revert: "revert the T-15 main-domain policy → clear main on removal without a 
 ## Owner decisions of 2026-12-22: separately deployed storefronts
 
 These decisions add to the PRD's migration plan (PRD section 9.2) and do not
-change D1–D12. They apply to every installation that serves a workspace's shop
+change D1–D11. They apply to every installation that serves a workspace's shop
 address through a storefront deployed separately from Together.
 
 **Separately deployed storefronts are retired, not relocated.** A storefront

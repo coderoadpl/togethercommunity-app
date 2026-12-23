@@ -3917,7 +3917,7 @@ export const en: Messages = {
     reassignTransferKeepsMember: 'This member stays in the workspace without that access. Orders and history stay with this member.',
     reassignTransferSubscriptions: 'Access paid by a subscription that is active, has a payment past due or still runs its paid period after cancellation cannot be transferred; cancel the subscription and wait for the period to end, or move the subscription first.',
     reassignNotices: 'After the change is saved, an email about it is queued for the old and for the new address. Queueing or delivery of either email can fail; that does not undo the change or stop the other email.',
-    reassignAuditNote: 'The team activity log records the change, the reason and who made it, without the addresses of the affected members.',
+    reassignAuditNote: 'The team activity log records the change, the reason, and the account id and email address of the staff member who made it, without the addresses of the affected members. The staff member’s account id and email address stay in the log after that person’s data is erased.',
     reassignConfirmChange: 'Change email',
     reassignConfirmTransfer: 'Transfer access',
     reassignEmailTaken: 'This address already belongs to a member of this workspace. Transfer the access to that member instead.',

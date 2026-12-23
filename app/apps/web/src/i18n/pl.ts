@@ -3973,7 +3973,7 @@ export const pl: Messages = {
     reassignTransferKeepsMember: 'Ten uczestnik zostaje na platformie, ale bez tych dostępów. Zamówienia i historia zostają przy nim.',
     reassignTransferSubscriptions: 'Dostępu opłacanego subskrypcją aktywną, z zaległą płatnością albo anulowaną, której opłacony okres jeszcze trwa, nie da się przenieść; anuluj subskrypcję i poczekaj na koniec okresu albo najpierw przenieś subskrypcję.',
     reassignNotices: 'Po zapisaniu zmiany e-mail o niej trafi do kolejki dla starego i dla nowego adresu. Dodanie do kolejki lub doręczenie każdego z tych e-maili może się nie udać; nie cofa to zmiany i nie wstrzymuje drugiego e-maila.',
-    reassignAuditNote: 'Dziennik aktywności zespołu zapisze zmianę, powód i osobę, która ją wprowadziła, bez adresów uczestników, których dotyczy.',
+    reassignAuditNote: 'Dziennik aktywności zespołu zapisze zmianę, powód oraz identyfikator konta i adres e-mail osoby z zespołu, która ją wprowadziła, bez adresów uczestników, których dotyczy. Identyfikator konta i adres e-mail tej osoby zostają w dzienniku także po usunięciu jej danych.',
     reassignConfirmChange: 'Zmień e-mail',
     reassignConfirmTransfer: 'Przenieś dostęp',
     reassignEmailTaken: 'Ten adres należy już do uczestnika tej platformy. Zamiast tego przenieś dostęp na tego uczestnika.',

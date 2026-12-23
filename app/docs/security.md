@@ -337,7 +337,10 @@ staff test-mode cookie never reach the Checkout host. A staff member starts a
 test purchase from the product editor instead. The `account` route
 `POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
 with `product:write`, refuses impersonation and every key, and mints a random
-256-bit token bound to the workspace, to the name of the Checkout host the
+256-bit token only where the Checkout host the workspace resolves differs from
+the Studio host the request arrived on; on a shared host it refuses with a
+`validation` error and the product editor offers no **Test purchase** button.
+The token is bound to the workspace, to the name of the Checkout host the
 workspace resolves at that moment and to the minting account. Like any
 same-origin session write, the request must come from the Studio page's own
 origin: a request whose `Origin` is not the host it arrived on is refused with
@@ -368,12 +371,21 @@ cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
 workspace, the host and the minting account and grants payment test mode for
 that workspace's checkout on that host and nothing else: it is not a session
 and signs nobody in. Every use checks again that the minting account still holds
-a staff grant. The marker is cleared when a redirect test checkout session is
-created; for an inline payment form it stays until the test payment is
+a staff grant. The marker and the staff test-mode cookie are both cleared when a redirect
+test checkout session is created; for an inline payment form it stays until the test payment is
 confirmed as paid, and otherwise it lapses after its hour. Without a valid marker a public host always
 runs live mode; a live purchase neither needs nor accepts the token, and a
 token cannot turn a live checkout into a test one by itself. Where Studio and
 Checkout share a host, the staff switch works as before and needs no token.
+A marker can still sit on such a host, for example one set before the
+workspace moved Checkout onto the Studio host; turning the switch off clears
+the marker too, so selecting live runs live. Every hosted single-product and
+sales-link checkout request names the mode the page displays
+(`expectedMode`); a server that resolves another mode refuses it with
+`Checkout mode changed` and creates no session, and the page reads the mode
+again. The cart's hosted request names no mode, which keeps it acceptable to
+the previous release; its inline payment attempt does, and the server still
+accepts a request that names none.
 Stored tokens are removed by the scheduled purge one day after they expire.
 
 ## Account and delivery boundaries

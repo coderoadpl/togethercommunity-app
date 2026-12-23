@@ -610,6 +610,14 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: (page) => page.locator('[data-state="not-found"]').waitFor(visible),
   },
   {
+    name: 'route-not-found',
+    auth: 'public',
+    path: '/checkout/product-studio-course-101',
+    fixtureName: 'checkout',
+    viewports: ['desktop', 'mobile'],
+    ready: (page) => page.getByTestId('route-not-found-start').waitFor(visible),
+  },
+  {
     name: 'lesson-locked',
     auth: 'member-free',
     path: '/my/courses/course-js/lessons/lesson-js-variables-2',

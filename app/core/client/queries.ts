@@ -257,6 +257,7 @@ const publicOfferScopes = {
 };
 
 const publicSurfaceScopes = {
+  hostSurfaces: () => ['public-surfaces'] as const,
   navigation: () => ['public-navigation'] as const,
   courseStructure: (courseId: string) => ['public-course-structure', courseId] as const,
   spaceFeed: (spaceId: string, limit?: number) =>
@@ -661,6 +662,12 @@ export const publicOfferQuery = (api: ApiClient, productRef?: string) =>
   });
 
 export const publicOfferInvalidates = () => ({ queryKey: publicOfferScopes.all() });
+
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: publicSurfaceScopes.hostSurfaces(),
+    call: ({ signal }) => api.publicSurfaces(signal),
+  });
 
 export const publicNavigationQuery = (api: ApiClient) =>
   defineQuery({
@@ -2088,9 +2095,6 @@ export const tenantSettingsQuery = (api: ApiClient) =>
     queryKey: tenantSettingsScopes.all(),
     call: ({ signal }) => api.getTenantSettings(signal),
   });
-
-export const publicSurfacesQuery = (api: ApiClient) =>
-  defineQuery({ queryKey: ['public-surfaces'], call: ({ signal }) => api.publicSurfaces(signal) });
 
 export const tenantRoutingQuery = (api: ApiClient) =>
   defineQuery({

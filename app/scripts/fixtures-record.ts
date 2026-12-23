@@ -138,6 +138,7 @@ const record = async (api: ApiClient, scenario: Scenario, baseUrl: string): Prom
     staffMemberIds.set(me.value.tenant.memberId, `fixture-member-${createHash('sha256').update(`${me.value.tenant.id}:${me.value.email}`).digest('hex').slice(0, 16)}`);
   }
   await call('publicOffer', [], () => api.publicOffer());
+  await call('publicSurfaces', [], () => api.publicSurfaces());
   if (scenario.principal !== 'anonymous' && scenario.principal !== 'creator@together.dev') {
   await call('memberNavigation', [], () => api.memberNavigation());
   await call('myProducts', [], () => api.myProducts());

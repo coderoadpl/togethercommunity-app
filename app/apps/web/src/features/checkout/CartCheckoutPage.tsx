@@ -43,6 +43,7 @@ import { ApiError } from '#core/client/index.js';
 import type { PublicOfferOutput } from '#core/contract/index.js';
 
 import { actions } from '../../api.js';
+import { useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -261,7 +262,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const catalogue = useQuery(actions.publicOffer);
   const [lines, setLines] = useState(initialLines);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
-  const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
+  const mapIdentity = useHostSession({ enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
     onSuccess: async () => { await paymentConfig.refetch(); },
@@ -680,7 +681,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.pending
             && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
         />

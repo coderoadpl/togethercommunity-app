@@ -634,6 +634,7 @@ export interface Messages {
     headingNotFound: string;
     headingTenantNotFound: string;
     bootEyebrow: string;
+    pageNotFoundEyebrow: string;
     bootHeading: string;
     backToStart: string;
     headingValidation: string;

@@ -93,6 +93,7 @@ import type { Env } from './env.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
+import { ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './route-host-class.js';
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
@@ -11711,7 +11712,7 @@ describe('auth link host trust', () => {
     expect(captured.context?.context.baseUrl).toBe('https://learn.acme.example');
   });
 
-  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and moves others to the member surface with $name', async (scenario) => {
+  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host, moves them to the member surface from a shared host and answers 404 on a public host with $name', async (scenario) => {
     const accountHosts = new Set([surfaceHostIn(scenario, 'member'), surfaceHostIn(scenario, 'studio')]);
     for (const [requested, expected] of [['member', 'member'], ['studio', 'studio'], ['checkout', 'member'], ['storefront', 'member']] as const) {
       const { app, captured } = capturingApp({ surfaces: scenario });
@@ -12159,6 +12160,7 @@ describe('impersonation HTTP surface', () => {
       },
     } satisfies Partial<AppDeps>;
     const { app } = impersonatingApp(overrides);
+    expect(app.routes.map(routeLabel)).toEqual(expect.arrayContaining(ROUTES_REGISTERED_ONLY_WHEN_ENABLED.map(routeLabel)));
     const { app: enabledApp } = impersonatingApp({
       ...overrides,
       signInClientActivation: deps({ oidcProvider: 'enabled' }).signInClientActivation,

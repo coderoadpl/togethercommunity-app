@@ -635,7 +635,7 @@ export const routeHostClass = (method: string, path: string): RouteHostClass | u
 export const routeHostClassEntry = (route: Route): RouteHostClass | undefined =>
   ROUTE_HOST_CLASSES.find((entry) => entry.method === route.method && entry.path === route.path)?.hostClass;
 
-const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
+export const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
   API_ROUTES.platformDataReset,
   API_ROUTES.devSimulatePurchase,
   API_ROUTES.devMagicLink,

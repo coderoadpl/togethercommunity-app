@@ -16244,6 +16244,16 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
       body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, expectedMode: 'test' }) })).status).toBe(400);
   });
 
+  it('runs the payment configuration live on a custom domain that serves Studio but not Checkout, whatever marker it carries', async () => {
+    const { checkout } = setup();
+    const markerFor = (host: string) => `together_checkout_test=${encodeURIComponent(JSON.stringify(crypto.encrypt(JSON.stringify({
+      purpose: 'checkout-test-marker', tenantId: acme.id, host, userId: 'user-1', email: 'user@acme.test', expiresAt: Date.parse('2999-01-01T00:00:00.000Z'),
+    }))))}`;
+    const configOn = async (host: string) => (await checkout.request(API_PATHS.publicPaymentConfig, { headers: { host, cookie: markerFor(host) } })).json();
+    expect(await configOn('pay.example.net')).toMatchObject({ data: { testEnabled: true, testBuyerEmail: 'user@acme.test' } });
+    expect(await configOn('example.net')).toMatchObject({ data: { testEnabled: false, testBuyerEmail: null } });
+  });
+
   it.each([
     ['test', 'live', false],
     ['live', 'test', true],

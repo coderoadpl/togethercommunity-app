@@ -21,6 +21,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { EmailOutboxEnqueueInput, PaymentEventRejectionRepository, PaymentWebhookEvent } from '../ports.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import {
   listPaymentEventRejections,
   recordStripeWebhookOutcome,
@@ -81,6 +82,7 @@ const setup = (options: {
   order?: Order | null;
   staff?: Array<{ userId: string; email: string; staffRole: StaffRole; language: 'en' | 'pl' | null }>;
   supportEmail?: string;
+  surfaces?: SurfaceScenario;
 } = {}) => {
   const store = createRejectionStore();
   const outbox = new Map<string, EmailOutboxEnqueueInput>();
@@ -104,10 +106,7 @@ const setup = (options: {
         supportEmail: options.supportEmail, defaultLanguage: 'pl',
       }),
     },
-    tenantDomains: { listByTenant: async () => [] },
-    appBaseUrl: 'https://example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(tenant.id, { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false }),
     emailOutbox: {
       enqueue: async (input) => {
         if (!outbox.has(input.id)) outbox.set(input.id, input);
@@ -242,6 +241,14 @@ describe('recordStripeWebhookOutcome', () => {
     expect(store.rows.size).toBe(0);
     expect(outbox.size).toBe(0);
     expect(dispatchEmail).not.toHaveBeenCalled();
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the alert to the Studio sales page: $name', async (surfaces) => {
+    const { deps, outbox } = setup({ surfaces });
+    await recordStripeWebhookOutcome(tenant, paidCheckout(), refused, deps);
+    expect(renderEmailOutboxPayload([...outbox.values()][0]?.payload).data).toMatchObject({
+      text: expect.stringContaining(`https://${surfaces.host('studio', 'acme.example.com')}/panel/sales`),
+    });
   });
 
   it('counts every retry of the same event and keeps the first sighting', async () => {

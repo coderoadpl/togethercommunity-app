@@ -2,6 +2,7 @@ import { configureStripe, probeStripePermissions, INVOICE_LOOKUP_FAILURE_REASON,
 import { applyStripeWebhookDelivery } from '#core/server/usecases/stripe-webhook-delivery.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
 import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema, memberSubscriptionSchema, stripeSourceRefusalReason, type PaymentEventRejection } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -519,6 +520,39 @@ describe('stripeCheckoutSessionParams', () => {
     });
     expect(JSON.stringify(params.metadata)).not.toContain('Acme');
     expect(JSON.stringify(params.metadata)).not.toContain('5555555555');
+  });
+
+  it('uses custom UI with a return URL instead of hosted checkout URLs', () => {
+    const params = stripeCheckoutSessionParams({
+      tenantId: 'tenant-a',
+      productId: 'product-1',
+      productName: 'Course One',
+      priceCents: 4900,
+      currency: 'PLN',
+      successUrl: 'https://alpha.example.com/checkout/product-1?status=success&test_purchase=1&session_id={CHECKOUT_SESSION_ID}',
+      cancelUrl: 'https://alpha.example.com/checkout/product-1?status=cancelled',
+      inline: true,
+      customerEmail: 'buyer@example.test',
+      checkoutBranding: { displayName: 'Example Shop' },
+    });
+    expect(params).toMatchObject({
+      ui_mode: 'custom',
+      return_url: 'https://alpha.example.com/checkout/product-1?status=success&test_purchase=1&session_id={CHECKOUT_SESSION_ID}',
+    });
+    expect(params).not.toHaveProperty('success_url');
+    expect(params).not.toHaveProperty('cancel_url');
+    expect(params).not.toHaveProperty('branding_settings');
+  });
+
+  it('tags a session bound to an attempt with its id and generation', () => {
+    const input = { tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900, currency: 'PLN',
+      successUrl: 'https://alpha.example.com/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://alpha.example.com/cancel',
+      customerEmail: 'buyer@example.test' };
+    const tags = { inlineAttemptId: 'attempt-1', inlineAttemptGeneration: '3' };
+    expect(stripeCheckoutSessionParams({ ...input, inline: true, inlineAttempt: { id: 'attempt-1', generation: 3 } }).metadata).toMatchObject(tags);
+    expect(stripeCheckoutSessionParams({ ...input, inlineAttempt: { id: 'attempt-1', generation: 3 } }).metadata).toMatchObject(tags);
+    expect(stripeCheckoutSessionParams(input).metadata).not.toHaveProperty('inlineAttemptId');
+    expect(stripeCheckoutSessionParams(input).metadata).not.toHaveProperty('inlineAttemptGeneration');
   });
 
   it('keeps every metadata value inside the Stripe 500-character cap', () => {
@@ -1850,6 +1884,187 @@ describe('verifyWebhookEvent', () => {
   });
 });
 
+it('returns a custom Checkout Session client secret', async () => {
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({
+        id: 'cs_test_inline',
+        client_secret: 'cs_test_client_secret',
+        url: null,
+      })),
+    }),
+  }));
+  const result = await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
+    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline: true,
+  });
+  expect(result).toEqual(ok({ clientSecret: 'cs_test_client_secret', sessionId: 'cs_test_inline' }));
+});
+
+it('sends the inline attempt idempotency key with the session request', async () => {
+  const keys: (string | null)[] = [];
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async (_input: string | URL | Request, init?: RequestInit) => {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        return stripeJson({ id: 'cs_test_inline', client_secret: 'cs_test_client_secret', url: null });
+      }),
+    }),
+  }));
+  await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000, currency: 'PLN',
+    customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel',
+    inline: true, idempotencyKey: 'inline-checkout:tenant-1:attempt:3',
+  });
+  expect(keys).toEqual(['inline-checkout:tenant-1:attempt:3']);
+});
+
+it.each([['expired', true], ['complete', false], ['open', false]] as const)(
+  'treats a failed expiry of a %s session as expired=%s', async (status, expired) => {
+    const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+      resolver: { resolve: async () => ok('rk_test_inline') },
+      clientFactory: (key) => new Stripe(key, {
+        maxNetworkRetries: 0,
+        httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request) => String(input).endsWith('/expire')
+          ? stripeJson({ error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in [open] can be expired.' } }, 400)
+          : stripeJson({ id: 'cs_test_inline', object: 'checkout.session', status })),
+      }),
+    }));
+    expect((await payment.expireCheckoutSession({ tenantId: 'tenant-1', mode: 'test', sessionId: 'cs_test_inline' })).ok).toBe(expired);
+  },
+);
+
+type ListedSession = { id: string; tenantId: string; attemptId: string; generation?: string };
+
+const sweepHarness = (pages: ListedSession[][], refuseExpiry: (id: string) => 'expired' | 'open' | null = () => null) => {
+  const requests: string[] = [];
+  const asSession = (listed: ListedSession, status: string) => ({
+    id: listed.id, object: 'checkout.session', status,
+    metadata: { tenantId: listed.tenantId, inlineAttemptId: listed.attemptId, ...(listed.generation === undefined ? {} : { inlineAttemptGeneration: listed.generation }) },
+  });
+  const all = pages.flat();
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        requests.push(decodeURIComponent(url.pathname + url.search));
+        const expiring = /\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname)?.[1];
+        if (expiring !== undefined) {
+          const refusal = refuseExpiry(expiring);
+          return refusal === null
+            ? stripeJson({ id: expiring, object: 'checkout.session', status: 'expired' })
+            : stripeJson({ error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in [open] can be expired.' } }, 400);
+        }
+        const retrieved = all.find((listed) => url.pathname === `/v1/checkout/sessions/${listed.id}`);
+        if (retrieved !== undefined) return stripeJson(asSession(retrieved, refuseExpiry(retrieved.id) ?? 'expired'));
+        const after = url.searchParams.get('starting_after');
+        const page = after === null ? 0 : pages.findIndex((candidate) => candidate.at(-1)?.id === after) + 1;
+        return stripeJson({ object: 'list', url: '/v1/checkout/sessions', has_more: page < pages.length - 1,
+          data: (pages[page] ?? []).map((listed) => asSession(listed, 'open')) });
+      }),
+    }),
+  }));
+  const sweep = (beforeGeneration: number) => payment.expireOpenInlineSessions?.({
+    mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration,
+  }, { restrictedKey: 'rk_test_inline' });
+  const expiredIds = () => requests.flatMap((request) => /\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(request)?.[1] ?? []);
+  return { requests, sweep, expiredIds };
+};
+
+it('expires only the open sessions of the named attempt in the workspace', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_match', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_other_attempt', tenantId: 'tenant-1', attemptId: 'attempt-2', generation: '1' },
+    { id: 'cs_test_neighbour', tenantId: 'tenant-2', attemptId: 'attempt-1', generation: '1' },
+  ]]);
+  expect(await harness.sweep(2)).toEqual(ok({ expired: 1 }));
+  expect(harness.requests[0]).toContain('status=open');
+  expect(harness.requests[0]).toContain('created[gte]=1797932700');
+  expect(harness.expiredIds()).toEqual(['cs_test_match']);
+});
+
+it('follows every page of open sessions', async () => {
+  const harness = sweepHarness([
+    [{ id: 'cs_test_page_1', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' }, { id: 'cs_test_unrelated', tenantId: 'tenant-1', attemptId: 'attempt-9' }],
+    [{ id: 'cs_test_page_2', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '2' }],
+    [{ id: 'cs_test_page_3', tenantId: 'tenant-1', attemptId: 'attempt-1' }],
+  ]);
+  expect(await harness.sweep(3)).toEqual(ok({ expired: 3 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_page_1', 'cs_test_page_2', 'cs_test_page_3']);
+  expect(harness.requests.filter((request) => request.includes('starting_after='))).toEqual([
+    expect.stringContaining('starting_after=cs_test_unrelated'), expect.stringContaining('starting_after=cs_test_page_2'),
+  ]);
+});
+
+it('expires only generations older than the caller and treats an unreadable generation as older', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_untagged', tenantId: 'tenant-1', attemptId: 'attempt-1' },
+    { id: 'cs_test_malformed', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: 'two' },
+    { id: 'cs_test_older', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '2' },
+    { id: 'cs_test_own', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '3' },
+    { id: 'cs_test_newer', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '4' },
+  ]]);
+  expect(await harness.sweep(3)).toEqual(ok({ expired: 3 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_untagged', 'cs_test_malformed', 'cs_test_older']);
+});
+
+it('counts a session that expired during the sweep as done', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_gone', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_open', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+  ]], (id) => (id === 'cs_test_gone' ? 'expired' : null));
+  expect(await harness.sweep(2)).toEqual(ok({ expired: 2 }));
+  expect(harness.expiredIds()).toEqual(['cs_test_gone', 'cs_test_open']);
+});
+
+it('fails the sweep when one session cannot be expired', async () => {
+  const harness = sweepHarness([[
+    { id: 'cs_test_stuck', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+    { id: 'cs_test_open', tenantId: 'tenant-1', attemptId: 'attempt-1', generation: '1' },
+  ]], (id) => (id === 'cs_test_stuck' ? 'open' : null));
+  expect(await harness.sweep(2)).toMatchObject({ ok: false });
+  expect(harness.expiredIds()).toEqual(['cs_test_stuck']);
+});
+
+it('reports a failed search for open inline sessions', async () => {
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, {
+      maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500)),
+    }),
+  }));
+  expect(await payment.expireOpenInlineSessions?.({ mode: 'test', tenantId: 'tenant-1', inlineAttemptId: 'attempt-1', createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration: 2 }, { restrictedKey: 'rk_test_inline' }))
+    .toMatchObject({ ok: false });
+});
+
+it.each([
+  ['custom form session without a client secret', true, { id: 'cs_test_inline', status: 'open', client_secret: null, url: null }],
+  ['hosted session without a URL', false, { id: 'cs_test_hosted', status: 'open', client_secret: null, url: null }],
+] as const)('returns the id of an open %s and leaves its expiry to the caller', async (_case, inline, session) => {
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    requests.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
+    return stripeJson(session);
+  };
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_inline') },
+    clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
+  }));
+  const result = await payment.createCheckoutSession({
+    tenantId: 'tenant-1', mode: 'test', productId: 'product-1', productName: 'Course', priceCents: 1000,
+    currency: 'PLN', customerEmail: 'buyer@example.test', successUrl: 'https://example.test/success?session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://example.test/cancel', inline,
+  });
+  expect(result).toEqual(ok({ sessionId: session.id }));
+  expect(requests).toEqual(['POST /v1/checkout/sessions']);
+});
+
 it('uses a supplied checkout credential for creation and cleanup without resolving it again', async () => {
   const resolve = vi.fn(async (): Promise<never> => { throw new Error('Unexpected credential lookup'); });
   const clientFactory = vi.fn((key: string) => new Stripe(key, { maxNetworkRetries: 0,
@@ -2063,8 +2278,7 @@ const permissionProbeHarness = (failures: Record<string, { status: number; messa
       name: 'Studio', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png', accentColor: '#112233',
       checkoutAppearance: { displayName: 'Store', backgroundColor: '#ffffff' },
     }) },
-    appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
-    tenantDomains: tenantDomainRepositoryStub({}),
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false }),
   });
   return { run, payment, requests, operations: () => requests.map((request) => `${request.method} ${new URL(request.url).pathname}`) };
 };
@@ -2860,4 +3074,33 @@ it('reports no shipping details for sessions that collected none', async () => {
     id: 'cs_no_shipping', customer_details: { email: 'buyer@example.test' }, metadata: { tenantId: 'tenant-a', productId: 'course' },
   } } }));
   expect(result).toMatchObject({ ok: true, value: { checkoutSession: { shipping: null, shippingCostCents: null } } });
+});
+
+it('does not send hosted-only fields in a custom subscription or accept missing collection UI', () => {
+  const input = {
+    tenantId: 'tenant-1', productId: 'product-1', productName: 'Course', priceCents: 1000, currency: 'PLN',
+    customerEmail: 'buyer@example.test', successUrl: 'https://example.test/checkout?session_id={CHECKOUT_SESSION_ID}',
+    cancelUrl: 'https://example.test/cancel', inline: true, recurringInterval: 'month', checkoutBranding: { displayName: 'Store' },
+  } as const;
+  const terms = { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'Accept terms' };
+  expect(stripeCheckoutSessionParams(input)).not.toHaveProperty('branding_settings');
+  expect(stripeCheckoutSessionParams({ ...input, inline: false })).toHaveProperty('branding_settings.display_name', 'Store');
+  for (const fields of [{ stripeTerms: terms }, { directCheckout: terms }, { customerEmail: '' }, { successUrl: 'https://example.test/checkout' },
+    { shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Courier', amountCents: 1000, currency: 'PLN' } } }]) {
+    expect(() => stripeCheckoutSessionParams({ ...input, ...fields })).toThrow('Unsupported inline checkout parameters');
+  }
+});
+
+it.each([true, false])('requires the public credential to read the same probe and cancels it (matched: %s)', async (match) => {
+  const requests: string[] = [];
+  const provider = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_test_example') },
+    clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(async (url: string | URL | Request) => {
+      requests.push(key + (String(url).includes('/cancel') ? ':cancel' : ''));
+      return stripeJson({ id: key.startsWith('pk_') && !match ? 'seti_other' : 'seti_example', client_secret: 'probe', livemode: false });
+    }) }),
+  }));
+  const result = await provider.verifyStripeKeyPair?.({ mode: 'test', restrictedKey: 'rk_test_example', publishableKey: 'pk_test_example' });
+  expect(result?.ok).toBe(match);
+  expect(requests).toEqual(['rk_test_example', 'pk_test_example', 'rk_test_example:cancel']);
 });

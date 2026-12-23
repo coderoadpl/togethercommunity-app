@@ -100,6 +100,32 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
       text: `Hello!\n\nThe sign-in address of your account was changed on ${tenantName} to ${maskedEmail}. Every session of the account was signed out.\n\nThis address no longer signs in to the account. If you did not make this change, contact the support of ${tenantName} at once.`,
     }),
   },
+  memberMovedNotice: {
+    render: ({ mode, tenantName, tenantNameHtml, maskedEmail, maskedEmailHtml }) => mode === 'change'
+      ? {
+          subject: `Your membership was moved to another address — ${tenantName}`,
+          html: `<p>Hello!</p><p>The staff of ${tenantNameHtml} moved your membership there, with its access, orders and history, to ${maskedEmailHtml}.</p><p>This address no longer gives access to ${tenantNameHtml}. Your account and any other workspaces you use stay unchanged. If you did not ask for this, contact the support of ${tenantNameHtml}.</p>`,
+          text: `Hello!\n\nThe staff of ${tenantName} moved your membership there, with its access, orders and history, to ${maskedEmail}.\n\nThis address no longer gives access to ${tenantName}. Your account and any other workspaces you use stay unchanged. If you did not ask for this, contact the support of ${tenantName}.`,
+        }
+      : {
+          subject: `Your access was moved to another address — ${tenantName}`,
+          html: `<p>Hello!</p><p>The staff of ${tenantNameHtml} moved your current product access there to ${maskedEmailHtml}.</p><p>This address stays a member of ${tenantNameHtml} without that access. If you did not ask for this, contact the support of ${tenantNameHtml}.</p>`,
+          text: `Hello!\n\nThe staff of ${tenantName} moved your current product access there to ${maskedEmail}.\n\nThis address stays a member of ${tenantName} without that access. If you did not ask for this, contact the support of ${tenantName}.`,
+        },
+  },
+  memberReceivedNotice: {
+    render: ({ mode, tenantName, tenantNameHtml }) => mode === 'change'
+      ? {
+          subject: `A membership was moved to this address — ${tenantName}`,
+          html: `<p>Hello!</p><p>The staff of ${tenantNameHtml} moved a membership there, with its access, orders and history, to this address.</p><p>Sign in to ${tenantNameHtml} with this address to use it. If you do not know why you got this message, contact the support of ${tenantNameHtml}.</p>`,
+          text: `Hello!\n\nThe staff of ${tenantName} moved a membership there, with its access, orders and history, to this address.\n\nSign in to ${tenantName} with this address to use it. If you do not know why you got this message, contact the support of ${tenantName}.`,
+        }
+      : {
+          subject: `Product access was moved to this address — ${tenantName}`,
+          html: `<p>Hello!</p><p>The staff of ${tenantNameHtml} moved product access there to this address.</p><p>Sign in to ${tenantNameHtml} with this address to use it. If you do not know why you got this message, contact the support of ${tenantNameHtml}.</p>`,
+          text: `Hello!\n\nThe staff of ${tenantName} moved product access there to this address.\n\nSign in to ${tenantName} with this address to use it. If you do not know why you got this message, contact the support of ${tenantName}.`,
+        },
+  },
   threadReply: {
     actionLabel: 'Open the discussion',
     render: ({ tenantName, tenantNameHtml, lessonName, lessonNameHtml, authorDisplay, authorHtml, snippetText, snippetHtml, url, actionLink, footer }) => ({

@@ -13,6 +13,7 @@ import { createOrderRefundJobRepository } from './order-refund-jobs.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createStockRepository } from './stock.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   createMemberRepository,
   createCheckoutConsentCaptureRepository,
@@ -35,6 +36,7 @@ import { createPurchaseSmokeRepository } from './purchase-smoke.js';
 export const createStripeWebhookTenantReaders = (db: Db) => ({
   tenants: createTenantRepository(db),
   tenantDomains: createTenantDomainRepository(db),
+  surfaceAssignments: createSurfaceAssignmentRepository(db),
   tenantAccess: createTenantAccessReader(db),
 });
 
@@ -95,6 +97,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
             tenants: createTenantRepository(tx),
             tenantAccess: createTenantAccessReader(tx),
             tenantDomains: createTenantDomainRepository(tx),
+            surfaceAssignments: createSurfaceAssignmentRepository(tx),
           },
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
           checkoutSnapshots: createCheckoutSnapshotRepository(tx),

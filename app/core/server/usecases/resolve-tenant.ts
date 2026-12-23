@@ -8,13 +8,14 @@ import {
   type Tenant,
   type TenantDomain,
 } from '#core/domain/index.js';
+import { surfaceHostClass } from '#core/domain/surface-domain.js';
 
 import type { TenantDomainRepository, TenantRepository } from '../ports.js';
-import { customDomainOrigin, resolveTenantOrigin, tenantUrl, type TenantOriginDeps } from '../tenant-url.js';
+import { surfacesServedBy, type SurfaceOriginDeps } from '../surface-origin.js';
 
 export interface ResolveTenantDeps {
   tenantDomains: TenantDomainRepository;
-  tenants: TenantRepository;
+  tenants: Pick<TenantRepository, 'findById' | 'findBySlug' | 'findSole'>;
   baseDomain: string;
   platformHost: string | null;
   singleTenantMode: boolean;
@@ -27,21 +28,6 @@ export interface ResolvedTenant {
   source: TenantSource;
   domain?: TenantDomain;
 }
-
-export const authLinkBaseUrl = async (
-  resolved: ResolvedTenant | null,
-  routing: TenantOriginDeps,
-): Promise<string> => {
-  if (resolved === null) return routing.appBaseUrl;
-  const { domain } = resolved;
-  if (domain?.kind === 'custom') {
-    return domain.verified ? customDomainOrigin(domain.domain, routing) : routing.appBaseUrl;
-  }
-  if (resolved.source === 'subdomain' || domain?.kind === 'subdomain') {
-    return new URL(tenantUrl(resolved.tenant.slug, '/', routing)).origin;
-  }
-  return resolveTenantOrigin(resolved.tenant, routing);
-};
 
 /** Matches `normalizeCustomDomain`, so a fully qualified `Host` still finds its row. */
 const hostOf = (hostHeader: string): string =>
@@ -87,6 +73,15 @@ export const resolveTenant = async (
   const tenant = await deps.tenants.findBySlug(slug);
   if (!tenant) return err(tenantNotFound(tenantNotFoundMessage(slug)));
   return resolvedIfActive(tenant, subdomain ? 'subdomain' : 'tenant-header');
+};
+
+export const servesCustomAccountHost = async (
+  host: string,
+  deps: ResolveTenantDeps & { surfaceOrigins: SurfaceOriginDeps },
+): Promise<boolean> => {
+  const resolved = await resolveTenant(host, null, deps);
+  if (!resolved.ok || resolved.value?.source !== 'custom-domain' || resolved.value.domain?.kind !== 'custom') return false;
+  return surfaceHostClass(await surfacesServedBy(resolved.value.tenant, host, deps.surfaceOrigins)) === 'account';
 };
 
 const subdomainOf = (host: string, baseDomain: string): string | null => {

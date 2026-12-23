@@ -21,6 +21,7 @@ import type {
 export interface SanitizeStagingSecretsDeps extends DeploymentResetMarkers {
   secrets: TenantSecretScanPort;
   sanitizeFurgonetka?(): Promise<void>;
+  removeCopiedSignInState(): Promise<void>;
 
   secretCrypto: SecretCrypto;
   platformAudit: PlatformAuditRepository;
@@ -34,8 +35,13 @@ interface RemovedTenantSecret {
   key: TenantSecretKey;
 }
 
+export interface SanitizeStagingSecretsInput {
+  removeCopiedSignInState: boolean;
+}
+
 export interface SanitizeStagingSecretsResult {
   environment: string;
+  copiedSignInStateRemoved: boolean;
   scanned: number;
   kept: number;
   removed: RemovedTenantSecret[];
@@ -59,6 +65,7 @@ const describeCounts = (scanned: number, removed: RemovedTenantSecret[]): string
  */
 export const sanitizeStagingSecrets = async (
   deps: SanitizeStagingSecretsDeps,
+  input: SanitizeStagingSecretsInput = { removeCopiedSignInState: false },
 ): Promise<Result<SanitizeStagingSecretsResult, AppError>> => {
   const refusal = productionResetRefusal(deps);
   if (refusal !== null) {
@@ -93,11 +100,14 @@ export const sanitizeStagingSecrets = async (
       }
     }
     await deps.sanitizeFurgonetka?.();
+    if (input.removeCopiedSignInState) await deps.removeCopiedSignInState();
 
     const durationMs = elapsed();
-    await audit('succeeded', describeCounts(stored.length, removed), durationMs);
+    const signInState = input.removeCopiedSignInState ? ' copied-sign-in-state=removed' : '';
+    await audit('succeeded', `${describeCounts(stored.length, removed)}${signInState}`, durationMs);
     return ok({
       environment: deps.environment,
+      copiedSignInStateRemoved: input.removeCopiedSignInState,
       scanned: stored.length,
       kept: stored.length - removed.length,
       removed,

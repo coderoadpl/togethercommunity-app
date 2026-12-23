@@ -32,7 +32,7 @@ import {
 } from '#core/domain/index.js';
 
 import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository, InMemoryConsentConfirmationTokenRepository } from '../testing/marketing-fakes.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
@@ -196,7 +196,7 @@ const subscriptionEvent = (input: {
 });
 
 const harness = (
-  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean } = {},
+  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean; surfaces?: SurfaceScenario } = {},
 ) => {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
@@ -229,6 +229,7 @@ const harness = (
   let sequence = 0;
   let clockNow = now;
   let refundTransitions = 0;
+  const transferredRevocations: (Parameters<StripeWebhookDeps['paymentRefunds']['revokeTransferredAccess']>[1] & { tenantId: string })[] = [];
   const providerCancellations: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];
 
   const deps: StripeWebhookDeps = {
@@ -391,6 +392,10 @@ const harness = (
         if (!current) return;
         orders[index] = { ...current, providerObjectIds: { ...references, ...current.providerObjectIds } };
       },
+      revokeTransferredAccess: async (tenantId, input) => {
+        transferredRevocations.push({ tenantId, ...input });
+        return 0;
+      },
     },
     payment: {
       cancelSubscription: async (input) => {
@@ -511,6 +516,7 @@ const harness = (
         const autoInvoiceJobsSnapshot = [...autoInvoiceJobs];
         const refundJobsSnapshot = structuredClone(refundJobs.jobs);
         const refundSnapshot = refundTransitions;
+        const transferredRevocationSnapshot = [...transferredRevocations];
         const consentSnapshot = [...consents];
         const marketingSnapshot = marketingConsents.snapshot();
         const confirmationSnapshot = structuredClone(confirmations.rows);
@@ -603,6 +609,7 @@ const harness = (
         autoInvoiceJobs.splice(0, autoInvoiceJobs.length, ...autoInvoiceJobsSnapshot);
         refundJobs.jobs.splice(0, refundJobs.jobs.length, ...refundJobsSnapshot);
         refundTransitions = refundSnapshot;
+        transferredRevocations.splice(0, transferredRevocations.length, ...transferredRevocationSnapshot);
         consents.splice(0, consents.length, ...consentSnapshot);
         marketingConsents.restore(marketingSnapshot);
         confirmations.rows.splice(0, confirmations.rows.length, ...confirmationSnapshot);
@@ -642,10 +649,7 @@ const harness = (
     ids: { nextId: () => `id-${++sequence}` },
     consentTokens: { nextToken: () => `confirmation-${++sequence}` },
     clock: { nowIso: () => clockNow },
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://alpha.example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(tenantA.id, { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: {
       error: (message: string) => { errors.push(message); },
@@ -675,6 +679,7 @@ const harness = (
     providerCancellations,
     warnings,
     refundTransitions: () => refundTransitions,
+    transferredRevocations,
     staffRefundNotes,
     waitingStaffRefunds,
     carrierRefundOutcomes,
@@ -686,8 +691,8 @@ const harness = (
   };
 };
 
-const subscribedHarness = async () => {
-  const h = harness({ prices: [monthlyPrice('tenant-a')] });
+const subscribedHarness = async (surfaces?: SurfaceScenario) => {
+  const h = harness({ prices: [monthlyPrice('tenant-a')], ...(surfaces === undefined ? {} : { surfaces }) });
   const checkout = await fulfillStripeWebhook(
     tenantA,
     completedEvent({ priceId: 'price-monthly', subscriptionId: 'sub-1' }),
@@ -2548,11 +2553,16 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued).toEqual([]);
   });
 
-  it('expires the grant at the paid period end when cancellation is scheduled', async () => {
-    const h = await subscribedHarness();
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: tenantA.id, domain: 'courses.example.org', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('links the payment-failed notice to the member origin: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: 'help@example.com' });
+    await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }), h.deps);
+    const member = `https://${surfaces.host('member', 'alpha.example.com')}`;
+    expect(h.queued.at(-1)?.payload).toMatchObject({ contactUrl: `${member}/account?support=open`, workspaceUrl: `${member}/` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('expires the grant at the paid period end when cancellation is scheduled: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2594,7 +2604,7 @@ describe('fulfillStripeWebhook', () => {
         to: 'buyer@example.com',
         payload: expect.objectContaining({
           kind: 'subscription-ended',
-          offerUrl: 'https://courses.example.org/',
+          offerUrl: `https://${surfaces.host('storefront', 'alpha.example.com')}/`,
           accessEndsAt: '1998-08-14T10:00:00.000Z',
         }),
       },
@@ -2878,6 +2888,14 @@ describe('fulfillStripeWebhook', () => {
     expect(h.orders[0]?.status).toBe('refunded');
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
     expect(h.refundTransitions()).toBe(1);
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('cancels Stripe before locally canceling a refunded recurring subscription', async () => {
@@ -3300,6 +3318,14 @@ describe('fulfillStripeWebhook', () => {
     expect(result).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders.map((order) => order.status)).toEqual(['refunded', 'paid']);
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBeNull();
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('keeps the grant and the subscription when only part of the charge is refunded', async () => {
@@ -5429,4 +5455,45 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
   expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
+});
+
+describe('Studio links built by the payment webhook', () => {
+  const routing = { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false };
+  const owner = { userId: 'owner', email: 'owner@example.test', staffRole: 'owner' as const, language: 'en' as const };
+  const originOf = (surfaces: SurfaceScenario, surface: 'studio' | 'member') => `https://${surfaces.host(surface, 'alpha.example.com')}`;
+
+  it.each(SURFACE_SCENARIOS)('links the out-of-stock staff alert to the Studio order page: $name', async (surfaces) => {
+    const h = harness({ productType: 'physical', surfaces });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    expect(h.queued.find(({ to }) => to === owner.email)?.payload)
+      .toMatchObject({ kind: 'order-out-of-stock', orderUrl: `${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the external refund review to the Studio order page: $name', async (surfaces) => {
+    const h = shippedPayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } }), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-later-succeeded', refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
+    const review = h.queued.find(({ to }) => to === owner.email)?.payload;
+    expect(review).toMatchObject({ kind: 'm2m-transactional', text: expect.stringContaining(`${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}`) });
+  });
+
+  it.each(SURFACE_SCENARIOS)('puts the order verification address on Studio and the QR image on the member origin: $name', async (surfaces) => {
+    const h = bundlePayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
+    expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: {
+      verificationUrl: `${originOf(surfaces, 'studio')}/panel/orders/verify/${'b'.repeat(64)}`,
+      qrImageUrl: `${originOf(surfaces, 'member')}/api/public/orders/qr/${'b'.repeat(64)}`,
+    } });
+  });
 });

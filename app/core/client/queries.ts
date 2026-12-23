@@ -28,6 +28,7 @@ import type {
   AuthResolveRequest,
   CheckoutCartSessionRequest,
   CheckoutSessionRequest,
+  CheckoutInlineRetireRequest,
   ContentVersionRestoreInput,
   CouponCartCheckoutValidationRequest,
   CouponCheckoutValidationRequest,
@@ -64,6 +65,7 @@ import type {
   ImpersonationStartRequest,
   TenantAuditEventsQueryInput,
   MemberBanInput,
+  MemberEmailReassignmentInput,
   MemberCreateInput,
   MemberRemoveInput,
   MemberErasureRequestCreateInput,
@@ -739,6 +741,13 @@ export const createCheckoutSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-session'] as const,
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
+  });
+
+export const retireInlineCheckoutMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-session', 'inline-retire'] as const,
+    call: (input: CheckoutInlineRetireRequest) => api.retireInlineCheckout(input),
+    retry: false,
   });
 
 export const lookupCheckoutBillingMutation = (api: ApiClient) =>
@@ -2211,6 +2220,18 @@ export const setMemberBannedMutation = (api: ApiClient) =>
     call: (input: MemberBanInput) => api.setMemberBanned(input),
   });
 
+export const changeMemberEmailMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'email-change'],
+    call: (input: MemberEmailReassignmentInput) => api.changeMemberEmail(input),
+  });
+
+export const transferMemberAccessMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'access-transfer'],
+    call: (input: MemberEmailReassignmentInput) => api.transferMemberAccess(input),
+  });
+
 export const memberGrantsInvalidates = (memberId: string) => ({ queryKey: membersScopes.grants(memberId) });
 
 export const memberLearningSummaryInvalidates = (memberId: string) => ({
@@ -2285,6 +2306,12 @@ export const changePasswordMutation = (
   defineMutation({
     mutationKey: [...authScopes.all(), 'change-password'],
     call: (input) => auth.changePassword(input),
+  });
+
+export const verifyPasswordMutation = (auth: AuthClientPort) =>
+  defineMutation({
+    mutationKey: [...authScopes.all(), 'verify-password'],
+    call: (input: { password: string }) => auth.verifyPassword(input.password),
   });
 
 export const signOutMutation = (auth: AuthClientPort): MutationDescriptor<void, void> =>

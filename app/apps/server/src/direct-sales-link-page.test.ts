@@ -236,8 +236,10 @@ describe('direct sales-link page', () => {
     expect(staticPolicy?.source).toContain('|offer/');
     const checkoutFormHeaders = staticPolicy?.headers.map((header) => header.key === 'Content-Security-Policy'
       ? { ...header, value: header.value
-        .replace("script-src 'self'", "script-src 'self' https://geowidget.inpost.pl")
-        .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl") }
+        .replace("script-src 'self'", "script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com")
+        .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl")
+        .replace("connect-src 'self' https:", "connect-src 'self' https: https://api.stripe.com")
+        .replace('frame-src https:', 'frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com') }
       : header);
     const notSuccess = [{ type: 'query', key: 'status', value: 'success' }];
     expect(configuration.headers.filter((header) => header.source === '/offer/(.*)')).toEqual([

@@ -26,6 +26,7 @@ describe('isForbiddenInitialModule', () => {
     '/repo/apps/web/src/features/member/SpaceFeedPage.tsx',
     '/repo/apps/web/src/features/member/future-search.ts',
     '/repo/apps/web/src/features/auth/LoginPage.tsx',
+    '/repo/apps/web/src/i18n/pl.ts',
     '/repo/node_modules/.pnpm/@tiptap+core@3.0.0/node_modules/@tiptap/core/dist/index.js',
     '/repo/node_modules/.pnpm/prosemirror-view@1.0.0/node_modules/prosemirror-view/dist/index.js',
     '/repo/node_modules/.pnpm/linkifyjs@4.0.0/node_modules/linkifyjs/dist/linkify.mjs',
@@ -43,6 +44,7 @@ describe('isForbiddenInitialModule', () => {
     '/repo/apps/web/src/features/home/sales/order-filters.ts',
     '/repo/apps/web/src/features/format.ts',
     '/repo/apps/web/src/routes/member-search.ts',
+    '/repo/apps/web/src/i18n/en.ts',
     '/repo/node_modules/.pnpm/@mui+material@9.0.0/node_modules/@mui/material/Button/Button.js',
   ])('allows %s in the initial chunks', (moduleId) => {
     expect(isForbiddenInitialModule(moduleId)).toBe(false);
@@ -172,6 +174,7 @@ describe('webBundleBudget', () => {
       'member',
       'panel-marketing',
       'checkout',
+      'pl',
     ]);
   });
 });

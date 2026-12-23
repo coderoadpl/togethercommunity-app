@@ -6,7 +6,7 @@ review of the pull request that promotes this record to `main` approves it; the
 review date is the decision date. Passing checks, an AI PASS or a merge into an
 integration branch are not approval.**
 
-This record collects decisions D1–D11 of the
+This record collects decisions D1–D11 and the proposed D12 of the
 [PRD: Built-in storefront and per-surface domains](../../tasks/prd-builtin-storefront-and-surface-domains.md)
 (section 15) and the owner decisions of 2026-12-22 about retiring separately deployed
 storefronts. It is task T-01 of
@@ -161,9 +161,11 @@ off and has no external address (PRD section 4.4).
 
 - No workspace loses its current home page.
 - A dedicated shop address shows the catalogue at its root.
-- Static-edge handling of the dedicated-host root is not decided here; it
-  belongs to T-20's forwarded-path and hosting decision and must preserve the
-  catalogue at `/` without a `/` ↔ `/shop` redirect loop.
+- T-20's [proposed forwarded-path decision](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+  does not change root routing. On the static edge, the web-app document answers
+  `/` before rewrites; Kubernetes already sends `/` to Node. T-22 must settle
+  a different static-edge mechanism for the dedicated-host catalogue at `/`,
+  without a `/` ↔ `/shop` redirect loop. Owner approval is reserved for promotion.
 
 **Alternatives rejected.** The catalogue replaces the anonymous home
 everywhere.
@@ -311,6 +313,126 @@ next to the PRD, and its tasks are not opened as GitHub issues.
 
 Revert: "revert D11 → issues".
 
+## D12. `platform` routes answer on every host of the workspace
+
+**Status.** Proposed by the pull request of backlog task T-10 (API host-class
+enforcement, PRD section 7.2) and awaiting the owner's dated approval at the
+promotion to `main`. It replaces the rule of PRD section 7.2 that `platform`
+routes answer only on the platform host and the platform subdomain.
+
+**Context.** Provider webhooks, operator routes and scheduler routes answer
+today on every host that reaches the server. ShipX and Furgonetka webhook
+addresses are issued on the workspace's canonical origin, which can be a custom
+domain, and scheduler calls use the deployment or cluster host.
+
+**Decision.** The `platform` class covers provider webhooks, `/api/internal/*`
+operator and scheduler routes and local development routes, and these routes
+answer on every host of the workspace, public hosts included.
+
+**Consequences.**
+
+- Webhook and scheduler addresses that were already issued keep working.
+- These routes authenticate with a signature, a path token or a secret, never
+  with a session. On a public host they run without cookies and keep the
+  `Authorization` header that carries an operator or scheduler secret.
+
+**Alternatives rejected.** Platform routes only on the platform host and the
+platform subdomain. It breaks webhook addresses issued on a custom domain until
+they are reissued.
+
+Revert: "revert D12 → platform routes only on platform addresses", after
+reissuing those webhook addresses on the platform subdomain.
+
+## Implementation decision of 2026-12-22: temporary canonical-domain bridge
+
+**Context.** Section 4.2 of the PRD and the main-domain definition above specify
+`override → main → platform subdomain`. Before assignment management exists, a
+workspace can verify its first custom domain without gaining an assignment.
+D8 requires a workspace with no assignment to answer every current route as
+before.
+
+**Decision.** T-06 keeps the existing `legacyDomain` bridge:
+`override → main → legacyDomain → platform subdomain`. `legacyDomain` is the
+workspace's canonical verified custom domain, available only when the workspace
+has no assignment at all. This preserves today's behaviour for a workspace that
+verifies its first custom domain before assignments can be managed. This entry
+records the current resolver behaviour; it does not change it.
+
+**Consequences.**
+
+- The bridge is temporary. T-15 must define what happens on first verification
+  and on removal of the main domain, then remove `legacyDomain` from resolution
+  so the PRD's three-step rule applies.
+- Until then, removing the main domain exposes an asymmetry: a workspace with
+  no remaining assignment falls back to its next canonical verified custom
+  domain; a workspace with any other assignment still present falls back to
+  the platform subdomain for surfaces without an override. Its assigned
+  overrides continue to resolve normally.
+- T-06 pins both removal outcomes in a table test. T-15 must replace that
+  expectation with the final first-verification and main-removal policy.
+
+**Alternatives rejected.** Remove the bridge before assignment management;
+that would change today's origin after first verification without a way to
+manage the assignment.
+
+Revert: "remove the temporary canonical-domain bridge after defining the T-15 policy".
+
+T-15 removed the bridge under the implementation decision of 2026-12-23 below.
+
+## Implementation decision of 2026-12-23: first verification and main-domain removal
+
+**Context.** Removing the temporary bridge leaves the three-step rule of section
+4.2 of the PRD: `override → main → platform subdomain`. Without a policy, a
+workspace that verifies its first custom domain would keep resolving to the
+platform subdomain, and removing the main domain would move every inheriting
+surface to the platform subdomain even when other verified domains remain.
+Both would change today's origin. FR-5 and section 4.2 require only that a
+removed domain's assignments are cleared in the removal transaction and that
+the affected surfaces then resolve by the rule.
+
+**Decision.**
+
+- First verification: when a custom domain becomes verified, the workspace has
+  no `main` assignment and no other verified custom domain, the domain becomes
+  `main` in the verification transaction, with its assignment event. The event
+  carries the verifier, or no actor for the scheduled check.
+- Main-domain removal: the removal transaction clears every assignment of the
+  removed domain. If that domain was `main`, `main` moves to the next canonical
+  domain among the workspace's remaining aliases, by the ordering of the T-05
+  backfill (verification time, then the UTF-8 byte order of the host name). If
+  no alias remains, the workspace has no `main` and inheriting surfaces fall
+  back to the platform subdomain. Overrides of other domains are kept.
+- An override host is never chosen as the new `main`. This differs from
+  choosing the next canonical domain of all remaining domains: an override
+  host serves exactly the surfaces it is assigned to (PRD section 4.3), and
+  making a public override host `main` would turn it into an account host.
+- Migration `0209_surface_main_first_verified` assigns `main` to the canonical
+  verified custom domain of every workspace that has a verified custom domain
+  and no assignment row: the workspaces that verified their first domain after
+  the T-05 backfill and resolved through the bridge.
+- Assignment and domain changes invalidate the resolver cache of the changing
+  process after commit. Other processes see the change within the 60-second
+  cache lifetime.
+
+**Consequences.**
+
+- Every workspace resolves the same canonical origin before and after the
+  bridge removal; a test covers the T-05 backfill cases.
+- A workspace that has only overrides and no `main` does not gain `main` when
+  it verifies another domain: that domain is an alias and serves the surfaces
+  without an override, as D8 requires, but links use the platform subdomain
+  until an owner assigns `main`.
+- No path expires or demotes a verified domain today; a verified domain stays
+  verified until it is removed. A future demotion path must apply the removal
+  policy and invalidate the cache.
+
+**Alternatives rejected.** Keep the bridge (two resolution rules for the same
+state); let main removal fall back to the platform subdomain (changes the
+origin of workspaces with several domains); move `main` to an override host
+(breaks D2 and PRD section 4.3).
+
+Revert: "revert the T-15 main-domain policy → clear main on removal without a successor".
+
 ## Owner decisions of 2026-12-22: separately deployed storefronts
 
 These decisions add to the PRD's migration plan (PRD section 9.2) and do not
@@ -372,12 +494,18 @@ These are not decided by this record.
      path ownership table (PRD section 4.4). Known constraint: both the
      application and a static landing host answer unknown paths with `200`, so
      a splitter cannot fall back on a `404` from one side to choose the other.
-2. **Forwarded paths for the storefront** (PRD section 15). The new forwarded
-   paths `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16) need a dated owner
-   decision in `app/CLAUDE.md`, whose text ships with backlog T-20 and is
-   approved on that pull request. The same text states that FR-11 widens the
+2. **Forwarded paths for the storefront** (PRD section 15). T-20 supplies the
+   [dated proposal in `app/CLAUDE.md`](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+   for `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16). The static-edge root
+   remains a static web-app response; T-22 must settle the dedicated-host root
+   mechanism before its catalogue can answer there. Implementation proceeds
+   on the integration branch under the owner's
+   2026-12-22 instruction. Approval requires the owner's personal approving
+   review on the later promotion pull request to `main`, not integration merge,
+   AI review or checks. The proposal also acknowledges FR-11's widening of
    accepted checkout return origins to the workspace's own Storefront and
-   Checkout origins and its stored external storefront address.
+   Checkout origins and its stored external storefront address; T-20 does not
+   implement FR-11.
 3. **Sign-in handoff between account hosts** (D3). Specified first in a PRD
    addition that needs a security review and owner approval (backlog T-33).
 4. **Analytics on storefront product pages** (D9). A dated decision proposal

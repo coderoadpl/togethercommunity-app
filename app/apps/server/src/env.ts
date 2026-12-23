@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { loadOidcSigningKeys, type OidcSigning } from '#adapters/auth/oauth2-signing.js';
 import { publicDomainIpv4 } from '#adapters/domains/dns-public-address.js';
 import {
   canonicalPublicDnsHost,
@@ -10,12 +11,18 @@ import {
 } from '#core/domain/index.js';
 import { DOMAIN_ROUTING_MIN_SECRET_BYTES } from '#core/domain/domain-routing-challenge.js';
 import { isLocalHostname } from '#core/domain/network.js';
+import { signInClientIdSchema } from '#core/domain/sign-in-client.js';
 import { MARKETING_RETENTION_DAYS } from '#core/server/index.js';
 
 const optionalNonEmptyString = z.preprocess(
   (value) => value === '' ? undefined : value,
   z.string().min(1).optional(),
 );
+
+const oidcSwitch = z.enum(['disabled', 'enabled']).default('disabled');
+const oidcSelfApprovalClientIds = z.string().default('').transform((value) =>
+  value.trim() === '' ? [] : value.split(',').map((id) => id.trim()),
+).pipe(z.array(signInClientIdSchema)).transform((ids) => new Set(ids));
 
 const optionalHeaderName = z.preprocess(
   (value) => value === '' ? undefined : value,
@@ -115,6 +122,10 @@ export const envSchema = z
     TENANT_CREATION: z.enum(['open', 'closed']).default('open'),
     SHOP_MANAGEMENT_KEYS: shopManagementKeysSwitchSchema.default('enabled'),
     SIGN_IN_CLIENT_HOSTS: signInClientHostsSchema,
+    OIDC_PROVIDER: oidcSwitch,
+    OIDC_SIGNING_KEYS: optionalNonEmptyString,
+    OIDC_HOST_ATTESTATION: oidcSwitch,
+    OIDC_SELF_APPROVAL_CLIENT_IDS: oidcSelfApprovalClientIds,
     /** Comma-separated e-mail allowlist for the platform-owner surface. */
     PLATFORM_OWNER_EMAILS: optionalNonEmptyString,
     /** Fingerprint of the production database; a match refuses every destructive platform action. */
@@ -129,6 +140,10 @@ export const envSchema = z
     KSEF_TEST_BASE_URL: z.string().url().default('https://api-test.ksef.mf.gov.pl/v2'),
     KSEF_PRODUCTION_BASE_URL: z.string().url().default('https://api.ksef.mf.gov.pl/v2'),
     SECURE_COOKIES: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    STRIPE_ELEMENTS_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
@@ -278,8 +293,8 @@ export const envSchema = z
         message: 'EMAIL_FROM must be set when EMAIL_PROVIDER=smtp',
       });
     }
-    const appUrl = new URL(env.APP_BASE_URL);
-    if (appUrl.protocol !== 'https:' && !isLocalHostname(appUrl.hostname)) {
+    const appUrl = URL.parse(env.APP_BASE_URL);
+    if (appUrl !== null && appUrl.protocol !== 'https:' && !isLocalHostname(appUrl.hostname)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['APP_BASE_URL'],
@@ -302,7 +317,33 @@ export const envSchema = z
         });
       }
     }
+    if (env.OIDC_PROVIDER === 'enabled' && env.OIDC_SIGNING_KEYS === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['OIDC_SIGNING_KEYS'], message: 'OIDC signing keys are required when the provider is enabled' });
+    }
+    if (env.OIDC_PROVIDER === 'enabled') {
+      const platformHost = env.APP_BASE_DOMAIN === undefined ? undefined : `start.${env.APP_BASE_DOMAIN}`;
+      const platformUrl = platformHost === undefined ? appUrl : URL.parse(`https://${platformHost}`);
+      const localIssuer = platformHost === undefined && platformUrl?.protocol === 'http:'
+        && isLocalHostname(platformUrl.hostname) && isLocalDevelopmentEnvironment(env);
+      if (!localIssuer && (platformUrl?.protocol !== 'https:' || (platformHost !== undefined && platformUrl.host !== platformHost))) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [platformHost === undefined ? 'APP_BASE_URL' : 'APP_BASE_DOMAIN'],
+          message: 'The OIDC platform origin must be HTTPS; plain HTTP is accepted only on a local host in local development',
+        });
+      }
+    }
     if (!isProductionEnvironment(env)) return;
+    if (env.OIDC_HOST_ATTESTATION === 'enabled') {
+      ctx.addIssue({ code: 'custom', path: ['OIDC_HOST_ATTESTATION'], message: 'OIDC host attestation cannot be enabled in production' });
+    }
+    if (env.STRIPE_ELEMENTS_ENABLED) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['STRIPE_ELEMENTS_ENABLED'],
+        message: 'STRIPE_ELEMENTS_ENABLED cannot be enabled in production',
+      });
+    }
     if (env.BETTER_AUTH_SECRET === 'dev-only-secret-do-not-use-in-prod') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -396,13 +437,22 @@ export const envSchema = z
     }
   });
 
-export type Env = z.output<typeof envSchema>;
+export type Env = z.output<typeof envSchema> & { oidcSigning?: OidcSigning };
 
-export const loadEnv = (): Env => {
+const invalidEnvironment = (fieldErrors: Record<string, string[]>): never => {
+  console.error('Invalid environment:', fieldErrors);
+  process.exit(1);
+};
+
+export const loadEnv = async (): Promise<Env> => {
   const parsed = envSchema.safeParse(process.env);
-  if (!parsed.success) {
-    console.error('Invalid environment:', parsed.error.flatten().fieldErrors);
-    process.exit(1);
+  if (!parsed.success) return invalidEnvironment(parsed.error.flatten().fieldErrors);
+  const env = parsed.data;
+  if (env.OIDC_PROVIDER === 'disabled') return env;
+  try {
+    const oidcSigning = await loadOidcSigningKeys(env.OIDC_SIGNING_KEYS ?? '');
+    return { ...env, oidcSigning };
+  } catch {
+    return invalidEnvironment({ OIDC_SIGNING_KEYS: ['Invalid RS256 signing key configuration'] });
   }
-  return parsed.data;
 };

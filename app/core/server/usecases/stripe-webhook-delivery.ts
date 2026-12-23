@@ -1,6 +1,7 @@
 import { appError, err, internal, notFound, ok, stripeSourceRefusalReason, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
 import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
+import { surfaceOriginsReadingFrom } from '../surface-links.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { INVOICE_LOOKUP_FAILURE_REASON, recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, HANDLED_EVENT_TYPES, validateStoredStripeWebhookTenant, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -96,7 +97,9 @@ export const applyStripeWebhookDelivery = async (
           if (invoiceLookupSucceeded) await tx.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso(), {
             reasonMessage: INVOICE_LOOKUP_FAILURE_REASON,
           });
-          return operation({ ...deps, ...tx, ...tx.tenantReaders });
+          return operation({
+            ...deps, ...tx, ...tx.tenantReaders, surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, tx.tenantReaders),
+          });
         });
         if (!recorded.admitted) sourceDetached = true;
         return recorded.admitted ? recorded.value : undefined;

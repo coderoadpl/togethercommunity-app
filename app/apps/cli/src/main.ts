@@ -85,6 +85,7 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
+import { hasStorefrontOptions, storefrontOptionsSchema, storefrontSettingInput, storefrontSettingLine } from './storefront-setting.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipmentTrackingHistoryLines, shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
@@ -99,6 +100,7 @@ import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicin
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 import { storageSourceChangeText, withStorageSourceReason, workspaceStorageSourceText } from './storage-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
+import { registerSurfaceCommands } from './surface-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
@@ -244,7 +246,7 @@ const tenantSettingsOptionsSchema = z.object({
   shippingRates: z.string().optional(),
   inpostGeowidgetToken: z.string().optional(),
   checkoutReturnOrigins: z.string().optional(),
-});
+}).merge(storefrontOptionsSchema);
 const storageConfigurationOptionsSchema = z.object({
   provider: storageProviderKindSchema,
   endpoint: z.string().url(),
@@ -785,6 +787,11 @@ const memberBanOptionsSchema = z.object({
 const memberUnbanOptionsSchema = z.object({
   member: z.string().min(1),
 });
+const memberEmailReassignmentOptionsSchema = z.object({
+  member: z.string().min(1),
+  email: z.string().min(1),
+  reason: z.string().max(500).optional(),
+});
 
 const hmacSha256 = async (secret: string, value: string): Promise<string> => {
   const encoder = new TextEncoder();
@@ -1098,6 +1105,15 @@ publicCommand.command('payment-config').description('Show public payment configu
   }),
 );
 
+publicCommand.command('surfaces').description('Show the surfaces this host serves and the origin of each surface').action(
+  withCtx(async (ctx) => {
+    emit(await ctx.api.publicSurfaces(), ctx.json, (data) => [
+      `surfaces: ${data.surfaces.length === 0 ? 'none' : data.surfaces.join(', ')}`,
+      ...Object.entries(data.origins).map(([surface, origin]) => `- ${surface}  ${origin}`),
+    ].join('\n'));
+  }),
+);
+
 const checkout = program.command('checkout').description('Public checkout');
 
 checkout.command('session-status').description('Show checkout payment confirmation')
@@ -1125,6 +1141,12 @@ checkout
   .option('--accept-condition', 'accept the personalisation conditions on behalf of the buyer')
   .action(
     withInput(z.tuple([checkoutSessionOptionsSchema]), async (ctx, [options]) => {
+      const emitHosted = (session: Result<{ url?: string | undefined }, AppError>) => {
+        if (!session.ok) return emit(session, ctx.json, () => '');
+        const { url } = session.value;
+        if (url === undefined) return emit(err(internal()), ctx.json, () => '');
+        return emit(session, ctx.json, () => url);
+      };
       const shipping = shippingSelection(options);
       if (!shipping.ok) {
         emit(shipping, ctx.json, () => '');
@@ -1152,7 +1174,7 @@ checkout
         } else if (!lines.success) {
           emit(err(validation('Invalid cart', lines.error.flatten())), ctx.json, () => '');
         } else {
-          emit(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }), ctx.json, (data) => data.url);
+          emitHosted(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }));
         }
         return;
       }
@@ -1160,15 +1182,13 @@ checkout
         emit(err(validation('Pass --product <id> or at least one --line <productId:quantity>')), ctx.json, () => '');
         return;
       }
-      emit(
+      emitHosted(
         await ctx.api.createCheckoutSession({
           productId: options.product,
           ...(options.salesLink === undefined ? {} : { salesLinkId: options.salesLink }),
           ...common,
           ...personalizations.value,
         }),
-        ctx.json,
-        (data) => data.url,
       );
     }),
   );
@@ -1198,6 +1218,7 @@ const shippingSelection = (
 };
 
 const tenant = program.command('tenant').description('Tenant staff access');
+registerSurfaceCommands(tenant, cliCtx);
 
 tenant.command('list').description('Tenants you administer').action(
   withCtx(async (ctx) => {
@@ -1350,6 +1371,7 @@ const shippingSettingsLines = (settings: TenantSettings): string[] => [
     .map((rate) => `${rate.id} ${rate.label} ${rate.amountCents} (${rate.active ? 'active' : 'inactive'})`).join('; ')}`,
   `InPost parcel locker map token: ${settings.inpostGeowidgetToken == null ? '(not set)' : '(set)'}`,
   `checkout return origins: ${(settings.checkoutReturnOrigins ?? []).length === 0 ? '(none)' : (settings.checkoutReturnOrigins ?? []).join(', ')}`,
+  storefrontSettingLine(settings.storefront),
 ];
 
 const splitCheckoutReturnOrigins = (value: string): string[] =>
@@ -1464,6 +1486,8 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
+  .option('--storefront-mode <mode>', "'builtin' or 'external': whether the workspace's storefront is the built-in one or a separate site")
+  .option('--storefront-external-origin <origin>', 'https origin of the external storefront, accepted as a checkout return origin; empty string clears')
   .action(
     withInput(z.tuple([tenantSettingsOptionsSchema]), async (ctx, [options]) => {
       let shippingRates: ShippingRate[] | undefined;
@@ -1505,13 +1529,19 @@ tenant
         options.analyticsLoadWithoutConsent === undefined &&
         shippingRates === undefined &&
         options.inpostGeowidgetToken === undefined &&
-        options.checkoutReturnOrigins === undefined
+        options.checkoutReturnOrigins === undefined &&
+        !hasStorefrontOptions(options)
       ) {
         emit(
           err(validation('Pass at least one tenant setting option')),
           ctx.json,
           () => '',
         );
+        return;
+      }
+      const storefront = await storefrontSettingInput(options, () => ctx.api.getTenantSettings());
+      if (!storefront.ok) {
+        emit(storefront, ctx.json, () => '');
         return;
       }
       emit(await ctx.api.updateTenantSettings({
@@ -1534,6 +1564,7 @@ tenant
         ...(shippingRates === undefined ? {} : { shippingRates }),
         ...(options.inpostGeowidgetToken === undefined ? {} : { inpostGeowidgetToken: options.inpostGeowidgetToken }),
         ...(options.checkoutReturnOrigins === undefined ? {} : { checkoutReturnOrigins: splitCheckoutReturnOrigins(options.checkoutReturnOrigins) }),
+        ...(storefront.value === undefined ? {} : { storefront: storefront.value }),
       }), ctx.json, (data) =>
         [
           `dark accent: ${data.settings.accentColor ?? '(not set)'}`,
@@ -4245,6 +4276,46 @@ member
         await ctx.api.setMemberBanned({ memberId: options.member, banned: false }),
         ctx.json,
         (data) => `unbanned member ${data.member.id}`,
+      );
+    }),
+  );
+
+member
+  .command('change-email')
+  .description('Point a member of this workspace to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.changeMemberEmail({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `changed the email of member ${data.memberId}`,
+      );
+    }),
+  );
+
+member
+  .command('transfer-access')
+  .description('Move every current access of a member to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.transferMemberAccess({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `moved ${data.movedGrants} access grant(s) from member ${data.fromMemberId} to member ${data.toMemberId}`,
       );
     }),
   );

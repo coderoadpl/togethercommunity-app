@@ -222,6 +222,7 @@ import type {
   OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
+import type { SurfaceAssignmentRepository } from './surface-assignment-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
@@ -1375,6 +1376,10 @@ export interface ApiKeyRateLimitRepository {
   }): Promise<void>;
 }
 
+export interface CertificateAdmissionDirectory {
+  readSnapshot(): Promise<{ workspaceSlugs: string[]; verifiedDomains: string[] }>;
+}
+
 export interface PublicRateLimitRepository {
   claim(input: {
     scope: string;
@@ -1386,11 +1391,15 @@ export interface PublicRateLimitRepository {
   purgeExpired(before: string): Promise<number>;
 }
 
+export interface PublicRateLimitReader {
+  hasCapacity(input: Omit<Parameters<PublicRateLimitRepository['claim']>[0], 'expiresAt'>): Promise<boolean>;
+}
+
 export interface TenantSecretRepository {
   listByTenant(tenantId: string): Promise<TenantSecret[]>;
   findByKey(tenantId: string, key: TenantSecretKey): Promise<TenantSecret | null>;
   upsert(tenantId: string, secret: TenantSecret): Promise<TenantSecret>;
-  upsertMany(tenantId: string, secrets: readonly TenantSecret[]): Promise<TenantSecret[]>;
+  upsertMany(tenantId: string, secrets: readonly TenantSecret[], options?: { remove?: readonly TenantSecretKey[] }): Promise<TenantSecret[]>;
   delete(tenantId: string, key: TenantSecretKey): Promise<boolean>;
 }
 
@@ -1511,6 +1520,7 @@ export interface StripeWebhookSourceState {
 interface StripeWebhookTenantReaders {
   tenants: TenantRepository;
   tenantDomains: TenantDomainRepository;
+  surfaceAssignments: Pick<SurfaceAssignmentRepository, 'listByTenant'>;
   tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
 }
 
@@ -1598,6 +1608,7 @@ export interface PaymentProvider {
   }): Promise<Result<StripePermissionCheck[], AppError>>;
   retrieveStripeSubscription?(tenantId: string, subscriptionId: string): Promise<Result<StripeSubscriptionSnapshot, AppError>>;
   listStripeSubscriptions?(tenantId: string, input: ListStripeSubscriptionsInput): Promise<Result<{ subscriptions: StripeSubscriptionListEntry[]; nextCursor: string | null }, AppError>>;
+  verifyStripeKeyPair?(input: { restrictedKey: string; publishableKey: string; mode: StripeMode }): Promise<Result<true, AppError>>;
   configureWebhook?(input: {
     tenantId: string;
     restrictedKey: string;
@@ -1607,6 +1618,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     webhookEndpointId: string;
   }): Promise<Result<{ deleted: true }, AppError>>;
+  /** A session the provider created is returned even without its URL or client secret, so the caller can expire it before releasing stock. */
   createCheckoutSession(input: {
     attribution?: NonNullable<Order['attribution']>;
     mode?: 'live' | 'test';
@@ -1642,7 +1654,10 @@ export interface PaymentProvider {
     perUnitCoupon?: { couponId: string; code: string; discountCents: number; redeemBy: string };
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+    inline?: boolean;
+    inlineAttempt?: { id: string; generation: number };
+    idempotencyKey?: string;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url?: string; clientSecret?: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;
@@ -1659,6 +1674,13 @@ export interface PaymentProvider {
     tenantId: string;
     sessionId: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
+  expireOpenInlineSessions?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    inlineAttemptId: string;
+    createdSince: string;
+    beforeGeneration: number;
+  }, credential: { restrictedKey: string }): Promise<Result<{ expired: number }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;
@@ -2313,6 +2335,10 @@ export interface PaymentRefundRepository {
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string, settlement: OrderSettlement): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
+  revokeTransferredAccess(
+    tenantId: string,
+    input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },
+  ): Promise<number>;
 }
 
 export interface MemberSubscriptionRepository {
@@ -2567,6 +2593,7 @@ export interface PaymentTransactionPort {
         tenants: Pick<TenantRepository, 'findSettings'>;
         tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
         tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+        surfaceAssignments: Pick<SurfaceAssignmentRepository, 'listByTenant'>;
       };
       checkoutConsentJobs: CheckoutConsentJobRepository;
       checkoutSnapshots?: Omit<CheckoutSnapshotRepository, 'markProviderPending'>;
@@ -2672,7 +2699,11 @@ export interface TenantDomainRepository {
     event: Pick<TenantDomainEventInput, 'id' | 'actorUserId'>,
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
-  remove(tenantId: string, id: string): Promise<boolean>;
+  remove(
+    tenantId: string,
+    id: string,
+    change?: { id: string; actorUserId: string | null; at: string },
+  ): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
   listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
 }

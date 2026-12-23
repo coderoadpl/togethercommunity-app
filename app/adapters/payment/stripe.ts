@@ -40,6 +40,8 @@ import {
   validation,
   stripeKeyModeConflicts,
   stripeModeFromKey,
+  stripePublishableKeyMode,
+  checkoutSessionInputSchema,
   type AppError,
   type CheckoutBranding,
   type ProviderRefund,
@@ -196,6 +198,11 @@ export const stripeCheckoutSessionParams = (
   input: CreateCheckoutSessionRequest,
   perUnitCouponId?: string,
 ): Stripe.Checkout.SessionCreateParams => {
+  if (input.inline === true && (input.shipping !== undefined || input.stripeTerms !== undefined || input.directCheckout !== undefined ||
+    !checkoutSessionInputSchema.shape.email.unwrap().safeParse(input.customerEmail).success ||
+    !input.successUrl.includes('session_id={CHECKOUT_SESSION_ID}'))) {
+    throw new Error('Unsupported inline checkout parameters');
+  }
   const attribution = attributionMetadata(input.attribution);
   const locale = localeFor(input.language);
   const productList = input.lines === undefined ? undefined : JSON.stringify(input.lines.map((line) => line.productId));
@@ -227,12 +234,16 @@ export const stripeCheckoutSessionParams = (
     ...(input.couponCheckoutSessionId === undefined
       ? {}
       : { couponCheckoutSessionId: input.couponCheckoutSessionId }),
+    ...(input.inlineAttempt === undefined ? {} : {
+      inlineAttemptId: input.inlineAttempt.id,
+      inlineAttemptGeneration: String(input.inlineAttempt.generation),
+    }),
   };
   if (Object.keys(metadata).length > 50 || Object.values(metadata).some((value) => value.length > 500)) {
     throw new Error('Checkout metadata exceeds Stripe limits');
   }
   return {
-    ...checkoutBrandingParams(input.checkoutBranding),
+    ...(input.inline === true ? {} : checkoutBrandingParams(input.checkoutBranding)),
     ...checkoutShippingParams(input.shipping),
     mode: input.recurringInterval === undefined ? 'payment' : 'subscription',
     ...(input.recurringInterval === undefined ? {
@@ -253,8 +264,9 @@ export const stripeCheckoutSessionParams = (
       billing_address_collection: 'required' as const,
       ...(input.promotionCodeId === undefined && perUnitCouponId === undefined ? { allow_promotion_codes: false } : {}),
     }),
-    success_url: input.successUrl,
-    cancel_url: input.cancelUrl,
+    ...(input.inline === true
+      ? { ui_mode: 'custom' as const, return_url: input.successUrl }
+      : { success_url: input.successUrl, cancel_url: input.cancelUrl }),
     ...(input.expiresAt === undefined ? {} : { expires_at: Math.floor(Date.parse(input.expiresAt) / 1000) }),
     ...(input.customerEmail === undefined ? {} : { customer_email: input.customerEmail }),
     ...(locale === undefined ? {} : { locale }),
@@ -547,6 +559,23 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
     return { ...REFUND_PROBE_CHECK, status: 'error', detail: redact(detail) };
   }
   return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
+};
+
+const OPEN_INLINE_SESSION_SCAN_LIMIT = 1000;
+
+const attemptGenerationOf = (metadata: Stripe.Metadata | null): number => {
+  const generation = metadata?.['inlineAttemptGeneration'] ?? '';
+  return /^[1-9]\d{0,9}$/.test(generation) ? Number(generation) : 0;
+};
+
+const expireOpenSession = async (client: Stripe, sessionId: string): Promise<{ expired: true } | { expired: false; cause: unknown }> => {
+  try {
+    await client.checkout.sessions.expire(sessionId);
+    return { expired: true };
+  } catch (cause) {
+    const current = await client.checkout.sessions.retrieve(sessionId).catch(() => null);
+    return current?.status === 'expired' ? { expired: true } : { expired: false, cause };
+  }
 };
 
 export const createStripePaymentProvider = (config: StripePaymentProviderConfig): PaymentProvider => {
@@ -953,6 +982,23 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe rejected the subscription listing', client.value.redact(cause)));
       }
     },
+    verifyStripeKeyPair: async ({ restrictedKey, publishableKey, mode }) => {
+      const mismatch = validation('Cannot verify the Stripe key pair. Check the account, mode and SetupIntent permissions.');
+      if (stripeModeFromKey(restrictedKey) !== mode || stripePublishableKeyMode(publishableKey) !== mode) return err(mismatch);
+      try {
+        const intents = createClient(restrictedKey).setupIntents;
+        const probe = await intents.create({ payment_method_types: ['card'] });
+        try {
+          if (!probe.client_secret || probe.livemode !== (mode === 'live')) return err(mismatch);
+          const read = await createClient(publishableKey).setupIntents.retrieve(probe.id, { client_secret: probe.client_secret });
+          return read.id === probe.id && read.livemode === probe.livemode ? ok(true as const) : err(mismatch);
+        } finally {
+          await intents.cancel(probe.id);
+        }
+      } catch {
+        return err(mismatch);
+      }
+    },
     configureWebhook: async (input) => {
       try {
         const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
@@ -1069,11 +1115,12 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           discountCouponId = coupon.id;
           sessionRequestOptions = { idempotencyKey: `per-unit-checkout:${input.couponCheckoutSessionId}` };
         }
-        const session = await client.value.client.checkout.sessions.create(stripeCheckoutSessionParams(input, discountCouponId), sessionRequestOptions);
-        if (session.url === null) {
-          return err(validation('Stripe did not return a checkout URL'));
-        }
-        return ok({ url: session.url, sessionId: session.id });
+        const session = await client.value.client.checkout.sessions.create(
+          stripeCheckoutSessionParams(input, discountCouponId),
+          input.idempotencyKey === undefined ? sessionRequestOptions : { idempotencyKey: input.idempotencyKey },
+        );
+        if (input.inline === true) return ok({ sessionId: session.id, ...(session.client_secret ? { clientSecret: session.client_secret } : {}) });
+        return ok({ sessionId: session.id, ...(session.url ? { url: session.url } : {}) });
       } catch (cause) {
         if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
           return err(stripeTermsUrlMissing());
@@ -1084,11 +1131,32 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     expireCheckoutSession: async (input, credential) => {
       const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
+      const expired = await expireOpenSession(client.value.client, input.sessionId);
+      return expired.expired ? ok({ expired: true }) : err(asDiagnostic('Stripe could not expire the session', client.value.redact(expired.cause)));
+    },
+    expireOpenInlineSessions: async (input, credential) => {
+      const client = await clientFor(input.tenantId, input.mode, credential);
+      if (!client.ok) return client;
       try {
-        await client.value.client.checkout.sessions.expire(input.sessionId);
-        return ok({ expired: true });
+        const open = client.value.client.checkout.sessions.list({
+          status: 'open',
+          created: { gte: Math.floor(Date.parse(input.createdSince) / 1000) },
+          limit: 100,
+        });
+        let scanned = 0;
+        let expired = 0;
+        for await (const session of open) {
+          scanned += 1;
+          if (scanned > OPEN_INLINE_SESSION_SCAN_LIMIT) return err(validation('Too many open checkout sessions to search'));
+          if (session.metadata?.['tenantId'] !== input.tenantId || session.metadata['inlineAttemptId'] !== input.inlineAttemptId) continue;
+          if (attemptGenerationOf(session.metadata) >= input.beforeGeneration) continue;
+          const outcome = await expireOpenSession(client.value.client, session.id);
+          if (!outcome.expired) return err(asDiagnostic('Stripe could not expire an open inline session', client.value.redact(outcome.cause)));
+          expired += 1;
+        }
+        return ok({ expired });
       } catch (cause) {
-        return err(asDiagnostic('Stripe could not expire the session', client.value.redact(cause)));
+        return err(asDiagnostic('Stripe could not expire the open inline sessions', client.value.redact(cause)));
       }
     },
     cancelSubscription: async (input, credential) => {

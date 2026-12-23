@@ -92,9 +92,10 @@ applied through the operator's deployment configuration.
 Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
 Endpoints, and Charges and Refunds (`charge_write`), plus read access to Invoices
-(`invoice_read`). The permission probe includes an Invoices (read) row, which
-must be `ok`. The refund permission lets Together return the payment automatically
-when an order is cancelled because the
+(`invoice_read`) and, when you also save a publishable key for inline checkout,
+SetupIntents (`setup_intent_write`). The permission probe includes an Invoices
+(read) row, which must be `ok`. The refund permission lets Together return the
+payment automatically when an order is cancelled because the
 goods sold out before the payment arrived. **Check key permissions** reports
 the refund permission definitively: the Charges and Refunds row is `ok` when the
 key has it and `missing` when it does not; an `error` row means Stripe gave

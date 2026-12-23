@@ -23,18 +23,18 @@ import type {
   PaymentRefundRepository,
   PaymentWebhookEvent,
   TenantAccessReader,
-  TenantDomainRepository,
   TenantRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantUrlDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 
-export type PaymentEventRejectionDeps = TenantUrlDeps & {
+export type PaymentEventRejectionDeps = {
+  surfaceOrigins: SurfaceOriginDeps;
   paymentEventRejections: PaymentEventRejectionRepository;
   paymentRefunds: Pick<PaymentRefundRepository, 'findOrderByProviderObjectIds'>;
   tenantAccess?: Pick<TenantAccessReader, 'listStaffForTenant'> | undefined;
   tenants: Pick<TenantRepository, 'findSettings'>;
-  tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
   emailOutbox: Pick<EmailOutboxRepository, 'enqueue'>;
   clock: Clock;
   logger: { error: (message: string) => void };
@@ -103,7 +103,7 @@ const notifyStaff = async (
     ? []
     : await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
   if (recipients.length === 0) return false;
-  const studioUrl = `${await resolveTenantOrigin(tenant, deps)}/panel/sales`;
+  const studioUrl = await surfaceUrl(tenant, 'studio', '/panel/sales', deps.surfaceOrigins);
   let queuedAny = false;
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({

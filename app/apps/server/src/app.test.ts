@@ -11627,14 +11627,20 @@ describe('auth link host trust', () => {
   });
 
   it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and moves others to the member surface with $name', async (scenario) => {
+    const accountHosts = new Set([surfaceHostIn(scenario, 'member'), surfaceHostIn(scenario, 'studio')]);
     for (const [requested, expected] of [['member', 'member'], ['studio', 'studio'], ['checkout', 'member'], ['storefront', 'member']] as const) {
       const { app, captured } = capturingApp({ surfaces: scenario });
-      await app.request(BETTER_AUTH_MAGIC_LINK_PATH, {
+      const response = await app.request(BETTER_AUTH_MAGIC_LINK_PATH, {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: surfaceOriginIn(scenario, requested), host: surfaceHostIn(scenario, requested) },
         body: JSON.stringify({ email: 'login@together.dev' }),
       });
-      expect(captured.context?.context.baseUrl).toBe(surfaceOriginIn(scenario, expected));
+      if (accountHosts.has(surfaceHostIn(scenario, requested))) {
+        expect(captured.context?.context.baseUrl).toBe(surfaceOriginIn(scenario, expected));
+      } else {
+        expect(response.status).toBe(404);
+        expect(captured.context).toBeNull();
+      }
     }
   });
 

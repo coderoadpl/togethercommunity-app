@@ -1,5 +1,4 @@
 export {
-  isDictionaryReady,
   LanguageProvider,
   languageOptions,
   preloadDictionaries,

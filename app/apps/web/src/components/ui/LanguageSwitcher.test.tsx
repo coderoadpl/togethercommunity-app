@@ -49,30 +49,52 @@ describe('LanguageSwitcher', () => {
     expect(screen.getByTestId('checkout-cta')).toHaveTextContent(pl.checkout.submitPending);
   });
 
+  const renderStoredPolishWhileItLoads = async (settlePolish: () => Promise<void>) => {
+    languagePreference.save('pl');
+    vi.resetModules();
+    vi.doMock('../../i18n/pl.js', async () => {
+      await settlePolish();
+      return { pl };
+    });
+    const [i18n, { LanguageSwitcher: FreshSwitcher }] = await Promise.all([
+      import('../../i18n/index.js'),
+      import('./LanguageSwitcher.js'),
+    ]);
+    const FreshProbe = () => <p data-testid="checkout-cta">{i18n.useTranslations().checkout.submitPending}</p>;
+    render(
+      <i18n.LanguageProvider>
+        <FreshSwitcher />
+        <FreshProbe />
+      </i18n.LanguageProvider>,
+    );
+  };
+
   it('paints a persisted Polish choice only once its dictionary has arrived', async () => {
     let deliverDictionary: () => void = () => undefined;
     const dictionaryHeld = new Promise<void>((resolve) => {
       deliverDictionary = resolve;
     });
-    languagePreference.save('pl');
-    vi.resetModules();
-    vi.doMock('../../i18n/pl.js', async () => {
-      await dictionaryHeld;
-      return { pl };
-    });
 
     try {
-      const fresh = await import('../../i18n/index.js');
-      const FreshProbe = () => <p data-testid="checkout-cta">{fresh.useTranslations().checkout.submitPending}</p>;
-      render(
-        <fresh.LanguageProvider>
-          <FreshProbe />
-        </fresh.LanguageProvider>,
-      );
-
+      await renderStoredPolishWhileItLoads(() => dictionaryHeld);
       expect(screen.queryByTestId('checkout-cta')).not.toBeInTheDocument();
+
       deliverDictionary();
       expect(await screen.findByTestId('checkout-cta')).toHaveTextContent(pl.checkout.submitPending);
+      expect(screen.getByRole('button', { name: 'pl' })).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      vi.doUnmock('../../i18n/pl.js');
+      vi.resetModules();
+    }
+  });
+
+  it('shows English, and says so, when a persisted Polish choice cannot load its dictionary', async () => {
+    try {
+      await renderStoredPolishWhileItLoads(() => Promise.reject(new Error('chunk unavailable')));
+
+      expect(await screen.findByTestId('checkout-cta')).toHaveTextContent(en.checkout.submitPending);
+      expect(screen.getByRole('button', { name: 'en' })).toHaveAttribute('aria-pressed', 'true');
+      expect(document.documentElement.lang).toBe('en');
     } finally {
       vi.doUnmock('../../i18n/pl.js');
       vi.resetModules();

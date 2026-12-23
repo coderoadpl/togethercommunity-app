@@ -575,17 +575,28 @@ and only its holder changes it, through the self-service flow above.
 
 Changing the e-mail re-points the membership. In one transaction, under the
 workspace's member lock, it locks the member row, finds or creates the account
-of the new address and moves the member's `user_id` and address to it, so
-access, orders and history follow the member. Re-pointing `user_id` fires the
-membership trigger, which deletes the member's sign-in proofs and rotates the
-membership's sign-in incarnation. The old account keeps its sessions and its
-other workspaces but has no membership here any more, so it loses member
-access to this workspace, and an application-key entitlement check of the old
-address finds no member. The new account signs in with its own credentials,
-and entitlement checks report it as signed in only after that sign-in. The change
+of the new address and moves the member's `user_id` and address to it. Data
+keyed by the member moves with it to the account of the new address: orders,
+invoices and billing snapshots, grants, course progress and the member
+profile. Data keyed by the account stays with the old account: posts, direct
+messages, notifications, blocks and reports, and consents. Re-pointing
+`user_id` fires the membership trigger, which deletes the member's sign-in
+proofs and rotates the membership's sign-in incarnation. The old account's
+sessions, passkeys and second factor are unchanged, and it keeps its other
+workspaces but has no membership here any more, so it loses member access to
+this workspace, and an application-key entitlement check of the old address
+finds no member. The new account signs in with its own credentials, and
+entitlement checks report it as signed in only after that sign-in. The change
 is refused when the new address already belongs to a member of this workspace
 (the dialog offers a transfer instead), when either account holds a staff
 seat here or is the acting staff member, and for an erased member.
+
+Accepted property: the holder of the new address is not asked to confirm.
+Staff assert that the address belongs to the same person. When an account
+with that address already exists and belongs to someone else, that person
+sees the member's orders and invoices in this workspace. Only accounts with a
+staff seat in this workspace and the acting person are refused; the account
+of a platform owner is not.
 
 Transferring access moves every current grant of member A to member B,
 adding B as a member when nobody here uses the address. It never merges

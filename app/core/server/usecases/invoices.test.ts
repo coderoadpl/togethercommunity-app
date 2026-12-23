@@ -13,6 +13,7 @@ import {
   type InvoiceEvent,
   type InvoicePosition,
   type OrderListItem,
+  type TenantSettings,
 } from '#core/domain/index.js';
 
 import type { InvoiceDeps } from './invoices.js';
@@ -31,6 +32,8 @@ import {
   testKsefConnection,
 } from './invoices.js';
 import { dispatchAutoInvoiceJobs } from './dispatch-auto-invoice-jobs.js';
+import { updateTenantSettings } from './tenant-settings.js';
+import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
 import { workspaceInvoicingConfigReader } from '../testing/payment-source-fake.js';
 import { createOrderVatDecisionsFake } from '../testing/order-vat-decisions-fake.js';
 
@@ -1684,6 +1687,7 @@ describe('cross-border KSeF invoices', () => {
   } = {}) => {
     const h = harness({ provider: options.provider ?? 'ksef', ...(options.submissionMode === undefined ? {} : { submissionMode: options.submissionMode }) });
     let current = options.order ?? euroOrder();
+    let rateDown = options.rate === 'down';
     h.deps.orderDetails.findById = async () => current;
     const findSettings = h.deps.tenants.findSettings;
     h.deps.tenants.findSettings = async (tenantId) => {
@@ -1707,7 +1711,7 @@ describe('cross-border KSeF invoices', () => {
       settings: h.deps.tenants,
       decisions: fake.repository,
       exchangeRates: {
-        midRateBefore: async (currency, taxPointDate) => options.rate === 'down'
+        midRateBefore: async (currency, taxPointDate) => rateDown
           ? err(exchangeRateUnavailable('NBP did not answer'))
           : ok({ source: 'NBP_A', currency, tableNumber: '143/A/NBP/2026', effectiveDate: '2026-07-24', rate: '4.2512', rateScaled: 42_512, taxPointDate, fetchedAt: now }),
       },
@@ -1730,9 +1734,49 @@ describe('cross-border KSeF invoices', () => {
       fake,
       withSettings,
       setOrder: (next: OrderListItem) => { current = next; },
+      restoreRate: () => { rateDown = false; },
     };
   };
   const businessOrder = () => euroOrder({ billing: { ...foreignBilling, companyName: 'Example GmbH', euVatId: 'DE123456789' } });
+
+  it('binds the destination choice from a pending sale and keeps deciding the orders it covers', async () => {
+    const h = crossBorderHarness({ rate: 'down' });
+    const initial = await h.deps.tenants.findSettings('tenant-1');
+    if (initial === null) throw new Error('Missing workspace settings');
+    let stored: TenantSettings = initial;
+    h.deps.tenants.findSettings = async () => stored;
+    const settingsDeps = {
+      tenants: { findSettings: async () => stored, changeSettings: inMemoryChangeSettings(() => stored, (next) => { stored = next; }) },
+      spaces: { findById: async () => null },
+      products: { bumpContentVersion: async () => undefined },
+      crossBorder: { decisions: h.fake.repository },
+      clock: { nowIso: () => now },
+    };
+    const settingsCtx = { ...ctx, capabilities: ['tenant:settings:write' as const] };
+    const chosen = { enabled: true, destinationTaxationChosen: true, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true } as const;
+
+    expect(await updateTenantSettings(settingsCtx, { crossBorderVat: chosen }, settingsDeps)).toMatchObject({ ok: true });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(h.fake.stored.get('order-1')).toMatchObject({ status: 'pending', settings: { destinationTaxationChosen: true } });
+
+    const refused = { ok: false, error: { code: 'conflict', message: 'Taxation at destination was chosen and binds until 2028-07-27; it cannot be withdrawn or switched off before then' } };
+    expect(await updateTenantSettings(settingsCtx, { crossBorderVat: { ...chosen, enabled: false } }, settingsDeps)).toMatchObject(refused);
+    expect(await updateTenantSettings(settingsCtx, { crossBorderVat: { ...chosen, destinationTaxationChosen: false } }, settingsDeps)).toMatchObject(refused);
+    expect(stored.crossBorderVat).toEqual(chosen);
+
+    h.restoreRate();
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.fake.stored.get('order-1')).toMatchObject({ status: 'decided', destinationTaxation: true });
+
+    for (const [orderId, crossBorderVat] of [['order-2', chosen], ['order-3', { ...chosen, enabled: false }]] as const) {
+      stored = { ...stored, crossBorderVat };
+      h.setOrder(euroOrder({ id: orderId }));
+      expect(await requestInvoice(ctx, orderId, h.deps)).toMatchObject({ ok: true });
+      expect(h.fake.stored.get(orderId)).toMatchObject({ status: 'decided', destinationTaxation: true, lines: [{ row: 'E2' }] });
+      expect(h.frozenXml()).toContain('<P_13_5>');
+      expect(h.frozenXml()).not.toContain('<P_13_1>');
+    }
+  });
 
   it('issues a euro invoice with the NBP rate and stores the decision in the frozen event', async () => {
     const h = crossBorderHarness();

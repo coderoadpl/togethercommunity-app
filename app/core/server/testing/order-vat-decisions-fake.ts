@@ -53,6 +53,11 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
+const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
+  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && (row.status === 'pending' || (row.thresholdNetPlnCents ?? 0) > 0))
+  .map((row) => row.taxPointDate)
+  .toSorted(compareText)[0] ?? null;
+
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
   findOrder: (orderId: string) => Promise<LockableOrder | null>;
@@ -79,7 +84,9 @@ export const createOrderVatDecisionsFake = (options: {
   const repository: OrderVatDecisionRepository = {
     findByOrder: async (_tenantId, orderId) => stored.get(orderId) ?? null,
     thresholdTotals: async (_tenantId, mode, taxYear, position) => totalsFor(mode, taxYear, position),
-    firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate ?? null,
+    firstDestinationChoiceSaleDate: async () => options.firstDestinationChoiceSaleDate === undefined
+      ? firstDestinationChoiceSale([...stored.values()])
+      : options.firstDestinationChoiceSaleDate,
     decide: async (_tenantId, input, compute) => {
       const previous = stored.get(input.orderId) ?? null;
       const result = compute({ order: lockedOrderOf(await options.findOrder(input.orderId)), stored: previous, totals: totalsFor(input.mode, input.taxYear, input) });

@@ -50,6 +50,7 @@ import type { Ctx } from '../context.js';
 import {
   crossBorderSettingsOf,
   decideStoredOrderVat,
+  destinationChoiceCovers,
   isCrossBorderOrder,
   needsVatDecision,
   previewOrderVat,
@@ -440,8 +441,10 @@ const vatDecisionContext = async (
 ): Promise<CrossBorderContext | null> => {
   if (crossBorder === null || !needsVatDecision(order)) return null;
   const settings = crossBorderSettingsOf(await crossBorder.settings.findSettings(tenantId));
-  if (settings.enabled) return { settings, deps: crossBorder };
-  return await crossBorder.decisions.findByOrder(tenantId, order.id) === null ? null : { settings, deps: crossBorder };
+  const context = { settings, deps: crossBorder };
+  if (settings.enabled || await crossBorder.decisions.findByOrder(tenantId, order.id) !== null) return context;
+  if (!settings.destinationTaxationChosen) return null;
+  return destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId)) ? context : null;
 };
 
 const vatDecisionChanged = (message: string) => appError('conflict', message, { reason: 'vat_decision_changed' });

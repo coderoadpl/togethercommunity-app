@@ -11,7 +11,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', ...raceOrderIds];
+const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): OrderVatDecision => ({
@@ -142,6 +142,12 @@ describe('order VAT decision repository', () => {
 
     expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBe('2027-01-02');
     expect(await repository.firstDestinationChoiceSaleDate('other')).toBeNull();
+
+    await repository.decide('workspace', { ...input('chosen-pending'), taxPointDate: '2027-01-01' }, () => ok(decision('chosen-pending', {
+      status: 'pending', pendingReason: 'exchange_rate_unavailable', taxPointDate: '2027-01-01', thresholdNetPlnCents: null,
+      settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true },
+    })));
+    expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBe('2027-01-01');
   });
 
   it('ties every stored decision to an order of the same workspace', async () => {

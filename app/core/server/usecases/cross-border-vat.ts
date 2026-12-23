@@ -96,6 +96,16 @@ export const isCrossBorderOrder = (order: Pick<CrossBorderOrder, 'currency' | 'b
 const orderTaxPointDate = (order: Pick<CrossBorderOrder, 'paidAt' | 'createdAt'>): string =>
   warsawCalendarDate(order.paidAt ?? order.createdAt);
 
+export const destinationChoiceCovers = (
+  order: Pick<CrossBorderOrder, 'mode' | 'paidAt' | 'createdAt'>,
+  settings: CrossBorderVatSettings,
+  firstChoiceSaleDate: string | null,
+): boolean =>
+  settings.destinationTaxationChosen
+  && (order.mode ?? 'live') === 'live'
+  && firstChoiceSaleDate !== null
+  && orderTaxPointDate(order) < destinationChoiceBindingEnds(firstChoiceSaleDate);
+
 const taxPointClear = (order: Pick<CrossBorderOrder, 'paidAt' | 'shipment'>): boolean => {
   if (order.paidAt == null) return false;
   const shippedAt = order.shipment?.shippedAt;

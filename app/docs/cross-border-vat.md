@@ -14,7 +14,9 @@ page records whatever billing and shipping country the buyer gives (only the
 platform's own billing form is limited to Polish addresses). While the switch
 is off, no VAT decision is taken and invoices follow the domestic path exactly
 as before. An order that already has a stored decision keeps it after the
-switch is turned off.
+switch is turned off. While a destination choice binds (see
+[Binding period](#oss-threshold)), an order it covers still goes through the
+decision path whatever the switch says, also when it has no stored decision.
 
 While the switch is on, a decision is taken for a paid order that is not
 plainly domestic: its currency is not PLN, its billing or shipping country is
@@ -234,13 +236,16 @@ not in the table because sales to Polish buyers are domestic.
   taxation, whether chosen or caused by the threshold, needs the registration
   recorded; without it the order goes to manual handling
   (`oss_registration_missing`).
-- **Binding period.** The binding period starts on the date of the first live
-  sale that counts toward the threshold and has a final (`decided` or
-  `manual`) decision taken while destination taxation was chosen; a `pending`
-  sale does not start it. Within two years of that date the setting cannot
+- **Binding period.** The binding period starts on the tax point date of the
+  first live sale that counts toward the threshold and was recorded while
+  destination taxation was chosen: a final (`decided` or `manual`) decision
+  or a `pending` sale. Within two years of that date the setting cannot
   withdraw the choice, switch cross-border handling off or be removed; each
   such change is refused with `conflict`. Before any such sale the choice can
-  be withdrawn. Two years after 29 February is 1 March.
+  be withdrawn. Two years after 29 February is 1 March. While the choice
+  binds, a live order whose tax point falls before the end of the period goes
+  through the decision path even if the switch is off and the order has no
+  stored decision.
 - **Counter.** The counter is derived from the decision rows stored on each
   live order, grouped by Warsaw calendar year of the payment. Test-mode orders
   have their own bucket and never reach the live counter. Each sale counts its
@@ -482,8 +487,8 @@ Check each point with the accountant before turning the switch on:
    at destination, so such an order with a course line goes to manual
    handling at any threshold state. Together cannot add the billing country
    afterwards, so such a sale is invoiced outside Together.
-7. Once destination taxation is chosen and a counting sale has a final
-   decision under it, `manual` sales included, the setting cannot withdraw the
+7. Once destination taxation is chosen and a counting sale is recorded under
+   it, `manual` and `pending` sales included, the setting cannot withdraw the
    choice, switch the handling off or be removed for two years.
 8. An EU VAT number whose prefix names a country other than the billing
    country, Poland and non-EU countries included, sends the order to manual
@@ -549,8 +554,9 @@ Check each point with the accountant before turning the switch on:
 20. A pending sale is resolved under the cross-border setting and exemption
     state recorded when it became pending.
 21. The binding period of the destination choice starts with the first counting
-    sale with a final decision under it, `manual` sales included, and also
-    blocks switching the handling off.
+    sale recorded under it, `manual` and `pending` sales included, and also
+    blocks switching the handling off. While it binds, the orders it covers are
+    decided even if the handling is switched off.
 22. Sales are ordered for the threshold by tax point date, then order id;
     any pending sale of the previous year holds every counting sale of the
     current year.

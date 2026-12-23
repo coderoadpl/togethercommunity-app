@@ -1,4 +1,4 @@
-import { and, count, eq, gt, inArray, ne, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 
 import {
   billingDataSchema,
@@ -129,8 +129,10 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .where(and(
         eq(orderVatDecisions.tenantId, tenantId),
         eq(orderVatDecisions.mode, 'live'),
-        inArray(orderVatDecisions.status, ['decided', 'manual']),
-        gt(orderVatDecisions.thresholdNetPlnCents, 0),
+        or(
+          eq(orderVatDecisions.status, 'pending'),
+          and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
+        ),
         sql`${orderVatDecisions.decision} @> '{"settings": {"destinationTaxationChosen": true}}'::jsonb`,
       ));
     return row?.first ?? null;

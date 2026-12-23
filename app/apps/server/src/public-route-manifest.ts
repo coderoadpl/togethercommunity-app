@@ -67,6 +67,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: '/api/public/checkout/session', methods: ['POST'], mutating: true, why: 'Checkout session start' },
   { path: API_PATHS.checkoutInlineRetire, methods: ['POST'], mutating: true, why: 'Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired' },
   { path: '/api/public/auth-config', methods: ['GET', 'OPTIONS'], mutating: false, why: 'Login capability discovery' },
+  { path: API_PATHS.checkoutTestTokenRedeem, methods: ['POST'], mutating: true, why: 'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal' },
   { path: API_PATHS.accountEmailChangeConfirm, methods: ['POST'], mutating: true, why: 'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace' },
   { path: '/api/public/auth-resolve', methods: ['POST', 'OPTIONS'], mutating: false, why: 'Constant sign-in method list; no identifier is read' },
   { path: BETTER_AUTH_MAGIC_LINK_PATH, methods: ['POST'], mutating: true, why: 'Login, recovery, and magic-link authentication surface' },

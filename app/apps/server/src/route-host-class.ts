@@ -335,6 +335,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.storageProbe,
     API_ROUTES.storageConfigure,
     API_ROUTES.stripeTestSession,
+    API_ROUTES.checkoutTestTokenMint,
     API_ROUTES.stripeTestRemove,
     API_ROUTES.stripeProbePermissions,
     API_ROUTES.stripeConfigure,
@@ -468,6 +469,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
   ...classify('checkout', [
     API_ROUTES.directSalesLinkCheckout,
     API_ROUTES.publicMetaCapiConsent,
+    API_ROUTES.checkoutTestTokenRedeem,
   ]),
   ...classify('any', [
     API_ROUTES.accountEmailChangeConfirm,

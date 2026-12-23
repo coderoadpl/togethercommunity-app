@@ -222,6 +222,7 @@ import type {
   OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
+import type { SurfaceAssignmentRepository } from './surface-assignment-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
@@ -1509,6 +1510,7 @@ export interface StripeWebhookSourceState {
 interface StripeWebhookTenantReaders {
   tenants: TenantRepository;
   tenantDomains: TenantDomainRepository;
+  surfaceAssignments: Pick<SurfaceAssignmentRepository, 'listByTenant'>;
   tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
 }
 
@@ -2556,6 +2558,7 @@ export interface PaymentTransactionPort {
         tenants: Pick<TenantRepository, 'findSettings'>;
         tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
         tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+        surfaceAssignments: Pick<SurfaceAssignmentRepository, 'listByTenant'>;
       };
       checkoutConsentJobs: CheckoutConsentJobRepository;
       checkoutSnapshots?: Omit<CheckoutSnapshotRepository, 'markProviderPending'>;

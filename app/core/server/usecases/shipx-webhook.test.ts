@@ -3,11 +3,14 @@ import {
   DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   ok,
+  type Identity,
 } from '#core/domain/index.js';
 import type { ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
+import { createSurfaceLinkResolver } from '../surface-links.js';
 import { createScriptedShipxClient, createShipxShipmentRepositoryFake } from '../testing/shipx-fakes.js';
-import { receiveShipxWebhook, type ShipxWebhookDeps } from './shipx.js';
+import { SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
+import { receiveShipxWebhook, rotateShipxWebhook, type ShipxWebhookDeps } from './shipx.js';
 
 const capability = 'a'.repeat(64);
 const now = '2026-12-21T10:00:00.000Z';
@@ -75,7 +78,7 @@ const harness = (overrides: Partial<ShipxWebhookDeps> = {}) => {
     clock: { nowIso: () => now },
     tracking,
     limiter: { buckets: { claim: vi.fn(async () => true), purgeExpired: vi.fn(async () => 0) }, clock: { nowIso: () => now } },
-    origin: vi.fn(async () => 'https://workspace.example.org'),
+    studioOrigin: vi.fn(async () => 'https://workspace.example.org'),
     verifySignature,
     signer: { fingerprint: (value: string) => value },
     hashCapability: (value: string) => `hash:${value}`,
@@ -150,5 +153,28 @@ describe('ShipX webhook receiver', () => {
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ body: body.replace('shipment_status_changed', 'shipment_created') }), h.deps)).resolves.toEqual({ ok: true, value: true });
     await expect(receiveShipxWebhook(capability, '198.51.100.10', input({ body: JSON.stringify({ status: 'delivered' }) }), h.deps)).resolves.toEqual({ ok: true, value: true });
     expect(h.tracking.scheduleShipx).not.toHaveBeenCalled();
+  });
+});
+
+describe('ShipX webhook address', () => {
+  const owner: Identity = {
+    userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
+    tenantAccess: 'staff', tenantId: 'workspace', tenantSlug: 'acme', tenantName: 'Acme', staffRole: 'owner', staffGrantSource: 'direct',
+    memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+  };
+  const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+  const tenants = { findById: async (id: string) => ({ id, slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
+
+  it.each(SURFACE_SCENARIOS)('is shown on the Studio origin only with $name', async (scenario) => {
+    const link = createSurfaceLinkResolver(tenants, scenario.origins('workspace', routing));
+    const h = harness({ studioOrigin: (tenantId) => link(tenantId, 'studio') });
+    const browserOn = (surface: 'studio' | 'checkout') => {
+      const host = scenario.host(surface, 'acme.example.org');
+      return { host, origin: `https://${host}`, sessionId: 'session-one' };
+    };
+    const studio = browserOn('studio');
+    expect(await rotateShipxWebhook({ identity: owner }, studio, 'production', h.deps)).toEqual({ ok: true, value: { url: `${studio.origin}/api/webhooks/shipx/${JSON.stringify(['shipx-tracking-webhook-v1', 'workspace', 'production', organizationId, 'nonce'])}` } });
+    const checkout = browserOn('checkout');
+    if (checkout.host !== studio.host) expect((await rotateShipxWebhook({ identity: owner }, checkout, 'production', h.deps)).ok).toBe(false);
   });
 });

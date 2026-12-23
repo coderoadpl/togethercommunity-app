@@ -254,7 +254,7 @@ export const rotateShipxWebhook = async (
 };
 
 export type ShipxWebhookSettingsDeps = Pick<ShipxConfigDeps, 'shipxConfig' | 'secretCrypto'> & {
-  origin(tenantId: string): Promise<string>;
+  studioOrigin(tenantId: string): Promise<string>;
   tracking: ShipmentTrackingRepository;
   signer: { fingerprint(value: string): string };
   hashCapability: (capability: string) => string;

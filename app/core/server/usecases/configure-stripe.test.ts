@@ -1,4 +1,4 @@
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { mainDomainSurfaceOrigins, SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
 import { probeStripePermissions } from './probe-stripe-permissions.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -350,7 +350,8 @@ describe('probeStripePermissions', () => {
     memberLanguage: null, memberVideoAutoplay: false,
   };
 
-  const harness = (checks: StripePermissionCheck[] = []) => {
+  const routing = { appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false };
+  const harness = (checks: StripePermissionCheck[] = [], surfaceOrigins = mainDomainSurfaceOrigins('tenant-1', 'learn.example.test', routing)) => {
     const probe = vi.fn<NonNullable<PaymentProvider['probeStripePermissions']>>(async () => ok(checks));
     const payment: PaymentProvider = {
       probeStripePermissions: probe,
@@ -366,10 +367,7 @@ describe('probeStripePermissions', () => {
         name: 'Studio', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png', faviconUrl: '/favicon.png', accentColor: '#112233',
         checkoutAppearance: { displayName: 'Store', backgroundColor: '#ffffff' },
       }) },
-      appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
-      tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'learn.example.test', verified: true }),
-      ]),
+      surfaceOrigins,
     } };
   };
 
@@ -384,6 +382,15 @@ describe('probeStripePermissions', () => {
       checkoutBranding: { displayName: 'Store', logoUrl: 'https://learn.example.test/logo.png',
         iconUrl: 'https://learn.example.test/favicon.png', buttonColor: '#112233', backgroundColor: '#ffffff' },
     });
+  });
+
+  it.each(SURFACE_SCENARIOS)('probes with the checkout origin and checkout branding with $name', async (scenario) => {
+    const h = harness([], scenario.origins('tenant-1', routing));
+    expect(await probeStripePermissions({ identity }, { mode: 'live' }, h.deps)).toMatchObject({ ok: true });
+    const origin = `https://${scenario.host('checkout', 'acme.example.test')}`;
+    expect(h.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      origin, checkoutBranding: expect.objectContaining({ logoUrl: `${origin}/logo.png`, iconUrl: `${origin}/favicon.png` }),
+    }));
   });
 
   it.each(['missing', 'error'] as const)('makes allOk false for a %s check', async (status) => {

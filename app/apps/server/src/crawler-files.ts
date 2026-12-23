@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { communitySpacePath, coursePath, err, tenantNotFound } from '#core/domain/index.js';
-import { getPublicNavigation, resolveTenant, resolveTenantOrigin } from '#core/server/index.js';
+import { getPublicNavigation, resolveSurfaceOrigin, resolveTenant } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
@@ -22,7 +22,7 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
     );
     if (!resolved.ok) return respond(resolved);
     if (resolved.value === null) return respond(err(tenantNotFound()));
-    const origin = await resolveTenantOrigin(resolved.value.tenant, deps);
+    const origin = await resolveSurfaceOrigin(resolved.value.tenant, 'member', deps.surfaceOrigins);
     return c.text([
       'User-agent: *',
       'Allow: /',
@@ -50,7 +50,7 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (resolved.value === null) return respond(err(tenantNotFound()));
     const navigation = await getPublicNavigation(resolved.value.tenant, deps);
     if (!navigation.ok) return respond(navigation);
-    const origin = await resolveTenantOrigin(resolved.value.tenant, deps);
+    const origin = await resolveSurfaceOrigin(resolved.value.tenant, 'member', deps.surfaceOrigins);
     const paths = [
       '/',
       ...navigation.value.courses.map((course) => coursePath(encodeURIComponent(course.id))),

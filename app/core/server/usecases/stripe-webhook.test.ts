@@ -32,7 +32,7 @@ import {
 } from '#core/domain/index.js';
 
 import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository, InMemoryConsentConfirmationTokenRepository } from '../testing/marketing-fakes.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
@@ -194,7 +194,7 @@ const subscriptionEvent = (input: {
 });
 
 const harness = (
-  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean } = {},
+  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean; surfaces?: SurfaceScenario } = {},
 ) => {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
@@ -616,10 +616,7 @@ const harness = (
     ids: { nextId: () => `id-${++sequence}` },
     consentTokens: { nextToken: () => `confirmation-${++sequence}` },
     clock: { nowIso: () => clockNow },
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://alpha.example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(tenantA.id, { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: {
       error: (message: string) => { errors.push(message); },
@@ -660,8 +657,8 @@ const harness = (
   };
 };
 
-const subscribedHarness = async () => {
-  const h = harness({ prices: [monthlyPrice('tenant-a')] });
+const subscribedHarness = async (surfaces?: SurfaceScenario) => {
+  const h = harness({ prices: [monthlyPrice('tenant-a')], ...(surfaces === undefined ? {} : { surfaces }) });
   const checkout = await fulfillStripeWebhook(
     tenantA,
     completedEvent({ priceId: 'price-monthly', subscriptionId: 'sub-1' }),
@@ -2341,11 +2338,16 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued).toEqual([]);
   });
 
-  it('expires the grant at the paid period end when cancellation is scheduled', async () => {
-    const h = await subscribedHarness();
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: tenantA.id, domain: 'courses.example.org', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('links the payment-failed notice to the member origin: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: 'help@example.com' });
+    await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }), h.deps);
+    const member = `https://${surfaces.host('member', 'alpha.example.com')}`;
+    expect(h.queued.at(-1)?.payload).toMatchObject({ contactUrl: `${member}/account?support=open`, workspaceUrl: `${member}/` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('expires the grant at the paid period end when cancellation is scheduled: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2387,7 +2389,7 @@ describe('fulfillStripeWebhook', () => {
         to: 'buyer@example.com',
         payload: expect.objectContaining({
           kind: 'subscription-ended',
-          offerUrl: 'https://courses.example.org/',
+          offerUrl: `https://${surfaces.host('storefront', 'alpha.example.com')}/`,
           accessEndsAt: '1998-08-20T10:00:00.000Z',
         }),
       },

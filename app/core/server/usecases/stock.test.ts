@@ -16,6 +16,7 @@ import {
 import type { Ctx } from '../context.js';
 import type { PaymentProvider } from '../ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { createCheckoutSession, startCheckoutSession, validateCheckoutSelection, type CheckoutDeps } from './checkout.js';
 import {
   adjustProductStock,
@@ -108,7 +109,7 @@ const staffCtx = (role: 'admin' | null = 'admin'): Ctx => {
   return { identity };
 };
 
-const alertHarness = () => {
+const alertHarness = (surfaces: SurfaceScenario = NO_CUSTOM_DOMAIN) => {
   const stock = createStockRepositoryFake();
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
   const warnings: string[] = [];
@@ -122,10 +123,7 @@ const alertHarness = () => {
     ids: { nextId: () => { sequence += 1; return `mail-${String(sequence)}`; } },
     clock: { nowIso: () => now },
     logger: { warn: (message: string) => { warnings.push(message); } },
-    appBaseUrl: 'https://together.example.com',
-    baseDomain: 'together.example.com',
-    singleTenantMode: false,
-    tenantDomains: { listByTenant: async () => [] },
+    surfaceOrigins: surfaces.origins(tenant.id, { appBaseUrl: 'https://together.example.com', baseDomain: 'together.example.com', singleTenantMode: false }),
   };
   const commit = (orderId: string, checkoutSnapshotId: string | null = null) =>
     commitCheckoutStock(tenant, { checkoutSnapshotId, orderId, items: [{ productId: poster.id, quantity: 1 }] }, deps);
@@ -278,6 +276,13 @@ describe('checkout stock commit', () => {
     await h.commit('order-1', 'snapshot-1');
     expect(h.stock.levels.get(tenant.id, poster.id)).toMatchObject({ onHand: 4, reserved: 0 });
     expect(h.stock.events.filter((event) => event.type === 'committed')).toHaveLength(1);
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the stock alert to the Studio product page: $name', async (surfaces) => {
+    const h = alertHarness(surfaces);
+    h.stock.track(tenant.id, poster.id, 0);
+    await h.commit('order-surface', 'snapshot-surface');
+    expect(h.queued).toEqual([{ to: 'owner@example.com', payload: expect.objectContaining({ studioUrl: `https://${surfaces.host('studio', 'alpha.together.example.com')}/panel/products/poster` }) }]);
   });
 
   it('still decrements on hand when the paid webhook arrives after the reservation expired', async () => {

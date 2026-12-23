@@ -1,6 +1,6 @@
 import type { AppError } from '#core/domain/errors.js';
 import type { Result } from '#core/domain/result.js';
-import type { SurfaceAssignment, SurfaceAssignmentEvent } from '#core/domain/surface-domain.js';
+import type { SurfaceAssignment, SurfaceAssignmentEvent, SurfaceRole } from '#core/domain/surface-domain.js';
 
 export interface SurfaceAssignmentChange {
   id: string;
@@ -13,6 +13,12 @@ export interface SurfaceAssignmentRepository {
   replace(
     tenantId: string,
     assignments: readonly SurfaceAssignment[],
+    change: SurfaceAssignmentChange,
+  ): Promise<Result<void, AppError>>;
+  assign(
+    tenantId: string,
+    role: SurfaceRole,
+    domainId: string | null,
     change: SurfaceAssignmentChange,
   ): Promise<Result<void, AppError>>;
   listEvents(tenantId: string): Promise<SurfaceAssignmentEvent[]>;

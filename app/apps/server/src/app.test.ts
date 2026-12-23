@@ -75,6 +75,7 @@ import {
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import { createInMemorySurfaceAssignmentRepository } from '#core/server/testing/surface-assignment-fakes.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import { readWebRouteSource } from '../../../scripts/web-route-source.mjs';
@@ -308,6 +309,16 @@ const deps = (input: {
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
+  const tenantDomains = tenantDomainRepositoryStub({
+    findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
+    findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
+    listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
+    listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
+  });
+  const surfaceAssignments = createInMemorySurfaceAssignmentRepository(domains, new Map(tenants.map((tenant) => [
+    tenant.id,
+    (input.surfaceAssignments ?? []).filter((entry) => entry.tenantId === tenant.id).map(({ role, domainId }) => ({ role, domainId })),
+  ])));
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
@@ -1131,23 +1142,9 @@ const deps = (input: {
       spaceUrl: async ({ spaceId, rootPostId }) =>
         `http://localhost/community/${spaceId}${rootPostId === undefined ? '' : `/posts/${rootPostId}`}`,
     },
-    surfaceOrigins: {
-      tenantDomains: { listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId) },
-      surfaceAssignments: {
-        listByTenant: async (tenantId) => (input.surfaceAssignments ?? [])
-          .filter((entry) => entry.tenantId === tenantId)
-          .map(({ role, domainId }) => ({ role, domainId })),
-      },
-      appBaseUrl: 'http://localhost:48730',
-      baseDomain: 'localhost',
-      singleTenantMode: input.singleTenantMode ?? false,
-    },
-    tenantDomains: tenantDomainRepositoryStub({
-      findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
-      findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
-      listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
-      listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
-    }),
+    tenantDomains,
+    surfaceAssignments,
+    surfaceOrigins: { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: input.singleTenantMode ?? false, tenantDomains, surfaceAssignments },
     tenants: {
       findById: async (tenantId) => tenants.find((tenant) => tenant.id === tenantId) ?? null,
       findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null,
@@ -8365,6 +8362,96 @@ describe('tenant redirects', () => {
   );
 });
 
+describe('public surface map route', () => {
+  const surfaceDomains = [
+    tenantDomainFixture({ id: 'd-main', tenantId: acme.id, domain: 'example.net', verified: true }),
+    tenantDomainFixture({ id: 'd-alias', tenantId: acme.id, domain: 'alias.example.net', verified: true }),
+    tenantDomainFixture({ id: 'd-shop', tenantId: acme.id, domain: 'shop.example.net', verified: true }),
+    tenantDomainFixture({ id: 'd-pending', tenantId: acme.id, domain: 'pending.example.net' }),
+    tenantDomainFixture({ id: 'd-globex', tenantId: globex.id, domain: 'globex.example.test', verified: true }),
+  ];
+  const surfaceApp = () => buildApp(deps({
+    domains: surfaceDomains,
+    surfaceAssignments: [
+      { tenantId: acme.id, role: 'main', domainId: 'd-main' },
+      { tenantId: acme.id, role: 'storefront', domainId: 'd-shop' },
+      { tenantId: acme.id, role: 'checkout', domainId: 'd-shop' },
+      { tenantId: acme.id, role: 'member', domainId: 'd-pending' },
+    ],
+  }));
+  const read = async (app: ReturnType<typeof buildApp>, host: string) => {
+    const response = await app.request(API_PATHS.publicSurfaces, { headers: { host } });
+    return { response, body: await response.json() };
+  };
+  const accountOrigins = {
+    studio: 'https://example.net',
+    member: 'https://example.net',
+    storefront: 'https://shop.example.net',
+    checkout: 'https://shop.example.net',
+  };
+
+  it.each([
+    { host: 'shop.example.net', surfaces: ['storefront', 'checkout'], origins: { member: accountOrigins.member, storefront: accountOrigins.storefront, checkout: accountOrigins.checkout } },
+    { host: 'example.net', surfaces: ['studio', 'member'], origins: accountOrigins },
+    { host: 'alias.example.net', surfaces: ['studio', 'member'], origins: accountOrigins },
+    { host: 'acme.localhost:48730', surfaces: ['studio', 'member'], origins: accountOrigins },
+  ])('answers $host with its surfaces and the resolved origins, cacheable per host', async ({ host, surfaces, origins }) => {
+    const { response, body } = await read(surfaceApp(), host);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('public, max-age=30');
+    expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(body).toEqual({ ok: true, data: { surfaces, origins } });
+    expect(JSON.stringify(body)).not.toMatch(/d-main|d-shop|pending\.example\.net|globex|verified/u);
+  });
+
+  it('answers a workspace without assignments from its platform address on every surface', async () => {
+    const { body } = await read(buildApp(deps()), 'globex.localhost:48730');
+    const origin = 'http://globex.localhost:48730';
+
+    expect(body).toEqual({
+      ok: true,
+      data: {
+        surfaces: ['studio', 'member', 'storefront', 'checkout'],
+        origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
+      },
+    });
+  });
+
+  it('answers each workspace with only its own domains', async () => {
+    const { body } = await read(surfaceApp(), 'globex.example.test');
+
+    expect(body).toMatchObject({ ok: true, data: { surfaces: ['studio', 'member', 'storefront', 'checkout'] } });
+    expect(JSON.stringify(body)).not.toContain('example.net');
+  });
+
+  it.each(['missing.localhost:48730', 'pending.example.net', 'unknown.example.org'])(
+    'answers the unknown host %s with an uncached tenant_not_found envelope',
+    async (host) => {
+      const { response, body } = await read(surfaceApp(), host);
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(body).toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
+    },
+  );
+
+  it('answers the sole workspace in single-tenant mode from the instance address', async () => {
+    const { response, body } = await read(buildApp(deps({ tenants: [acme], singleTenantMode: true })), 'localhost:48730');
+    const origin = 'http://localhost:48730';
+
+    expect(response.status).toBe(200);
+    expect(body).toEqual({
+      ok: true,
+      data: {
+        surfaces: ['studio', 'member', 'storefront', 'checkout'],
+        origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
+      },
+    });
+  });
+});
+
 describe('single-tenant mode', () => {
   const singleTenantApp = (tenant: Tenant) => {
     const base = deps({ tenants: [tenant], authenticated: true });
@@ -9442,6 +9529,7 @@ describe('anonymous public surface routes', () => {
 
     for (const path of [
       API_PATHS.publicNavigation,
+      API_PATHS.publicSurfaces,
       API_PATHS.publicCourseStructure.replace(':courseId', publicCourse.id),
       API_PATHS.publicSpaceFeed.replace(':spaceId', 'open'),
       API_PATHS.publicSpaceThread.replace(':spaceId', 'open').replace(':postId', 'post-open'),
@@ -9511,6 +9599,7 @@ describe('anonymous public surface routes', () => {
       for (const surface of [
         { path: API_PATHS.publicOffer, status: 200, cacheControl: 'public, no-cache' },
         { path: API_PATHS.publicNavigation, status: 200, cacheControl: 'public, no-cache' },
+        { path: API_PATHS.publicSurfaces, status: 200, cacheControl: 'public, max-age=30' },
         {
           path: API_PATHS.publicCourseStructure.replace(':courseId', publicCourse.id),
           status: 200,

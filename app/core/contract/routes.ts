@@ -1,9 +1,11 @@
 import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
+import { publicSurfaceMapSchema } from '#core/domain/surface-domain.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
+import { surfaceAssignmentClearInputSchema, surfaceAssignmentSetInputSchema, surfaceAssignmentsViewSchema } from '#core/domain/surface-domain.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -504,6 +506,8 @@ export type PublicOfferOutput = z.infer<typeof publicOfferOutputSchema>;
 export const publicNavigationOutputSchema = z.object({
   navigation: publicNavigationSchema,
 });
+
+export const publicSurfacesOutputSchema = publicSurfaceMapSchema;
 
 export const stripeTestRemoveOutputSchema = z.object({ removed: z.literal(true) });
 
@@ -1755,6 +1759,10 @@ export const tenantDomainRemovalOutputSchema = z.object({
   redirectTo: z.string().url().nullable(),
 });
 
+export const surfaceAssignmentsOutputSchema = z.object({ surfaces: surfaceAssignmentsViewSchema });
+export const surfaceAssignmentSetSchema = surfaceAssignmentSetInputSchema;
+export const surfaceAssignmentClearSchema = surfaceAssignmentClearInputSchema;
+
 export const tenantSettingsUpdateInputSchema = updateTenantSettingsInputSchema;
 
 export type TenantSettingsUpdateInput = z.input<typeof tenantSettingsUpdateInputSchema>;
@@ -2171,6 +2179,7 @@ export const API_ROUTES = {
   publicOrderQr: { method: 'GET', path: '/api/public/orders/qr/:token' },
   publicOffer: { method: 'GET', path: '/api/public/offer' },
   publicNavigation: { method: 'GET', path: '/api/public/navigation' },
+  publicSurfaces: { method: 'GET', path: '/api/public/surfaces' },
   publicCourseStructure: { method: 'GET', path: '/api/public/courses/:courseId/structure' },
   publicSpaceFeed: { method: 'GET', path: '/api/public/spaces/:spaceId/feed' },
   publicSpaceThread: { method: 'GET', path: '/api/public/spaces/:spaceId/posts/:postId' },
@@ -2497,6 +2506,9 @@ export const API_ROUTES = {
   tenantDomainCheck: { method: 'POST', path: '/api/tenant/domains/check' },
   tenantDomainStorageCorsCheck: { method: 'POST', path: '/api/tenant/domains/storage-cors/check' },
   tenantDomainRemove: { method: 'POST', path: '/api/tenant/domains/remove' },
+  surfaceAssignments: { method: 'GET', path: '/api/tenant/surfaces' },
+  surfaceAssignmentSet: { method: 'POST', path: '/api/tenant/surfaces' },
+  surfaceAssignmentClear: { method: 'POST', path: '/api/tenant/surfaces/clear' },
   tenantSettingsUpdate: { method: 'POST', path: '/api/tenant/settings' },
   supportMessage: { method: 'POST', path: '/api/support/message' },
   platformDataReset: { method: 'POST', path: '/api/platform/data-reset' },
@@ -2638,6 +2650,7 @@ export const API_PATHS = {
   publicOrderQr: API_ROUTES.publicOrderQr.path,
   publicOffer: API_ROUTES.publicOffer.path,
   publicNavigation: API_ROUTES.publicNavigation.path,
+  publicSurfaces: API_ROUTES.publicSurfaces.path,
   publicCourseStructure: API_ROUTES.publicCourseStructure.path,
   publicSpaceFeed: API_ROUTES.publicSpaceFeed.path,
   publicSpaceThread: API_ROUTES.publicSpaceThread.path,
@@ -2940,6 +2953,9 @@ export const API_PATHS = {
   tenantDomainCheck: API_ROUTES.tenantDomainCheck.path,
   tenantDomainStorageCorsCheck: API_ROUTES.tenantDomainStorageCorsCheck.path,
   tenantDomainRemove: API_ROUTES.tenantDomainRemove.path,
+  surfaceAssignments: API_ROUTES.surfaceAssignments.path,
+  surfaceAssignmentSet: API_ROUTES.surfaceAssignmentSet.path,
+  surfaceAssignmentClear: API_ROUTES.surfaceAssignmentClear.path,
   tenantSettingsUpdate: API_ROUTES.tenantSettingsUpdate.path,
   supportMessage: API_ROUTES.supportMessage.path,
   platformDataReset: API_ROUTES.platformDataReset.path,

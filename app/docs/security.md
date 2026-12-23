@@ -349,8 +349,12 @@ class guard and the passkey host check for up to 60 seconds. A direct database c
 application has the same windows in every process.
 
 In the first moments after a verification, the process that commits it serves
-the domain on the next request: sign-in and passkeys work there, its origin is
-trusted for sign-in and every session cookie it sets there is host-only. Another
+the domain on the next request when the domain is an account host, that is when
+its surface set contains Studio or the Member area: sign-in and passkeys work
+there, its origin is trusted for sign-in and every session cookie it sets there
+is host-only. When the surface set contains neither, the domain is a public host
+and that process answers `404` at the application boundary for every
+`/api/auth/*` path on it, as on every public host. Another
 process answers `404` at the application boundary for every `/api/auth/*` path
 on the domain, passkey ceremonies and sign-in included, until its surface cache
 entry for the workspace expires, up to 60 seconds later, and issues no session

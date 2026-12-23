@@ -292,6 +292,25 @@ describe('host class guard', () => {
     now += 61_000;
     expect((await send('new.example.net', '/api/me')).status).toBe(200);
   });
+
+  it.each([
+    { surface: 'an account host', assigned: assignments, status: 200 },
+    {
+      surface: 'a public host',
+      assigned: [...assignments.filter(({ role }) => role !== 'storefront'), { role: 'storefront', domainId: 'd-new' } satisfies SurfaceAssignment],
+      status: 404,
+    },
+  ])('answers sign-in on a domain verified as $surface in the committing process with $status', async ({ assigned, status }) => {
+    const rows = [...domains];
+    const { deps, store } = fixture({ rows });
+    const { send } = harness(deps);
+
+    expect((await send('example.net', '/api/me')).status).toBe(200);
+    rows.push(verified('d-new', 'new.example.net'));
+    store.set(acme.id, assigned);
+    invalidateSurfaceOrigins(acme.id, deps.surfaceOrigins);
+    expect((await send('new.example.net', BETTER_AUTH_PASSWORD_SIGN_IN_PATH, { method: 'POST' })).status).toBe(status);
+  });
 });
 
 describe('route host class coverage', () => {

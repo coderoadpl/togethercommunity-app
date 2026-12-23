@@ -188,7 +188,8 @@ that the browser treats as the same site. Sign-in and passkeys on a custom
 domain follow the same rule: only an account host trusts its own origin and
 gets its own passkey relying party. Session cookies stay host-only on every
 verified custom domain. Right after a verification, the server process that
-recorded it offers passkeys and sign-in on the domain at once; another server
+recorded it offers passkeys and sign-in on the domain at once when the domain is
+an account host, and answers `404` for every sign-in path on it otherwise; another server
 process answers `404` for every sign-in path on the domain, and sets no session
 cookie there, for up to 60 seconds. A workspace without surface assignments treats every verified
 domain as an account host. A signed-in request reads whether a domain is

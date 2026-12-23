@@ -47,7 +47,7 @@ const useSettledOnce = (pending: boolean): boolean => {
   return settled || !pending;
 };
 
-/** An unknown workspace host gets a friendly 404 instead of the misleading login page. */
+/** A host that resolves to no workspace gets a friendly 404 instead of the misleading login page. */
 export const TenantGate = ({
   children,
   hostname = window.location.hostname,

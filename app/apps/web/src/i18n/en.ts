@@ -617,7 +617,7 @@ export const en: Messages = {
     methodPasskeyBody: 'Face ID, Touch ID or Windows Hello.',
     passkeyLink: 'Sign in with a passkey',
     passkeyPending: 'Signing in…',
-    passkeyCancelled: 'Passkey sign-in was cancelled or no passkey was found on this device. Try again or use another method.',
+    passkeyCancelled: 'Passkey sign-in was cancelled or no passkey for this address was found on this device. A passkey added on a workspace\'s own domain works only on that domain, and passkeys added on other addresses do not work there. Try again or use another method.',
     twoFactorTitle: 'Two-factor verification',
     twoFactorIntro: 'Enter the code from your authenticator app to finish signing in.',
     twoFactorCodeLabel: 'Authenticator app code',

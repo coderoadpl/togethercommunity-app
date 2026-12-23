@@ -527,14 +527,31 @@ const expectRecentAuthentication = async (context: BrowserContext, origin: strin
   assert(cookie.expires > Date.now() / 1000 && cookie.expires <= Date.now() / 1000 + 901,
     'Recent authentication cookie lifetime exceeded 15 minutes');
 };
-const completeOidcConsent = async (page: Page, authorizationUrl: string): Promise<void> => {
+const completePasswordStepUp = async (page: Page, decision: Promise<Response>, password: string): Promise<void> => {
+  const refused = await decision;
+  assert(refused.status() === 409 && z.object({ error: z.literal('reauthentication_required') }).safeParse(await refused.json()).success,
+    'Consent without recent authentication was not refused with reauthentication_required');
+  const dialog = page.getByRole('dialog', { name: oauthEn.reauthTitle });
+  await dialog.waitFor({ state: 'visible', timeout: 15000 });
+  await dialog.getByLabel(oauthEn.password).fill(password);
+  const verified = authResponse(page, '/verify-password');
+  await dialog.getByRole('button', { name: oauthEn.verify, exact: true }).click();
+  assert((await verified).status() === 200, 'Password step-up was not accepted');
+  await expectRecentAuthentication(page.context(), new URL(page.url()).origin);
+};
+const completeOidcConsent = async (page: Page, authorizationUrl: string, stepUpPassword?: string): Promise<void> => {
   await page.context().route('https://client.example/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Example client</title>' }));
   await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
   const returnTarget = new URL(page.url());
   assert(returnTarget.pathname === '/oauth/consent' && returnTarget.searchParams.has('request'), 'Sign-in lost the consent return target');
   const stateResponse = await page.context().request.get(`${returnTarget.origin}/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}`);
   assert(stateResponse.ok(), 'Browser consent request was not readable');
+  const decisionPath = `/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}/decision`;
+  const decision = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === decisionPath && response.request().method() === 'POST', { timeout: 15000 },
+  );
   await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
+  if (stepUpPassword !== undefined) await completePasswordStepUp(page, decision, stepUpPassword);
   await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
   const callback = new URL(page.url());
   assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')
@@ -640,6 +657,73 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
     try { await fixture.end(); }
     finally { await browser.close(); }
   }
+};
+
+const prepareOidcRecentAuthenticationAccount = async (databaseUrl: string): Promise<void> => {
+  const fixture = new pg.Client({ connectionString: databaseUrl });
+  await fixture.connect();
+  try {
+    const id = crypto.randomUUID();
+    await fixture.query('INSERT INTO "user" (id, name, email, email_verified) VALUES ($1, $2, $3, true)',
+      [id, oidcRecentAuthenticationIdentity.name, oidcRecentAuthenticationIdentity.email]);
+    await fixture.query(`INSERT INTO account (id, account_id, provider_id, user_id, password, updated_at)
+      SELECT $1, $2, 'credential', $2, account.password, now() FROM account JOIN "user" ON "user".id = account.user_id
+      WHERE "user".email = $3 AND account.provider_id = 'credential'`, [crypto.randomUUID(), id, SMOKE_TENANT_CREATOR_EMAIL]);
+    await fixture.query(`INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at)
+      VALUES ($1, $2, 'google', $3, now(), now())`, [crypto.randomUUID(), oidcRecentAuthenticationIdentity.subject, id]);
+    await fixture.query(`INSERT INTO tenant_admins (tenant_id, id, user_id, role) VALUES ($1, $2, $3, 'admin')`, [SMOKE_TENANT_ID, crypto.randomUUID(), id]);
+  } finally { await fixture.end(); }
+};
+const runOidcRecentAuthenticationPaths = async (baseUrl: string, clientId: string, oneTapCredential: string): Promise<void> => {
+  const browser = await launchBrowser();
+  try {
+    for (const mode of ['magic link', 'Google OAuth', 'One Tap', 'password step-up'] as const) {
+      const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
+      await restrictBrowserToLocalRequests(context);
+      await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
+      try {
+        const fake = await installGoogleBrowserFake(context, {
+          clientId: googleClientId, redirectUri: `${baseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`, authorizationCode: oidcRecentAuthenticationGoogleCode,
+        });
+        const page = await context.newPage();
+        const authorizationUrl = await oidcAuthorizationUrl(baseUrl, clientId);
+        await page.goto(authorizationUrl, { waitUntil: 'networkidle' });
+        await page.waitForURL((url) => url.pathname === '/login' && (url.searchParams.get('returnTo') ?? '').startsWith('/oauth/consent?'));
+        const returnTo = new URL(page.url()).searchParams.get('returnTo');
+        assert(returnTo !== null, `${mode}: authorization did not preserve the consent return target`);
+        if (mode === 'magic link') {
+          await requestMagicLink(page, oidcRecentAuthenticationIdentity.email);
+          const link = page.getByTestId('open-magic-link');
+          await link.waitFor({ state: 'visible', timeout: 15000 });
+          const href = await link.getAttribute('href');
+          assert(href !== null, 'OIDC magic link did not reach the dev email sink');
+          await page.goto(href, { waitUntil: 'networkidle' });
+        } else if (mode === 'Google OAuth') {
+          const callback = page.waitForResponse((response) => new URL(response.url()).pathname === AUTH_GOOGLE_CALLBACK_PATH);
+          await page.getByTestId('continue-google').click();
+          assert((await callback).status() === 302, 'OIDC Google OAuth callback did not redirect');
+          assert(fake.served().authorizations === 1 && fake.failures().length === 0, 'OIDC Google OAuth did not complete through the local fake');
+        } else if (mode === 'One Tap') {
+          const oneTap = await context.request.post(`${baseUrl}${AUTH_ONE_TAP_CALLBACK_PATH}`, {
+            headers: { origin: baseUrl }, data: { idToken: oneTapCredential, callbackURL: `${baseUrl}${returnTo}` },
+          });
+          assert(oneTap.ok(), `OIDC One Tap returned HTTP ${String(oneTap.status())}`);
+          assert(!z.object({ twoFactorRedirect: z.literal(true) }).safeParse(await oneTap.json()).success, 'One Tap without two-factor authentication asked for a second factor');
+          await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'networkidle' });
+        } else {
+          await signInWithPassword(page, oidcRecentAuthenticationIdentity.email, DEMO_SEED_PASSWORD);
+          await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+          await context.clearCookies({ name: /\.recent_authentication$/u });
+        }
+        if (mode !== 'password step-up') {
+          await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+          await expectRecentAuthentication(context, baseUrl);
+        }
+        await completeOidcConsent(page, authorizationUrl, mode === 'password step-up' ? DEMO_SEED_PASSWORD : undefined);
+        console.log(`auth-e2e: OIDC ${mode} recent authentication and consent completion OK`);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
 };
 
 const runPasskeyPath = async (webBaseUrl: string, oidcBaseUrl: string, oidcClientId: string): Promise<void> => {
@@ -802,6 +886,8 @@ const googleClientSecret = passwordFixture('google-client');
 const googleAuthorizationCode = 'auth-e2e-authorization';
 const oauthIdentity = { subject: 'entitlement-oauth', email: 'entitlement-oauth@together.dev', name: 'OAuth Test Member' };
 const oneTapIdentity = { subject: 'entitlement-one-tap', email: 'entitlement-one-tap@together.dev', name: 'One Tap Test Member' };
+const oidcRecentAuthenticationGoogleCode = 'auth-e2e-oidc-authorization';
+const oidcRecentAuthenticationIdentity = { subject: 'oidc-recent-authentication', email: 'oidc-recent@example.test', name: 'Example account' };
 
 const magicLinkWorkspace = 'entitlement-buyer';
 const magicLinkOwnerEmail = 'entitlement-buyer-owner@together.dev';
@@ -1196,16 +1282,24 @@ try {
     await runFurgonetkaCheckoutNavigation(webBaseUrl, launchBrowser);
     const oidcPort = await ephemeralPort();
     const oidcBaseUrl = `http://localhost:${oidcPort}`;
+    await prepareOidcRecentAuthenticationAccount(e2eDatabaseUrl);
     oidcServer = await bootServer({
-      port: oidcPort, healthUrl: `${oidcBaseUrl}/api/health`,
+      port: oidcPort, healthUrl: `${oidcBaseUrl}/api/health`, entry: GOOGLE_FAKE_SERVER_ENTRY,
       env: {
         DATABASE_URL: e2eDatabaseUrl, APP_BASE_URL: oidcBaseUrl, APP_BASE_DOMAIN: undefined,
         WEB_DIST_DIR: webDistPath, AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true', EMAIL_PROVIDER: 'dev', SIMULATED_PAYMENTS: 'true',
         AUTH_TRUSTED_PROXY_HEADER: E2E_CLIENT_ADDRESS_HEADER, OIDC_PROVIDER: 'enabled',
         OIDC_SIGNING_KEYS: JSON.stringify([await generateOidcSigningKey()]), SIGN_IN_CLIENT_HOSTS: `${SMOKE_TENANT_ID}=client.example`,
+        GOOGLE_CLIENT_ID: googleClientId, GOOGLE_CLIENT_SECRET: googleClientSecret,
+        ...googleFakeEnv({
+          clientId: googleClientId, clientSecret: googleClientSecret, redirectUri: `${oidcBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`,
+          jwk: signer.jwk, idTokensByCode: { [oidcRecentAuthenticationGoogleCode]: signer.idToken(oidcRecentAuthenticationIdentity) },
+        }),
       },
     });
     await runOidcPasswordAndDeniedPaths(oidcBaseUrl, e2eDatabaseUrl, oidcClientId);
+    await runOidcRecentAuthenticationPaths(oidcBaseUrl, oidcClientId, signer.idToken(oidcRecentAuthenticationIdentity));
+    assert(!readServerOutput(oidcServer).includes(GOOGLE_FAKE_FAILURE_MARKER), 'The local Google adapter rejected an unexpected OIDC server request');
     await runPasskeyPath(webBaseUrl, oidcBaseUrl, oidcClientId);
     await runPasswordChangeSessionsPath(webBaseUrl);
     await runEmailChangePath({
